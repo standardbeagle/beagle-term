@@ -72,7 +72,8 @@ package() {
     : > "$LOG"
 }
 deploy() { bash "$repo/scripts/deploy.sh" windows "$@" > "$out" 2>&1; }
-installed_is_package() { diff -r "$repo/publish/win-x64" "$app" || fail "$1: the package is not what is installed"; }
+# The real install leaves the push's mark out; the fake one copies the whole folder.
+installed_is_package() { diff -r --exclude=push-mark "$repo/publish/win-x64" "$app" || fail "$1: the package is not what is installed"; }
 # unchanged <what>: the install is the one `before` was copied from, and no install was started.
 unchanged() {
     diff -r "$work/before" "$app" || fail "$1: the install changed"

@@ -1034,6 +1034,66 @@ describe('swipe to clear, with Undo', () => {
     store.stop();
   });
 
+  describe('"Dismiss all" under To review', () => {
+    const news = (id: string, over: Record<string, unknown> = {}) => askPost({
+      id, projectKey: 'host:', kind: 'update', demand: 'outcome', title: `The service ${id} was added`, question: null, surface: null, answerable: false, replyable: false, needsYou: false, ...over });
+    const start = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const todo = news('n-todo', { kind: 'action', demand: null, title: 'Look at the new pictures' });
+      const t = fakeTransport({
+        'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [news('n-a'), news('n-b'), news('n-c'), todo, askPost()] }),
+        'post:dismiss': (p) => ok({ ids: p.ids })
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const listed = () => store.inbox.review.map((r) => (r as PostRow).post.id).sort();
+      expect(listed()).toEqual(['n-a', 'n-b', 'n-c', 'n-todo']);
+      return { t, store, listed };
+    };
+
+    it('takes what only informs, and one Undo brings all of it back', async () => {
+      const { t, store, listed } = await start();
+      store.dismissAll([...store.inbox.review, ...store.inbox.needs]);
+      expect(listed()).toEqual(['n-todo']);
+      expect(store.inbox.needs).toHaveLength(1);
+      expect(store.pending.map((p) => p.text)).toEqual(['3 notices dismissed']);
+      store.undoClear(store.pending[0].key);
+      expect(listed()).toEqual(['n-a', 'n-b', 'n-c', 'n-todo']);
+      await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+      expect(t.sent.filter((s) => s.method === 'post:dismiss')).toEqual([]);
+      store.stop();
+    });
+
+    it('offers no Undo any more while a host is slow to answer, and keeps the rows out of view', async () => {
+      const { t, store, listed } = await start();
+      let answer: (v: unknown) => void = () => {};
+      const request = t.transport.request;
+      t.transport.request = ((m: string, p?: Record<string, unknown>) => (m === 'post:dismiss' ? new Promise<unknown>((r) => (answer = r)) : request(m, p))) as unknown as typeof request;
+      store.dismissAll(store.inbox.review);
+      await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+      expect(store.pending).toEqual([]);
+      expect(listed()).toEqual(['n-todo']);
+      answer({ ok: false, error: { message: 'Not now.' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listed()).toEqual(['n-a', 'n-b', 'n-c', 'n-todo']);
+      store.stop();
+    });
+
+    it('sends one dismissal once Undo has passed, without one that says something else by then', async () => {
+      const { t, store, listed } = await start();
+      store.dismissAll(store.inbox.review);
+      t.emit('post:changed', { sessionManagerId: 'sm-1', post: news('n-b', { title: 'It was changed again', updatedAt: new Date(NOW + 1).toISOString() }) });
+      // It says something else: listed at once, not when the time to undo is over.
+      expect(listed()).toEqual(['n-b', 'n-todo']);
+      await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+      expect(t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload)).toEqual([
+        { sessionManagerId: 'sm-1', ids: expect.arrayContaining(['n-a', 'n-c']), versions: { 'n-a': ASKED, 'n-c': ASKED } }]);
+      expect(listed()).toEqual(['n-b', 'n-todo']);
+      store.stop();
+    });
+  });
+
   it('a question asked anew while Undo is offered is not cleared with the one before, and shows once Undo has passed', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const at = new Date(NOW + 1).toISOString();

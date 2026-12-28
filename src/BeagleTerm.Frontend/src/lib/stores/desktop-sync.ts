@@ -148,6 +148,8 @@ export interface DesktopSyncDeps {
   windowHasFocus(): boolean;
   remote: typeof desktopStore.remote;
   applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): boolean;
+  /** Rows an owner listed, whole: the dock record's one-time migration reads them. */
+  desktopsListed?(rows: readonly Row[]): void;
   /** The desktop's dock columns as a row carries them (a row without them changes nothing). */
   applyDockColumns(desktopId: string, columns: unknown): void;
   light(desktopId: string, reason: string, desktopName: string): void;
@@ -271,6 +273,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         .filter((p) => deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null));
       deps.remote.settlePlacements(row.id, undocked.map((p) => p.id));
     }
+    deps.desktopsListed?.(rows);
   }
 
   /** Opens desktops that are attached on the daemon and are not tabs here, without activating. */
@@ -601,6 +604,7 @@ export function startDesktopSync(): () => void {
       }
     },
     applyPlacement: (d, p, k, c) => dockStore.applyPlacement(d, p, k, c),
+    desktopsListed: (rows) => dockStore.desktopsListed(rows),
     applyDockColumns: (d, c) => dockStore.applyDockColumns(d, c),
     light: (desktopId, reason, desktopName) =>
       attentionStore.request(desktopId, 'desktop-sync', reason, { durable: false, desktopName }),

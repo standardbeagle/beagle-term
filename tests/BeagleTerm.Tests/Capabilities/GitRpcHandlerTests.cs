@@ -18,7 +18,7 @@ public sealed class GitRpcHandlerTests
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
         // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
-        Assert.Equal(67, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(72, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1455,6 +1455,76 @@ public sealed class GitRpcHandlerTests
     }
 
     [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task HistoryTest_RunsInTerminalsOfTheDaemon_OnEachCommitOfTheResult_AndStops()
+    {
+        using var repo = new ScratchRepo("git-history-test");
+        var one = repo.Commit("One", ("one.txt", "1\n"));
+        var two = repo.Commit("Two", ("two.txt", "2\n"), ("fails.cmd", "@exit /b 3\n"));
+        await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var handler = server.GitForTests;
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Reorder", [[two], [one]], [], "feature"));
+        var look = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Path, "main"));
+        Assert.True(look.GetProperty("canTest").GetBoolean());
+        string[] trees = [.. look.GetProperty("resultCommits").EnumerateArray().Select(c => c.GetProperty("tree").GetString()!)];
+        var test = new GitHistoryTestRequest(repo.Path, look.GetProperty("head").GetString()!, look.GetProperty("ontoHash").GetString()!,
+            look.GetProperty("draft").GetProperty("version").GetInt64(), "git grep -q 1", Onto: "main");
+        async Task<JsonElement> Until(string command, string phase)
+        {
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+            while (true)
+            {
+                var now = await InvokeAsync(handler, GitCapabilityMethods.HistoryTestResults, new GitHistoryTestResultsRequest(repo.Path, command, trees, Branch: "feature"));
+                if (now.GetProperty("run") is var run && run.GetProperty("phase").GetString() == phase
+                    && (phase == "done" || run.TryGetProperty("processId", out _))) return now;
+                Assert.True(DateTime.UtcNow < deadline, now.ToString());
+                await Task.Delay(50);
+            }
+        }
+
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test)).GetProperty("started").GetBoolean());
+        var done = await Until("git grep -q 1", "done");
+
+        Assert.False(done.GetProperty("run").TryGetProperty("problem", out var problem), problem.ToString());
+        Assert.Equal([(trees[0], "failed-verdict"), (trees[1], "passed")],
+            done.GetProperty("results").EnumerateArray().Select(r => (r.GetProperty("tree").GetString()!, r.GetProperty("outcome").GetString()!)));
+
+        // Quotes reach the command, and one that is not there is no failed test.
+        const string quoted = "git grep -q -e \"no such words\" --or -e 1";
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = quoted });
+        Assert.Equal(["failed-verdict", "passed"], (await Until(quoted, "done")).GetProperty("results").EnumerateArray().Select(r => r.GetProperty("outcome").GetString()));
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "no-such-program-here" });
+        Assert.All((await Until("no-such-program-here", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal("infra-failed", r.GetProperty("outcome").GetString()));
+
+        if (OperatingSystem.IsWindows())
+        {
+            // As npm is one: cmd.exe's own && takes this for a success.
+            await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = "fails.cmd" });
+            Assert.All((await Until("fails.cmd", "done")).GetProperty("results").EnumerateArray(), r => Assert.Equal(3, r.GetProperty("exitCode").GetInt32()));
+        }
+
+        // On another version of the draft than the one on screen, nothing runs.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Version = 7, Command = "git --version" });
+        Assert.Equal("changed", (await Until("git --version", "done")).GetProperty("run").GetProperty("problem").GetString());
+
+        var longOne = OperatingSystem.IsWindows() ? "ping -n 600 127.0.0.1" : "sleep 600";
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryTest, test with { Command = longOne });
+        var process = (await Until(longOne, "running")).GetProperty("run").GetProperty("processId").GetString()!;
+        Assert.Contains(server.ProcessHandlerForTests.LiveProcesses(), p => p.Id == process);
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryTestStop, new GitHistoryTestStopRequest(repo.Path, "feature"))).GetProperty("stopped").GetBoolean());
+        var stopped = await Until(longOne, "done");
+        Assert.Equal("stopped", stopped.GetProperty("run").GetProperty("problem").GetString());
+        Assert.Empty(stopped.GetProperty("results").EnumerateArray());
+        Assert.DoesNotContain(server.ProcessHandlerForTests.LiveProcesses(), p => p.Id == process);
+
+        // Applied, the draft is over, and the run with it.
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, new GitHistoryApplyRequest(repo.Path, test.Head, test.OntoHash, test.Version, "main")))
+            .TryGetProperty("refusal", out var refusal), refusal.ToString());
+        Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryTestResults, new GitHistoryTestResultsRequest(repo.Path, longOne, trees, Branch: "feature")))
+            .TryGetProperty("run", out _));
+    }
+
+    [SkippableFact]
     public async Task HistoryPush_IsOfferedWhileTheDraftHasNoEdits_AndPushesThat()
     {
         using var repo = new ScratchRepo("git-history-push");
@@ -1579,7 +1649,7 @@ public sealed class GitRpcHandlerTests
     public async Task EveryHistoryRequest_IsTheUsers_ExceptThoseThatLook()
     {
         string[] looks = [GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryPropose,
-            GitCapabilityMethods.HistoryRequestApply];
+            GitCapabilityMethods.HistoryRequestApply, GitCapabilityMethods.HistoryChanges, GitCapabilityMethods.HistoryRequestTest, GitCapabilityMethods.HistoryTestResults];
         var history = GitRpcHandler.ValidatedMethods.Where(m => m.StartsWith("git.history.", StringComparison.Ordinal)).ToArray();
         Assert.Equal(looks.Order(), history.Where(m => !GitCapabilityMethods.IsTheUsers(m)).Order());
 
@@ -1599,6 +1669,8 @@ public sealed class GitRpcHandlerTests
     [InlineData(GitCapabilityMethods.HistoryForget)]
     [InlineData(GitCapabilityMethods.HistorySettle)]
     [InlineData(GitCapabilityMethods.HistoryPush)]
+    [InlineData(GitCapabilityMethods.HistoryTest)]
+    [InlineData(GitCapabilityMethods.HistoryTestStop)]
     public async Task WhatIsTheUsers_IsRefusedToEveryoneButAWindow(string method)
     {
         var handler = new GitRpcHandler(new GitService((_, _, _, _) => throw new InvalidOperationException("git must not run")));
@@ -2009,23 +2081,26 @@ public sealed class GitRpcHandlerTests
             messages = new[] { new { hash = Repo.One, text = "Add both\n\nThe whole reason." } },
         });
 
-        public async Task<JsonElement> Request(string proposal, bool fromTerminal = true, CancellationToken connection = default)
+        public async Task<JsonElement> Request(string proposal, bool fromTerminal = true, CancellationToken connection = default, string? test = null)
         {
             var output = new MemoryStream();
             var client = new ServerClient(new StreamReader(new MemoryStream()),
                 new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true }) { Callers = _callers };
             var parameters = new Dictionary<string, object> { ["cwd"] = Repo.Root, ["proposal"] = proposal };
+            if (test is not null) (parameters["command"], parameters["first"]) = (test, "echo ready");
             if (fromTerminal) parameters["callerToken"] = ProcessTokens.Issue(_process);
             var request = JsonRpcProtocol.TryParseRequest(JsonSerializer.Serialize(
-                new { jsonrpc = "2.0", id = 1, method = GitCapabilityMethods.HistoryRequestApply, @params = parameters }))!;
+                new { jsonrpc = "2.0", id = 1, method = test is null ? GitCapabilityMethods.HistoryRequestApply : GitCapabilityMethods.HistoryRequestTest, @params = parameters }))!;
             await Repo.Handler.HandleAsync(request.Method, client, request, connection);
-            return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()).Split('\n')[0]).RootElement.Clone();
+            // Before its answer the asker is told that it waits for the user.
+            return Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonDocument.Parse(line).RootElement).First(frame => frame.TryGetProperty("id", out _)).Clone();
         }
 
         /// <summary>The request, once its question is on the terminal.</summary>
-        public async Task<(Task<JsonElement> Reply, BeagleTerm.SessionServer.Surfaces.SurfaceRecord Question)> Ask(string proposal, CancellationToken connection = default)
+        public async Task<(Task<JsonElement> Reply, BeagleTerm.SessionServer.Surfaces.SurfaceRecord Question)> Ask(string proposal, CancellationToken connection = default, string? test = null)
         {
-            var reply = Request(proposal, connection: connection);
+            var reply = Request(proposal, connection: connection, test: test);
             using var hang = TestTimeouts.HangToken();
             // It is counted a moment before it is there.
             while (_store.List().Count == 0)
@@ -2078,6 +2153,129 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(HistoryRequestRefusal.ProposalGone, ApplyAsker.Refusal(await asker.Request(id)));
     }
 
+    /// <summary>Every command passes, once it is let go or stopped.</summary>
+    private sealed class PassingHost : BeagleTerm.SessionServer.HistoryTests.IHistoryTestHost
+    {
+        public List<string> Ran { get; } = [];
+        public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Go { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string> StartAsync(string command, string folder, string title, CancellationToken ct)
+        {
+            Ran.Add(command);
+            Begun.TrySetResult();
+            return Task.FromResult(command);
+        }
+        public async Task<(int? ExitCode, string? Tail)> WaitForExitAsync(string processId, CancellationToken ct) { await Go.Task.WaitAsync(ct); return (0, ""); }
+        public Task<bool> StopAsync(string processId) => Task.FromResult(Go.TrySetResult());
+    }
+
+    [SkippableFact]
+    public async Task HistoryRequestTest_RunsWhatTheUserAllowed_AndNothingWithoutAYes()
+    {
+        SkipWithoutApply();
+        using var asker = new ApplyAsker();
+        using var folder = TestTempDir.Create("git-history-request-test");
+        var host = new PassingHost();
+        asker.Repo.Handler.Tests = new(folder.Path, host);
+        var id = await asker.ProposeFold();
+        var state = asker.Repo.State();
+
+        var (denied, question) = await asker.Ask(id, test: "make test");
+        var text = question.Data.GetProperty("markdown").GetString()!;
+        foreach (var part in new[] { "make test", "echo ready", "terminal: Claude", "Tidy up" }) Assert.Contains(part, text);
+        asker.Answer(question, allow: false);
+        Assert.Equal(HistoryRequestRefusal.Declined, ApplyAsker.Refusal(await denied.WaitAsync(TestTimeouts.Hang)));
+        Assert.Contains("terminal", (await asker.Request(id, fromTerminal: false, test: "make test")).GetProperty("error").GetProperty("message").GetString());
+        Assert.Empty(host.Ran);
+
+        var (reply, again) = await asker.Ask(id, test: "make test");
+        asker.Answer(again, allow: true);
+        var started = (await reply.WaitAsync(TestTimeouts.Hang)).GetProperty("result");
+        Assert.True(started.GetProperty("started").GetBoolean(), started.ToString());
+        var commit = Assert.Single(started.GetProperty("resultCommits").EnumerateArray());
+        Assert.Equal(2, commit.GetProperty("from").GetArrayLength());
+        var branch = started.GetProperty("branch").GetString();
+        await host.Begun.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(HistoryRequestRefusal.TestRunning, ApplyAsker.Refusal(await asker.Request(id, test: "make test")));
+        // The user looks at their own draft: that does not take the proposal's commit out of the run.
+        await asker.Repo.Window(GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(asker.Repo.Root, "HEAD~2"));
+        host.Go.SetResult();
+        await asker.Repo.Handler.Tests!.LoopForTest(asker.Repo.Root, branch).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(["echo ready", "make test"], host.Ran);
+        var results = await InvokeAsync(asker.Repo.Handler, GitCapabilityMethods.HistoryTestResults,
+            new GitHistoryTestResultsRequest(asker.Repo.Root, "make test", [commit.GetProperty("tree").GetString()!], "echo ready", branch));
+        Assert.Equal("passed", Assert.Single(results.GetProperty("results").EnumerateArray()).GetProperty("outcome").GetString());
+        Assert.Equal(state, asker.Repo.State());
+
+        // All known: nothing to ask the user for.
+        var known = (await asker.Request(id, test: "make test")).GetProperty("result");
+        Assert.False(known.GetProperty("started").GetBoolean());
+        Assert.Equal(2, host.Ran.Count);
+
+        // Settled by the user: there is nothing to test any more.
+        await asker.Repo.Window(GitCapabilityMethods.HistorySettle, new GitHistorySettleRequest(asker.Repo.Root, id, false));
+        Assert.Equal(HistoryRequestRefusal.ProposalGone, ApplyAsker.Refusal(await asker.Request(id, test: "make test")));
+    }
+
+    [SkippableTheory]
+    [InlineData("base")]
+    [InlineData("branch")]
+    [InlineData("settled")]
+    public async Task HistoryRequestTest_RunsNothing_WhenSomethingChangedBehindTheQuestion(string what)
+    {
+        SkipWithoutApply();
+        using var asker = new ApplyAsker();
+        using var folder = TestTempDir.Create("git-history-request-test-moved");
+        var host = new PassingHost();
+        asker.Repo.Handler.Tests = new(folder.Path, host);
+        RunGit(asker.Repo.Root, "branch base HEAD~1");
+        var branch = ReadGit(asker.Repo.Root, "symbolic-ref --short HEAD").Trim();
+        var id = await asker.Propose(new { title = "Say it better", steps = new[] { new[] { asker.Repo.Two } }, messages = new[] { new { hash = asker.Repo.Two, text = "Better" } } }, "base");
+        var (reply, question) = await asker.Ask(id, test: "make test");
+        switch (what)
+        {
+            // One commit more would stay as it is, which the user was not asked about; the new commit is the same.
+            case "base": RunGit(asker.Repo.Root, "branch -f base HEAD~2"); break;
+            case "branch": RunGit(asker.Repo.Root, "checkout -q -b elsewhere"); break;
+            case "settled": await asker.Repo.Window(GitCapabilityMethods.HistorySettle, new GitHistorySettleRequest(asker.Repo.Root, id, false)); break;
+        }
+        asker.Answer(question, allow: true);
+        var answer = await reply.WaitAsync(TestTimeouts.Hang);
+        if (what == "settled") Assert.Equal(HistoryRequestRefusal.ProposalGone, ApplyAsker.Refusal(answer));
+        else
+        {
+            await asker.Repo.Handler.Tests!.LoopForTest(asker.Repo.Root, branch).WaitAsync(TestTimeouts.Hang);
+            Assert.Equal("changed", asker.Repo.Handler.Tests.RunOf(asker.Repo.Root, branch)!.Problem);
+        }
+        Assert.Empty(host.Ran);
+    }
+
+    [SkippableFact]
+    public async Task HistoryRequestTest_CanBeStopped_AfterTheWorktreeWentToAnotherBranch()
+    {
+        SkipWithoutApply();
+        using var asker = new ApplyAsker();
+        using var folder = TestTempDir.Create("git-history-request-test-stop");
+        var host = new PassingHost();
+        asker.Repo.Handler.Tests = new(folder.Path, host);
+        var branch = ReadGit(asker.Repo.Root, "symbolic-ref --short HEAD").Trim();
+        var (reply, question) = await asker.Ask(await asker.ProposeFold(), test: "make test");
+        asker.Answer(question, allow: true);
+        await reply.WaitAsync(TestTimeouts.Hang);
+        await host.Begun.Task.WaitAsync(TestTimeouts.Hang);
+        RunGit(asker.Repo.Root, "checkout -q -b elsewhere");
+
+        async Task<JsonElement> Others() => (await asker.Repo.Window(GitCapabilityMethods.HistoryTestResults,
+            new GitHistoryTestResultsRequest(asker.Repo.Root, null, [], Branch: "elsewhere"))).GetProperty("others");
+        var other = Assert.Single((await Others()).EnumerateArray());
+        Assert.Equal((branch, "make test"), (other.GetProperty("branch").GetString(), other.GetProperty("command").GetString()));
+        await asker.Repo.Window(GitCapabilityMethods.HistoryTestStop, new GitHistoryTestStopRequest(asker.Repo.Root, branch));
+        await asker.Repo.Handler.Tests!.LoopForTest(asker.Repo.Root, branch).WaitAsync(TestTimeouts.Hang);
+        Assert.Empty((await Others()).EnumerateArray());
+        Assert.Equal(["echo ready"], host.Ran);
+    }
+
     [SkippableFact]
     public async Task HistoryRequestApply_WithoutAYes_ChangesNothing()
     {
@@ -2091,10 +2289,13 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(HistoryRequestRefusal.Declined, ApplyAsker.Refusal(await denied.WaitAsync(TestTimeouts.Hang)));
 
         var (unanswered, _) = await asker.Ask(id);
-        asker.Time.Advance(TimeSpan.FromMinutes(4));
+        asker.Time.Advance(TimeSpan.FromMinutes(9));
         Assert.Equal(1, asker.Consent.PendingCount);
         asker.Time.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(HistoryRequestRefusal.NoAnswer, ApplyAsker.Refusal(await unanswered.WaitAsync(TestTimeouts.Hang)));
+
+        asker.Consent.HasWindow = () => false;
+        Assert.Equal(HistoryRequestRefusal.NoWindow, ApplyAsker.Refusal(await asker.Request(id)));
 
         Assert.Contains("terminal", (await asker.Request(id, fromTerminal: false)).GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(state, asker.Repo.State());
@@ -2239,6 +2440,95 @@ public sealed class GitRpcHandlerTests
         Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
         Assert.Equal("fixed", repo.Git("show", "HEAD~1:below/a.txt"));
         Assert.Equal("", repo.Git("status", "--porcelain"));
+    }
+
+    [SkippableFact]
+    public async Task ChosenChangesOfAFile_AreKept_AlsoWhenAnOlderWindowEdits()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-parts");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        var one = repo.Commit("one", ("below/a.txt", "1\n2\n3\n"));
+        repo.Write("below/a.txt", "one\n2\nthree\n");
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        var version = 0L;
+        async Task<string> Put(params GitHistoryUncommitted[] files)
+        {
+            var reply = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit,
+                new GitHistoryEditRequest(below, version, "Put", [[one]], [], "feature", Uncommitted: files));
+            Assert.True(reply.GetProperty("accepted").GetBoolean());
+            var shown = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+            Assert.True(shown.GetProperty("canPutParts").GetBoolean());
+            version = shown.GetProperty("draft").GetProperty("version").GetInt64();
+            return shown.GetProperty("openFiles")[0].TryGetProperty("parts", out var parts) ? parts.ToString() : "";
+        }
+
+        var changes = await InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, new GitHistoryChangesRequest(below, Path: "below/a.txt"));
+        Assert.Equal(2, changes.GetProperty("files")[0].GetProperty("parts").GetArrayLength());
+        var diff = changes.GetProperty("diff").GetString()!;
+        foreach (var bad in new GitHistoryChangesRequest[] { new(below), new(below, one, "below/a.txt"), new(below, Path: ""), new(below, Path: "a\0") })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, bad));
+        foreach (var bad in new GitHistoryUncommitted[]
+        {
+            new("below/a.txt", one, []), new("below/a.txt", one, [-1], diff), new("below/a.txt", one, [0]), new("below/a.txt", one, [0], "x..y"),
+            new("below/a.txt", one, null, diff), new("below/a.txt", one, [0], diff, Whole: true),
+            new("below/a.txt", one, [.. Enumerable.Range(0, GitHistoryPreviewService.MaxChoices + 1)], diff),
+        }) await Assert.ThrowsAnyAsync<Exception>(() => Put(bad));
+
+        Assert.Equal("[1]", await Put(new GitHistoryUncommitted("below/a.txt", one, [1], diff)));
+        // As a window sends it that knows only whole files.
+        Assert.Equal("[1]", await Put(new GitHistoryUncommitted("below/a.txt", one)));
+        Assert.Equal("", await Put(new GitHistoryUncommitted("below/a.txt", one, Whole: true)));
+    }
+
+    [SkippableFact]
+    public async Task ACommit_IsSplitByTheChangesTheHostListed()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var repo = new ScratchRepo("git-history-split");
+        var below = Directory.CreateDirectory(Path.Combine(repo.Path, "below")).FullName;
+        repo.Commit("one", ("below/a.txt", "1\n2\n3\n"), ("gone.txt", "x\n"));
+        repo.Git("rm", "-q", "gone.txt");
+        var two = repo.Commit("two", ("below/a.txt", "caf\u00e9\n2\nthree\nfour\n"), ("new.txt", "new\n"));
+        var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+        async Task<JsonElement> Look() => await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(below, "main"));
+        string[] Shown(JsonElement preview) => [.. preview.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!)];
+
+        var changes = await InvokeAsync(handler, GitCapabilityMethods.HistoryChanges, new GitHistoryChangesRequest(below, two));
+        Assert.Equal(["below/a.txt M 2", "gone.txt D 0", "new.txt A 0"], changes.GetProperty("files").EnumerateArray()
+            .Select(f => $"{f.GetProperty("path").GetString()} {f.GetProperty("status").GetString()} {f.GetProperty("parts").GetArrayLength()}"));
+        Assert.Equal(["1 1 1 -1\n+caf\u00e9\n", "3 1 2 -3\n+three\n+four\n"], changes.GetProperty("files")[0].GetProperty("parts").EnumerateArray()
+            .Select(p => $"{p.GetProperty("line")} {p.GetProperty("removed")} {p.GetProperty("added")} {p.GetProperty("text").GetString()}"));
+
+        var before = await Look();
+        Assert.True(before.GetProperty("canSplit").GetBoolean());
+        var one = Shown(before)[0];
+        var edit = new GitHistoryEditRequest(below, 0, "Split", [[one], [two + "/2"], [two + "/1"]], [], "feature",
+            Splits: [new(two, [[new("below/a.txt", [1]), new("new.txt")]])]);
+        GitHistorySplit[][] bad = [[new("short", [[new("a")]])], [new(two, [])], [new(two, [[]])], [new(two, [[new("")]])], [new(two, [[new("a", [-1])]])],
+            [new(two, [[new("a", [])]])], [new(two, [[new("a")]]), new(two, [[new("b")]])],
+            [new(two, [.. Enumerable.Repeat<IReadOnlyList<GitHistoryChoice>>([new("a")], GitHistoryPreviewService.MaxPieces + 1)])],
+            [new(two, [[new("a", [.. Enumerable.Range(0, GitHistoryPreviewService.MaxChoices)])]])]];
+        foreach (var splits in bad)
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Splits = splits }));
+        foreach (var name in new[] { two + "/0", two + "/01", two + "/x", two + "/", two + "/99", "/1" })
+            await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Steps = [[name]] }));
+        // An agent's plan is about whole commits.
+        await Assert.ThrowsAnyAsync<Exception>(() => InvokeAsync(handler, GitCapabilityMethods.HistoryTry, new GitHistoryTryRequest(below, "main", edit.Steps)));
+        Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit)).GetProperty("accepted").GetBoolean());
+        // A window that does not know about splits leaves them in the draft.
+        await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit with { Version = 1, Splits = null });
+
+        var shown = await Look();
+        Assert.Equal([one, two + "/2", two + "/1"], Shown(shown));
+        Assert.Equal("new.txt", shown.GetProperty("splits")[0].GetProperty("pieces")[0][1].GetProperty("path").GetString());
+        var applied = await InvokeAsync(handler, GitCapabilityMethods.HistoryApply, new GitHistoryApplyRequest(below, shown.GetProperty("head").GetString()!,
+            shown.GetProperty("ontoHash").GetString()!, shown.GetProperty("draft").GetProperty("version").GetInt64(), "main"));
+
+        Assert.False(applied.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String);
+        Assert.Equal("caf\u00e9\n2\n3", repo.Git("show", "HEAD~1:below/a.txt"));
+        Assert.Equal("below/a.txt\nnew.txt", repo.Git("diff-tree", "-r", "--name-only", "HEAD~1", "HEAD"));
+        Assert.Equal(repo.Git("rev-parse", two + "^{tree}"), repo.Git("rev-parse", "HEAD^{tree}"));
     }
 
     [SkippableFact]
@@ -2745,14 +3035,16 @@ public sealed class GitRpcHandlerTests
     /// <summary>
     /// Removes a temp worktree. Loose objects under <c>.git/objects</c> are written read-only,
     /// and on Windows <see cref="Directory.Delete(string, bool)"/> refuses those, so a test that
-    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed.
+    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed. Windows also refuses a
+    /// folder another process holds for a moment: <see cref="TestTemp.TryDelete"/> tries again,
+    /// and one that stays held (a git left running) still fails the test.
     /// </summary>
     private static void DeleteTree(string root)
     {
         if (!Directory.Exists(root)) return;
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             File.SetAttributes(file, FileAttributes.Normal);
-        Directory.Delete(root, recursive: true);
+        Assert.True(TestTemp.TryDelete(root), root + " is still held");
     }
 
     private static string ReadGit(string directory, string arguments)

@@ -270,6 +270,7 @@
       ...(command ? { command } : {}),
       ...(cwd ? { cwd } : {}),
       ...(initialPrompt ? { initialPrompt } : {}),
+      ...chosenSettings(),
       ...carriedPermission()
     });
   } : undefined);
@@ -461,6 +462,12 @@
     });
   }
 
+  /** What a new chat was asked to run on. A resumed conversation keeps what it had. */
+  function chosenSettings() {
+    const { model, effort } = (session.init ?? {}) as { model?: unknown; effort?: unknown };
+    return resumeAgentSessionId ? {} : { ...(typeof model === 'string' ? { model } : {}), ...(typeof effort === 'string' ? { effort } : {}) };
+  }
+
   /**
    * Create / attach / bind / close — the machine all three agent chats share
    * (agent-chat-lifecycle.ts). This chat supplies only ACP's messages and payloads. Both go out
@@ -483,6 +490,7 @@
         resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
         ...(resumeAgentSessionId ? autoContinueFields() : {}),
         ...acpPermissionFields(permission, openedByCaller),
+        ...chosenSettings(),
         ...openedWith(session.init),
         // Settings → Add-ons, as facts: the daemon on the agent's host decides what is offered.
         mcp: acpMcpFacts()
@@ -536,7 +544,9 @@
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
     set pendingStart(v) { session.pendingStart = v; },
-    get replacedAttempts() { return session.replacedAttempts; }
+    get replacedAttempts() { return session.replacedAttempts; },
+    get keepOnHost() { return session.keepOnHost; },
+    set agentMayRun(v: boolean) { session.agentMayRun = v; }
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
@@ -695,6 +705,7 @@
 
     function markExited(sess: AiChatSession, helpers: AiChatHelpers, duringStart: boolean) {
       sess.isConnected = false;
+      sess.agentMayRun = false;
       sess.isProcessing = false;
       helpers.setActiveTool(null);
       // Nothing can answer it now; leaving it up invited a click into a dead session.
@@ -982,6 +993,7 @@
       // closed. flushSync: state mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = true;
         sess.isProcessing = false;
         helpers.setActiveTool(null);
         // The question now belongs to the window that took the agent: an answer from here is

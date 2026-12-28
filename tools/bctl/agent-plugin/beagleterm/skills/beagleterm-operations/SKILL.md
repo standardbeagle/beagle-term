@@ -115,6 +115,9 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
     bctl check report --kind test --tool pytest --state failed --file report.xml
     bctl check report --kind lint --tool mylint --state passed --warnings 3
 
+`testwalk` reports itself, one check per tier (`testwalk <tier>`), wherever it runs: read its result with
+`bctl check list --repo .` and do not report it again.
+
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
 A tool that already knows its findings can pipe one JSON record - the `check_report` params, with
@@ -342,8 +345,9 @@ The server starts it once (a copy still running after a restart or live upgrade 
 service booking where tman runs work, restarts it after a crash (5 s up to 5 min), and stops it after three crashes in
 ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
 `remove` do the rest; every one takes `--host`. What runs with the server is the user's to choose, so add, remove, enable
-and disable ask them on a card (60 s) and fail with "The user did not allow this change" on anything but Allow: say why in
-your terminal first, add `--about "what it does"`, and do not ask again after a no. Never put a key on the command line;
+and disable ask them in the window, wait up to 10 minutes (stderr says so) and fail on anything but Allow: `user-declined`
+(they said no: do not ask again), `user-no-answer` (nobody answered: ask them before you repeat it), `user-no-window`
+(BeagleTerm is not open, nobody was asked) or `user-not-asked` (too many open questions: try later). Say why in your terminal first and add `--about "what it does"`. Never put a key on the command line;
 name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
 
 ## Services: a program of your work that should stay on

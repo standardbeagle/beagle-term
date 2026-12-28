@@ -30,6 +30,8 @@ internal sealed class HookedSources
     public Func<string, TerminalReference.Answer> LocateTerminal { get; init; } = TerminalReference.Answer.Unknown;
     /// <summary>Puts an outside service's tag (<see cref="SupervisedKind.OutsideTag"/>) on a terminal; false when it cannot.</summary>
     public Func<string, string, bool> MarkOutside { get; init; } = (_, _) => false;
+    /// <summary>The programs that stay on without a service's entry (<see cref="ManagedProcess.StaysOn"/>), and what each says of itself.</summary>
+    public Func<IReadOnlyList<AddonView>> Undeclared { get; init; } = () => [];
     public AgentIntegrations? Agents { get; init; }
     /// <summary>This install has the <c>tbl</c> command for its PowerShell terminals.</summary>
     public Func<bool> HasPromptTable { get; init; } = () => false;
@@ -37,10 +39,10 @@ internal sealed class HookedSources
     public Func<bool> AgentPluginSwitchedOff { get; init; } = () => false;
     public Func<IReadOnlyList<AddonOffer>> Offers { get; init; } = () => [];
     /// <summary>
-    /// Asks the user, on the calling terminal (client id, process id, title, markdown); true only on Allow. Null: nobody can
+    /// Asks the user, on the calling terminal (client id, process id, title, markdown); only Allowed allows. Null: nobody can
     /// be asked, so it is refused (<see cref="UserConsent.AskOnceAsync"/>).
     /// </summary>
-    public Func<string, string, string, string, CancellationToken, Task<bool>>? AskUser { get; init; }
+    public Func<string, string, string, string, CancellationToken, Task<UserConsent.Outcome>>? AskUser { get; init; }
 }
 
 /// <summary>

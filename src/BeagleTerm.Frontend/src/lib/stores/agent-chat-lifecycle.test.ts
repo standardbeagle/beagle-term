@@ -39,7 +39,7 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   const recorded: string[] = [];
   const watchers = new Map<string, { created(id: string, resumeRefused?: boolean): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
-  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>() };
+  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>(), keepOnHost: false, agentMayRun: false };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
@@ -146,6 +146,7 @@ describe('a refused attach', () => {
     h.lifecycle.attach('s-1');
     expect(h.lifecycle.refuseAttach({ code: 'session-gone', error: 'gone' })).toBeNull();
     expect(h.forgotten).toEqual(['s-1']);
+    expect(h.slot.agentMayRun).toBe(false);
     expect(h.lifecycle.replaying).toBe(false);
   });
 
@@ -154,6 +155,7 @@ describe('a refused attach', () => {
     h.lifecycle.attach('s-1');
     const offer = h.lifecycle.refuseAttach({ code: 'held-elsewhere', holderClientId: 'client-2', error: 'held' })!;
     expect(offer.actionLabel).toBe('Take over');
+    expect(h.slot.agentMayRun).toBe(true);
     expect(h.forgotten).toEqual([]);
 
     offer.onRetry();
@@ -200,6 +202,15 @@ describe('teardown', () => {
     restarting.lifecycle.requestRestart();
     restarting.lifecycle.teardown(true);
     expect(restarting.closed).toEqual([]);
+  });
+
+  it('a close that keeps the conversation on its host ends nothing there', () => {
+    const h = harness();
+    h.lifecycle.create();
+    h.lifecycle.bind(h.creates[0], 's-1');
+    h.slot.keepOnHost = true;
+    h.lifecycle.teardown(true);
+    expect(h.closed).toEqual([]);
   });
 
   it('closing during an attach closes the session it named', () => {

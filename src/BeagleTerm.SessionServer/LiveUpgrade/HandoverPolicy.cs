@@ -94,11 +94,13 @@ internal static class HandoverPolicy
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
-        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
-        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
-        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
-        "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
-        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
+        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
+        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.dropBranch",
+        "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
+        // A terminal's status-bar items (in memory; in the manifest).
+        "status.set", "status.clear",
+        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory and is in the manifest.
         "action.register", "action.remove",
         Leftovers.LeftoverRpcHandler.ModeMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
@@ -184,9 +186,9 @@ internal static class HandoverPolicy
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources", "backlog.branches",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
-        "project.goals", "goal.records", "goal.history",
+        "project.goals", "goal.records", "goal.history", "project.talk.options", "project.talk.launch",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

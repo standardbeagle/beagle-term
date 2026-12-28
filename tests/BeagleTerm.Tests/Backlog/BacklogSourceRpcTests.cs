@@ -101,6 +101,37 @@ public sealed class BacklogSourceRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdateSource_ChangesOnlyWhatItNames_AndSkippingPermissionsIsTheUsersAlone()
+    {
+        var peer = NewPeer();
+        var rules = new[] { new { tag = "neon", agent = "agy", model = "gemini-4-neon-high" } };
+        var source = (await CallAsync(peer, "backlog.addSource",
+            new { project = "beagle-term", kind = "fake", settings = new { board = "main" }, model = "opus", rules })).GetProperty("result").GetProperty("source");
+        var id = source.GetProperty("id").GetString();
+        Assert.Equal("gemini-4-neon-high", source.GetProperty("rules")[0].GetProperty("model").GetString());
+
+        async Task<JsonElement> Update(Peer by, object change) => (await CallAsync(by, "backlog.updateSource", change)).GetProperty("result").GetProperty("source");
+        source = await Update(peer, new { id, effort = "high" });
+        Assert.Equal(("opus", "high", 1), (source.GetProperty("model").GetString(), source.GetProperty("effort").GetString(), source.GetProperty("rules").GetArrayLength()));
+        // Null is the default again, and not the same as absent.
+        source = await Update(peer, new Dictionary<string, object?> { ["id"] = id, ["effort"] = null });
+        Assert.Equal(("opus", false), (source.GetProperty("model").GetString(), source.TryGetProperty("effort", out _)));
+        // Another agent does not keep the old one's model.
+        source = await Update(peer, new { id, agent = "agy", rules = Array.Empty<object>() });
+        Assert.Equal(("agy", false, false, 0),
+            (source.GetProperty("agent").GetString(), source.TryGetProperty("model", out _), source.TryGetProperty("effort", out _), source.GetProperty("rules").GetArrayLength()));
+
+        Assert.Equal("window-only", Reason(await CallAsync(peer, "backlog.updateSource", new { id, skipPermissions = true })));
+        Assert.True((await Update(NewPeer(), new { id, skipPermissions = true, window = true })).GetProperty("skipPermissions").GetBoolean());
+        Assert.False((await Update(peer, new { id, skipPermissions = false })).GetProperty("skipPermissions").GetBoolean());
+
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.updateSource", new { id = "src_nope" })));
+        Assert.Equal("bad-model", Reason(await CallAsync(peer, "backlog.updateSource", new { id, model = "opus" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.updateSource", new { id, rules = new[] { new { tag = "x" } } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.updateSource", new { id, model = 4 })));
+    }
+
+    [Fact]
     public async Task AnImportedItem_CarriesItsSourceAndLease_ButNotTheGrant_AndSubscribersHearSources()
     {
         var window = NewPeer();

@@ -350,6 +350,27 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.True(_svc.Snapshot(Chat).Telling);
     }
 
+    /// <summary>The row names the branch: while its work is not on main, nothing takes it off the list.</summary>
+    [Theory]
+    [InlineData("threadHide")]
+    [InlineData("threadBack")]
+    public async Task WithWorkThatIsNotOnMain_ItStaysListed_UntilThatIsSettled(string act)
+    {
+        var id = await FinishedThreadAsync();
+        string? left = "thread/x has 2 commits that are not on main. Merge or drop it first";
+        _svc.WorkLeft = t => Task.FromResult(t.Branch == "thread/x" ? left : null);
+        var refused = await Assert.ThrowsAsync<ChatQueueRefusedException>(() => _svc.ApplyAsync(Chat, act, null, id));
+        Assert.Equal(left, refused.Message);
+        Assert.Single(_svc.Snapshot(Chat).Threads);
+        Assert.Empty(_host.Stopped);
+        // Somebody can write to it again, so its folder is not taken away meanwhile.
+        Assert.Equal([FakeHost.Folder.Root], _svc.ThreadFolders());
+
+        left = null;
+        Assert.Empty((await _svc.ApplyAsync(Chat, act, null, id)).Threads);
+        Assert.Empty(_svc.ThreadFolders());
+    }
+
     [Fact]
     public async Task HiddenBeforeClaudeWasTold_ItIsStillTold_ThenGone()
     {

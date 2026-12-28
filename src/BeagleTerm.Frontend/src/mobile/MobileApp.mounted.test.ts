@@ -466,6 +466,26 @@ describe('MobileApp', () => {
     expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-todo'], versions: { 'n-todo': now } }]);
   });
 
+  it('To review has one button for all that only informs, with its count and an Undo', async () => {
+    const news = (id: string) => ({
+      id, projectKey: 'host:', projectName: 'This computer', kind: 'update', demand: 'outcome', severity: 'error', title: `The service ${id} was added`, state: 'open',
+      needsYou: false, answerable: false, createdAt: now, updatedAt: now, from: { processId: null, agent: null, name: 'BeagleTerm' }
+    });
+    const host = await render(transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [news('a'), news('b')] }) }));
+    const all = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-section-review"] [data-testid="mobile-dismiss-all"]');
+    await vi.waitFor(async () => {
+      await tick();
+      expect(all()?.textContent?.trim()).toBe('Dismiss all 2');
+    });
+    expect(host.querySelector('[data-testid="mobile-section-review"] [data-testid="mobile-clear-all"]')).toBeNull();
+    all()!.click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-section-review"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="mobile-undo"]')!.click();
+    await tick();
+    expect(all()?.textContent?.trim()).toBe('Dismiss all 2');
+  });
+
   it('shows the words of a reply its terminal ended before hearing, and how the notice closed', async () => {
     const notice = { ...asked, kind: 'action', demand: 'decide', title: 'Over its booking', surface: undefined, replyable: true };
     const at = new Date().toISOString();

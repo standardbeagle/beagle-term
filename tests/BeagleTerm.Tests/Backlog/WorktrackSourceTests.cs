@@ -271,6 +271,7 @@ public sealed class WorktrackSourceTests
         Assert.Equal(BacklogPriority.Urgent, first.Priority);
         Assert.Equal(BacklogPriority.Low, pull.Items[1].Priority);
         Assert.Equal("https://track.example/ui/t/T2", first.Url);
+        Assert.Equal(["agent", "beagleterm"], first.Tags);
         Assert.StartsWith("Fix login\n\nThe login page loops.", first.Prompt);
         Assert.Contains("Worktrack task T2 in workspace ws", first.Prompt);
         var args = _wt.LastArgs("task_search");
@@ -293,6 +294,42 @@ public sealed class WorktrackSourceTests
 
         Assert.Equal("T1", Assert.Single(pull.Items).Ref);
         Assert.True(pull.Complete);
+    }
+
+    /// <summary>What is imported already follows its task, also when it is not among the most urgent any more.</summary>
+    [Fact]
+    public async Task Pull_NamesEveryReadyTask_MostUrgentFirst()
+    {
+        _wt.Add("T0", "Lowered", priority: "low");
+        for (var n = 0; n < WorktrackSource.PullLimit; n++) _wt.Add($"U{n}", "Urgent", priority: "critical");
+
+        var pull = await _source.PullAsync(Config(), CancellationToken.None);
+
+        Assert.Equal(WorktrackSource.PullLimit + 1, pull.Items.Count);
+        Assert.Equal("T0", pull.Items[^1].Ref);
+    }
+
+    /// <summary>The address is part of the prompt, and another prompt drops the item's plan.</summary>
+    [Fact]
+    public async Task Pull_WhileTheWebAddressCannotBeRead_WordsTheTaskAsBefore()
+    {
+        _wt.Add("T1", "Fix login");
+        string? address = "https://track.example/";
+        var source = new WorktrackSource(_wt, () => address, _time);
+        var before = Assert.Single((await source.PullAsync(Config(), CancellationToken.None)).Items);
+        address = null;
+        Assert.Equal(before.Prompt, Assert.Single((await source.PullAsync(Config(), CancellationToken.None)).Items).Prompt);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Pull_OfATextThatIsTooLong_NeverCutsACharacterInHalf(int shift)
+    {
+        _wt.Add("T1", "Fix login", body: new string('x', shift) + string.Concat(Enumerable.Repeat("\U0001F600", BacklogRpcHandler.MaxPromptChars)));
+        var prompt = Assert.Single((await _source.PullAsync(Config(), CancellationToken.None)).Items).Prompt;
+        Assert.Contains("…", prompt);
+        Assert.Equal(prompt, JsonSerializer.Deserialize<string>(JsonSerializer.Serialize(prompt)));
     }
 
     [Fact]
@@ -601,6 +638,38 @@ public sealed class WorktrackSourceTests
         Assert.IsType<SourceClaim.Unreachable>(await _source.ClaimAsync(Config(), "T1", Holder, null, time.Token));
 
         Assert.Equal((null, "todo"), (_wt.Tasks["T0"].Holder, _wt.Tasks["T0"].Status));
+    }
+
+    /// <summary>The start goes by this text: it must be the task's own by then, and worded as a pull words it.</summary>
+    [Fact]
+    public async Task Claim_BringsTheTaskAsItIsNow()
+    {
+        _wt.Add("T1", "Fix login", tags: "agent");
+        await _source.PullAsync(Config(), CancellationToken.None);
+        (_wt.Tasks["T1"].Title, _wt.Tasks["T1"].Body, _wt.Tasks["T1"].Priority) = ("Fix logout", "It loops.", "high");
+        var pulled = Assert.Single((await _source.PullAsync(Config(), CancellationToken.None)).Items);
+
+        var item = Assert.IsType<SourceClaim.Claimed>(await Claim()).Item;
+
+        Assert.NotNull(item);
+        Assert.StartsWith("Fix logout\n\nIt loops.", item.Prompt);
+        Assert.Equal(pulled with { Tags = null }, item with { Tags = null });
+        Assert.Equal(pulled.Tags, item.Tags);
+    }
+
+    /// <summary>Without its text the agent would perhaps begin with an old one: the item waits, and keeps the lease that was granted.</summary>
+    [Fact]
+    public async Task Claim_WhoseTaskCannotBeReadAfterIt_WaitsWithItsLease()
+    {
+        _wt.Add("T1", "Fix login");
+        _wt.Refuses = ("task_get", "internal");
+
+        var until = Assert.IsType<SourceClaim.Unreachable>(await Claim()).MayHoldUntil;
+        Assert.Equal(_time.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(2), until);
+        Assert.Equal("s1", _wt.Tasks["T1"].Holder);
+
+        _wt.Refuses = null;
+        Assert.NotNull(Assert.IsType<SourceClaim.Claimed>(await Claim(last: _lease with { ExpiresAt = until })).Item);
     }
 
     /// <summary>Neither says that nothing was granted: a failure this build does not know, or an answer that names no lease.</summary>

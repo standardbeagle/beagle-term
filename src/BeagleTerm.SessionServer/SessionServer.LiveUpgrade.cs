@@ -242,6 +242,9 @@ public sealed partial class SessionServer
         var cut = UpgradeCutLinesNow();
         var outcome = await UpgradeAsync(path => start(command, path), CancellationToken.None);
         if (outcome.Upgraded && cut.Count > 0) _hostNotices?.UpgradedWithCuts(cut);
+        // Both are counted from the log: which of them is worth removing next is told by how often it happens.
+        if (!outcome.Upgraded) ServerLog.Log($"live-upgrade: refused at {outcome.Stage}: {outcome.Reason}");
+        else if (cut.Count > 0) ServerLog.Log($"live-upgrade: cut off {cut.Count}");
 
         try
         {
@@ -449,16 +452,12 @@ public sealed partial class SessionServer
 
         var connections = processes.Select(p => (Kind: "terminal", p.Id, p.Connection))
             .Concat(sessions.Select(s => (Kind: "session", s.Id, s.Connection))).ToList();
-        var inHost = connections.Count(c => c.Connection is HostPtyConnection { Client.IsClosed: false });
         if (UsesHostWire(processes, sessions)) return null;
-        if (inHost > 0)
-        {
-            var outside = connections.First(c => c.Connection is not HostPtyConnection);
-            return $"{outside.Kind} {Short(outside.Id)} is not in the PTY host while others are; they cannot move together";
-        }
+        // Those in a host are attached to there. The others move by their descriptors, which only Linux passes on.
+        var outside = connections.Where(c => !IsHosted(c.Connection)).ToList();
         if (!OperatingSystem.IsLinux())
         {
-            var first = connections[0];
+            var first = outside[0];
             return $"{first.Kind} {Short(first.Id)} was started outside the PTY host (BEAGLE_PTY_HOST), so it cannot outlive this session server";
         }
         var (own, error) = OpenPidfd(Environment.ProcessId);
@@ -467,7 +466,7 @@ public sealed partial class SessionServer
                 ? NoHandleException.Words(error) : "this kernel has no pidfd (Linux 5.3+ is needed)";
         UnixHandles.close(own);
         if (!PortaPoller.IsBound) return "this build cannot bind the PTY poller";
-        foreach (var c in connections)
+        foreach (var c in outside)
             if (!CanHandOver(c.Connection)) return $"{c.Kind} {Short(c.Id)} cannot be read without blocking";
         return null;
 
@@ -481,15 +480,18 @@ public sealed partial class SessionServer
             .Any(m => m.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote));
 
     /// <summary>
-    /// Whether this handover goes by the PTY host (a manifest of host sessions over a pipe, any OS) rather
-    /// than by descriptors (Linux): when every terminal is in a host, or off Linux, where nothing else can move.
+    /// Whether this handover goes over a pipe (a manifest of host sessions only, any OS) rather than over the socket
+    /// that can carry descriptors beside them (Linux): when every terminal is in a host, or off Linux, where nothing else can move.
     /// </summary>
     private static bool UsesHostWire(IReadOnlyList<ManagedProcess> processes, IReadOnlyList<ManagedSession> sessions)
     {
         var all = processes.Select(p => p.Connection).Concat(sessions.Select(s => s.Connection)).ToList();
         if (all.Count == 0) return !OperatingSystem.IsLinux();
-        return all.All(c => c is HostPtyConnection { Client.IsClosed: false });
+        return all.All(IsHosted);
     }
+
+    /// <summary>Whether it lives in a program that goes on without this server: the PTY host, or a holder of remote terminals.</summary>
+    private static bool IsHosted(Porta.Pty.IPtyConnection connection) => connection is HostPtyConnection { Client.IsClosed: false };
 
     [SupportedOSPlatform("linux")]
     private static bool CanHandOver(Porta.Pty.IPtyConnection connection) =>
@@ -646,7 +648,10 @@ public sealed partial class SessionServer
             if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, StageOf(changed), changed);
             if (!features.Contains(HandoverManifest.FeatureRemoteManagers) && (OfRemoteSession(processes) || !NothingLeft))
                 return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot keep a PowerShell session on another computer");
-            if (UsesHostWire(processes, sessions) != hostWire) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
+            if (hostWire && !UsesHostWire(processes, sessions)) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
+            if (!hostWire && !features.Contains(HandoverManifest.FeatureMixedTerminals)
+                && processes.Select(p => p.Connection).Concat(sessions.Select(s => s.Connection)).Any(IsHosted))
+                return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot take terminals inside and outside the PTY host together");
 
             // Pipes processes in the PTY host go only to a successor that says it adopts them; otherwise they stay
             // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
@@ -712,8 +717,8 @@ public sealed partial class SessionServer
                 manifest.Managers.AddRange(ManagersToHand(managerIds));
             // What the moving programs have up beside their terminals, and the user's acts queued on it: a caller that
             // polls again on the successor finds its question there, and the window can still answer it.
-            var surfaces = manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id))
-                .Select(_surfaceHandler.Store.ExportOwner).OfType<HandedSurfaceOwner>().ToList();
+            var moved = manifest.Processes.Concat(handedPipes).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            var surfaces = moved.Select(_surfaceHandler.Store.ExportOwner).OfType<HandedSurfaceOwner>().ToList();
             manifest = manifest with
             {
                 FdCount = fds.Count,
@@ -721,6 +726,8 @@ public sealed partial class SessionServer
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
                 SurfaceWindow = _surfaceHandler.Store.HasWindow,
                 AnswersOnDisk = true,
+                StatusItems = _statusHandler.Store.ExportPushed(moved) is { Count: > 0 } statusItems ? statusItems : null,
+                UiActions = _uiActionHandler.Store.ExportTerminal(moved) is { Count: > 0 } uiActions ? uiActions : null,
                 Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
 
@@ -739,7 +746,6 @@ public sealed partial class SessionServer
             _messageHandler.Mailboxes.Freeze();
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
-            var moved = new HashSet<string>(manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id)), StringComparer.Ordinal);
             await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("server.upgrading", new
             {
                 instanceId = InstanceId,
@@ -1153,6 +1159,10 @@ public sealed partial class SessionServer
         using var ticks = EnsureActivityPublisher().HoldTicks();
         // Every token before any output is read: one terminal may print another's.
         foreach (var handed in manifest.Processes.Concat(manifest.Pipes ?? [])) ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
+        // Before any terminal is adopted: one that exits as soon as it is read takes its items and actions with it (ProcessGone).
+        var handedIds = HandedIds(manifest);
+        if (manifest.StatusItems is { } statusItems) _statusHandler.Store.ImportPushed(statusItems, handedIds);
+        if (manifest.UiActions is { } uiActions) _uiActionHandler.Store.ImportTerminal(uiActions, handedIds);
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
             var handed = manifest.Processes[index];

@@ -16,6 +16,14 @@ internal sealed partial class BacklogService
 
     public IPlanWriter? PlanWriter { get; set; }
 
+    /// <summary>Writes them while the account of <see cref="PlanWriter"/> is short and its own is not.</summary>
+    public IPlanWriter? SparePlanWriter { get; set; }
+
+    /// <summary>The same question as <see cref="AskAccountShort"/>, for the spare one's account.</summary>
+    public Func<CancellationToken, Task<bool>>? AskSpareShort { get; set; }
+
+    private volatile bool _spareWrites;
+
     /// <summary>Where the planner reads: a copy of its own, so that nobody's unfinished work is taken for the code.</summary>
     public IBacklogWorktrees? PlanFolders { get; init; }
 
@@ -24,29 +32,43 @@ internal sealed partial class BacklogService
 
     private volatile bool _accountShort;
 
-    /// <summary>What it said last, asked before a plan nobody waits for.</summary>
+    /// <summary>What it said last, asked before a plan nobody waits for. With a spare planner: neither has enough.</summary>
     public bool AccountShort => _accountShort;
 
     private async Task LookAtAccountAsync(CancellationToken ct)
     {
-        // Every look may ask the providers; what the user asked for is planned whatever they say.
-        if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn) return;
-        var entered = _store.List().Where(i => i.State == BacklogStates.Entered).ToList();
-        if (entered.Count == 0 || entered.Exists(i => i.PlanAskedAt is not null)) return;
+        // Every look may ask the providers; what the user asked for is planned whatever they say. With two planners they say by which.
+        var hasSpare = SparePlanWriter is not null;
+        if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn && !hasSpare) return;
+        // A ready one whose plan is out of date may be so only because the account was short.
+        var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i.State == BacklogStates.Ready && ChangedSince(i).Count > 0).ToList();
+        if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.PlanAskedAt is not null)) return;
         bool now;
-        try { now = await ask(ct).ConfigureAwait(false); }
+        var spare = false;
+        try
+        {
+            now = await ask(ct).ConfigureAwait(false);
+            if (now && hasSpare) (now, spare) = AskSpareShort is { } askSpare && await askSpare(ct).ConfigureAwait(false) ? (true, false) : (false, true);
+        }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServerLog.Log($"backlog: what the AI account has left could not be asked ({ex.GetType().Name})");
             return;
         }
+        if (spare != _spareWrites) ServerLog.Log($"backlog: plans are written by {(spare ? "the spare planner, as the AI account is short" : "the usual planner again")}");
+        _spareWrites = spare;
         if (now == _accountShort) return;
         _accountShort = now;
         StateChanged?.Invoke();
+        // Whether anybody will look at a plan again has changed.
+        Settle();
     }
 
     /// <summary>The items whose plans are being written now. Under the lock.</summary>
     private readonly HashSet<string> _planning = new(StringComparer.Ordinal);
+
+    /// <summary>The repositories an agent looks over now. Under the lock.</summary>
+    private readonly HashSet<string> _lookedOver = new(StringComparer.Ordinal);
 
     /// <summary>When an item whose planning did not get as far as the planner may be tried again. Under the lock.</summary>
     private readonly Dictionary<string, DateTime> _planAgain = new(StringComparer.Ordinal);
@@ -115,13 +137,30 @@ internal sealed partial class BacklogService
     private string PlanNote(BacklogItem item)
     {
         if (item.Plan is not { } plan) return "";
-        var sb = new StringBuilder("\n\nThis work was planned against commit ").Append(plan.CheckedCommit).Append(", which this folder has. The plan: ").Append(plan.Summary);
+        var changed = ChangedSince(item);
+        var sb = new StringBuilder("\n\nThis folder is at commit ").Append(plan.CheckedCommit)
+            .Append(changed.Count > 0 ? "; this work was planned against an earlier one. The plan: " : ", which this work was planned against. The plan: ").Append(plan.Summary);
         if (plan.TestedBy is { Length: > 0 } tested) sb.Append("\nTested by: ").Append(tested);
+        if (plan.RefactorFirst is { Serves.Count: > 0 } first)
+        {
+            sb.Append("\nFirst refactor, as a pull request of its own that is on main before the rest: ").Append(first.What)
+                .Append("\nIt changes no behaviour, and the existing tests stay as they are and pass. Take the smallest change of concepts that does it.");
+            var others = first.Serves.Where(id => id != item.Id).Select(id => _store.Get(id)?.Title).OfType<string>().ToList();
+            if (others.Count > 0) sb.Append(" It also serves: ").AppendJoin("; ", others).Append('.');
+        }
         foreach (var a in item.PlanAnswers ?? []) sb.Append("\nThe user was asked: ").Append(a.Question).Append("\nand answered: ").Append(a.Answer);
         if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
         sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
-        sb.Append(". Stay within that where you can.\nFiles that nearly every change touches, and how to merge them:");
+        sb.Append(". Stay within that where you can.");
+        if (changed.Count > 0)
+        {
+            sb.Append("\nMain changed after the plan was written, where it works, and nobody has compared the two. This folder has those changes. Before you edit, read them and correct the plan where it no longer fits. Changed: ")
+                .AppendJoin(", ", changed.Take(50).Select(p => p.Length > 0 ? p : "any file (git could not say which)"));
+            if (changed.Count > 50) sb.Append(" and ").Append(changed.Count - 50).Append(" more");
+            sb.Append('.');
+        }
+        sb.Append("\nFiles that nearly every change touches, and how to merge them:");
         foreach (var by in SharedIn(RepositoryOf(item)).All.GroupBy(f => f.Merge)) sb.Append("\n- ").AppendJoin(", ", by.Select(f => f.Path)).Append(": ").Append(by.Key);
         return sb.ToString();
     }
@@ -169,30 +208,45 @@ internal sealed partial class BacklogService
     /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
-        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
+        if (!PlansFirst || PlanWriter is not { } usual || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
+        var writer = _spareWrites && SparePlanWriter is { } spare ? spare : usual;
         BacklogItem item;
+        bool lookFirst;
         lock (_gate)
         {
             if (_planning.Count >= MaxPlanners) return false;
             var items = _store.List();
-            var facts = items.Select(AsPlanned).ToList();
-            var free = items.Where(i => !_planning.Contains(i.Id) && (i.PlanAskedAt is not null || !_planAgain.TryGetValue(i.Id, out var at) || at <= Now)).ToList();
-            var room = free.FirstOrDefault(i => i.State == BacklogStates.Entered) is { } some && RoomToPlan(some);
-            if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, Now) is not { } next) return false;
+            var facts = Facts(items);
+            bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
+            bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
+            var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.PlanAskedAt is not null || MayPlan(i))) is { } some && RoomToPlan(some);
+            if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
+                    IsBeingPlanned, MayPlan, Now) is not { } next) return false;
+            lookFirst = WantsOverview(next, items);
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
             item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
             if (!_store.Commit(put: [item])) return false;
+            if (lookFirst) _lookedOver.Add(RepositoryOf(item));
             _planning.Add(item.Id);
             _planAgain.Remove(item.Id);
         }
         Changed?.Invoke(item);
+        if (lookFirst)
+        {
+            await LookOverAsync(writer, item, ct).ConfigureAwait(false);
+            return await PlanNextAsync(ct).ConfigureAwait(false);
+        }
         PlanUse? use = null;
         string? problem = null;
         var (ended, begun) = (false, false);
         try
         {
             (problem, use) = await WritePlanAsync(writer, item, b => begun = b, ct).ConfigureAwait(false);
+            // The spare one can't work here (too old, a folder it can't be held to). Whoever asked for the plan gets it from the usual
+            // one, short or not, as without a spare.
+            if (!begun && writer != usual && item.PlanAskedAt is not null)
+                (problem, use) = await WritePlanAsync(usual, item, b => begun = b, ct).ConfigureAwait(false);
             ended = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -212,11 +266,7 @@ internal sealed partial class BacklogService
                 {
                     // Only a try the planner was asked in counts, and one it was let finish.
                     if (!begun || !ended) i = i with { PlanLooks = [.. (i.PlanLooks ?? []).Where(t => t != item.PlanLooks![^1])] };
-                    if (!begun && ended)
-                    {
-                        foreach (var gone in _planAgain.Keys.Where(k => _store.Get(k) is null).ToList()) _planAgain.Remove(gone);
-                        _planAgain[i.Id] = Now + PlanRetry;
-                    }
+                    if (!begun && ended) PlanLater(i.Id);
                     // Cancelled (a hand-over, the end of the daemon): what the user asked for stays asked for.
                     if (ended)
                         i = i with
@@ -234,13 +284,113 @@ internal sealed partial class BacklogService
         return true;
     }
 
+    /// <summary>Planning did not get as far as the planner. Under the lock.</summary>
+    private void PlanLater(string id)
+    {
+        foreach (var gone in _planAgain.Keys.Where(k => _store.Get(k) is null).ToList()) _planAgain.Remove(gone);
+        _planAgain[id] = Now + PlanRetry;
+    }
+
+    /// <summary>The items an agent looks over together, and is told of when it plans one of them.</summary>
+    private List<BacklogItem> InRepositoryOf(BacklogItem item, IReadOnlyList<BacklogItem> items) =>
+        [.. items.Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item))];
+
+    /// <summary>
+    /// Nobody has yet said what it needs first, and there are others it might need. Asked when its turn to be planned comes, so items that come
+    /// meanwhile are looked over with it. What the user waits for goes without.
+    /// </summary>
+    private bool WantsOverview(BacklogItem item, IReadOnlyList<BacklogItem> items) =>
+        item is { Plan: null, Overview: null, PlanAskedAt: null } && item.Priority != BacklogPriority.Urgent && InRepositoryOf(item, items).Count > 0;
+
+    /// <summary>
+    /// Has an agent look over the repository's items before this one is planned. What it says is kept per item, unless the task was changed
+    /// meanwhile. When it gives no answer, this item is planned as if there were no overview; the others are looked over when their turn comes.
+    /// </summary>
+    private async Task LookOverAsync(IPlanWriter writer, BacklogItem item, CancellationToken ct)
+    {
+        IReadOnlyList<BacklogItem> asked = [item];
+        OverviewAnswer? answer = null;
+        string? problem = null;
+        var ended = false;
+        try
+        {
+            problem = await InCopyAsync(item, async (folder, _) =>
+            {
+                var others = InRepositoryOf(item, _store.List());
+                var unplanned = BacklogOrder.WithinProject(others.Where(i => i is { State: BacklogStates.Entered, Plan: null, Overview: null })).Take(BacklogOverview.MaxItems - 1).ToList();
+                asked = [item, .. unplanned];
+                answer = new OverviewAnswer(null); // asked, and no answer yet
+                answer = await writer.LookOverAsync(new OverviewRequest(asked, [.. others.Except(unplanned).Take(BacklogOverview.MaxItems)]), folder, ct).ConfigureAwait(false);
+                return answer.Problem;
+            }, ct).ConfigureAwait(false);
+            ended = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"backlog: the overview for {item.Id} failed ({ex.GetType().Name}: {ex.Message})");
+            (problem, ended) = ("The plan could not be written", true);
+        }
+        finally
+        {
+            var changed = new List<BacklogItem>();
+            lock (_gate)
+            {
+                _planning.Remove(item.Id);
+                _lookedOver.Remove(RepositoryOf(item));
+                var begun = answer is { Begun: true };
+                if (ended && !begun) PlanLater(item.Id);
+                // Counted only against a daemon that dies over it: a look that is over is no try at a plan.
+                if (_store.Get(item.Id) is { } own) _store.Put(own with { PlanLooks = [.. (own.PlanLooks ?? []).Where(t => t != item.PlanLooks![^1])] });
+                if (ended)
+                    foreach (var read in asked)
+                    {
+                        if (_store.Get(read.Id) is not { } i) continue;
+                        var now = i;
+                        if (begun && i.PlanRevision == read.PlanRevision && (answer!.Notes?.GetValueOrDefault(i.Id) ?? (i.Id == item.Id ? OverviewNote.Nothing : null)) is { } note)
+                            now = now with { Overview = note };
+                        if (i.Id == item.Id) now = now with { PlanUse = answer?.Use is { } use ? now.PlanUse + use : now.PlanUse, PlanProblem = begun ? null : problem };
+                        if (now == i) continue;
+                        _store.Put(now);
+                        changed.Add(now);
+                    }
+            }
+            foreach (var i in changed) Changed?.Invoke(i);
+        }
+        if (problem is not null) ServerLog.Log($"backlog: no overview for {item.Id} ({problem})");
+        Settle();
+    }
+
     /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
     private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
     {
-        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return ("The project's code can't be read", null);
+        PlanUse? used = null;
+        var said = await InCopyAsync(item, async (folder, main) =>
+        {
+            var shared = SharedIn(RepositoryOf(item));
+            var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
+            begins(true);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared), folder, main.Head!, ct).ConfigureAwait(false);
+            begins(begun);
+            used = use;
+            if (plan is null) return problem ?? "The plan could not be written";
+            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head! }, item.PlanRevision);
+            return outcome switch
+            {
+                Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
+                Outcome.NotSaved => NotSavedText,
+                _ => null,
+            };
+        }, ct).ConfigureAwait(false);
+        return (said, used);
+    }
+
+    /// <summary>Has <paramref name="read"/> work in a copy of main that is there for <paramref name="item"/> as long as it takes. What went wrong, in the user's words; null: nothing.</summary>
+    private async Task<string?> InCopyAsync(BacklogItem item, Func<string, MainNow, Task<string?>> read, CancellationToken ct)
+    {
+        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return "The project's code can't be read";
         var main = await reading.ConfigureAwait(false);
-        if (main.Head is not { } head) return (main.Error ?? "The project's main branch can't be read", null);
-        if (FolderOf(item) is not { } folder) return ("The project's folder isn't known on this host", null);
+        if (main.Head is not { } head) return main.Error ?? "The project's main branch can't be read";
+        if (FolderOf(item) is not { } folder) return "The project's folder isn't known on this host";
         BacklogWorktree? copy = null;
         try
         {
@@ -256,22 +406,10 @@ internal sealed partial class BacklogService
                     }
                 }
                 if (PlanFolders is not { } folders || await folders.CreateAsync(folder, item.Id, ct, Record, head).ConfigureAwait(false) is not { } made)
-                    return ("A copy of the project to plan in could not be made", null);
+                    return "A copy of the project to plan in could not be made";
                 folder = made.Path;
             }
-            var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
-            var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
-            begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
-            begins(begun);
-            if (plan is null) return (problem ?? "The plan could not be written", use);
-            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = head }, item.PlanRevision);
-            return (outcome switch
-            {
-                Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
-                Outcome.NotSaved => NotSavedText,
-                _ => null,
-            }, use);
+            return await read(folder, main).ConfigureAwait(false);
         }
         finally
         {

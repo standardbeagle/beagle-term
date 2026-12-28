@@ -43,6 +43,8 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { unreadTyping } from '$lib/stores/unread-typing.svelte';
+  import { briefInArgs } from '$lib/utils/project-brief';
+  import ProjectBriefLine from './ProjectBrief.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -850,6 +852,8 @@
         {:else if group.type === 'prompt'}
           <ConsolePrompt promptId={group.promptId} />
         {:else if group.type === 'pty'}
+          {@const brief = briefInArgs(group.args)}
+          {#if brief}<ProjectBriefLine {brief} />{/if}
           <InlinePtyTerminal
             command={group.command}
             args={group.args}

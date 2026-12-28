@@ -403,15 +403,19 @@ internal static class DispatchOrdering
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
+            "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
             "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
-            "backlog.sources", "backlog.addSource", "backlog.removeSource");
+            "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
+            // Git and the ledger's own locks, and what is dropped is judged at the commit the caller names.
+            "backlog.branches", "backlog.mergeBranch", "backlog.dropBranch");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
         Add(Unordered, "project.overview");
+        // Reads what the others read last, and starts nothing.
+        Add(Unordered, "project.talk.options", "project.talk.launch");
         // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
         Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
         Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse", "piece.correct");
@@ -523,7 +527,8 @@ internal static class DispatchOrdering
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
-            G.HistoryPreview, G.HistoryTry, G.HistoryPropose, G.HistorySettle, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints);
+            G.HistoryPreview, G.HistoryChanges, G.HistoryTry, G.HistoryPropose, G.HistorySettle, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints,
+            G.HistoryTest, G.HistoryRequestTest, G.HistoryTestStop, G.HistoryTestResults);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -655,8 +660,9 @@ internal static class DispatchOrdering
     /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
     /// (a message, a surface's answer): it would be lost between the two. <see cref="G.HistoryRequestApply"/> waits for the
     /// user, and a question nobody waits for must go; once it is allowed, the Apply no longer looks at the connection.
+    /// <see cref="G.HistoryRequestTest"/> is the same.
     /// </summary>
-    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply;
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply or G.HistoryRequestTest;
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

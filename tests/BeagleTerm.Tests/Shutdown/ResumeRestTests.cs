@@ -572,6 +572,59 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal(["claude", "--resume", id], argv);
     }
 
+    /// <summary>
+    /// The conversation its hook reported is the one resumed, its own flags kept: not the newest file of the directory
+    /// (another Claude writes there too), and not the one its command line names (a <c>/clear</c> has left that one).
+    /// </summary>
+    [Fact]
+    public void AClaudeInABash_IsResumedByTheConversationItsHookReported()
+    {
+        const string old = "11111111-1111-1111-1111-111111111111", newest = "22222222-2222-2222-2222-222222222222",
+            hooked = "66666666-6666-6666-6666-666666666666";
+        var now = DateTime.UtcNow;
+        Conversation(Work, newest, now.AddMinutes(-1));
+        IReadOnlyList<string>? Resume(params string[] args) => ShellAgentResume.Find(100,
+            [P(100, 1, "bash"), P(200, 100, "claude", args)], Projects, _ => Work, now, reported: (200, ["claude", "--resume", hooked])).Argv;
+        Assert.Equal(["claude", "--model", "opus", "--resume", hooked], Resume("--model", "opus", "fix the bug"));
+        Assert.Equal(["claude", "--resume", hooked], Resume("--resume", old));
+    }
+
+    /// <summary>
+    /// Two Claudes under one shell (the first stopped with Ctrl+Z): the one that reported comes back with its own flags,
+    /// never with the other's leave to skip permissions. A report of a process that has gone names no other one's.
+    /// </summary>
+    [Fact]
+    public void AReport_CountsOnlyForTheClaudeThatMadeIt()
+    {
+        const string first = "11111111-1111-1111-1111-111111111111", second = "66666666-6666-6666-6666-666666666666";
+        var table = new[] { P(100, 1, "bash"), P(200, 100, "claude", "--dangerously-skip-permissions", "--resume", first), P(300, 100, "claude") };
+        IReadOnlyList<string>? Resume(int reporter) => ShellAgentResume.Find(100, table, Projects, _ => Work, DateTime.UtcNow,
+            reported: (reporter, ["claude", "--resume", second])).Argv;
+        Assert.Equal(["claude", "--resume", second], Resume(300));
+        Assert.Equal(["claude", "--dangerously-skip-permissions", "--resume", first], Resume(999));
+    }
+
+    /// <summary>
+    /// Two Claudes in one directory, neither naming its conversation: the newest file may be the other one's, and
+    /// resuming it would tell the wrong conversation to continue. One in another directory changes nothing.
+    /// </summary>
+    [Fact]
+    public void WithAnotherClaudeInTheDirectory_TheConversationIsNotGuessed()
+    {
+        const string newest = "22222222-2222-2222-2222-222222222222";
+        var now = DateTime.UtcNow;
+        Conversation(Work, newest, now.AddMinutes(-1));
+        var table = new[] { P(100, 1, "bash"), P(200, 100, "claude"), P(300, 1, "pwsh"), P(400, 300, "node", "/opt/claude") };
+        Assert.Equal((null, "another-claude-here"), ShellAgentResume.Find(100, table, Projects, _ => Work, now));
+        Assert.Equal(["claude", "--resume", newest],
+            ShellAgentResume.Find(100, table, Projects, pid => pid == 400 ? Path.Combine(_dir, "other") : Work, now).Argv);
+        // Where it runs cannot be read: it may be here.
+        Assert.Equal((null, "another-claude-here"), ShellAgentResume.Find(100, table, Projects, pid => pid == 400 ? null : Work, now));
+        // Its launcher and what it launched are the same Claude.
+        Assert.Equal(["claude", "--resume", newest], ShellAgentResume.Find(100,
+            [P(100, 1, "bash"), P(200, 100, "claude"), P(201, 200, "node", "/opt/claude")], Projects, _ => Work, now).Argv);
+    }
+
     /// <summary>A copy (<c>--fork-session</c>) is resumed as itself, not as the conversation it was made from.</summary>
     [Fact]
     public void AForkedClaude_IsResumedAsItself()

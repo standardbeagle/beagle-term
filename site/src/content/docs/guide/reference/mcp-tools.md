@@ -150,7 +150,7 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 
 | Tool | Hint | Summary |
 | --- | --- | --- |
-| `backlog_add` | | Queue a new agent session (`prompt`, optional `project`, `cwd`, `agent`, `title`, `priority`, `desktop`, `estimate`, `source`). |
+| `backlog_add` | | Queue a new agent session (`prompt`, optional `project`, `cwd`, `agent`, `model`, `effort`, `title`, `priority`, `desktop`, `estimate`, `source`). |
 | `backlog_list` | read-only | List queued and active agent sessions grouped by project (`all=true` includes finished items). |
 | `backlog_remove` | destructive | Remove an item from the backlog (a running agent keeps running). |
 | `backlog_reorder` | | Move a queued item above `before_id` or to `position` (`top` or `bottom`) of its priority. |
@@ -168,7 +168,8 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 | `backlog_retry` | | Re-queue a failed or finished item. |
 | `backlog_clear` | destructive | Clear finished and failed items globally or for one `project`. |
 | `backlog_source_list` | read-only | List configured external task sources, their last pull results, and available adapter kinds. |
-| `backlog_source_add` | | Connect an external tracker adapter (such as `worktrack`) to import ready tasks into a project's backlog. |
+| `backlog_source_add` | | Connect an external tracker adapter (such as `worktrack`) to import ready tasks into a project's backlog, with `agent`, `model`, `effort` and tag `rules`. |
+| `backlog_source_update` | | Change which agent, model and effort later imports of a source start on. |
 | `backlog_source_remove` | destructive | Stop importing from a source and remove its queued items (refused while one is running). |
 
 ## Fleet and provenance

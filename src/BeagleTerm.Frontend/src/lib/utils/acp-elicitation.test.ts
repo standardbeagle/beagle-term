@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  elicitationFields, initialValues, firstProblem, elicitationContent, readElicitation
+  elicitationFields, initialValues, firstProblem, elicitationContent, readElicitation, type ElicitationField
 } from './acp-elicitation';
 
 // Trimmed from what codex-acp sent for a plan-mode question on 2026-12-12.
@@ -69,6 +69,16 @@ describe('acp-elicitation', () => {
     const fields = elicitationFields({ type: 'object', properties: { x: { type: 'mystery' } } });
     expect(fields[0].kind).toBe('text');
     expect(elicitationFields(null)).toEqual([]);
+  });
+
+  it('takes own words in place of a choice where the field allows them', () => {
+    const field: ElicitationField = {
+      kind: 'choice', key: 'color', title: 'Color', required: true, ownWordsKey: 'color_own', choices: [{ value: 'red', label: 'red' }]
+    };
+    expect(firstProblem([field], { color_own: '  ' })?.key).toBe('color');
+    expect(firstProblem([field], { color_own: 'teal' })).toBeNull();
+    expect(elicitationContent([field], { color_own: ' teal ' })).toEqual({ color_own: 'teal' });
+    expect(elicitationContent([field], { color: 'red', color_own: '' })).toEqual({ color: 'red' });
   });
 
   it('tells a question from a permission prompt', () => {

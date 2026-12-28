@@ -108,6 +108,23 @@ public sealed class SessionReconcileTests
         Assert.IsType<ReconcileVerdict.Exited>(SessionReconciler.FromSmReconcile(Ok(reply), ["p3"], recordedDaemonInstanceId: "d2")["p3"]);
     }
 
+    /// <summary>A live upgrade came between the terminal and its end: not listed is a loss, but the host saw this one end.</summary>
+    [Theory]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"ended":{"p1":{"exitCode":0},"p2":{}}}""", "d1")]
+    [InlineData("""{"known":false,"daemonInstanceId":"d2","ended":{"p1":{"exitCode":0},"p2":{"exitCode":null}}}""", "d1")]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"ended":{"p1":{"exitCode":0},"p2":{}}}""", null)]
+    public void WhatTheHostSawEnd_IsAnExit_WhicheverDaemonItWasRecordedUnder(string reply, string? recorded)
+    {
+        var reconciled = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2", "p3"], recordedDaemonInstanceId: recorded);
+        var listed = SessionReconciler.FromProcessList(Json(reply), [new("p1", recorded), new("p2", recorded), new("p3", recorded)], null);
+        foreach (var verdicts in new[] { reconciled, listed })
+        {
+            Assert.Equal(0, Assert.IsType<ReconcileVerdict.Exited>(verdicts["p1"]).ExitCode);
+            Assert.Null(Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]).ExitCode);
+        }
+        Assert.IsNotType<ReconcileVerdict.Exited>(listed["p3"]);
+    }
+
     [Fact]
     public void WhatWentWithThePtyHost_IsALoss_NotAnExit_OnTheSameDaemon()
     {

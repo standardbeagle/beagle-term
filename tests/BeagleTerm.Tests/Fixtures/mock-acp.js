@@ -351,6 +351,8 @@ function handle(msg) {
       break;
     // A setting changed from the chat header: answered with the full list, as the spec says.
     case 'session/set_config_option':
+      // An agent that never says whether it took the model.
+      if (params && params.value === 'mock/silent') break;
       if (params && params.configId === 'fast-mode') fastMode = params.value === true;
       if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
       if (agyModes && params && params.configId === 'mode' && typeof params.value === 'string') mockMode = params.value;

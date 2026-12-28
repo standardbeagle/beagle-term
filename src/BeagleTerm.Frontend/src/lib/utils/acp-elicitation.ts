@@ -12,9 +12,13 @@
 
 export interface ElicitationChoice { value: string; label: string; description?: string }
 
+/**
+ * `ownWordsKey`, on a field with choices: the user may also write an answer, kept under that key. Either one answers
+ * the field. An ACP agent's schema never sets it: it sends a text field of its own.
+ */
 export type ElicitationField =
-  | { kind: 'choice'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; defaultValue?: string }
-  | { kind: 'multi'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; defaultValue?: string[] }
+  | { kind: 'choice'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; ownWordsKey?: string; defaultValue?: string }
+  | { kind: 'multi'; key: string; title: string; description?: string; required: boolean; choices: ElicitationChoice[]; ownWordsKey?: string; defaultValue?: string[] }
   | { kind: 'text'; key: string; title: string; description?: string; required: boolean; secret: boolean; multiline: boolean; defaultValue?: string }
   | { kind: 'number'; key: string; title: string; description?: string; required: boolean; integer: boolean; minimum?: number; maximum?: number; defaultValue?: number }
   | { kind: 'boolean'; key: string; title: string; description?: string; required: boolean; defaultValue?: boolean };
@@ -25,6 +29,8 @@ export interface AcpElicitation {
   mode: 'form' | 'url';
   message: string;
   requestedSchema?: unknown;
+  /** The fields themselves, from an asker that has no schema (`/claude`). They come before `requestedSchema`. */
+  fields?: ElicitationField[];
   url?: string;
   /** The web site the link goes to (the URL's host name), shown so the user knows where it leads. */
   site?: string;
@@ -100,6 +106,16 @@ export function elicitationFields(requestedSchema: unknown): ElicitationField[] 
   return fields;
 }
 
+/** The fields a question's card shows. */
+export const fieldsOf = (e: AcpElicitation): ElicitationField[] => e.fields ?? elicitationFields(e.requestedSchema);
+
+/** What the user wrote beside a field's choices, trimmed; empty when nothing, or when the field takes none. */
+export function ownWords(field: ElicitationField, values: Record<string, unknown>): string {
+  const key = 'ownWordsKey' in field ? field.ownWordsKey : undefined;
+  const text = key === undefined ? undefined : values[key];
+  return typeof text === 'string' ? text.trim() : '';
+}
+
 /** Starting values: each field's default, else empty. */
 export function initialValues(fields: ElicitationField[]): Record<string, ElicitationValue> {
   const values: Record<string, ElicitationValue> = {};
@@ -114,6 +130,7 @@ export function firstProblem(fields: ElicitationField[], values: Record<string, 
     const empty = v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
     if (f.kind === 'boolean') continue;
     if (empty) {
+      if (ownWords(f, values)) continue;
       if (f.required) return { key: f.key, message: `${f.title}: an answer is needed` };
       continue;
     }
@@ -137,6 +154,8 @@ export function elicitationContent(fields: ElicitationField[], values: Record<st
   for (const f of fields) {
     const v = values[f.key];
     if (f.kind === 'boolean') { content[f.key] = v === true; continue; }
+    const own = ownWords(f, values);
+    if (own && 'ownWordsKey' in f) content[f.ownWordsKey!] = own;
     if (v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) continue;
     content[f.key] = f.kind === 'number' ? Number(v) : v;
   }

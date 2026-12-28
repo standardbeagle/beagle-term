@@ -148,16 +148,17 @@ typing. They are also listed in the F1 help under **Git panel**.
 ## See a rebase before you do it
 
 In the status panel's **Branches** tab, **Preview rebase** on a branch opens the **rebase preview**: your
-branch as it is now on the left, and as it would be on top of that branch on the right. Nothing in the
+branch as it would be on top of that branch. Once that is another list of commits than you have now, your branch as it is now
+stands to the left of it, joined by lines. **Hide** and **Compare with your branch now** (`Shift+B`) switch it off and on. Nothing in the
 repository changes until you choose **Apply**: no branch, no file and nothing you staged.
 
-Above the two columns, the bar says:
+The line at the top says:
 
 - **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
-  depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
+  depend on how you resolve it, they say so instead of guessing, and the line says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
 - **Not committed:** how many changed or untracked files you have. You can [put them into a commit](#put-a-changed-file-into-an-older-commit).
-- **Already pushed:** commits a remote already has, which would need a force push afterwards.
+- **Already pushed:** commits a remote already has. After Apply, the next push has to replace them there (git calls that a force push).
 
 ### Try out changes in the preview
 
@@ -167,15 +168,18 @@ after every change, still without touching the repository.
 | Key | Button | What it does |
 |-----|--------|--------------|
 | `J` / `K` or the arrow keys | | Go to the commit below or above |
-| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit on the right |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit in the result |
 | `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
 | `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
 | `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
-| `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
-| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `X` | **Split…** | [Make two commits of one](#split-a-commit) |
+| `M` | **Move to another commit…** | Tick changes of the commit, press `M` again, and choose the commit [they go into](#split-a-commit) |
+| `D` | **Drop** | Leave the commit out. It stays in the list of your branch now, crossed out, with **Put back** |
+| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other in the result. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
+| `Shift+B` | **Compare with your branch now** / **Hide** | Show or hide your branch as it is now, beside the result |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
 
 **Suggested clean-up** lists what your commit messages ask for. Nothing happens until you choose **Put in the draft**, and
@@ -208,14 +212,14 @@ Nothing is chosen for you, and the file on disk stays as it is until you choose 
   file name that is not UTF-8 cannot be answered here yet.
 
 Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
-its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
+its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the result shows your
 branch without your changes.
 
 On a long branch, more than eight commits in a row that you did not change are one line. Click it to see them. The
 newest eight commits, conflicts and commits with another branch on them always have their own line.
 
 Every change is also a button in the row of versions above the columns, so you can go back to any of them;
-**As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
+**As it is now** is your branch without changes. To take a folded commit out again, choose it in the list of your branch now.
 **Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
 
 There you are asked less than by `git rebase`. Where git would stop with a conflict, or an earlier conflict is still
@@ -223,9 +227,11 @@ open, BeagleTerm first looks whether the oldest commits of your branch are all i
 If so, it uses the files your branch already had at that point instead of asking, and the commit says "no question:
 files as in your history now". Where git has no conflict, the result is the one `git rebase` gives, even if that
 changes files; the bar then says so. For example, when you swap two
-commits that change the same line, only the first of them has a conflict and the final files stay the same. When you
-fold those two commits into one, there is no conflict at all. This does not apply on another base, or above a commit
-that you dropped.
+commits that change the same line, only the first of them has a conflict and the final files stay the same. This does not
+apply on another base, or above a commit that you dropped.
+
+Commits that are folded together are played in the order they have on your branch, whichever of them you fold into which. So one
+of them never undoes a later one's change to the same line, and folding two neighbours is never a conflict between them.
 
 The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
 worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
@@ -239,11 +245,33 @@ host. It does not work for a branch with merge commits of its own, or with more 
 With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
 seconds for a long branch.
 
+### Split a commit
+
+A commit does two things, or a part of it belongs in another one. Choose the commit and press `X`, or **Split…**. You see
+its changes, file by file. Tick what goes into a commit of its own, write its message if you like, and press **Split**. The new
+commit comes right before the one it was in. That one keeps its message and everything you did not tick, so
+no change can get lost.
+
+- The parts are commits like the others: move, fold, reword or drop them, or split one again. Both columns say "part 1 of 2".
+- To move a change to another commit, tick it and press `M`, or **Move to another commit…**, then choose the commit. `M` on a
+  commit opens its changes too.
+- Changes with an unchanged line between them can be told apart; lines changed directly under each other are one change.
+- A new, deleted, renamed or binary file goes as a whole, and so does one that was made executable. A renamed file shows as
+  one deleted and one new file: tick both. The same goes for a file that took the place of a folder, or the reverse.
+- Taking a change away from the ones it builds on can give a conflict. The preview shows it, as for every other change.
+- Another branch on a commit that you split goes to its last part.
+- One draft can split off up to 50 parts, with up to 10,000 chosen changes and files. A commit cannot be split here with more than
+  16 MB of changes, files of more than 256 MB (before and after counted together), or a file name that is not UTF-8.
+- Agents cannot split commits in the plans they propose.
+
 ### Put a changed file into an older commit
 
 You fixed something, and the fix belongs in a commit further down. Choose that commit. Under **Not committed**, press
 **Put into this commit** beside the file, or press `U` on the commit and then `Enter`. The preview shows the result, with a
 conflict if a later commit changed the same lines. **Leave uncommitted** takes the file out again.
+
+To put in only some of its changes, press **Choose changes…**, tick them, and press **Put chosen changes into this commit**
+(`Ctrl+Enter`). The rest stays uncommitted, and Apply does not touch the file on disk.
 
 - The preview reads the file as it is on disk and changes nothing. If you save or stage it again before you apply, Apply does
   nothing and shows the new result.
@@ -256,14 +284,22 @@ conflict if a later commit changed the same lines. **Leave uncommitted** takes t
   changes that file too, Apply names it and does nothing: git would write the file without that part. The same goes for `ident`
   keywords that are not up to date on disk. Line ends can change, as
   they do whenever git writes a file.
-- It takes whole files: changed, new, deleted, or made executable. The list says why a file cannot go in: it is staged in part,
+- Chosen changes count only for the text you chose them from. If the file is saved again, or part of it is committed, none of it
+  goes in, and the panel asks you to choose again.
+- If the new version also has other changes in a file of which you chose only some, Apply names it and does nothing: git would
+  have to write the file while the rest of your work in it is not committed. Commit the rest first, or put the whole file in.
+- The chosen changes of a file go into one commit. For another commit, apply first and then choose again.
+- If all of such a file is staged and it is marked `assume-unchanged` or `skip-worktree`, git does not say whether the disk has the
+  same text. Apply then names it and does nothing.
+- If all of a file was staged and you chose only some of its changes, the file is changed but not staged after Apply and after Go back.
+- Files that are new, deleted, not text, or whose type or mode changed go in whole. The list says why a file cannot go in: it is staged in part,
   is in conflict, is a submodule or another repository, took the place of a folder, is outside a sparse checkout, or git cannot read it.
 - The hooks `pre-commit` and `prepare-commit-msg` do not run. If one of them looks for passwords, look yourself.
 - With very many new files, more than git can list in 8 MB, the panel only counts them.
 - Other changed and staged files stay as they are.
 - On the way, your branch has one more commit for a moment, called "Not committed: …", so that your text is never only in one
   place. If BeagleTerm or git is stopped just then, the preview says so for as long as that commit is the last one, and names the
-  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. In the moments
+  command that takes it off: `git reset --soft HEAD~1`. It changes no file, and what was staged stays staged. Of a file with chosen changes only those are staged then; the rest is on disk. In the moments
   before and after, the files can be left staged. The restore point of such an Apply is that commit.
 - Only you can do this so far: a plan that an agent proposes has commits only.
 
@@ -343,6 +379,33 @@ offers to push, for as long as your draft has no edits.
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux (WSL and SSH hosts included), Windows and macOS.
 
+### Test each commit
+
+Open **Test each commit** in the preview and give a command, such as `npm test`. BeagleTerm runs it on every commit that your
+branch would have, oldest first, before you apply anything. That includes commits that stay as they are. Your files and your branch are not touched.
+
+- **Run once first** is for what the tests need, such as `npm ci`. This window remembers both commands for the repository on that host.
+- Each commit on the right says **passed**, **failed**, **could not run**, **no clear result** (it crashed, for example) or **not tested**. Choose one to see when it was tested
+  and, when it did not pass, the last lines of its output.
+- Beside **Apply** you see how many fail or have no clear result. You can apply all the same.
+- After an edit, **Test the rest** runs only the commits that have no result yet. When all have one, **Test again** runs them all.
+- You can close the panel during a run. It goes on, and the panel shows it again when you open it.
+
+Where the tests run, and what is kept:
+
+- The commits are tested in a repository of their own under BeagleTerm's data folder. It reads the objects of yours and writes nothing
+  into it. It has none of your hooks, remotes or branches, no submodules, and no ignored files such as `.env`.
+  The filters of your repository work, such as LFS. An LFS file that you don't have stays the short text that stands for it.
+  With git-crypt nothing can be tested: its key is inside your repository's git folder.
+- On Windows the command runs in `cmd.exe` and can have 512 characters; use a script for more. When a part of it may fail, end
+  that part with `|| exit 0`.
+- Ignored files that a test makes there, such as packages and build output, stay for the next commit. Everything else is put back.
+- A result belongs to the files and the command. After you reorder commits or change a message, only commits with other files are tested again.
+- A command that could not run is not a failed test, and is tried again the next time. When the machine starts nothing at all, the run ends. After **Stop**, no other command starts, and what the stopped one said does not count.
+- The folder is removed when you apply the draft, or when the session server starts again. One without a test for a day goes
+  the next time a preview loads. The results are in memory, and gone after such a start. With less than 1 GB free, nothing is tested.
+- The lifecycle is in [the state page](../states/history-test-run.md).
+
 ### For agents
 
 An agent in a BeagleTerm terminal can work out a clean-up with the MCP tool `history_draft`. It gives the tool the whole
@@ -369,17 +432,28 @@ over or dismiss a proposal. A branch has one proposal at a time: a newer one rep
 changed since, the line says so, and **Look at it** works the plan out again on what is there now. A proposal is no longer
 shown once none of its commits is on the branch. The name in the line is that of the terminal the proposal came from.
 
-With `history_apply` the agent asks you to apply its proposal. The question appears on the agent's terminal and holds
+With `history_apply` the agent asks you to apply its proposal. The question appears in front of you in the window and on the agent's terminal, and holds
 what you would allow: the new commits with their whole messages and authors, what is left out, and each conflict answer in
 full. Files that end up different are named up to 30 and counted after that; the history view lists them all. The question
 also says when commits are already on a remote, which other branches move along and which stay.
 
 - **Allow** applies the result you were shown, once. If anything would now come out differently, nothing is applied. Only
   a `commit-msg` hook of yours can still edit a changed message, as it does when you commit. The commits you had stay in a restore point, so you can go back.
-- **Deny**, or no answer within five minutes, changes nothing. The question also goes away when the agent stops waiting.
+- **Deny**, or no answer within ten minutes, changes nothing. With no window open the agent is told so at once. The question also goes away when the agent stops waiting.
 - When the branch or its base has changed since the proposal, nothing is applied and the agent has to propose again. The
   same goes for a proposal that you took over or dismissed while the question was open.
 - A result that is too long to show in full is not asked about. You can still apply it from the history view.
+
+With `history_test` the agent asks you to let it run a command, such as `npm test`, on every commit of its proposal. The
+question shows the commands in full, the folder, the commits, and which files the agent wrote itself to answer conflicts.
+Commits with a result for the same commands are left out, unless the agent asks to test them again. **Allow** counts for one run, in the same separate folder as [your own test](#test-each-commit).
+An agent can't start a run without your answer. The command can do whatever a command of yours can, so allow only one
+that you would run yourself. While it runs, the history view of that worktree shows it with a **Stop** button, also when your own draft has an open
+conflict or you are on another branch. Your own edits don't take commits out of it. When the branch or its base moves before the tests start, nothing runs.
+A branch has one run at a time, yours or an agent's.
+
+`history_test_results` reads which commits passed, with the last lines of output of those that did not. It also reads the
+results of your own runs, for the same command. Both tools use `git.history.requesttest` and `git.history.testresults` on the session server.
 
 ## Panels follow the repository
 
@@ -420,10 +494,14 @@ fetches its contents fresh:
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
-| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `splits`, `branch` |
+| List what a commit changes | `git:historyChanges` | `hash` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto`, `stack` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head`, `stack` |
+| Test each commit of it | `git:historyTest` | `head`, `ontoHash`, `version`, `onto`, `command`, `first`, `again` |
+| Stop the tests | `git:historyTestStop` | `branch` |
+| Read their results | `git:historyTestResults` | `command`, `first`, `trees`, `branch` |
 | List the restore points | `git:historyRestorePoints` | none |
 | Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 

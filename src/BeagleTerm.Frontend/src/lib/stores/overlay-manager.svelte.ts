@@ -16,7 +16,9 @@ import {
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore, PendingOverlayRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
+import { consoleStore } from './console.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { on, send } from './messages';
 import { tryRequest } from './rpc';
@@ -63,6 +65,9 @@ export interface PtyRequestEvent {
    * with no Allow from the user (`openedByCaller`: never started at Allow all). The host decides.
    */
   permission?: string;
+  /** The model and effort an `/acp` agent is put on before its first prompt (a talk about a project). */
+  model?: string;
+  effort?: string;
   openedByCaller?: boolean;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
@@ -104,7 +109,7 @@ const nullAiChatSession: AiChatSession = {
   // session replaces it, and a stale-looking clock is the safer of the two lies.
   lastActivityAt: 0,
   updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
-  renewCorrelationId: () => '', closing: false,
+  renewCorrelationId: () => '', closing: false, keepOnHost: false, agentMayRun: false, isStarting: false,
   settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {}
 };
 
@@ -495,7 +500,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
-    const proc = desktop?.processes.find((p) => p.id === pid);
+    const proc = desktop?.processes.find((p) => p.id === pid) ?? consoleStore.shellRow(pid);
     const src = proc?.source;
     if (src?.kind) return src.kind === 'local' ? 'local' : `${src.kind}:${src.uri ?? ''}`;
     // A process with no recorded source (tests, legacy rows) is named by its session.
@@ -637,6 +642,33 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     if (overlay && slot) overlay.closeChat(slot.kind, slot.id);
   }));
 
+  // A chat with nothing behind it goes with one press, and its host keeps the conversation: closing it is not ending it.
+  $effect(() => {
+    const slotOf = (desktopId: string, processId: string) => overlayStates.get(desktopId)?.chatForProcess(processId);
+    const recordOf = (desktopId: string, processId: string) => slotOf(desktopId, processId)?.session.sessionId
+      ?? desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId)?.agentChatId;
+    return agentProcesses.registerDeadChats({
+      has(desktopId, processId) {
+        const session = slotOf(desktopId, processId)?.session;
+        if (!session || session.isConnected || session.isStarting || session.agentMayRun) return false;
+        // Not reached since a reload: its agent may well run.
+        const recordId = recordOf(desktopId, processId);
+        if (recordId && interruptions.reasonFor(recordId) === 'unverified') return false;
+        const host = typeof session.init?.sessionManagerId === 'string'
+          ? sessionManagerStore.getSessionManager(session.init.sessionManagerId)?.state : undefined;
+        return host === 'connected' || host === 'retired';
+      },
+      dismiss(desktopId, processId) {
+        const slot = slotOf(desktopId, processId);
+        if (!slot) return;
+        const recordId = recordOf(desktopId, processId);
+        slot.session.keepOnHost = true;
+        overlayStates.get(desktopId)?.closeChat(slot.kind, slot.id);
+        if (recordId) send('desktop:forgetAttachment', { id: recordId });
+      }
+    });
+  });
+
   // A chat's id is known once it binds (`*:created`, or the /claude spawn); its process records it
   // so a reload reopens the chat into the same process. Driven by the (reactive) desktop list, not
   // by `overlayStates`: that is a plain Map, so an effect whose first run found it empty tracked
@@ -660,7 +692,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         const owner = desktop?.processes.find((p) =>
           event.sessionManagerId ? p.sessionManagerId === event.sessionManagerId
             : event.psSessionId ? p.sessionId === event.psSessionId : p.id === desktop.foregroundProcessId);
-        openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null, focus: opts.focus });
+        openEditor(overlay, event.args[0], { ownerProcessId: event.ownerProcessId ?? owner?.id ?? null, focus: opts.focus });
       }
     } else if (event.type === 'claude' || event.type === 'acp') {
       // Always a NEW chat beside any already open of the kind — never `open()` on the one on
@@ -691,6 +723,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...asked,
           ...(event.cwd ? { cwd: event.cwd } : {}),
           ...(event.permission ? { permission: event.permission } : {}),
+          ...(event.model ? { model: event.model } : {}),
+          ...(event.effort ? { effort: event.effort } : {}),
           ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
@@ -1059,7 +1093,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // else — the same owner as now — the host already known. What the viewer reads through when its
     // owner is gone or has not connected (viewer-owner.ts), never this machine for a remote file.
     const owner = ownerProcessId
-      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId)
+      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId) ?? consoleStore.shellRow(ownerProcessId)
       : undefined;
     const named = host?.uri && host.kind !== 'local' ? { kind: host.kind, uri: host.uri } : undefined;
     const fromOwner = viewerSourceOf(owner);

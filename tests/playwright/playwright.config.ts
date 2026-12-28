@@ -89,6 +89,8 @@ const isolatedRuntimeEnvironment = {
   // telemetry-consent.spec.ts may reset the usage-statistics answer (dry-run, never the network); the
   // backend refuses it on the default instance (start-backend-e2e.ps1 sets the same).
   BEAGLE_E2E_TELEMETRY_HOOK: '1',
+  // consent-everywhere.spec.ts lets an Allow / Deny question lapse (start-backend-e2e.ps1 sets the same).
+  BEAGLE_CONSENT_SECONDS: '60',
   // The start page lists what start-page.spec.ts writes here, never what the box has (start-backend-e2e.ps1 sets the same).
   BEAGLE_E2E_START_FOLDER: startPageFolder(),
 };

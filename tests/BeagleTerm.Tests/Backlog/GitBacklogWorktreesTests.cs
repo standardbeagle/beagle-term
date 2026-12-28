@@ -5,7 +5,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Backlog;
 
 /// <summary>
-/// The real worktrees, over the host's git, in a temp repository: made beside the checkout on <c>bl/&lt;id&gt;</c>, removed
+/// The real worktrees, over the host's git, in a temp repository: made in <c>.worktrees</c> beside the checkout on <c>bl/&lt;id&gt;</c>, removed
 /// when nothing in them would be lost, kept (saying why) when they hold uncommitted or unpushed work.
 /// </summary>
 public sealed class GitBacklogWorktreesTests : IDisposable
@@ -47,7 +47,7 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         var wt = await _worktrees.CreateAsync(repo, "bl_0123456789", CancellationToken.None);
 
         Assert.NotNull(wt);
-        Assert.Equal(Path.Combine(_root, "app-bl-0123456789"), wt!.Path);
+        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-0123456789"), wt!.Path);
         Assert.Equal("bl/0123456789", wt.Branch);
         Assert.True(File.Exists(Path.Combine(wt.Path, "README")));
         Assert.Equal("bl/0123456789", await Git(wt.Path, "rev-parse", "--abbrev-ref", "HEAD"));
@@ -58,7 +58,16 @@ public sealed class GitBacklogWorktreesTests : IDisposable
     }
 
     [Fact]
-    public async Task A_worktree_with_uncommitted_or_unpushed_work_is_kept_and_says_why()
+    public async Task A_checkout_that_is_a_worktree_in_that_folder_itself_gets_its_worktrees_beside_it()
+    {
+        var first = (await _worktrees.CreateAsync(await NewRepo(), "bl_1111111111", CancellationToken.None))!;
+        var second = (await _worktrees.CreateAsync(first.Path, "bl_2222222222", CancellationToken.None))!;
+
+        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-1111111111-bl-2222222222"), second.Path);
+    }
+
+    [Fact]
+    public async Task A_worktree_whose_work_is_not_on_main_is_kept_and_says_why_pushed_or_not()
     {
         var repo = await NewRepo();
         var dirty = (await _worktrees.CreateAsync(repo, "bl_aaaaaaaaaa", CancellationToken.None))!;
@@ -70,8 +79,22 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(committed.Path, "fix.txt"), "fixed\n");
         await Git(committed.Path, "add", "fix.txt");
         await Git(committed.Path, "commit", "-q", "-m", "fix");
-        Assert.Equal("kept: 1 unpushed commit", await _worktrees.CleanupAsync(committed, CancellationToken.None));
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(committed, CancellationToken.None));
+        // As after a push: what a remote has is not on main for that.
+        await Git(committed.Path, "update-ref", "refs/remotes/origin/" + committed.Branch, "HEAD");
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(committed, CancellationToken.None));
         Assert.True(Directory.Exists(committed.Path));
+    }
+
+    [Fact]
+    public async Task A_branch_with_work_stays_when_its_worktree_went_on_to_another_one()
+    {
+        var repo = await NewRepo();
+        var tree = (await _worktrees.CreateAsync(repo, "bl_cccccccccc", CancellationToken.None))!;
+        await Git(tree.Path, "commit", "-q", "--allow-empty", "-m", "fix");
+        await Git(tree.Path, "switch", "-q", "-c", "other", tree.BaseSha);
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(tree, CancellationToken.None));
+        await Git(repo, "rev-parse", "--verify", "refs/heads/" + tree.Branch);
     }
 
     [Fact]

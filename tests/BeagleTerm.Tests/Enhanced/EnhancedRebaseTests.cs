@@ -11,9 +11,16 @@ public sealed class EnhancedRebaseTests
 {
     private static async Task<bool> Opens(ScratchRepo repo, string line)
     {
+        var fit = await Fit(repo, line, TimeSpan.FromMinutes(1));
+        Assert.NotEqual(ViewFit.Unknown, fit); // neither yes nor no: git did not answer
+        return fit == ViewFit.Yes;
+    }
+
+    private static Task<ViewFit> Fit(ScratchRepo repo, string line, TimeSpan gitBudget)
+    {
         var none = new SessionCommandAliases(new Dictionary<string, string>(), new Dictionary<string, string>());
         var match = EnhancedCommands.Match(line, true, EnhancedRules.Read(null), () => none);
-        return await match!.View!.AppliesAsync(repo.Path, CancellationToken.None) == ViewFit.Yes;
+        return match!.View!.AppliesAsync(repo.Path, CancellationToken.None, gitBudget);
     }
 
     /// <summary><c>feature</c>, two commits ahead of <c>main</c>, which has one more too.</summary>
@@ -41,6 +48,15 @@ public sealed class EnhancedRebaseTests
     {
         using var repo = Feature();
         Assert.Equal(opens, await Opens(repo, line));
+    }
+
+    [SkippableTheory]
+    [InlineData("git rebase main")]
+    [InlineData("git rebase nowhere")]
+    public async Task WithoutAnAnswerInTime_ItIsUnknown_NotNo(string line)
+    {
+        using var repo = Feature();
+        Assert.Equal(ViewFit.Unknown, await Fit(repo, line, TimeSpan.Zero));
     }
 
     [SkippableFact]

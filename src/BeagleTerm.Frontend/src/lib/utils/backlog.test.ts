@@ -47,6 +47,31 @@ describe('parseBacklogItem', () => {
   });
 });
 
+describe('what an agent is started on', () => {
+  it('reads the model, the effort and the word on permissions of an item, and none of an older daemon', () => {
+    expect(parseBacklogItem({ id: 'a', project: 'p', agent: 'agy', model: 'gemini-helium-high', effort: null, permissions: { skipped: true, text: 'not asked' } }))
+      .toMatchObject({ agent: 'agy', model: 'gemini-helium-high', effort: null, permissionsText: 'not asked' });
+    expect(parseBacklogItem({ id: 'a', project: 'p' })).toMatchObject({ agent: 'claude', model: null, effort: null, permissionsText: null });
+  });
+
+  it('reads a source\'s rules in their order, and passes over one without a tag', () => {
+    const s = parseBacklogSource({
+      id: 's', kind: 'worktrack', project: 'p', agent: 'claude', model: 'opus', effort: 'high', skipPermissions: true,
+      rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high' }, { agent: 'agy' }, { tag: 'quick', agent: 'claude', effort: 'low' }]
+    })!;
+    expect(s).toMatchObject({ agent: 'claude', model: 'opus', effort: 'high', skipPermissions: true });
+    expect(s.rules).toEqual([{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }, { tag: 'quick', agent: 'claude', model: null, effort: 'low' }]);
+    expect(parseBacklogSource({ id: 's', kind: 'worktrack', project: 'p' })).toMatchObject({ rules: [], skipPermissions: false });
+  });
+
+  it('keeps what a host said its agents take when a push leaves it out, and has nothing of a host that never said', () => {
+    const first = parseBacklogHostState({ agents: [{ agent: 'agy', models: ['m', 3], efforts: ['low'], effortInModel: true }, {}] });
+    expect(first.agents).toEqual([{ agent: 'agy', models: ['m'], efforts: ['low'], effortInModel: true }]);
+    expect(parseBacklogHostState({ running: 1 }, first).agents).toBe(first.agents);
+    expect(parseBacklogHostState({}).agents).toBeUndefined();
+  });
+});
+
 describe('worktrees', () => {
   it('names the worktree a concurrent item works in, then what became of it', () => {
     expect(worktreeText(item('a', { state: 'running' }))).toBeNull();

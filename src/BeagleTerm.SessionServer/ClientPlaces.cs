@@ -95,12 +95,10 @@ internal sealed class ClientPlaces
     public ClientPlaces(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>
-    /// How many programs may be connected to ask for something. Read fresh each time (a request that needs a place is
-    /// not a hot path), so a test can set <c>BEAGLE_MAX_CLIENTS</c> per case.
+    /// How many programs may be connected to ask for something. Asked each time: a request that needs a place is not a
+    /// hot path. One that has a place keeps it when there are fewer now.
     /// </summary>
-    internal static int MaxCalls =>
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_MAX_CLIENTS"), out var configured) && configured > 0
-            ? configured : DefaultMaxCalls;
+    internal static int MaxCalls => Settings.ServerSettings.Current.MaxClients;
 
     private static int LimitOf(PlaceKind kind) => kind switch
     {

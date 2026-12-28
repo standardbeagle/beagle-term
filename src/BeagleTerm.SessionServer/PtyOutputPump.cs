@@ -816,8 +816,8 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>Under the output, dim, once: the lines that were dropped cannot be shown any more, and silence would hide that.</summary>
-    internal static readonly byte[] MissingLine = System.Text.Encoding.UTF8.GetBytes(
-        $"\r\n\u001b[0;2m{Missing($"only the last {PtyScreen.ScrollbackLines} lines were kept for this window")}\u001b[0m\r\n");
+    internal static byte[] MissingLine(int kept) => System.Text.Encoding.UTF8.GetBytes(
+        $"\r\n\u001b[0;2m{Missing($"only the last {kept} lines were kept for this window")}\u001b[0m\r\n");
 
     /// <summary>The one wording for output that is gone, wherever it was lost.</summary>
     private static string Missing(string why) => $"[earlier output is missing: {why}]";
@@ -884,7 +884,7 @@ internal sealed class PtyOutputPump
                 if (!_repaintLacksLines || _client is not { } holder || _paintPending) return;
                 _repaintLacksLines = false;
                 client = holder;
-                frame = _frame.Rent(MissingLine, out length);
+                frame = _frame.Rent(MissingLine(_screen.Scrollback), out length);
             }
             await TrySendAsync(client, frame, length).ConfigureAwait(false);
         }
@@ -1388,7 +1388,7 @@ internal sealed class PtyOutputPump
         if (snapshot is null) return false;
         // After the end nothing follows a repaint that could say it later.
         var lacksLines = ScreenLacksLinesLocked();
-        var missing = _ended && lacksLines ? MissingLine : [];
+        var missing = _ended && lacksLines ? MissingLine(_screen.Scrollback) : [];
         _repaintLeftUnsaid = lacksLines && !_ended;
         var combined = ArrayPool<byte>.Shared.Rent(RepaintReset.Length + snapshotLength + missing.Length);
         try

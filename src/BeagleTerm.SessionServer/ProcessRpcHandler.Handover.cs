@@ -73,6 +73,7 @@ internal sealed partial class ProcessRpcHandler
             Tags = _tags.TryGetValue(id, out var tags) ? tags.ToList() : null,
             AddonTagsReserved = true,
             ServiceTagsReserved = true,
+            HistoryTestTagsReserved = true,
             ReportTo = reportTo.Parent,
             ReportToCommand = reportTo.Command,
             ProvenParent = _provenParent.TryGetValue(id, out var parent) ? parent : null,

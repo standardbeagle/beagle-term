@@ -100,7 +100,7 @@ internal sealed class CheckRecordFile(string path)
             {
                 var dir = System.IO.Path.GetDirectoryName(path)!;
                 Directory.CreateDirectory(dir);
-                _space ??= new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "check record writes");
+                _space ??= new DiskSpaceGuard(path, DiskSpaceGuard.HostFloor, "check record writes");
                 if (!_space.HasRoom(out var transition))
                 {
                     if (transition is not null) ServerLog.Log($"checks: {transition}; the previous record is kept");

@@ -3,15 +3,15 @@
   import './plan-parts.css';
   import { onMount, untrack } from 'svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
+  import { BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { capitalized } from '$lib/utils/plan-words';
-  import { agentName } from '$lib/utils/work-list';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
   import { pickerProjectsOf } from '$lib/stores/picker-projects';
   import ProjectPicker from '../ProjectPicker.svelte';
+  import StartsOn from './StartsOn.svelte';
 
   const uid = $props.id();
   let field: HTMLTextAreaElement;
@@ -75,9 +75,7 @@
         </div>
       {/if}
       <div class="pair">
-        <label><span>Agent</span>
-          <select value={addWork.agent} data-testid="add-work-agent" onchange={(e) => addWork.setAgent(e.currentTarget.value)}>{#each BACKLOG_AGENTS as a (a)}<option value={a}>{agentName(a)}</option>{/each}</select>
-        </label>
+        <StartsOn value={addWork.start} takes={addWork.takes} onchange={(v) => addWork.setStart(v)} testId="add-work" />
         <label><span>Priority</span>
           <select value={addWork.priority} data-testid="add-work-priority" onchange={(e) => addWork.setPriority(e.currentTarget.value)}>{#each BACKLOG_PRIORITIES as p (p)}<option value={p}>{capitalized(p)}</option>{/each}</select>
         </label>

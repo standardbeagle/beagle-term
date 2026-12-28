@@ -38,7 +38,6 @@
   import { linksOnScreen } from '$lib/utils/link-scan';
   import { tryRequest } from '$lib/stores/rpc';
   import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
-  import { findSessionProcess } from '$lib/utils/object-actions';
   import { viewerPanels } from '$lib/stores/viewer-panels';
   import { parentDirectory } from '$lib/utils/host-path';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -159,12 +158,18 @@
   /**
    * The session manager every request about `id` goes to: the process's binding in the store (the
    * manager whose answer last proved it alive — a re-verify rebinds it), else the one that answered
-   * this block's spawn, else the prop. ONE route for attach, input and paths. Input used to send
+   * this block's spawn, else the prop. ONE route for attach, input, sizes, acks and paths. Input used to send
    * through the prop while attach used the binding, so after a rebind the block re-attached on the
-   * new manager and then typed into the old one, which the backend no longer knew.
+   * new manager and then typed into the old one, which the backend no longer knew. A size sent with no
+   * manager, for a program this page did not start, went to this computer's daemon: refused there, unseen.
    */
   function routeManager(id: string | null | undefined): string | undefined {
     return (id ? processStore.getProcess(id)?.sessionManagerId : undefined) ?? answeringManager ?? sessionManagerId;
+  }
+
+  /** Tells the program the size this terminal has now. */
+  function tellSize() {
+    if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows, routeManager(processId));
   }
 
   /**
@@ -339,7 +344,6 @@
   let unseenStartTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
   let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
   let effectRefitTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let shrinkTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** The wait for output to go quiet before an exit is reported (publishExitWhenQuiet). */
@@ -347,7 +351,6 @@
   /** When output last arrived, for that wait. */
   let lastOutputAt = 0;
   let destroyed = false;
-  let ignoreResizeUntil = 0;
   let pendingWrites = 0;
   let maxCursorY = 0;
   /**
@@ -404,22 +407,23 @@
     const overlay = overlayManager?.activeOverlay;
     const smId = routeManager(processId);
     if (!overlay || !overlayManager) return;
-    const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
+    const owner = smId ? desktopStore.placeOfSession(smId) : null;
+    const ownerId = owner?.shell?.processId ?? owner?.processId ?? null;
     const target = await resolvePrinted(match);
     if (!editor && where !== 'overlay') {
       const desktopId = owner?.desktopId ?? desktopStore.activeDesktopId;
       const path = where === 'folder' ? parentDirectory(target) || target : target;
-      if (desktopId) viewerPanels.open(desktopId, path, { owner: owner?.processId ?? null, ...(owner ? { beside: owner.processId } : {}) });
+      if (desktopId) viewerPanels.open(desktopId, path, { owner: ownerId, ...(owner ? { beside: owner.processId } : {}) });
       return;
     }
     if (editor) {
       overlayManager.openEditor(overlay, target, {
-        ownerProcessId: owner?.processId ?? null,
+        ownerProcessId: ownerId,
         ...(match.line !== undefined ? { line: match.line } : {}),
         ...(match.column !== undefined ? { column: match.column } : {})
       });
     } else {
-      overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
+      overlayManager.openViewer(overlay, target, { ownerProcessId: ownerId });
     }
   }
 
@@ -541,10 +545,11 @@
   /** Fit with the cell size measured afresh, and tell the program if its size changed. */
   function refitAndTell() {
     const result = refitMeasured();
-    if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+    // With no program to tell yet, the size is not noted as told: the first report of the box, once there is one, tells it.
+    if (!processId || !result || (result.cols === lastCols && result.rows === lastRows)) return;
     lastCols = result.cols;
     lastRows = result.rows;
-    if (processId) processStore.resizeProcess(processId, lastCols, lastRows);
+    tellSize();
   }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
@@ -1000,13 +1005,12 @@
       if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
       lastCols = result.cols;
       lastRows = result.rows;
-      if (!exited) processStore.resizeProcess(processId, lastCols, lastRows);
+      tellSize();
     });
   }
 
   function handleResize() {
     if (!pty || !processId) return;
-    if (Date.now() < ignoreResizeUntil) return;
     const rect = containerRef?.getBoundingClientRect();
     if (!rect || rect.width < 100 || rect.height < 30) return;
     // Compute target dims WITHOUT resizing xterm yet. Resizing xterm immediately
@@ -1033,7 +1037,7 @@
       pty.terminal.resize(dims.cols, dims.rows);
       lastCols = dims.cols;
       lastRows = dims.rows;
-      processStore.resizeProcess(processId, dims.cols, dims.rows);
+      tellSize();
     }, 100);
   }
 
@@ -1064,6 +1068,7 @@
 
   onMount(() => {
     let unsubProcessSpawned: (() => void) | null = null;
+    let unsubProcessAttached: (() => void) | null = null;
     let unsubProcessExited: (() => void) | null = null;
     let unsubProcessError: (() => void) | null = null;
     let unsubSpawnFailed: (() => void) | null = null;
@@ -1115,7 +1120,6 @@
       stopBoxWait = null;
       if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
-      if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
       if (exitPublishTimeoutId !== null) clearTimeout(exitPublishTimeoutId);
@@ -1143,6 +1147,7 @@
       stopTypeaheadWatch?.();
       stopTypeaheadWatch = null;
       unsubProcessSpawned?.();
+      unsubProcessAttached?.();
       unsubProcessExited?.();
       unsubProcessError?.();
       unsubSpawnFailed?.();
@@ -1286,9 +1291,7 @@
       heldInput = () => (processId ? '' : pendingInput);
 
       function handleSessionReady() {
-        const newIgnoreUntil = Date.now() + 1500;
-        if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
-        setupResizeObserver();
+        followBox();
         if (processId && !exited) {
           const id = processId;
           listenForTyping();
@@ -1313,8 +1316,8 @@
         if (!id || exited || destroyed) return null;
         if (!outputFlow) {
           outputFlow = createOutputFlow(
-            (bytes) => processStore.ackOutput(id, { bytes }),
-            () => processStore.ackOutput(id, { stop: true })
+            (bytes) => processStore.ackOutput(id, { bytes }, routeManager(id)),
+            () => processStore.ackOutput(id, { stop: true }, routeManager(id))
           );
         }
         return outputFlow;
@@ -1463,8 +1466,8 @@
         pty.terminal.write('\x1bc', () => { pendingWrites--; });
         awaitModes();
         attachCorrelationId = reason === 'reattach'
-          ? processStore.attachProcess(id, undefined, lastCols, lastRows)
-          : processStore.resyncProcess(id, lastCols, lastRows);
+          ? processStore.attachProcess(id, routeManager(id), lastCols, lastRows)
+          : processStore.resyncProcess(id, lastCols, lastRows, routeManager(id));
         if (reason === 'reattach') typingQueues.reattached(id);
         softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
@@ -1546,14 +1549,12 @@
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
-        // A program that runs already (started unseen) follows every size from here on.
-        if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(height);
 
         if (ourSessionCreated || spawnCorrelationId) {
           // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
           growLiveFit();
-          if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows);
+          tellSize();
         } else if (attachSessionId) {
           processId = attachSessionId;
           ourSessionCreated = true;
@@ -1658,16 +1659,19 @@
       requestAnimationFrame(startLayout);
       layoutKickTimeoutId = setTimeout(startLayout, 100);
 
-      function setupResizeObserver() {
-        const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
-        resizeObserverDelayId = setTimeout(() => {
-          if (!destroyed && !resizeObserver && containerRef && processId) {
-            resizeObserver = new ResizeObserver(() => handleResize());
-            resizeObserver.observe(containerRef);
-          }
-          resizeObserverDelayId = null;
-        }, delay);
+      /** From the moment the program is known: the first report is the box as it is, so nothing before it is missed. */
+      function followBox() {
+        if (destroyed || resizeObserver || !containerRef || !processId) return;
+        resizeObserver = new ResizeObserver(() => handleResize());
+        resizeObserver.observe(containerRef);
       }
+
+      // An attach sets the size it was sent with. The backend may still have been reaching the host when a later size was
+      // sent, and that one is then dropped, or handled first and undone. The answer says which size the program has.
+      unsubProcessAttached = on<{ processId?: string; cols?: number; rows?: number }>('process:attached', (payload) => {
+        if (!processId || payload.processId !== processId || !payload.cols || !payload.rows) return;
+        if (payload.cols !== lastCols || payload.rows !== lastRows) tellSize();
+      });
 
       unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; command?: string; args?: string[]; cwd?: string;
         existing?: boolean; ended?: { exitCode?: number | null; lostWith?: string | null } }>('process:spawned', (payload) => {
@@ -1680,7 +1684,7 @@
         if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
-        if (spawnAdopted && !payload.existing && !exited && lastCols > 0 && lastRows > 0) processStore.resizeProcess(payload.processId, lastCols, lastRows);
+        if (spawnAdopted && !payload.existing && lastCols > 0 && lastRows > 0) tellSize();
 
         const boundId = payload.processId;
         unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));

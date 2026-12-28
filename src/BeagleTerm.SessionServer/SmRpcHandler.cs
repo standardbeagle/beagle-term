@@ -102,7 +102,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
     /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
     /// </summary>
-    internal DetachedShellRetention ShellRetention { get; } = DetachedShellRetention.FromEnvironment();
+    internal DetachedShellRetention ShellRetention { get; } = new();
 
     // The daemon's client registry, to ask whether a manager's holder is still a live holder
     // (ServerClient.IsLiveHolder). Null (some tests): every attached holder counts as live.
@@ -599,6 +599,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         if (RetryLeft is { } retry) await retry(cancellationToken);
         if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
+        var continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord);
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -621,7 +622,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
+                continuable,
+                ended = await EndedAsync(request.GetParam("resumeFor"), sm: null, continuable, cancellationToken),
             }, cancellationToken);
             return;
         }
@@ -649,6 +651,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             lost = Array.Empty<object>(),
             stillRunning,
             lostWithHost = PtyHost.LostWithHost.Wire(),
+            ended = await EndedAsync(request.GetParam("resumeFor"), sm, continuable, cancellationToken),
         }, cancellationToken);
     }
 
@@ -1992,6 +1995,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             });
         }
 
+        var continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord);
         // See ProcessRpcHandler.HandleProcessList: the instance id rides on the LIST so a client
         // can tell "this session exited" from "the daemon that owned it restarted" without a
         // second, non-atomic health round trip.
@@ -2005,7 +2009,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
+                continuable,
+                ended = await EndedAsync(request.GetParam("resumeFor"), sm, continuable, cancellationToken),
             },
             cancellationToken);
     }

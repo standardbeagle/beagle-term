@@ -182,7 +182,7 @@ kill $(pgrep -P "$a" -f PUSH_LOCK_HELD)   # the connection that holds the lock, 
 PUSH_TAG=B FAKE_INSTALL_SECS=3 bash "$work/repo-b/scripts/push-windows.sh" --no-build fakehost > "$work/b.out" 2>&1 \
     || fail "push B failed: $(cat "$work/b.out")"
 if wait "$a"; then fail "push A reported success without its lock: $(cat "$work/a.out")"; fi
-diff -r "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
+diff -r --exclude=push-mark "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
 diff -r --exclude='*.sh' --exclude=tests "$work/repo-b/scripts" "$work/home/profile/.local/opt/beagle-term.push-tools" || fail "push B used install scripts that are not its own"
 grep -q "lost fakehost's push lock" "$work/a.out" || fail "no clear error for a lost lock: $(cat "$work/a.out")"
 ! grep -q "install-start A" "$LOG" || fail "push A reached the install"
@@ -199,7 +199,7 @@ PUSH_TAG=B bash "$work/repo-b/scripts/push-windows.sh" --no-build fakehost > "$w
     || fail "push B failed: $(cat "$work/b.out")"
 wait "$a" || fail "push A failed: $(cat "$work/a.out")"
 awk '/install-end A/ { ended = 1 } /write-start B/ && !ended { early = 1 } END { exit early }' "$LOG" || fail "push B wrote while push A installed from the folder"
-diff -r "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
+diff -r --exclude=push-mark "$work/repo-b/publish/win-x64" "$work/home/installed" || fail "push B installed files that are not its own"
 ok "a push waits for an install that still takes files from the folder"
 
 echo "all push-windows lock tests passed"

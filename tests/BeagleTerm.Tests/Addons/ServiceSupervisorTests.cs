@@ -430,6 +430,33 @@ public sealed class ServiceSupervisorTests : IDisposable
         Assert.Equal(2, _host.Spawns.Count);
     }
 
+    /// <summary>The notice about a changed file is there because a changed entry makes this server run a program.</summary>
+    [Fact]
+    public async Task A_hand_written_entry_is_said_when_it_runs_here_or_did_and_not_when_only_something_else_starts_it()
+    {
+        var theirs = Lane() with { Outside = true };
+        using (var s = NewServer())
+        {
+            await HandWritten(s, theirs);
+            await HandWritten(s, theirs with { Args = ["--other"] });
+            await HandWritten(s); // it ended, and its supervisor took it out
+            await HandWritten(s, theirs);
+            Assert.Empty(_host.Outside);
+        }
+        // Also across servers: what it was is kept.
+        using (var s = NewServer()) await HandWritten(s, Lane());
+        Assert.Equal(["lane"], _host.Outside);
+        using (var s = NewServer()) await HandWritten(s, theirs);
+        Assert.Equal(["lane", "lane"], _host.Outside);
+
+        async Task HandWritten(AddonSupervisor s, params AddonEntry[] entries)
+        {
+            await File.WriteAllTextAsync(ConfigPath, AddonConfigFile.Format(entries, kind: SupervisedKind.Service));
+            await s.ReconcileAsync();
+            await s.ReconcileAsync();
+        }
+    }
+
     [Fact]
     public async Task One_an_outside_supervisor_runs_is_shown_and_never_started_or_ended()
     {
@@ -667,7 +694,7 @@ public sealed class ServiceSupervisorTests : IDisposable
         string terminal = "t-" + Guid.NewGuid().ToString("N"), other = "t-" + Guid.NewGuid().ToString("N");
         var handler = new ServiceRpcHandler(s, new HookedSources
         {
-            AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(false); },
+            AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(UserConsent.Outcome.Declined); },
             IsStartedBy = (pid, by) => started.Contains((pid, by)),
             LocateTerminal = who => who == "%7" ? new(new BeagleTerm.SessionServer.Posts.PostTerminal(other, "lane")) : TerminalReference.Answer.Unknown(who),
             MarkOutside = (pid, tag) => { _host.Live(tag); return true; },

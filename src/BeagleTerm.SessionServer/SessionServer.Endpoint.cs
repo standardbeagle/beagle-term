@@ -246,7 +246,7 @@ public sealed partial class SessionServer
     {
         _displaced = true;
         _endpointLost = false;
-        GiveUpBacklog();
+        GiveUpFiles();
         // Whatever is at the path now is the other server's: this one's exit must not delete it.
         _boundSocket = false;
         _listenCts?.Cancel();
@@ -258,17 +258,25 @@ public sealed partial class SessionServer
             $"this one (pid {Environment.ProcessId}) is unreachable to new clients and stops claiming the path. " +
             (works
                 ? "It keeps the terminals and other work it runs; stop this process to hand them to the server that serves the path" +
-                  (PtyHost.PtyHostRouting.Enabled ? " (they stay in the PTY host and that server takes them over)." : ".")
+                  (PtyHost.PtyHostRouting.TakesTerminals ? " (they stay in the PTY host and that server takes them over)." : ".")
                 : "It runs nothing, so it stops now."));
         if (!works) await EndDisplacedAsync().ConfigureAwait(false);
         return EndpointCheck.Displaced;
     }
 
-    /// <summary>The server at the path reads and writes the backlog now; from here only the ends of what runs here still reach it.</summary>
-    private void GiveUpBacklog()
+    /// <summary>
+    /// The server at the path reads and writes the files both have read, the backlog's first; from here only what becomes of this
+    /// one's own work still reaches it.
+    /// </summary>
+    private void GiveUpFiles()
     {
         _backlogHandler.Sources?.GiveUp();
         _backlogHandler.Service.GiveUp();
+        foreach (var participant in HandoverParticipants())
+        {
+            try { participant.OnPathTaken(); }
+            catch (Exception ex) { ServerLog.Log($"endpoint: {participant.GetType().Name} did not give up its files: {ex.GetType().Name}: {ex.Message}"); }
+        }
     }
 
     /// <summary>
@@ -408,7 +416,7 @@ public sealed partial class SessionServer
     {
         _displaced = true;
         _endpointLost = false;
-        GiveUpBacklog();
+        GiveUpFiles();
         ServerLog.Log($"live-upgrade: another session server took {_socketPath} while the successor started; this one (pid " +
             $"{Environment.ProcessId}) keeps its terminals, for the windows already connected to it, and ends with the last of them");
     }

@@ -83,7 +83,7 @@ func programAskMain(args []string, getenv func(string) string, stdin io.Reader, 
 		if len(args) > 0 {
 			return usage("--json reads the round from standard input; unexpected %q", args[0])
 		}
-		raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+		raw, err := readHookInput(stdin, 1<<20)
 		if err != nil {
 			return usage("reading standard input: %v", err)
 		}

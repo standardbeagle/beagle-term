@@ -92,7 +92,7 @@ var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "oper
 // git.history.propose and .requestapply say which terminal a proposed rebase comes from, where the user is asked; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).
 func init() {
-	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply")
+	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply", "git.history.requesttest")
 }
 
 func wantsCallerToken(method string) bool {
@@ -293,6 +293,10 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 		if resp.Method == clientLimitNotice {
 			return nil, clientLimitError(line)
 		}
+		if resp.Method == consentWaitingNotice {
+			fmt.Fprintln(consentWaitingOut, consentWaitingText(line))
+			continue
+		}
 		if resp.Method != "" || resp.ID == nil {
 			c.hold(line, resp.Method)
 			continue
@@ -314,6 +318,31 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 		}
 
 		return resp.Result, nil
+	}
+}
+
+// consentWaitingNotice is the daemon's word that the request waits for the user's Allow or Deny. Without it a command
+// that takes minutes looks hung.
+const consentWaitingNotice = "consent.waiting"
+
+// consentWaitingOut is stderr: a command's output stays what it asked for.
+var consentWaitingOut io.Writer = os.Stderr
+
+func consentWaitingText(line []byte) string {
+	var n struct {
+		Params struct {
+			Seconds int `json:"seconds"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(line, &n)
+	const text = "Waiting for the user to answer in the BeagleTerm window"
+	switch s := n.Params.Seconds; {
+	case s <= 0:
+		return text + "."
+	case s%60 == 0 && s > 60:
+		return fmt.Sprintf("%s, for up to %d minutes.", text, s/60)
+	default:
+		return fmt.Sprintf("%s, for up to %d seconds.", text, s)
 	}
 }
 

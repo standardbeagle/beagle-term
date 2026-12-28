@@ -25,9 +25,11 @@ public sealed class BacklogReadyServiceTests : IDisposable
     private sealed class Worktrees(string root) : IBacklogWorktrees
     {
         public readonly Dictionary<string, string?> At = [];
+        public Action? Making;
 
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
         {
+            Making?.Invoke();
             var planned = new BacklogWorktree(Path.Combine(root, "worktrees", itemId), "bl/" + itemId, at ?? "head", checkout);
             if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
             Directory.CreateDirectory(Path.Combine(planned.Path, ".git"));
@@ -75,6 +77,38 @@ public sealed class BacklogReadyServiceTests : IDisposable
 
     private static string State(BacklogService s, string id) => s.Store.Get(id)!.State;
     private static string? Why(BacklogService s, string id) => s.NotReadyBecause(s.Store.Get(id)!)?.Why;
+
+    [Fact]
+    public async Task Plans_switched_on_while_it_runs_hold_what_waits_and_leave_what_runs()
+    {
+        var s = NewService(plansFirst: false, maxRunning: 1);
+        var (running, waiting) = (Add(s), Add(s));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Queued), (State(s, running), State(s, waiting)));
+
+        s.Configure(new BacklogSettings(PlansFirst: true, MaxRunning: 2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Entered), (State(s, running), State(s, waiting)));
+        Assert.Equal([running], _started);
+
+        s.Configure(new BacklogSettings(PlansFirst: false, MaxRunning: 2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([running, waiting], _started);
+    }
+
+    [Fact]
+    public async Task A_lower_limit_ends_nobody_and_starts_nobody_until_there_is_room()
+    {
+        var s = NewService(plansFirst: false, maxRunning: 2);
+        var (one, two, three) = (Add(s), Add(s), Add(s));
+        await s.TickAsync(CancellationToken.None);
+        s.Configure(new BacklogSettings(false, 1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Running, BacklogStates.Queued), (State(s, one), State(s, two), State(s, three)));
+        s.Configure(new BacklogSettings(false, 3));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([one, two, three], _started);
+    }
 
     [Fact]
     public async Task A_new_item_is_entered_and_does_not_start_however_urgent()
@@ -211,6 +245,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
     private sealed class NoWriter : IPlanWriter
     {
         public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct) => throw new NotSupportedException();
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -291,6 +326,26 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Naming_a_file_as_shared_lets_an_item_go_that_was_marked_because_of_it()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src/one", "docs/DESIGN.md"));
+        s.MainMoved("a", Commit('b'), _ => ["docs/DESIGN.md"]);
+        Assert.Equal((BacklogStates.Entered, NotReady.CodeChanged), (State(s, id), Why(s, id)));
+
+        // Main stands still.
+        s.SetPlanSettings(null, "a", [new SharedPath("docs/DESIGN.md", "Keep both changes.")]);
+        Assert.Equal(BacklogStates.Ready, State(s, id));
+        Assert.Empty(s.ChangedSince(s.Store.Get(id)!));
+
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('b'), ["docs/DESIGN.md"]));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal(Commit('b'), _worktrees.At[id]);
+    }
+
+    [Fact]
     public void Another_task_needs_another_plan_and_the_users_shared_files_do_not_overlap()
     {
         var s = NewService();
@@ -344,6 +399,81 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal(BacklogStates.Ready, State(s, first));
     }
 
+    private BacklogAgentFacts Rests(bool said = true) => new("ready", OwnWord: said, TurnEnded: said, WakeUps: said ? 0 : null, Asked: said ? false : null,
+        IdleSince: said ? _time.GetUtcNow().UtcDateTime : null);
+    private static readonly BacklogAgentFacts Works = new("working", OwnWord: true), AtAPrompt = new("needs-input", OwnWord: true);
+
+    /// <summary>One whose agent rests with its terminal open, freed by the user, and one with the same files that is ready because of it.</summary>
+    private async Task<(BacklogService Service, string Open, string Next, Dictionary<string, BacklogAgentFacts?> Facts)> OneOpenOneReady()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
+        facts["p-" + open] = AtAPrompt;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
+        Assert.Equal((BacklogStates.Entered, NotReady.Overlaps), (State(s, next), Why(s, next)));
+        facts["p-" + open] = Rests();
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed));
+        Assert.Equal((BacklogStates.Running, BacklogStates.Ready), (State(s, open), State(s, next)));
+        return (s, open, next, facts);
+    }
+
+    [Fact]
+    public async Task An_open_agent_the_user_calls_done_holds_nothing_and_keeps_that_when_its_terminal_ends()
+    {
+        var (s, open, next, _) = await OneOpenOneReady();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([open, next], _started);
+        Assert.False(s.MaySettle(s.Store.Get(open)!));
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
+        s.OnExited("p-" + open, 0);
+        Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
+    }
+
+    [Theory]
+    [InlineData("works")]
+    [InlineData("rests")] // it worked between two looks, and rests again
+    [InlineData("asks")] // its turn stands at a prompt already
+    [InlineData("cut")] // its turn was cut short, and nothing says when
+    public async Task An_open_agent_that_goes_on_holds_its_files_again(string seen)
+    {
+        var (s, open, next, facts) = await OneOpenOneReady();
+        _time.Advance(TimeSpan.FromSeconds(30));
+        facts["p-" + open] = seen switch { "rests" => Rests(), "asks" => AtAPrompt, "cut" => new("ready"), _ => Works };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([open], _started);
+        Assert.Equal((null, BacklogStates.Entered, NotReady.Overlaps), (s.Store.Get(open)!.Landing, State(s, next), Why(s, next)));
+        s.OnExited("p-" + open, 0);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(open)!.Landing);
+    }
+
+    [Theory]
+    [InlineData(false)] // while main is read for the start
+    [InlineData(true)] // while the copy to work in is made
+    public async Task An_agent_that_goes_on_while_another_one_starts_in_its_files_comes_first(bool late)
+    {
+        var (s, open, next, facts) = await OneOpenOneReady();
+        void GoOn() => facts["p-" + open] = Works;
+        if (late) _worktrees.Making = GoOn;
+        else s.ReadMain = (_, since, _) => { GoOn(); return Task.FromResult(new MainNow(since, [])); };
+        var beside = Add(s);
+        Give(s, beside, Plan("src/two"));
+        string? whenBesideStarts = null;
+        s.Changed = i => { if (i.Id == beside && i.State == BacklogStates.Starting) whenBesideStarts ??= State(s, next); };
+        await s.TickAsync(CancellationToken.None);
+        // The one that lost its files is Entered at once, and keeps nobody else from starting.
+        Assert.Equal(BacklogStates.Entered, whenBesideStarts);
+        Assert.Equal([open, beside], _started);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Entered, NotReady.Overlaps), (State(s, open), State(s, next), Why(s, next)));
+    }
+
     [Fact]
     public async Task Main_that_moved_in_the_plans_area_is_seen_at_the_start_and_the_next_item_goes()
     {
@@ -357,6 +487,47 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal((BacklogStates.Entered, NotReady.CodeChanged), (State(s, stale), Why(s, stale)));
         // Nothing of its own changed, so it starts from what main is now.
         Assert.Equal(Commit('b'), _worktrees.At[fine]);
+    }
+
+    [Fact]
+    public async Task Where_main_changes_more_often_than_a_plan_may_be_looked_at_the_item_starts_and_its_agent_is_told()
+    {
+        var s = NewService();
+        string? told = null;
+        var start = s.Start!;
+        s.Start = (item, name, folder, ct) => { told = item.Prompt; return start(item, name, folder, ct); };
+        var id = Add(s);
+        Give(s, id, Plan("src/one"));
+        s.Store.Put(s.Store.Get(id)! with { PlanLooks = [_time.GetUtcNow().UtcDateTime] });
+        s.MainMoved("a", Commit('b'), _ => ["src/one/x.cs"]);
+        Assert.Equal(BacklogStates.Ready, State(s, id));
+        // And once more, between the last look at main and the start; of a part of it git could not say what it was.
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(Commit('c'), ["src/one/x.cs", "src/one/y.cs", "docs/z.md", .. BacklogMain.Everything]));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal(Commit('c'), _worktrees.At[id]);
+        Assert.Contains("src/one/x.cs, src/one/y.cs, any file (git could not say which).", told);
+        Assert.Contains($"This folder is at commit {Commit('c')}; this work was planned against an earlier one.", told);
+        Assert.DoesNotContain("docs/z.md", told);
+    }
+
+    [Fact]
+    public async Task Main_that_moves_while_it_is_read_is_read_once_more_so_the_agent_has_the_changes_it_is_told_of()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src/one"));
+        s.Store.Put(s.Store.Get(id)! with { PlanLooks = [_time.GetUtcNow().UtcDateTime] });
+        var reads = 0;
+        s.ReadMain = (_, since, _) =>
+        {
+            if (reads++ > 0) return Task.FromResult(new MainNow(Commit('b'), ["src/one/x.cs"]));
+            s.MainMoved("a", Commit('b'), _ => ["src/one/x.cs"]);
+            return Task.FromResult(new MainNow(since, []));
+        };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        Assert.Equal((2, Commit('b')), (reads, _worktrees.At[id]));
     }
 
     [Fact]

@@ -89,6 +89,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     // fd is released rather than held for the daemon's lifetime.
     private static readonly TimeSpan ExitedProcessTtl = TimeSpan.FromMinutes(10);
     private Timer? _abandonedSweepTimer;
+    private Settings.SettingsFile<Settings.ServerSettings>? _serverSettings;
+    private Settings.SettingsFile<Backlog.BacklogSettings>? _backlogSettings;
+    private Timer? _settingsTimer;
     private ActivityPublisher? _activityPublisher;
     /// <summary>The Inbox follows what happens at each terminal (<see cref="InboxRule"/>); set in both constructors.</summary>
     private InboxFollow? _inboxFollow;
@@ -117,7 +120,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler,
     ];
 
@@ -247,6 +250,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal Capabilities.ProjectWork.HostWork ProjectWorkForTests => _projectWorkHandler.Host;
     private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
     private Capabilities.ProjectWork.ProjectGoalRpcHandler _projectGoalHandler = null!;
+    private Capabilities.ProjectWork.ProjectTalkRpcHandler _projectTalkHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
@@ -428,7 +432,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var postsPath = Path.Combine(dir, "posts.db");
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
-            disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+            disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.HostFloor, "post store writes"));
         offer?.Reasons.Add(new("unread notices", Keys: () => posts.IsPersistent ? posts.UnreadProjects() : null));
         processes.TileStarts.OpenFile = posts.OpenFile;
         processes.TileStarts.Load();
@@ -466,7 +470,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private static ProcessMailboxes OpenMailboxes(string? isolatedStateRoot)
     {
         var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "posts.db");
-        return new ProcessMailboxes(new MailboxStore(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "mailbox writes")));
+        return new ProcessMailboxes(new MailboxStore(path, new DiskSpaceGuard(path, DiskSpaceGuard.HostFloor, "mailbox writes")));
     }
 
     /// <summary>
@@ -718,6 +722,9 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Test seam: the queue this daemon works off.</summary>
     internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
+
+    /// <summary>The <c>project.summary</c> handler as this daemon wired it, for tests.</summary>
+    internal Capabilities.ProjectView.ProjectSummaryRpcHandler ProjectSummaryForTests => _projectSummaryHandler;
 
     /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
     internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
@@ -1166,7 +1173,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
             : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));
-        if (_eventLog is not null) _events.Sink = _eventLog.Append;
+        if (_eventLog is not null) (_events.Sink, _smHandler.EndsOf) = (_eventLog.Append, _eventLog.EndsOfAsync);
+        _processHandler.ServerStopping = () => IsEnding;
         _events.DesktopOf = pid => _desktopHandler.DesktopsByDaemonProcess().TryGetValue(pid, out var d) ? d.Id : null;
         _eventHandler = new Events.EventRpcHandler(_events, pid => _processHandler.TryGetLiveProcess(pid, out _))
         {
@@ -1185,6 +1193,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireRestartRecord(ledger);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        _processHandler.UndeclaredFailed = (name, command, code) => _hostNotices.Addon(name, code is null ? $"{name} ended, and nobody saw how" : $"{name} ended with exit code {code}",
+            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{Addons.AddonRpcHandler.CommandBlock(Addons.AddonRules.ShownArgs(command))}",
+            about: "ended.", prefix: Posts.HostNotices.ServiceKeyPrefix);
         _unsavedChoices.FilesAreAnothers = () => _displaced;
         _unsavedChoices.Tell = _hostNotices.ChoicesNotSaved;
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
@@ -1240,12 +1251,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireServe();
         WireStart();
         WireClaudeAccounts();
+        _serverSettings = Settings.ServerSettings.Use(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
         WireBacklog();
         WireUiActions();
         WireFleet();
         WireLeftovers();
         WireAddons();
         WireServices();
+        WireHistoryTests();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1335,9 +1348,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct),
         });
     }
 
@@ -1350,6 +1362,16 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A Windows machine name has no case of its own; the window shows it in small letters.</summary>
     private static string ShownHostName() =>
         OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName();
+
+    private HistoryTests.DaemonHistoryTestHost? _historyTestHost;
+
+    /// <summary>The tests of a rebase draft's commits run in this daemon's terminals.</summary>
+    private void WireHistoryTests()
+    {
+        _historyTestHost = new HistoryTests.DaemonHistoryTestHost(SpawnAsSelfAsync, AddonHostFor(HistoryTests.DaemonHistoryTestHost.Kind));
+        _capabilities.Git.Tests = new HistoryTests.HistoryTestRuns(
+            Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "history-tests"), _historyTestHost);
+    }
 
     /// <summary>
     /// Services (docs/features/services.md): the add-ons' supervisor again, over <c>services.kdl</c>. Started, isolated in a
@@ -1372,10 +1394,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             HostName = ShownHostName(),
             IsStartedBy = _processHandler.IsStartedBy,
             MarkOutside = _processHandler.TagOutsideService,
+            Undeclared = _processHandler.UndeclaredServices,
             LocateTerminal = who => _surfaceHandler.LocateTerminal(who),
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct),
         });
     }
 
@@ -1398,9 +1420,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Starts the add-ons and the services (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
     internal void StartAddons()
     {
+        // Looked up now, so that none of this daemon's own is among them.
+        var leftTests = _historyTestHost!.Running();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // A folder in use stays until the next start.
+                foreach (var process in leftTests) if (!await _historyTestHost.StopAsync(process).ConfigureAwait(false)) return;
+                _capabilities.Git.Tests!.ClearLeftovers();
+            }
+            catch (Exception ex) { ServerLog.Log($"history tests: what an earlier server left could not be removed ({ex.GetType().Name}: {ex.Message})"); }
+        });
         _addons?.Start();
         _services?.Start();
     }
+
+    /// <summary>The git requests as this daemon answers them, with its terminals behind the tests of a draft.</summary>
+    internal Capabilities.GitRpcHandler GitForTests => _capabilities.Git;
 
     /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
     internal Addons.AddonSupervisor? AddonsForTests => _addons;
@@ -1496,6 +1533,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_projectOverviewHandler);
         _projectGoalHandler = new Capabilities.ProjectWork.ProjectGoalRpcHandler(host) { Find = _projectWorkHandler.Find };
         _capabilities.Catalog.Register(_projectGoalHandler);
+        _capabilities.Catalog.Register(_projectTalkHandler = new Capabilities.ProjectWork.ProjectTalkRpcHandler(host)
+        {
+            Find = _projectWorkHandler.Find,
+            SettingsOf = agent => _acpHandler.LastAgents?.SettingsOf(agent) ?? AcpAgentSettings.Unknown,
+            // Wired after this one.
+            WhyWaits = item => _backlogHandler.WhyWaits(item),
+            IsPaused = project => _backlogHandler.Service.Pause.Blocks(project),
+        });
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
         _capabilities.Catalog.Register(_accountOutlookHandler);
@@ -1582,7 +1627,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         var dir = _isolatedStateRoot is { } root ? Path.Combine(root, "actions") : BeagleTermPaths.ActionsDirectory(PathSettings.Current);
         var files = new Capabilities.UiActions.UiActionFiles(dir,
-            space: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "installed action writes"));
+            space: new DiskSpaceGuard(dir, DiskSpaceGuard.HostFloor, "installed action writes"));
         // The bundled actions run bctl by its full path, never a bare name: the run's cwd is the folder clicked, and a
         // bare name there could be a program that folder carries. No bctl beside the daemon: no bundled actions.
         var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory);
@@ -1603,9 +1648,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
             CanStart = () => _processHandler.CanStartActions,
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct),
         };
         _processHandler.IsActionRunProcess = runner.IsRunProcess;
         var before = _processHandler.ExitObserved;
@@ -1675,27 +1719,68 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
-        var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst,
+        var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
+        async Task<bool> IsShort(string provider, CancellationToken ct) =>
+            Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
+        var main = new Backlog.BacklogMain();
+        var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
+        {
+            FoldersOf = key => _projectHandler.Registry.Get(key) is { } p
+                ? [.. p.Checkouts.Select(c => c.Root).Prepend(p.MainRoot).OfType<string>().Distinct(StringComparer.Ordinal)] : [],
+            RequestsOf = async (key, ct) =>
+            {
+                var origin = _projectHandler.Registry.Get(key)?.OriginUrl;
+                await _projectWorkHandler.Host.GitHub.BackgroundAsync(origin, refresh: false).WaitAsync(ct);
+                return _projectWorkHandler.Host.GitHub.Peek(origin);
+            },
+            WorkersOf = WorkersOn,
+            Quiet = settings.Now.LeftoverAfter,
+        };
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
-            Main = plansFirst ? new Backlog.BacklogMain() : null,
+            SettingsFile = settings,
+            Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
-            PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
-            AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
+            AskAccountShort = ct => IsShort("claude", ct),
+            AskSpareShort = ct => IsShort("agy", ct),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,
             WhyOf = _processHandler.BacklogWhyOf,
             FactsOf = RestFactsOf,
-            ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
+            ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
             ServerEnds = () => IsEnding,
+            Branches = ledger,
+            FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
+            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
         };
+        var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
+        service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], told.News(seen));
+        _processHandler.ThreadWorkLeft = async thread =>
+        {
+            if (thread.Root is not { } root) return null;
+            var (left, problem) = await ledger.LeftAsync(root, new HashSet<string>(StringComparer.Ordinal) { thread.Branch }, CancellationToken.None);
+            return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
+        };
+        FindPlanWriters();
+        settings.Changed = () =>
+        {
+            FindPlanWriters();
+            service.Configure(settings.Now);
+        };
+        // Looked for when plans are first wanted: a host without them needs neither program.
+        void FindPlanWriters()
+        {
+            if (!settings.Now.PlansFirst || service.PlanWriter is not null) return;
+            service.PlanWriter = Backlog.ClaudePlanWriter.Detect();
+            if (service.PlanWriter is not null) service.SparePlanWriter = Backlog.AgyPlanWriter.Detect();
+        }
         _projectHandler.Registry.Offer?.Reasons.AddRange(
         [
             new("backlog", Keys: () => service.Store.IsPersistent
@@ -1715,9 +1800,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
+            NameOfTerminal = _processHandler.NameOf,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
+        _serverSettings!.Changed = () => sources.PullInterval = _serverSettings.Now.BacklogSourcePoll;
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
         _processHandler.ThreadSlots = service;
@@ -1738,6 +1825,31 @@ public sealed partial class SessionServer : IAsyncDisposable
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
         })], _backlogHandler.Service.AskingUser());
+    }
+
+    /// <summary>
+    /// The projects whose branches are followed without anybody asking: those with work in the backlog, and those the user pinned. A
+    /// repository a terminal only once looked into is not one to bring notices about.
+    /// </summary>
+    private IEnumerable<Projects.ProjectEntry> FollowedProjects()
+    {
+        var used = _backlogHandler.Service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)).ToHashSet(StringComparer.Ordinal);
+        return _projectHandler.Registry.List().Where(p => p.Pinned || used.Contains(p.Key));
+    }
+
+    /// <summary>Who has a branch's folder open and works there now, and who was on the branch last.</summary>
+    private Branches.BranchWorkers WorkersOn(string project, Branches.BranchFacts branch)
+    {
+        var last = _projectWorkHandler.Host.Sightings.Of(project).Where(s => s.Branch == branch.Name).MaxBy(s => s.LastSeen);
+        var agent = last is null ? null : string.IsNullOrEmpty(last.Name) ? last.Agent : last.Name;
+        var backlog = _backlogHandler.Service;
+        DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
+        var lastAt = times.Max();
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
+        bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
+        var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
+        return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
@@ -1780,8 +1892,17 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         StartActivityPublisher();
         StartBacklogLoops();
+        _settingsTimer ??= new Timer(CallbackGuard.ForTimer("settings", m => ServerLog.Log(m), LookAtSettings), null,
+            Settings.ServerSettings.LookEvery, Settings.ServerSettings.LookEvery);
         _follow.Schedule();
         _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>Takes up what somebody changed in the settings files (docs/design/live-settings.md).</summary>
+    internal void LookAtSettings()
+    {
+        _serverSettings?.Look();
+        _backlogSettings?.Look();
     }
 
     /// <summary>What the sweep timer does.</summary>
@@ -3178,6 +3299,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _settingsTimer?.Dispose();
+        if (_serverSettings is { } hostSettings) Settings.ServerSettings.Forget(hostSettings);
         _crashNoteTimer?.Dispose();
         _restartRecordTimer?.Dispose();
         StopHostWatches();

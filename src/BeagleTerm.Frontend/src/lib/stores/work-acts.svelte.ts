@@ -104,6 +104,7 @@ function createWorkActs() {
       if (!confirm(`Remove "${r.item.title}" from the backlog?${note}`)) return false;
       return run(r, 'remove', () => backlogStore.remove(r.hostKey, r.item.id));
     },
+    limit: (hostKey: string, most: number) => onHost(hostKey, 'limit', `set the limit to ${most}`, backlogStore.limit(hostKey, most)),
     pause(hostKey: string, paused: boolean, project?: string, name = 'the backlog') {
       return onHost(hostKey, `pause ${project ?? ''}`, `${paused ? 'resume' : 'pause'} ${name}`, paused ? backlogStore.resume(hostKey, project) : backlogStore.pause(hostKey, project));
     },

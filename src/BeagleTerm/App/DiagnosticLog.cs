@@ -170,12 +170,12 @@ internal static class DiagnosticLog
     /// at risk: that window starts a new one long before <see cref="MaxAge"/>, and ordering is by write time.
     /// A file held open elsewhere simply fails to delete, which is fine — this is housekeeping.
     /// </summary>
-    internal static void PruneOldLogs(string dir, string current, DateTime now)
+    internal static void PruneOldLogs(string dir, string current, DateTime now, string pattern = "debug-*.log")
     {
         try
         {
             if (!Directory.Exists(dir)) return;
-            var files = new DirectoryInfo(dir).GetFiles("debug-*.log")
+            var files = new DirectoryInfo(dir).GetFiles(pattern)
                 .Where(f => f.FullName != current)
                 .Select(f => (f.FullName, f.LastWriteTimeUtc, f.Length));
             foreach (var path in LogsToPrune(files, now))

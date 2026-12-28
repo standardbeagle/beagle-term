@@ -34,6 +34,8 @@ public class WindowAuthorityInvariantTests
     /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
     private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
     {
+        [Ss + "Backlog/BacklogRpcHandler.Branches.cs::var by = client.IsWindow ? \"the user\" : caller is null ? \"a program\" : NameOfTerminal(caller) ?? \"an agent\";"] =
+            (Needs.Any, "backlog.dropBranch: only the name that goes on record with the drop; it allows nothing, and DeviceGate refuses a phone"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))"] =
             (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
@@ -52,6 +54,12 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip && !client.IsWindow)"] =
+            (Needs.Any, "backlog.add: letting agy run without permission questions is the user's to choose, from the desktop or a phone, as an /acp chat's Allow all is"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip is { ValueKind: JsonValueKind.True } && !client.IsWindow)"] =
+            (Needs.Any, "backlog.addSource / backlog.updateSource: the same choice for a source's items; taking it back is anyone's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var outcome = sources.Update(id, change, client.IsWindow);"] =
+            (Needs.Any, "backlog.updateSource: while a source's agy is not asked for permission, only the user changes which tasks it gets"),
         [Ss + "Capabilities/GitRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsWindow)"] =
             (Needs.Any, "git.history edit/goto/apply/goback/forget/settle: the user's draft and branch are the user's to change, from any of their windows; an agent is refused"),
         [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =
@@ -168,6 +176,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.Watch.cs::if (client.IsWindow && _surface.IsWatching(client.Id, sessionId)) return Task.FromResult(false);"] =
             (Needs.Any, "a window watching an /acp chat prompts, stops, answers and sets it as the user, whichever window holds it: " +
                         "the same standing as the phone typing into an agent's terminal; the web host gates it on the device's chats scope"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::Consent = new UserConsent(Store) { HasWindow = () => Store.HasWindow || _subscribers.Values.Any(c => c.IsWindow) };"] =
+            (Needs.Any, "whether there is a window to show a consent question: a phone shows it too; who may answer is surface.action's"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +

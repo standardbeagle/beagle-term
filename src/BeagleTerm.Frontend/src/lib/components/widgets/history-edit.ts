@@ -4,16 +4,20 @@
  */
 
 import type { Answer } from './history-answers';
+import type { Split } from './history-split';
 
 /**
  * Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. `messages` are
  * the ones the user wrote, by commit: they stay while that commit is folded or dropped, and count again after.
  * `answers` stay too, also those that fit no question now.
  */
-export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[]; uncommitted?: Uncommitted[] }
+export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string>; answers?: Answer[]; uncommitted?: Uncommitted[]; splits?: Split[] }
 
 /** A changed file that goes into the commit `into`. */
-export interface Uncommitted { path: string; into: string }
+/** Some of a file's changes, by their places in the diff between the two texts that `diff` names. */
+export interface Chosen { parts: number[]; diff: string }
+/** Without `parts` the whole file. */
+export interface Uncommitted extends Partial<Chosen> { path: string; into: string }
 
 /** An edit and what the Versions strip calls it. */
 export interface Edit { name: string; plan: Plan }
@@ -200,15 +204,20 @@ export function moveAllAfter(plan: Plan, hashes: readonly string[], below: strin
   return next === plan ? null : { name: `Moved ${counted(hashes, texts)}`, plan: next };
 }
 
-/** The changed file goes into this commit, or, without one, stays uncommitted. */
-export function putIn(plan: Plan, path: string, into: string | null, texts: Texts): Edit | null {
+/** The changed file, or only its chosen changes, goes into this commit, or, without one, stays uncommitted. */
+export function putIn(plan: Plan, path: string, into: string | null, texts: Texts, chosen: Chosen | null = null): Edit | null {
   const now = plan.uncommitted ?? [];
-  if ((now.find((u) => u.path === path)?.into ?? null) === into || (into !== null && stepOf(plan, into) < 0)) return null;
+  const as = now.find((u) => u.path === path);
+  const same = as?.diff === chosen?.diff && `${as?.parts}` === `${chosen?.parts}`;
+  if (((as?.into ?? null) === into && same) || (into !== null && stepOf(plan, into) < 0)) return null;
   const file = short(path.slice(path.lastIndexOf('/') + 1));
   const rest = now.filter((u) => u.path !== path);
   return into === null
     ? { name: `Left ${file} uncommitted`, plan: { ...plan, uncommitted: rest } }
-    : { name: `Put ${file} into “${short(texts.subject(into))}”`, plan: { ...plan, uncommitted: [...rest, { path, into }] } };
+    : {
+      name: `Put ${chosen ? `${chosen.parts.length} ${chosen.parts.length === 1 ? 'change' : 'changes'} of ` : ''}${file} into “${short(texts.subject(into))}”`,
+      plan: { ...plan, uncommitted: [...rest, { path, into, ...chosen }] },
+    };
 }
 
 /** The action a key means on a commit, by the key's place: Alt+J types another letter on a Mac. */

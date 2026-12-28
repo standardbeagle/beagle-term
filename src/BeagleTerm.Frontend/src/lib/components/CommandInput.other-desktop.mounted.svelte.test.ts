@@ -183,3 +183,45 @@ describe('Ctrl+Enter, while its host is asked for the enhanced view', () => {
     ranOnBox();
   });
 });
+
+describe('a slash command after a jump', () => {
+  async function enter(text: string) {
+    line = text;
+    const entry = host.querySelector<HTMLTextAreaElement>('textarea.input')!;
+    entry.value = text;
+    entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+  }
+  let handler: ReturnType<typeof vi.fn>;
+  beforeEach(async () => {
+    handler = vi.fn().mockResolvedValue(true);
+    unmount(mounted[0]);
+    const overlay = { activeOverlay: null, getOrCreateOverlay: () => ({ bashMode: false }), openOverlay: vi.fn(), closeOverlay: vi.fn() };
+    const slot = host.insertBefore(document.createElement('div'), host.firstChild);
+    mounted[0] = mount(CommandInput, { target: slot, props: { desktopId: 'd1' } as never, context: new Map<string, unknown>([['overlay-manager', overlay], ['terminal-execute-handler', handler]]) }) as Record<string, unknown>;
+    await flush();
+  });
+
+  it('is handed the machine captured with it', async () => {
+    const shell = { sessionManagerId: 'sm-box', hostKey: 'dev@box:22', processId: 'm2' };
+    vi.mocked(desktopStore.captureExecutionTarget).mockReturnValue({ desktopId: 'd1', processId: 'p1', shell });
+    await enter('/claude');
+    expect(handler).toHaveBeenCalledWith('/claude', expect.objectContaining({ processId: 'p1', shell }));
+  });
+
+  it('with @machine goes to that machine, without the word', async () => {
+    await enter('@box /claude fix it');
+    expect(handler).toHaveBeenCalledWith('/claude fix it', expect.objectContaining({
+      shell: { sessionManagerId: 'sm-box', hostKey: 'dev@box:22', processId: 'm2' }
+    }));
+  });
+
+  it('a line sent to the tab\'s own machine takes no other machine along', async () => {
+    handler.mockResolvedValue(false);
+    vi.mocked(desktopStore.captureExecutionTarget).mockReturnValue({
+      desktopId: 'd1', processId: 'p1', shell: { sessionManagerId: 'sm-box', hostKey: 'dev@box:22', processId: 'm2' }
+    });
+    await enter('@1 ls');
+    expect(vi.mocked(desktopStore.executeOn).mock.calls[0][0].shell).toBeUndefined();
+  });
+});

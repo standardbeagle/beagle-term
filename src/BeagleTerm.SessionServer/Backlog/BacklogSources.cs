@@ -25,10 +25,11 @@ internal sealed record BacklogSourceStatus
 /// <item><b>Pull</b> every <see cref="PullInterval"/>: each source's ready items become queued items of its project, once
 /// per <c>(kind, ref)</c>. Nothing is claimed while an item waits, so the work stays free for anyone else. A queued item
 /// its source no longer lists as ready (someone took it, it was closed) leaves the queue; one the user removed is not
-/// brought back.</item>
+/// brought back. The title, prompt and priority of one that waits follow the source, but for what was changed here
+/// (<see cref="SourceText"/>).</item>
 /// <item><b>Claim</b> just before the item starts (<see cref="BacklogService.Claim"/>), after capacity is booked. Someone
 /// else has it: the item is skipped without a word to the user (counted in the source's status). The source cannot be
-/// asked: the item waits and is tried again, no attempt counted.</item>
+/// asked: the item waits and is tried again, no attempt counted. The claim brings the text the agent starts with.</item>
 /// <item><b>Renew</b> while it runs, as often as the lease asks. A lapsed lease is taken back when nobody else has it;
 /// otherwise the item says the lease is lost and its agent runs on.</item>
 /// <item><b>End</b>: a run that exits 0 completes its work in the source; one that fails, is interrupted or is removed
@@ -49,7 +50,7 @@ internal sealed class BacklogSources : IDisposable
     internal static readonly TimeSpan EndRetryFor = TimeSpan.FromDays(1);
     internal const int MaxSources = 50;
     internal const int MaxDismissed = 500;
-    /// <summary>At most this many of one pull's items are imported; the rest wait for a later pull.</summary>
+    /// <summary>Only this many of one pull's items, the first ones, are imported; the rest wait for a later pull. Those imported before follow their task wherever they are.</summary>
     internal const int MaxImportPerPull = 50;
     internal const int MaxSettingChars = 512;
     internal const int MaxRefChars = BacklogRpcHandler.MaxSourceRefChars;
@@ -86,15 +87,22 @@ internal sealed class BacklogSources : IDisposable
         service.LeaseLeaves = (item, why) => EndLease(item, false, why, ifNothingRuns: false, leaves: true);
         service.StartNote = NoteFor;
         service.Dismissed = Dismiss;
-        PullInterval = PullIntervalFromEnvironment();
+        _pullInterval = Settings.ServerSettings.Current.BacklogSourcePoll;
     }
 
-    internal static TimeSpan PullIntervalFromEnvironment() =>
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_SOURCE_POLL_SECONDS"), out var s) && s > 0
-            ? TimeSpan.FromSeconds(Math.Clamp(s, 15, 3600))
-            : DefaultPullInterval;
+    private TimeSpan _pullInterval;
 
-    public TimeSpan PullInterval { get; set; }
+    /// <summary>Another one counts from now on: the next pull is that long from here.</summary>
+    public TimeSpan PullInterval
+    {
+        get => _pullInterval;
+        set
+        {
+            if (_pullInterval == value) return;
+            _pullInterval = value;
+            _pullTimer?.Change(value, value);
+        }
+    }
 
     /// <summary>The sources or their status changed (outside the lock).</summary>
     public Action? Changed { get; set; }
@@ -118,12 +126,11 @@ internal sealed class BacklogSources : IDisposable
     internal sealed record AddOutcome(BacklogSourceConfig? Source, string? Reason, string? Message);
 
     /// <summary>Adds a source for a project the caller has already resolved. Settings are checked here and by the adapter.</summary>
-    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, string? agent)
+    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, SourceStart start)
     {
         if (!_adapters.TryGetValue(kind, out var adapter))
             return new(null, "unknown-kind", $"No source adapter named {kind} (this host has: {string.Join(", ", _adapters.Keys.Order())})");
-        if (agent is not null && !BacklogAgents.IsValid(agent))
-            return new(null, "bad-agent", "The agent must be claude or agy");
+        if (start.Problem() is { } wrong) return new(null, wrong.Reason, wrong.Message);
         var known = adapter.Settings.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
         var clean = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, value) in settings)
@@ -145,25 +152,54 @@ internal sealed class BacklogSources : IDisposable
             if (all.Count >= MaxSources) refused = new(null, "too-many", $"A host keeps at most {MaxSources} sources");
             else if (all.Any(s => s.Kind == kind && s.Project == project && SameSettings(s.Settings, clean)))
                 refused = new(null, "duplicate", "That project already has this source");
-            return refused is not null ? null : new BacklogSourceConfig
+            return refused is not null ? null : With(new BacklogSourceConfig
             {
                 Id = "src_" + Guid.NewGuid().ToString("N")[..10],
                 Kind = kind,
                 Project = project,
                 ProjectName = projectName,
                 Settings = clean,
-                Agent = agent,
                 CreatedAt = Now,
                 // It may offer what was taken out of another source of the kind.
                 Dismissed = all.Where(s => s.Kind == kind).SelectMany(s => s.Dismissed).Distinct(StringComparer.Ordinal)
                     .TakeLast(MaxDismissed).ToList(),
-            };
+            }, start);
         });
         if (source is null) return refused ?? new(null, "not-saved", _service.NotSavedText);
         ServerLog.Log($"backlog: source {source.Id} ({kind}) added for {projectName}");
         Changed?.Invoke();
         // Its first items arrive now rather than at the next poll.
         Kick(source);
+        return new(source, null, null);
+    }
+
+    private static BacklogSourceConfig With(BacklogSourceConfig source, SourceStart start) => source with
+    {
+        Agent = start.Agent, Model = start.Model, Effort = start.Effort, Rules = start.Rules ?? [], SkipPermissions = start.SkipPermissions,
+    };
+
+    /// <summary>
+    /// Changes what a source's items start. Those it imported already keep what they were given: removing the source and adding
+    /// it again, the only way before this, dropped them and their plans.
+    /// </summary>
+    /// <param name="change">Given what they start now, what they are to start.</param>
+    /// <param name="byUser">Only the user widens what runs without permission questions.</param>
+    public AddOutcome Update(string id, Func<SourceStart, SourceStart> change, bool byUser)
+    {
+        (string Reason, string Message)? wrong = null;
+        var (outcome, source) = _service.ChangeSource(id, now =>
+        {
+            var was = new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.SkipPermissions);
+            var start = change(was);
+            wrong = start.Problem();
+            if (wrong is null && !byUser && was.SkipPermissions && start.SkipPermissions && !start.StartsTheSameAgentsAs(was))
+                wrong = ("window-only", "The user lets agy run without permission questions here, so only they can change which tasks it gets, in the window; or have it ask again in the same change");
+            return wrong is null ? With(now, start) : null;
+        });
+        if (wrong is { } why) return new(null, why.Reason, why.Message);
+        if (source is null) return outcome == BacklogService.Outcome.NotFound ? new(null, "not-found", "No such source") : new(null, "not-saved", _service.NotSavedText);
+        ServerLog.Log($"backlog: source {id} starts {source.Agent ?? BacklogAgents.Claude} now, with {source.Rules.Count} tag rule(s)");
+        Changed?.Invoke();
         return new(source, null, null);
     }
 
@@ -304,17 +340,26 @@ internal sealed class BacklogSources : IDisposable
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var imported = 0;
         string? notSaved = null;
-        foreach (var item in pull.Items.Take(MaxImportPerPull))
+        var waitingFor = asked.Values.ToLookup(i => i.Source?.Ref, StringComparer.Ordinal);
+        foreach (var (at, item) in pull.Items.Index())
         {
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
             if (notSaved is not null) continue;
+            var said = SaidOf(item);
+            if (waitingFor[item.Ref].FirstOrDefault() is { } waiting)
+            {
+                if (_service.FollowSource(waiting, said) == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
+                continue;
+            }
+            if (at >= MaxImportPerPull) continue;
+            var (agent, model, effort) = current.StartFor(item.Tags);
             var added = _service.AddFromSource(new BacklogService.AddRequest(
-                current.Project, current.ProjectName, current.Agent ?? BacklogAgents.Claude,
-                PromptOf(item), TitleOf(item), Cwd: null,
-                BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal,
+                current.Project, current.ProjectName, agent,
+                said.Prompt, said.Title, Cwd: null, said.Priority,
                 Estimate: null, Desktop: null,
-                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id)));
+                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id),
+                Model: model, Effort: effort, SkipPermissions: current.SkipPermissions && agent == BacklogAgents.Agy));
             if (added == BacklogService.Outcome.Done) imported++;
             // The next pull brings the rest: they are still ready there.
             else if (added == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
@@ -333,6 +378,10 @@ internal sealed class BacklogSources : IDisposable
         SetStatus(source.Id, s => s with { LastPullAt = Now, LastError = notSaved, Ready = pull.Items.Count, Imported = s.Imported + imported });
     }
 
+    /// <summary>What a source says of a task, as an item holds it.</summary>
+    private static SourceText SaidOf(SourceItem item) =>
+        new(TitleOf(item), PromptOf(item), BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal);
+
     private static string TitleOf(SourceItem item)
     {
         var line = string.Join(' ', (item.Title ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
@@ -345,7 +394,19 @@ internal sealed class BacklogSources : IDisposable
     {
         var prompt = (item.Prompt ?? "").Replace("\0", "");
         if (string.IsNullOrWhiteSpace(prompt)) prompt = item.Title ?? item.Ref;
-        return prompt.Length <= BacklogRpcHandler.MaxPromptChars ? prompt : prompt[..(BacklogRpcHandler.MaxPromptChars - 1)] + "…";
+        return Cut(prompt, BacklogRpcHandler.MaxPromptChars);
+    }
+
+    /// <summary>
+    /// At most <paramref name="max"/> characters, never half of one: half a character is saved as another one, and after a restart the
+    /// text would look changed in its source.
+    /// </summary>
+    internal static string Cut(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        var end = Math.Max(0, max - 1);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end] + "…";
     }
 
     private static string? UrlOf(string? url) =>
@@ -427,7 +488,7 @@ internal sealed class BacklogSources : IDisposable
             case SourceClaim.Claimed c:
                 ServerLog.Log($"backlog: claimed {source.Kind}:{reference} for {item.Id}");
                 return new BacklogClaim(new BacklogLease(holder, c.Lease.Grant, c.Lease.ExpiresAt, RenewSeconds(c.Lease.RenewEvery),
-                    Now, Now, BacklogLease.Held));
+                    Now, Now, BacklogLease.Held), Said: c.Item is { } now ? SaidOf(now) : null);
             case SourceClaim.Taken t:
                 NotClaimed();
                 SetStatus(id, s => s with { Skipped = s.Skipped + 1, LastSkip = $"{reference}: {t.Why}", LastSkipAt = Now });

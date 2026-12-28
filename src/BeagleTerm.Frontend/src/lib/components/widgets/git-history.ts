@@ -3,7 +3,8 @@
  * worked out by the host (`git.history.preview`) without changing the repository.
  */
 import { extractAnswer, extractQuestion, type Answer, type Question } from './history-answers';
-import { leads, titleOf, type Plan, type Texts } from './history-edit';
+import { leads, titleOf, type Chosen, type Plan, type Texts } from './history-edit';
+import { commitOf, rowsInPieces, wholeRows, type ChangedFile, type Split } from './history-split';
 
 export type RowOutcome = 'same' | 'replayed' | 'known' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
 
@@ -90,7 +91,7 @@ export interface RemoteCopy {
 }
 
 /** `into`: the commit the draft puts it in. `problem`: why it cannot go into one. */
-export interface OpenFile { status: string; path: string; into: string | null; problem: string | null }
+export interface OpenFile extends Partial<Chosen> { status: string; path: string; into: string | null; problem: string | null; /** `parts` are all it has. */ all?: boolean }
 
 export interface HistoryPreview {
   refusal: string | null;
@@ -99,6 +100,10 @@ export interface HistoryPreview {
   head: string | null;
   ontoHash: string | null;
   canApply: boolean;
+  /** The host can take commits apart. */
+  canSplit: boolean;
+  /** This host can put some of a file's changes into a commit. */
+  canPutParts: boolean;
   /** The host can remember answers; `remembered` names the ones this result uses. */
   canRemember: boolean;
   remembered: string | null;
@@ -126,10 +131,14 @@ export interface HistoryPreview {
   draft: HistoryDraft | null;
   proposal: Proposal | null;
   remoteCopy: RemoteCopy | null;
+  /** The commits the branch would have, oldest first: the files of each, by git's name, and what it is made of. Null while that is open. */
+  resultCommits: { tree: string; from: string[] }[] | null;
+  /** The host can run a command on each of them. */
+  canTest: boolean;
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const records = (v: unknown): Record<string, unknown>[] =>
@@ -177,8 +186,9 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const steps = Array.isArray(data.steps) ? data.steps.map(strings).filter((s) => s.length) : rows.map((r) => [str(r.hash)]);
   const kept = new Set(steps.flat());
   const openFiles = records(data.openFiles).filter((f) => str(f.path))
-    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null }));
-  const uncommitted = openFiles.flatMap(({ path, into }) => (into ? [{ path, into }] : []));
+    .map((f) => ({ status: str(f.status), path: str(f.path), into: str(f.into) || null, problem: str(f.problem) || null, ...choiceOf(f), all: f.all === true }));
+  const splits = extractSplits(data.splits);
+  const uncommitted = openFiles.flatMap((f) => (f.into ? [{ path: f.path, into: f.into, ...choiceOf(f) }] : []));
   return {
     mergeBase: str(data.mergeBase) || null,
     plan: {
@@ -188,15 +198,20 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
       // Kept from a newer session server; this one would refuse every edit that has it.
       answers: answers(data.answers).filter((a) => a.take !== 'ask' || data.canRemember === true),
       ...(uncommitted.length ? { uncommitted } : {}),
+      ...(splits.length ? { splits } : {}),
     },
     draft: extractDraft(data.draft),
     proposal: extractProposal(data.proposal),
     remoteCopy: extractCopy(data.remoteCopy, str(data.branch)),
+    resultCommits: Array.isArray(data.resultCommits) ? records(data.resultCommits).map((c) => ({ tree: str(c.tree), from: strings(c.from) })) : null,
+    canTest: data.canTest === true,
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
     head: str(data.head) || null,
     ontoHash: str(data.ontoHash) || null,
     canApply: data.canApply === true,
+    canSplit: data.canSplit === true,
+    canPutParts: data.canPutParts === true,
     canRemember: data.canRemember === true,
     remembered: str(data.remembered) || null,
     unfinished: extractUnfinished(data.unfinished),
@@ -229,6 +244,31 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     uncommitted: str(data.uncommitted) || null,
   };
 }
+
+const choiceOf = (f: { parts?: unknown; diff?: unknown }): Chosen | null =>
+  (Array.isArray(f.parts) && str(f.diff) ? { parts: f.parts.map(num), diff: str(f.diff) } : null);
+
+function extractSplits(value: unknown): Split[] {
+  return records(value).filter((s) => str(s.hash) && Array.isArray(s.pieces)).map((s) => ({
+    hash: str(s.hash),
+    pieces: (s.pieces as unknown[]).map((piece) => records(piece).map((c) => ({
+      path: str(c.path), ...(Array.isArray(c.parts) ? { parts: c.parts.map(num) } : {}),
+    }))),
+  }));
+}
+
+/** What a commit changes, or null when the host cannot list it. */
+export function extractChanges(value: Record<string, unknown>): ChangedFile[] | null {
+  if (str(value.refusal) || !Array.isArray(value.files)) return null;
+  return records(value.files).map((f) => ({
+    path: str(f.path), status: str(f.status), binary: f.binary === true,
+    parts: records(f.parts).map((p) => ({ line: num(p.line), removed: num(p.removed), added: num(p.added), text: typeof p.text === 'string' ? p.text : null })),
+  }));
+}
+
+/** The preview with a row for every piece of `plan`, also while the host has not answered for it yet. */
+export const inPieces = (p: HistoryPreview | null, plan: Plan): HistoryPreview | null =>
+  (p && plan !== p.plan ? { ...p, rows: rowsInPieces(p.rows, plan.splits) } : p);
 
 function extractCopy(value: unknown, branch: string): RemoteCopy | null {
   if (!value || typeof value !== 'object') return null;
@@ -263,6 +303,7 @@ export function refusalText(p: HistoryPreview): string {
     case 'merge-commits': return `Your branch has ${count(p.mergeCount, 'merge commit')} that ${base} does not have. `
       + 'This view cannot show the result for merge commits yet.';
     case 'too-long': return `${p.commitCount} commits are too many for this view.`;
+    case 'cannot-split': return 'A commit of your draft cannot be split like this, or its changes are too large. Press Undo until the split is gone.';
     default: return 'git could not work out the result.';
   }
 }
@@ -290,23 +331,28 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const words = written ? `, ${written} with a new message` : '';
   if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}${words}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} ${!plan.splits?.length ? 'in a new order' : plan.dropped.length || p.rows.some((r) => r.outcome === 'already-there' || r.outcome === 'empty') ? 'with some changes left out' : 'with changes moved between them'}${where}${words}`;
     return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
   if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
   if (p.newOnBase === 0) return words ? `${count(p.commitCount, 'commit')}${words}` : `Your branch is already on the latest ${base}`;
-  const left = p.rows.filter((r) => r.outcome === 'already-there').length;
+  const stays = new Set(p.rows.filter((r) => r.outcome !== 'already-there').map((r) => commitOf(r.hash)));
+  const left = wholeRows(p.rows).filter((r) => !stays.has(r.hash)).length;
   const moved = `${count(p.commitCount - left, 'commit')}${where}`;
   return `${moved}${left ? `, ${left} left out` : ''}${words}`;
 }
 
 /** Every commit is its own and in its place; the messages can still differ. */
-const sameOrder = (p: HistoryPreview, plan: Plan): boolean =>
-  plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
+const sameOrder = (p: HistoryPreview, plan: Plan): boolean => {
+  // The pieces of a commit that are together again are that commit.
+  const rows = wholeRows(p.rows);
+  return !plan.dropped.length && plan.steps.length === rows.length && plan.steps.every((s, i) => s.every((h) => commitOf(h) === rows[i].hash));
+};
 
 /** What the commits are called with this plan. */
 export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {
-  const row = (hash: string) => p?.rows.find((r) => r.hash === hash);
+  // A proposal names whole commits, also one that the draft has in pieces.
+  const row = (hash: string) => p?.rows.find((r) => r.hash === hash) ?? p?.rows.find((r) => commitOf(r.hash) === hash);
   return {
     subject: (hash) => (hash in plan.messages ? titleOf(plan.messages[hash]) : row(hash)?.subject ?? ''),
     message: (hash) => plan.messages[hash] ?? row(hash)?.message ?? null,
@@ -333,8 +379,8 @@ export function barCells(p: HistoryPreview): Cell[] {
   const others = [...new Set(p.rows.filter((r) => r.outcome !== 'same').flatMap((r) => r.branches))];
   // With a draft they are listed beside Apply, each with what becomes of it.
   if (others.length && (p.stack === null || !p.draft)) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
-  const pushed = p.rows.filter((r) => r.onRemote && r.outcome !== 'same').length;
-  if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}: would need a force push`, tone: 'warn' });
+  const pushed = new Set(p.rows.filter((r) => r.onRemote && r.outcome !== 'same').map((r) => commitOf(r.hash))).size;
+  if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}. The next push has to replace ${pushed === 1 ? 'it' : 'them'} there`, tone: 'warn' });
   return cells;
 }
 
@@ -381,8 +427,14 @@ export function layout(p: HistoryPreview, plan: Plan = p.plan): Columns {
 
 export interface Columns { before: HistoryRow[]; after: ResultRow[]; joins: Join[] }
 
+/** Every commit is still its own and in its place, under its own title: beside it the branch as it is now says nothing. */
+export function isSameList({ before, after }: Columns): boolean {
+  return before.length === after.length && after.every((r, i) => r.sources.length === 1 && !r.reworded && r.sources[0].hash === before[i].hash);
+}
+
 /** The branch without any change, in the same shape, to look at in place of the result. */
 export function asItIs(p: HistoryPreview): Columns {
+  p = { ...p, rows: wholeRows(p.rows) };
   const { before, after, joins } = layout(p, { steps: p.rows.map((r) => [r.hash]), dropped: [], messages: {} });
   return { before, after: after.map((r) => ({ ...r, outcome: 'same' })), joins: joins.map((j) => ({ ...j, outcome: 'same' })) };
 }

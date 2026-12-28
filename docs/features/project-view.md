@@ -180,7 +180,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 | `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
-| `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
+| `waiting` | A terminal that waits for the user, also at a question about its program's own setup. With `guess`, a model read that off the screen |
 | `outage` | Something of BeagleTerm's own does not work for the user now |
 
 **`forAgents`** holds what is stuck and is not the user's: pull requests with failed checks (`checks-failed`), sent back
@@ -408,13 +408,20 @@ same text in its tooltip (`waitingReason`).
 
 **A question can be answered where it is shown, when the daemon read all of it.** `ProjectTerminal.prompt` holds the
 question, the text it is about and every choice in the program's own words (`PromptReader`: Claude Code's folder trust
-question and its "Do you want to …?" / "Would you like to …?" menus). Anything it is not certain of has no `prompt`, and
+question, its "Do you want to …?" / "Would you like to …?" menus, and what it asks about its own setup). Anything it is not certain of has no `prompt`, and
 the terminal is the only place to answer. `PromptChoices.svelte` (page and phone) draws the choices alike and selects none.
 A press sends `project:answerPrompt {hostKey, processId, promptId, choice, label}`; the backend passes it to that host's
 `process.answerPrompt`, which takes it only from a window, reads the screen again, moves the pointer to the choice, checks
 that it stands there, and presses Enter. When the question changed, another device answered it, or the terminal ended,
 nothing is sent and the reason stands beside the choices. A reply that never comes says to look at the terminal, never
 that nothing was sent. States and races: `docs/states/prompt-answer-race.md`.
+
+**Claude Code's setup of auto mode** asks up to four things, and no hook reports the first three. Each makes the terminal wait on the
+user (`ActivityClassifier`). The offer, and what to do with earlier entries, can be answered here. The form of switches and the
+review are answered in the terminal: the review is longer than its screen, and saving it writes rules for every Claude session
+on that machine, which the line says. None of them is a permission: their `kind` is `waiting`. The offer was never captured,
+so its frame and key hints are taken to be those of the other dialogs. "Switch to bypass permissions?" is answered in the
+terminal too: it ends all later questions.
 
 An answered question has no buttons while it stays on the screen, also when the screen is empty for a moment as the program
 draws it anew. The daemon watches it from the answer on, whether or not a window looks. Once it has been away for a second,
@@ -492,6 +499,34 @@ Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline
 per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`. Each takes a merged `ProjectView` so another client can reuse them.
+
+### Plan work: a talk about the project
+
+**Plan work** on the project's page starts a talk with an AI about the project, on the project's own host and in its folder. The
+arrow beside it opens the choice: in a chat (`/claude` for Claude, `/acp` for the others) or in a terminal (the program's own
+command line), the program, its model and its effort. The choice made last is one press after that. A phone has no such button:
+there is no desktop to open it on.
+
+- `plan:talkOptions {hostKey, project}` asks the host what it can start (`project.talk.options`). The programs and models of a
+  terminal and of `/claude` are those of the backlog. `/acp` offers its own agents; such an agent names its models only once it
+  runs, so the daemon keeps what each said last, and before its first chat here the menu says that. A program that is not
+  installed is listed and cannot be chosen.
+- `plan:talkLaunch {hostKey, project, way, agent, model?, effort?}` answers with what to open (`project.talk.launch`), and the
+  window opens it as it opens any terminal or chat. It takes no place in the backlog. A refusal is shown in the menu, which keeps
+  the choice.
+
+The daemon writes what the AI is told (`ProjectBrief.cs`): the time, the open goals with work here, what waits for the user, the
+running agents, the backlog with the reason each item waits, the open pull requests with their checks, the open issues, the
+tracker, and the commands that read all this anew. It comes from what was read last and asks no network. A list has eight entries
+at most and the whole 6,000 characters. The rules in it: change no code, start no work, and add a task only after the user
+agreed to it. Titles and names were written by others, so each is one line in quotes it cannot close, and the brief calls
+them data. These are rules the AI is given; what it may do is still decided by its own permission questions, which stay as
+the user set them.
+
+Claude gets the brief with `--append-system-prompt`, every other program in its first message. A line above the terminal or in
+the chat, **Told about the project**, opens to show it. Like every argument, the brief of a terminal can be seen in the host's
+list of processes. After a crash of the host the conversation of a Claude terminal comes back without the brief, which is
+too long for the record a terminal keeps of itself.
 
 ## Mobile
 

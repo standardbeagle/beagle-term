@@ -246,6 +246,8 @@ export interface PlanScene {
   work: Record<string, WorkResult>;
   /** What this computer's `backlog:list` answers, where a scene needs more of the items than their plan says. */
   listed?: Record<string, unknown>;
+  /** What this computer's `project:list` answers: a project its registry holds is one that work can be added to. */
+  registered?: { projects: Array<Record<string, unknown>> };
   /** What `goal:list` answers, and what the page changed of it (goal-fixtures.ts); made with the first question. */
   goals?: PlanHost<GoalsResult>[];
   /** Hosts that have not got the last change of the goals. */
@@ -696,6 +698,18 @@ export function summaryFor(reply: unknown, payload: Record<string, unknown>): un
 }
 
 /** The reply of the window's backend to a `plan:*` request in this scene. */
+/** What the invented hosts can hold a talk about a project with ("Plan work"). */
+const TALK = {
+  folder: '/home/mira/orchard',
+  agents: [
+    { way: 'chat', agent: 'claude', name: 'Claude', missing: null, models: ['opus', 'sonnet'], efforts: ['low', 'medium', 'high'], effortInModel: false },
+    { way: 'chat', agent: 'codex', name: 'Codex', missing: null, models: [], efforts: [], effortInModel: false },
+    { way: 'chat', agent: 'opencode', name: 'OpenCode', missing: 'OpenCode is not installed on this host', models: [], efforts: [], effortInModel: false },
+    { way: 'terminal', agent: 'claude', name: 'Claude', missing: null, models: ['opus', 'sonnet'], efforts: ['low', 'medium', 'high'], effortInModel: false },
+    { way: 'terminal', agent: 'agy', name: 'Antigravity', missing: null, models: ['gemini-helium-high'], efforts: ['low', 'high'], effortInModel: true }
+  ]
+};
+
 export function answerPlan(scene: PlanScene, type: string, payload: Record<string, unknown> = {}): unknown {
   const only = <T>(hosts: PlanHost<T>[]) => ({ hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts });
   switch (type) {
@@ -713,6 +727,7 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
       const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
       return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
     }
+    case 'plan:talkOptions': return asSent({ hosts: [host(TALK, { hostKey: String(payload.hostKey) })] });
     case 'backlog:list':
       if (!scene.listed) throw new Error(`No such question: ${type}`);
       return asSent(scene.listed);

@@ -168,7 +168,7 @@ internal static class ServerLog
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            DiskGuard = new DiskSpaceGuard(LogPath, DiskSpaceGuard.FloorFromEnvironment(), "daemon log writes");
+            DiskGuard = new DiskSpaceGuard(LogPath, DiskSpaceGuard.HostFloor, "daemon log writes");
         }
         catch
         {

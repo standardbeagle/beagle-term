@@ -116,10 +116,12 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 // Probes, sent as the user's message:
 //   /permission  asks to use Write and BLOCKS the turn on the answer -> "PERMISSION: allow|deny"
 //   /ask         asks a question (AskUserQuestion) and blocks       -> "ANSWER: <answer>|(dismissed)"
+//   /ask several asks two questions in one call, the second with several choices -> "ANSWER: <first> | <second>"
 //   /permission long, /ask long   the same with a command, or a question, of 60 lines
 //   /hang        starts a turn that never ends on its own (only an interrupt ends it)
 //   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
-//   /fail        a turn that ends at once with an error result (is_error: true)
+//   /fail        a turn that ends at once with an error result (is_error: true) and its reason
+//   /tools       a turn as the real CLI sends one: text, a tool call, text, the blocks of a message under one id
 //   /stream <n> <ms>  the real CLI's subscription report (rate_limit_event, a window resetting in 5h), then n
 //                assistant paragraphs <ms> apart, then the result: a long answer arriving, as the perf specs need
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
@@ -171,7 +173,7 @@ function onControlResponse(response) {
     text = 'PERMISSION: ' + (answer.behavior === 'allow' ? 'allow' : 'deny');
   } else {
     const answers = answer.behavior === 'allow' && answer.updatedInput && answer.updatedInput.answers;
-    text = 'ANSWER: ' + (answers ? Object.values(answers).join(', ') : '(dismissed)');
+    text = 'ANSWER: ' + (answers ? Object.values(answers).join(' | ') : '(dismissed)');
   }
   emitText(text);
   emitResult(text);
@@ -217,6 +219,13 @@ function onUserMessage(content) {
   } else if (hostPrompts && content === '/ask long') {
     askHost('question', 'AskUserQuestion', { questions: [{ question: lines('Which color for part'), header: 'Color',
       options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
+  } else if (hostPrompts && content === '/ask several') {
+    askHost('question', 'AskUserQuestion', { questions: [
+      { question: 'Which color?', header: 'Color', multiSelect: false,
+        options: [{ label: 'red', description: 'A warm one' }, { label: 'blue', description: 'A cold one' }] },
+      { question: 'Which extras?', header: 'Extras', multiSelect: true,
+        options: [{ label: 'gift wrap', description: 'In paper' }, { label: 'tracking', description: 'A link by mail' }, { label: 'reviews', description: 'Stars' }] },
+    ] });
   } else if (hostPrompts && content === '/ask') {
     askHost('question', 'AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Color',
       options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
@@ -256,10 +265,21 @@ function onUserMessage(content) {
       } else { slowTimer = null; emitText('Stream: done'); emitResult('Stream: done'); }
     };
     next();
+  } else if (content === '/tools') {
+    const block = (id, b) => emit({ type: 'assistant', message: { model, id, type: 'message', role: 'assistant', content: [b],
+      stop_reason: null }, parent_tool_use_id: null, session_id: sessionId });
+    const first = 'msg_mock_' + (++seq);
+    block(first, { type: 'text', text: 'Before the tool.' });
+    block(first, { type: 'tool_use', id: 'toolu_mock_' + seq, name: 'Bash', input: { command: 'echo hi' } });
+    emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_mock_' + seq, content: 'hi' }] },
+      session_id: sessionId });
+    block('msg_mock_' + (++seq), { type: 'text', text: 'After the tool.' });
+    emitResult('After the tool.');
   } else if (content === '/fail') {
     emitText('Failing...', null);
     turnOpen = false;
     emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1,
+      errors: ['The mock disk is full'],
       session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
   } else {
     emitResponse(content || '(empty)');

@@ -5,11 +5,17 @@ using System.Text;
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>What is paused: everything (<see cref="Global"/>) and/or named projects.</summary>
-internal sealed record BacklogPause(bool Global, IReadOnlySet<string> Projects)
+/// <param name="Leftovers">
+/// Projects with work that is not on main and that nobody brings there: only the items that settle it start. Never saved; it follows from
+/// the branches (<see cref="Branches.BranchLedger"/>).
+/// </param>
+internal sealed record BacklogPause(bool Global, IReadOnlySet<string> Projects, IReadOnlySet<string>? Leftovers = null)
 {
     public static readonly BacklogPause None = new(false, new HashSet<string>(StringComparer.Ordinal));
 
     public bool Blocks(string project) => Global || Projects.Contains(project);
+
+    public bool Blocks(BacklogItem item) => Blocks(item.Project) || item.Settles is null && Leftovers?.Contains(item.Project) == true;
 }
 
 /// <summary>
@@ -34,7 +40,7 @@ internal static class BacklogOrder
 
     /// <summary>An item that may start now: not paused, not held back after a failed start.</summary>
     public static bool IsEligible(BacklogItem i, BacklogPause pause, DateTime now) =>
-        i.MayStart && !pause.Blocks(i.Project) && (i.NotBefore is null || i.NotBefore <= now);
+        i.MayStart && !pause.Blocks(i) && (i.NotBefore is null || i.NotBefore <= now);
 
     /// <summary>The next item to start, or null when nothing is eligible.</summary>
     public static BacklogItem? Next(IEnumerable<BacklogItem> items, BacklogPause pause,
@@ -69,7 +75,7 @@ internal static class BacklogOrder
     public static IReadOnlyList<BacklogItem> Sequence(IEnumerable<BacklogItem> items, BacklogPause pause,
         IReadOnlyDictionary<string, DateTime> lastStartByProject, DateTime now, int free)
     {
-        var waiting = items.Where(i => i.MayStart && !pause.Blocks(i.Project)).ToList();
+        var waiting = items.Where(i => i.MayStart && !pause.Blocks(i)).ToList();
         var order = AskedFirst(waiting).ToList();
         var queues = waiting.Except(order)
             .GroupBy(i => i.Project, StringComparer.Ordinal)

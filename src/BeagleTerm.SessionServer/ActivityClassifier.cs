@@ -34,6 +34,12 @@ internal static partial class ActivityClassifier
     public const string Idle = "idle";
     public const string Unknown = "unknown";
 
+    /// <summary>
+    /// What Claude Code's review of its auto mode setup is said to ask: the review has no question of its own, and what saving
+    /// does stands in none of its rows.
+    /// </summary>
+    internal const string SetupReview = "Review auto mode setup: saving applies to every Claude session on its machine";
+
     /// <summary>Output must have been quiet this long before a prompt is believed.</summary>
     internal static readonly TimeSpan QuietBeforePrompt = TimeSpan.FromMilliseconds(1200);
 
@@ -329,7 +335,8 @@ internal static partial class ActivityClassifier
     /// window; a dialog listing described options is taller, and its own footer (which the choice
     /// regex then requires) is what makes reading further up safe.
     /// </param>
-    private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines);
+    /// <param name="Says">What it asks, for a dialog whose own rows do not say it; null: the question as matched.</param>
+    private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines, string? Says = null);
 
     /// <summary>
     /// Every pattern here is compiled at build time and has no time limit. A limit is the clock's: it also runs out for a
@@ -389,6 +396,13 @@ internal static partial class ActivityClassifier
     // "to navigate" is read to its end each time, and that once more for each question above it.
     [GeneratedRegex(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]{0,80}\bEsc to cancel\b", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex DialogFooter { get; }
+
+    [GeneratedRegex(@"(?m)^[ \t]*(?:❯[ \t]*)?Looks good — save it[ \t]*$", Exact)]
+    private static partial Regex SetupReviewSave { get; }
+
+    // To the end of the screen: the same rows in a reply have the input box below them.
+    [GeneratedRegex(@"\bDiscard and exit[ \t]*\n(?:[ \t]*[↑↓] ?\d+ more lines?[ \t]*\n)?\s*enter to confirm\b[^\n]{0,80}(?>\s*)\z", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex SetupReviewEnd { get; }
 
     /// <summary>
     /// What an agent CLI draws while a turn is in progress, keyed like <see cref="Rules"/>. On the live
@@ -521,6 +535,9 @@ internal static partial class ActivityClassifier
                 // chrome (a status line padded across a wide terminal) is no question made of its own padding.
                 new(QuestionRow, DialogFooter,
                     Reach: 40),
+                // The review at the end of its auto mode setup: a text longer than the screen, over two choices, that asks
+                // no question. Its hook speaks only some seconds later.
+                new(SetupReviewSave, SetupReviewEnd, Says: SetupReview),
             ],
 
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
@@ -662,6 +679,7 @@ internal static partial class ActivityClassifier
         // permission prompt whose question another rule matched.
         Match? asked = null;
         var askedOffset = 0;
+        string? says = null;
         foreach (var rule in rules)
         {
             // A rule that reaches further reads a longer tail; its choices must still be on the live end.
@@ -678,12 +696,13 @@ internal static partial class ActivityClassifier
                 {
                     asked = q;
                     askedOffset = offset;
+                    says = rule.Says;
                 }
                 break;
             }
         }
         if (asked is not null)
-            return new Verdict(NeedsInput, QuestionText(asked), Marked: marked, Background: background);
+            return new Verdict(NeedsInput, says ?? QuestionText(asked), Marked: marked, Background: background);
 
         return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
     }

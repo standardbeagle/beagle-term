@@ -44,6 +44,8 @@
   import { createPacer } from '$lib/utils/paced-value';
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
+  import { splitBrief, type ProjectBrief } from '$lib/utils/project-brief';
+  import ProjectBriefLine from './ProjectBrief.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -119,6 +121,8 @@
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
      */
     surfaceOwner?: string | null;
+    /** What the agent was told about the project outside the conversation. One told in a message is shown there. */
+    brief?: ProjectBrief | null;
     /** The session manager the agent runs under: attached files go to its host. */
     sessionManagerId?: string;
     /** Extra content in header-left (model selector). */
@@ -173,7 +177,7 @@
   }
 
   let {
-    session, surfaceOwner = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
@@ -794,8 +798,12 @@
         e.preventDefault();
         slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
       case 'Tab':
-      case 'Enter':
-        e.preventDefault(); applySlash(slashMatches[slashIndex]); return true;
+      case 'Enter': {
+        const command = slashMatches[slashIndex];
+        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
+        if (e.key === 'Enter' && !command.input && session.inputValue === '/' + command.name) return false;
+        e.preventDefault(); applySlash(command); return true;
+      }
       case 'Escape':
         e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
       default:
@@ -912,6 +920,7 @@
        the transcript, which keeps the rest of the height. -->
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
+  {#if brief}<ProjectBriefLine {brief} />{/if}
   <div class="messages" bind:this={messagesRef}>
     <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
          The daemon reduced the turns; layoutTranscript only places what it sent. -->
@@ -956,7 +965,8 @@
               <span class="markdown-pending">{message.content}</span>
             {/if}
           {:else}
-            {message.content}
+            {@const told = message.role === 'user' ? splitBrief(message.content) : null}
+            {told?.before ?? message.content}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
           {/if}
           {#if message.isStreaming}
             <span class="cursor">&#9610;</span>

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -171,12 +172,18 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The prefix of the tag of a terminal an outside supervisor runs a service in: shown, never taken back or ended.</summary>
     internal const string OutsideServiceTagPrefix = "service-outside:";
 
+    /// <summary>The prefix of the tag of a test that runs on a commit of a draft (<see cref="HistoryTests.HistoryTestRuns"/>).</summary>
+    internal const string HistoryTestTagPrefix = "history-test:";
+
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
 
     internal static bool IsServiceTag(string tag) => tag.StartsWith(ServiceTagPrefix, StringComparison.Ordinal)
         || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
 
-    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag);
+    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag)
+        || IsHistoryTestTag(tag);
+
+    private static bool IsHistoryTestTag(string tag) => tag.StartsWith(HistoryTestTagPrefix, StringComparison.Ordinal);
 
     /// <summary>
     /// The daemon itself keeps this process running: an add-on, or a service of its own. Not the terminal an outside supervisor
@@ -226,22 +233,57 @@ internal sealed partial class ProcessRpcHandler
         bool Goes(string tag) => tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal) && gone(tag);
     }
 
+    /// <summary>One of <see cref="UndeclaredServices"/> failed: its name, its command and its exit code, null when nobody saw how it ended.</summary>
+    internal Action<string, IReadOnlyList<string>, int?>? UndeclaredFailed { get; set; }
+
+    /// <summary>
+    /// The services' line is the only place that showed it, so its failure is said, as that of a service nothing starts again.
+    /// Not one the user or this server stopped.
+    /// </summary>
+    private void TellIfUndeclaredFailed(ManagedProcess? process, int? exitCode, RunOutcome outcome)
+    {
+        if (exitCode == 0 || outcome.Outcome == RunOutcome.Cancelled || process is not { StaysOn: true, IsService: false, Stopped: false, NeverRan: false }) return;
+        var command = AskedCommandOf(process);
+        try { UndeclaredFailed?.Invoke(TerminalNameOf(process).Name, command is { } c ? [c.Command, .. c.Args] : [process.Model.Command], exitCode); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: the failure of {process.Model.Id} was not said: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The live programs that stay on and have no service's entry, as <c>service.list</c> shows them.</summary>
+    internal IReadOnlyList<Addons.AddonView> UndeclaredServices()
+    {
+        var now = DateTime.UtcNow;
+        return LiveProcesses().Where(p =>
+        {
+            if (p.IsService) return false;
+            p.CurrentActivity(now); // looks its agent up
+            return p.StaysOn;
+        }).OrderBy(p => p.Model.StartedAt).Select(p => new Addons.AddonView(TerminalNameOf(p).Name,
+            AskedCommandOf(p)?.Command ?? p.Model.Command,
+            Posts.PostRpcHandler.HostName(), Enabled: true, Service: false, Addons.AddonStates.Running, p.Id,
+            new DateTimeOffset(DateTime.SpecifyKind(p.Model.StartedAt, DateTimeKind.Utc)), RetryAt: null, LastError: null, LastErrorAt: null,
+            LastOutput: null, RecentCrashes: 0, Says: Addons.DaemonAddonHost.WordOf(p))).ToList();
+    }
+
     /// <summary>
     /// The program an operation's terminal was started to run, as it was asked (<c>bctl op start -- prog args</c>, before any
     /// booking wrapped it); null for a terminal that is not an operation. What Settings > Add-ons offers to keep running.
     /// </summary>
-    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId)
+    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId) =>
+        TryGetLiveProcess(processId, out var managed) ? AskedCommandOf(managed) : null;
+
+    private static (string Command, IReadOnlyList<string> Args)? AskedCommandOf(ManagedProcess managed)
     {
-        if (!TryGetLiveProcess(processId, out var managed) || managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
+        if (managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
             || !spec.TryGetProperty("command", out var c) || c.GetString() is not { Length: > 0 } command) return null;
         var args = spec.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Array
             ? a.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString()! : x.GetRawText()).ToList() : [];
         return (command, args);
     }
 
-    /// <summary>A handed-over terminal's tags: an add-on's or a service's only from a donor that kept that tag to itself.</summary>
+    /// <summary>A handed-over terminal's tags: an add-on's, a service's or a test's only from a donor that kept that tag to itself.</summary>
     internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
-        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))).ToArray();
+        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))
+            && (handed.HistoryTestTagsReserved || !IsHistoryTestTag(t))).ToArray();
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

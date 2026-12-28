@@ -74,6 +74,8 @@ import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
+import { findSessionProcess } from '$lib/utils/object-actions';
+import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { agentProcesses } from './agent-processes.svelte';
 import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
@@ -888,6 +890,8 @@ function createDesktopStore() {
       desktopUnreadCounts = n;
     },
     getForegroundProcessId: () => currentDesktop()?.foregroundProcessId ?? null,
+    shellAt: (proc) => consoleStore.shellAt(proc),
+    shellRow: (processId) => consoleStore.shellRow(processId),
     getActiveSessionId: () => {
       const d = currentDesktop();
       return d?.processes.find((p) => p.id === d.foregroundProcessId)?.sessionId ?? null;
@@ -992,6 +996,7 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    adoptProcess: (processId, sessionManagerId, command) => processStore.adoptProcess(processId, sessionManagerId, command),
     // The user has just asked for this terminal, so its tile must not vanish without a word, as a reload's may.
     bringUp: (desktopId, tile) => {
       void restore.bringBackDesktopPty(desktopId, tile.id, () =>
@@ -1839,7 +1844,14 @@ function createDesktopStore() {
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
-    if (blocks.length === 0 && !live) return false;
+    if (blocks.length === 0 && !live) {
+      // A tile that draws no terminal: placed or restored, its host not connected through yet. Its row says "running" all
+      // the same, and nothing else would ever tell it.
+      const tiles = desktops.flatMap((d) => d.processes)
+        .filter((p) => p.type === 'pty' && p.daemonProcessId === sessionId && p.state !== 'exited' && !holdsRunningTerminal(p.id));
+      for (const tile of tiles) retireExitedTile(tile.id, exitCode, outcome);
+      return tiles.length > 0;
+    }
     // Its program never ran (the daemon says so, in words): the block ends as any failed start, and can ask again.
     if (failedStart) for (const { executionId, ownerId } of held) updateProcessStateFn(ownerId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
@@ -2904,6 +2916,14 @@ function createDesktopStore() {
         || consoleStore.machineShellsOf(p.id).some((s) => s.sessionManagerId === smId))).map((p) => ({ desktopId: d.id, processId: p.id })));
       const front = exec.captureTarget()?.processId;
       return all.find((c) => c.processId === front) ?? all.find((c) => c.desktopId === activeDesktopId) ?? all[0];
+    },
+    /** Where session `smId` is, as a target: a process that holds it, else a console that has it as another machine's shell. */
+    placeOfSession(smId: string): ExecutionTarget | null {
+      const own = findSessionProcess(desktops, activeDesktopId, smId);
+      if (own) return own;
+      const at = this.consoleOfSession(smId);
+      const shell = at && consoleStore.machineShellsOf(at.processId).find((s) => s.sessionManagerId === smId);
+      return at && shell ? { ...at, shell } : null;
     },
     /** The process a captured target names, or undefined once its tab is gone. */
     resolveExecutionTarget: exec.resolveTarget,

@@ -12,6 +12,17 @@
 // was taken, and before its terminal opened, leaves it to the next one as Entered: it is weighed again. What happens once the
 // terminal opens is backlog-start's.
 //
+// An agent whose terminal stays open rests between its turns. When its own work is on main, it holds nothing either ("Open"), until it
+// goes on: a new prompt, or a changed file. Whether all is on main is read from git, which takes a moment, so in the step that frees its
+// files the daemon asks again whether it still rests. One that rests with nothing to show has not begun, or worked where nobody looks:
+// it goes on holding. That it went on is seen a moment later ("Back"), so whoever starts asks for it in the same step, and an item that
+// only is ready gives way. An item that had already started when the agent went on can't be called back: both work, each in its own copy
+// ("Beside"), and nothing else starts there. Its terminal may also be closed before anybody saw it go on: what was said of its work before
+// that no longer counts, and its folder is looked at once more.
+//
+// The user may name a file as shared after main changed there. When nothing else had changed, the plan fits again without a look, whatever the
+// item is doing at that moment.
+//
 // The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
 // plan is there. That too may fall between the weighing and the write.
 //
@@ -20,10 +31,13 @@
 //
 // Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
-// and an item that was put back does not start (`what-is-held-back-waits`).
+// an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while its work is on main
+// (`only-landed-work-is-free`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
 // The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
 // (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
-// the write does not mind that the item was put back meanwhile (`held`).
+// the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
+// read (`freed-late`); one that rests with nothing to show is taken for finished (`not-begun`); a start goes by an older look at the
+// agents (`old-look`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`).
 model "backlog-ready"
 fixture "two-entered-items-that-overlap"
 
@@ -52,10 +66,26 @@ machine "Plan" {
         roles "agent"
         requires "a is Entered" bound=#true
     }
+    action "share-what-changed" environment=#true description="the user names all that changed there as shared files: the plan fits as it is" {
+        move from="Passed" to="Fits"
+        roles "user"
+        requires "f is Open" bound=#true
+    }
     action "no-longer-fits" environment=#true description="an agent looked again: the plan must be written anew" {
         move from="Passed" to="None"
         roles "agent"
         requires "a is Entered" bound=#true
+    }
+}
+
+machine "Sharing" {
+    state "Open" initial=#true terminal=#true observe="the user may still name what changes there as shared files"
+    state "Never" terminal=#true observe="what changes there is nothing to share, so no item may count on it"
+    instance "f"
+
+    action "nothing-to-share" environment=#true description="what changes there has to be compared with the plan" {
+        move from="Open" to="Never"
+        roles "user"
     }
 }
 
@@ -71,6 +101,10 @@ machine "Item" {
     state "Ready" terminal=#true observe="the item is listed as Ready to run"
     state "Taken" observe="the item is on record as starting; its terminal is not open"
     state "Running" observe="its agent works"
+    state "Rests" terminal=#true observe="its agent rests at its prompt; it holds its files"
+    state "Open" terminal=#true observe="its agent rests, its terminal is open, and its files are free: its work is on main"
+    state "Back" observe="its agent has gone on, and the daemon has not seen it yet"
+    state "Beside" observe="its agent has gone on after the other item had started: both work, each in its own copy"
     state "Unlanded" terminal=#true observe="its agent is done; its work is not on main"
     state "Landed" terminal=#true observe="its work is on main, or was given up"
     instance "a"
@@ -103,9 +137,107 @@ machine "Item" {
         move from="Running" to="Unlanded"
         roles "agent"
     }
+    action "rest" environment=#true description="its agent ends its turn; its terminal stays" {
+        move from="Running" to="Rests"
+        roles "agent"
+    }
+    action "work-on" environment=#true description="its agent takes a prompt, or goes on by itself" {
+        move from="Rests" to="Running"
+        roles "user" "agent"
+    }
+    action "end-resting" environment=#true description="its terminal is closed" {
+        move from="Rests" to="Unlanded"
+        roles "user"
+    }
+    action "end-open" environment=#true description="its terminal is closed; its work is on main already" {
+        move from="Open" to="Landed"
+        roles "user"
+    }
+    action "agent-goes-on" environment=#true description="an agent whose files are free takes a prompt" {
+        move from="Open" to="Back"
+        roles "user" "agent"
+        requires "not (b is Working)" bound=#true
+    }
+    action "agent-goes-on-beside" environment=#true description="the same, after the other item has started" {
+        move from="Open" to="Beside"
+        roles "user" "agent"
+        requires "b is Working" bound=#true
+    }
+    action "see-it-work" description="the daemon sees that it works: it holds its files again" {
+        move from="Back" to="Running"
+        roles "daemon"
+        requires "not (b is Ready)" bound=#true
+    }
+    action "see-it-work-over-ready" description="the same, and the other item, which is only ready, is Entered again" {
+        move from="Back" to="Running"
+        roles "daemon"
+        requires "b is Ready" bound=#true
+        effect instance="b" from="Ready" to="Entered"
+    }
+    action "end-unseen" environment=#true description="its terminal is closed before the daemon saw it work: what it left holds its files" {
+        move from="Back" to="Unlanded"
+        roles "user"
+        requires "not (b is Ready)" bound=#true
+    }
+    action "end-unseen-over-ready" environment=#true description="the same, and the other item, which is only ready, is Entered again" {
+        move from="Back" to="Unlanded"
+        roles "user"
+        requires "b is Ready" bound=#true
+        effect instance="b" from="Ready" to="Entered"
+    }
+    action "alone-again" description="the other one's work has landed: it holds its files alone" {
+        move from="Beside" to="Running"
+        roles "daemon"
+        requires "b is Landed" bound=#true
+    }
     action "land" environment=#true description="its work lands, or the user gives it up" {
         move from="Unlanded" to="Landed"
         roles "host"
+    }
+}
+
+machine "Work" {
+    state "None" initial=#true terminal=#true observe="its agent has made no commit"
+    state "OffMain" terminal=#true observe="its agent has changes or commits that are not on main"
+    state "OnMain" terminal=#true observe="all its agent made is on main"
+    instance "w"
+
+    action "make" environment=#true description="its agent changes files" {
+        move from="None" to="OffMain"
+        roles "agent"
+        requires "a is Running" bound=#true
+    }
+    action "make-more" environment=#true description="its agent changes files again after its work was merged" {
+        move from="OnMain" to="OffMain"
+        roles "agent"
+        requires "a is Running or a is Back or a is Beside" bound=#true
+    }
+    action "merge" environment=#true description="its pull request is merged" {
+        move from="OffMain" to="OnMain"
+        roles "host"
+    }
+}
+
+machine "Look" {
+    state "None" initial=#true terminal=#true observe="nothing was found about an open agent's work"
+    state "Found" observe="the daemon has read that all its work is on main, and has not written it"
+    instance "l"
+
+    action "find-landed" description="git says that all it made is on main, while it rests" {
+        move from="None" to="Found"
+        roles "daemon"
+        requires "a is Rests and w is OnMain" bound=#true
+    }
+    action "free" description="its files are free, if it still rests as it did" {
+        move from="Found" to="None"
+        roles "daemon"
+        requires "a is Rests and w is OnMain" bound=#true
+        effect instance="a" from="Rests" to="Open"
+    }
+    action "went-on-meanwhile" description="it went on, or its terminal was closed: nothing is written" {
+        move from="Found" to="None"
+        roles "daemon"
+        requires "not (a is Rests and w is OnMain)" bound=#true
     }
 }
 
@@ -142,25 +274,26 @@ machine "Other" {
     action "weigh-other" description="the daemon looks whether its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "a is Entered or a is Weighed or a is Landed" bound=#true
+        requires "a is Entered or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "make-other-ready" description="it is written as ready, if that still holds" {
         move from="Weighed" to="Ready"
         roles "daemon"
-        requires "a is Entered or a is Weighed or a is Landed" bound=#true
+        requires "a is Entered or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "other-not-ready-after-all" description="something came between: it stays Entered and names the item" {
         move from="Weighed" to="Entered"
         roles "daemon"
-        requires "not (a is Entered or a is Weighed or a is Landed)" bound=#true
+        requires "not (a is Entered or a is Weighed or a is Landed or a is Open)" bound=#true
     }
     action "other-gives-way" description="the user makes the first one ready instead" {
         move from="Ready" to="Entered"
         roles "user"
     }
-    action "start-other" description="the other item starts" {
+    action "start-other" description="the other item starts, unless an agent whose files were free is seen to work" {
         move from="Ready" to="Working"
         roles "daemon"
+        requires "not (a is Back)" bound=#true
     }
     action "land-other" environment=#true description="its work lands, or the user gives it up" {
         move from="Working" to="Landed"
@@ -206,14 +339,16 @@ machine "Start" {
     }
 }
 
-invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Unlanded) => not (b is Ready or b is Working)"
+invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Rests or a is Unlanded) => not (b is Ready or b is Working)"
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
+invariant "only-landed-work-is-free" "a is Open => w is OnMain"
+invariant "nothing-starts-beside-work" "a is Back => not (b is Working)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"
 
 variant "unprotected" expect="an-area-has-one-holder" description="the write does not ask again whether the area is free" {
     change "Item.make-ready" "requires" from="h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
-    change "Other.make-other-ready" "requires" from="a is Entered or a is Weighed or a is Landed" to="b is Weighed"
+    change "Other.make-other-ready" "requires" from="a is Entered or a is Weighed or a is Landed or a is Open" to="b is Weighed"
 }
 
 variant "any-commit" expect="an-agent-works-on-the-checked-code" description="the agent gets a copy of what main is by then" {
@@ -246,4 +381,26 @@ variant "two-windows" expect="deadlock one-start-opens-it" description="a second
             requires "a is Taken" bound=#true
         }
     }
+}
+
+variant "freed-late" expect="only-landed-work-is-free" description="its files are freed though it went on while git was read" {
+    change "Look.free" "requires" from="a is Rests and w is OnMain" to="a is Rests"
+}
+
+variant "word-kept" expect="only-landed-work-is-free" description="its terminal is closed before anybody saw it go on, and what was said before still counts" {
+    add "Item" {
+        action "end-as-said" environment=#true description="its terminal is closed, and its files stay free" {
+            move from="Back" to="Open"
+            roles "user"
+        }
+    }
+}
+
+variant "not-begun" expect="only-landed-work-is-free" description="an agent that rests with nothing to show counts as finished" {
+    change "Look.find-landed" "requires" from="a is Rests and w is OnMain" to="a is Rests and not (w is OffMain)"
+    change "Look.free" "requires" from="a is Rests and w is OnMain" to="a is Rests and not (w is OffMain)"
+}
+
+variant "old-look" expect="nothing-starts-beside-work" description="a start goes by an older look at the agents" {
+    change "Other.start-other" "requires" from="not (a is Back)" to="b is Ready"
 }

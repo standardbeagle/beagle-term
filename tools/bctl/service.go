@@ -20,6 +20,7 @@ import (
 const serviceUsage = `bctl service — long-running programs this host's session server keeps running
 
   bctl service list [--json]          Each service: its state, restart rule, terminal, command and last error.
+                                      Rule "nobody": started with op start --service and not declared, so nothing starts it again.
   bctl service add <name> [--restart always|on-failure|never] [--cwd <dir>] [--secret NAME]... [--about TEXT]
                    [recycle flags] [--cores N] [--mem MB] [--direct] [--off] [--on <machine>] [--replace] [--outside]
                    -- <command> [args...]
@@ -41,7 +42,7 @@ const serviceUsage = `bctl service — long-running programs this host's session
   bctl service attach <name> [<%N|id|name>]  For --outside: the terminal it runs in now (default: this one), which is
                                       this terminal or one it started.
 A crashed service is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it, with one
-notice. add, remove, stop and start from a terminal ask you in the BeagleTerm window (60 s; anything but Allow
+notice. add, remove, stop and start from a terminal ask you in the BeagleTerm window (for up to 10 minutes; anything but Allow
 declines). list takes --host wsl://[Distro] | ssh://[user@]host[:port]; run the others in a terminal of that host.
 add, start and restart exit 1 when the service could not be started (missing, crash-loop, unsure).`
 
@@ -365,8 +366,8 @@ func formatServices(list []serviceEntry, problems []string) string {
 			if s.State == "backoff" && s.RetryAt != "" {
 				state = "waiting to restart (at " + s.RetryAt + ")"
 			}
-			if s.SupervisedBy == "outside" {
-				rule = "outside"
+			if s.SupervisedBy == "outside" || s.SupervisedBy == "nobody" {
+				rule = s.SupervisedBy
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, state, rule, dash(shortID(s.ProcessID)), clip(cleanLine(s.Command), 70))
 		}

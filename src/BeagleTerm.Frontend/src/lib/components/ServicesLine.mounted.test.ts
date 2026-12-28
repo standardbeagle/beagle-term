@@ -106,6 +106,27 @@ describe('ServicesLine', () => {
     expect(host.calls.filter(([t]) => t !== 'service:list')).toEqual([['service:restart', { name: 'zz' }], ['service:stop', { name: 'svc-00' }]]);
   });
 
+  it('lists a program nobody declared, and ends it as any terminal: asked first', async () => {
+    const loose = { ...healthy(1)[0], name: 'usage', processId: 'p-usage', supervisedBy: 'nobody' };
+    host.answer = () => list([healthy(1)[0], loose]);
+    const asked = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal('confirm', asked);
+    await render();
+    expect(line()!.textContent).toBe('Background · 2 running');
+    line()!.click();
+    await settle();
+    expect(row('usage').querySelector('[data-testid="service-restart"]')).toBeNull();
+    const stop = () => row('usage').querySelector<HTMLButtonElement>('[data-testid="service-stop"]')!.click();
+    stop();
+    await settle();
+    expect(host.calls.every(([t]) => t === 'service:list')).toBe(true);
+    stop();
+    await settle();
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(host.calls.filter(([t]) => t !== 'service:list')).toEqual([['process:kill', { processId: 'p-usage' }]]);
+    vi.unstubAllGlobals();
+  });
+
   it('does not wait for a slow host with the services of another', async () => {
     links.all = [{ connectionKey: 'slow', hostLabel: 'slow' }];
     let state = 'running';

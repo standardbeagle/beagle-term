@@ -37,6 +37,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
+    /// <summary>Set by the daemon, which has the terminals they run in; null where there are none.</summary>
+    internal HistoryTests.HistoryTestRuns? Tests { get; set; }
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -134,9 +136,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
-        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
+        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryChanges, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack, GitCapabilityMethods.HistoryPush,
+        GitCapabilityMethods.HistoryTest, GitCapabilityMethods.HistoryRequestTest, GitCapabilityMethods.HistoryTestStop, GitCapabilityMethods.HistoryTestResults,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
 
@@ -170,16 +173,17 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 }
             }
             // Who proposes or asks is what the token proves, never what the request says.
-            var asker = request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply
+            var asker = request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply or GitCapabilityMethods.HistoryRequestTest
                 && CallerIdentity.Of(client, request).ProcessId is { } process
                 ? new Asker(OneLine(client.Callers?.NameOf?.Invoke(process) ?? AgentChatCallers.Of(process)?.Name, 80),
                     client.Callers?.Consent is { } consent
-                        ? (title, detail) => consent.AskOnceAsync(client.Id, process, "rewrite a branch from", title, detail, ct, TimeToRead)
+                        ? (title, detail) => consent.AskOnceAsync(client.Id, process,
+                            request.Method == GitCapabilityMethods.HistoryRequestTest ? "test commits from" : "rewrite a branch from", title, detail, ct)
                         : null)
                 : null;
             var result = await Dispatch(request.Method, request.Params, asker, ct).ConfigureAwait(false);
             // First, because the caller may have gone and the windows still have to know.
-            if (request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply)
+            if (request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply or GitCapabilityMethods.HistoryRequestTest)
                 client.Callers?.TellWindows(JsonRpcProtocol.SerializeNotification(GitCapabilityMethods.HistoryProposed, new { }));
             await client.WriteResponseAsync(request.Id, result, ct).ConfigureAwait(false);
         }
@@ -197,9 +201,6 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     /// <summary>The terminal a request comes from: its name, and how to put a question to the user there.</summary>
     private sealed record Asker(string? Name, Func<string, string, Task<UserConsent.Outcome>>? Ask);
-
-    /// <summary>The question holds whole messages and files, which takes longer to read than a yes or no.</summary>
-    private static readonly TimeSpan TimeToRead = TimeSpan.FromMinutes(5);
 
     private async Task<object?> Dispatch(string method, JsonElement? parameters, Asker? asker, CancellationToken ct)
     {
@@ -248,6 +249,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
+            var m when m == GitCapabilityMethods.HistoryChanges => P<GitHistoryChangesRequest>(parameters) is { Path: { } open } of
+                ? await _history.OpenChangesAsync(of.Cwd, open, ct).ConfigureAwait(false)
+                : await _history.ChangesAsync(P<GitHistoryChangesRequest>(parameters).Cwd, P<GitHistoryChangesRequest>(parameters).Hash!, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryTry => await HistoryTry(P<GitHistoryTryRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryPropose => await HistoryPropose(P<GitHistoryProposeRequest>(parameters), asker?.Name, ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistorySettle => HistorySettle(P<GitHistorySettleRequest>(parameters)),
@@ -256,6 +260,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryPush => await HistoryPush(P<GitHistoryPushRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryTest => HistoryTest(P<GitHistoryTestRequest>(parameters), await _history.BranchHere(P<GitCwdRequest>(parameters).Cwd, ct).ConfigureAwait(false)),
+            var m when m == GitCapabilityMethods.HistoryTestStop => new { stopped = Tests is not null && await Tests.StopAsync(P<GitHistoryTestStopRequest>(parameters).Cwd, P<GitHistoryTestStopRequest>(parameters).Branch).ConfigureAwait(false) },
+            var m when m == GitCapabilityMethods.HistoryRequestTest => await HistoryRequestTest(P<GitHistoryRequestTestRequest>(parameters), asker, ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryTestResults => HistoryTestResults(P<GitHistoryTestResultsRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
@@ -428,6 +436,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryChanges => P<GitHistoryChangesRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryTry => P<GitHistoryTryRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPropose => P<GitHistoryProposeRequest>(parameters),
             var m when m == GitCapabilityMethods.HistorySettle => P<GitHistorySettleRequest>(parameters),
@@ -436,6 +445,10 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPush => P<GitHistoryPushRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTest => P<GitHistoryTestRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTestStop => P<GitHistoryTestStopRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryRequestTest => P<GitHistoryRequestTestRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTestResults => P<GitHistoryTestResultsRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
@@ -819,23 +832,49 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); Stack(p.Stack); break;
+            case GitHistoryTestRequest p:
+                Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); CommandLine(p.Command, "command");
+                if (p.First is not null) CommandLine(p.First, "first");
+                break;
+            case GitHistoryRequestTestRequest p:
+                Required(p.Cwd, "cwd"); Required(p.Proposal, "proposal"); CommandLine(p.Command, "command");
+                if (p.First is not null) CommandLine(p.First, "first");
+                break;
+            case GitHistoryTestStopRequest p: Required(p.Cwd, "cwd"); break;
+            case GitHistoryTestResultsRequest p:
+                Required(p.Cwd, "cwd"); if (p.Command is not null) CommandLine(p.Command, "command");
+                if (p.Trees is null || p.Trees.Count > GitHistoryPreviewService.MaxCommits) throw new GitRequestValidationException("'trees' must name the files of the commits");
+                foreach (var tree in p.Trees) FullHash(tree, "trees");
+                break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); Stack(p.Stack); break;
             case GitHistoryPushRequest p:
                 Required(p.Cwd, "cwd"); Required(p.Branch, "branch"); OptionalBranchName(p.Branch, "branch");
                 Required(p.Name, "name"); FullHash(p.Head, "head"); FullHash(p.Tip, "tip");
                 break;
             case GitHistoryForgetRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Hash, "hash"); break;
+            case GitHistoryChangesRequest p:
+                Required(p.Cwd, "cwd");
+                if (p.Path is null) FullHash(p.Hash, "hash");
+                // It only ever picks out a file that git itself reported as changed.
+                else if (p.Hash is not null || p.Path is not { Length: > 0 and <= 4096 } || p.Path.Contains('\0'))
+                    throw new GitRequestValidationException("give the 'hash' of a commit or the 'path' of a changed file");
+                break;
             case GitHistoryEditRequest p:
                 Required(p.Cwd, "cwd");
                 Required(p.Name, "name");
                 if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
                 if (p.Steps is null || p.Dropped is null) throw new GitRequestValidationException("'steps' must name the commits to keep");
-                PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers);
+                PlanIsValid(p.Steps, p.Dropped, p.Messages, p.Answers, pieces: true);
+                SplitsAreValid(p.Splits ?? []);
                 // A path only ever picks out a file that git itself reported as changed, so it is not checked as a path.
                 if (p.Uncommitted?.Count > GitHistoryPreviewService.MaxFiles
-                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsFullHash(u.Into)) == true
+                    || p.Uncommitted?.Any(u => u?.Path is not { Length: > 0 and <= 4096 } || u.Path.Contains('\0') || !IsCommitOrPiece(u.Into)) == true
                     || p.Uncommitted?.DistinctBy(u => u.Path).Count() < p.Uncommitted?.Count)
                     throw new GitRequestValidationException("each file in 'uncommitted' needs its path, once, and the full hash of a commit");
+                if (p.Uncommitted?.Any(u => u.Parts is null ? u.Diff is not null : u.Whole || u.Parts.Count == 0 || u.Parts.Any(i => i < 0)
+                        || u.Diff?.Split("..") is not [var from, var to] || !IsFullHash(from) || !IsFullHash(to)) == true
+                    || p.Uncommitted?.Sum(u => u.Parts?.Count ?? 0) > GitHistoryPreviewService.MaxChoices)
+                    throw new GitRequestValidationException("chosen changes of a file need their places and the 'diff' they are places in");
                 break;
             case GitHistoryTryRequest p:
                 Required(p.Cwd, "cwd");
@@ -865,6 +904,27 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private static bool IsFullHash(string? hash) => hash is { Length: 40 or 64 } && hash.All(char.IsAsciiHexDigitLower);
 
+    /// <summary>A commit, or a piece of one that is split.</summary>
+    private static bool IsCommitOrPiece(string? name) =>
+        IsFullHash(name) || (name is not null && HistorySplit.PieceOf(name) is > 0 and <= GitHistoryPreviewService.MaxPieces + 1 and var piece
+            && HistorySplit.CommitOf(name) is var commit && IsFullHash(commit) && name == $"{commit}/{piece}");
+
+    /// <summary>A choice that names what the commit does not have is for the preview to refuse: only git knows.</summary>
+    private static void SplitsAreValid(IReadOnlyList<GitHistorySplit> splits)
+    {
+        if (splits.Any(s => !IsFullHash(s?.Hash) || s!.Pieces is not { Count: > 0 }) || splits.DistinctBy(s => s.Hash).Count() < splits.Count)
+            throw new GitRequestValidationException("each of the 'splits' needs the full hash of a commit, once, and its pieces");
+        if (splits.Sum(s => (long)s.Pieces.Count) > GitHistoryPreviewService.MaxPieces)
+            throw new GitRequestValidationException("the commits are split into too many pieces");
+        GitHistoryChoice[] choices = [.. splits.SelectMany(s => s.Pieces).SelectMany(p => p is { Count: > 0 } ? p
+            : throw new GitRequestValidationException("a piece needs at least one change"))];
+        // A path only ever picks out a file of the commit's own diff, so it is not checked as a path.
+        if (choices.Any(c => c?.Path is not { Length: > 0 and <= 4096 } || c.Path.Contains('\0') || c.Parts?.Count == 0 || c.Parts?.Any(i => i < 0) == true))
+            throw new GitRequestValidationException("a choice needs its file, and the places of the changes when it is not all of them");
+        if (choices.Sum(c => 1L + (c.Parts?.Count ?? 0)) > GitHistoryPreviewService.MaxChoices)
+            throw new GitRequestValidationException("the pieces name too many changes");
+    }
+
     private static void FullHash(string? value, string name)
     {
         if (!IsFullHash(value)) throw new GitRequestValidationException($"'{name}' must be a full commit hash");
@@ -873,7 +933,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
     /// <param name="steps">Null when the plan does not say which commits it keeps.</param>
     private static void PlanIsValid(IReadOnlyList<IReadOnlyList<string>>? steps, IReadOnlyList<string> dropped,
-        IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers)
+        IReadOnlyList<GitHistoryMessage>? messages, IReadOnlyList<GitHistoryAnswer>? answers, bool pieces = false)
     {
         // More than the preview handles, because the branch can lose commits after the draft was made.
         const int maxCommits = 2 * GitHistoryPreviewService.MaxCommits;
@@ -882,7 +942,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var hash in (steps ?? []).SelectMany(s => s).Concat(dropped))
         {
-            if (!IsFullHash(hash) || !seen.Add(hash) || seen.Count > maxCommits)
+            if (!(pieces ? IsCommitOrPiece(hash) : IsFullHash(hash)) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
         }
         // Bounded because every version of a draft keeps its own copy.
@@ -1066,7 +1126,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
-        return result with { CanApply = true, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
+        _ = Tests?.Tidy();
+        // Not for a proposal: a run is about the user's own draft.
+        if (p.Proposal is null && result is { ResultCommits: { } commits, OntoHash: { } ontoHash })
+            Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
+        return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
     /// <summary>A plan that is nobody's draft.</summary>
@@ -1117,47 +1181,106 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         if (asker?.Ask is not { } ask)
             throw new GitRequestValidationException("the user is asked on the terminal this comes from: call it from an agent in a BeagleTerm terminal");
-        if (_drafts.ProposalById(p.Cwd, p.Proposal) is not { } proposal) return No(HistoryRequestRefusal.ProposalGone);
-        // An unknown version is refused, and so is another branch that is on the same commit.
-        HistoryDraft Plan(string? branch) => Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
-
-        HistoryResult? result = null;
-        var preview = await _history.PreviewAsync(p.Cwd, proposal.Summary.Onto, Plan, (_, now) =>
-        {
-            result = now;
-            return Task.CompletedTask;
-        }, ct).ConfigureAwait(false);
-        if (preview.Refusal is not null) return No(preview.Refusal);
-        if (preview.Branch != proposal.Branch || preview.Head != proposal.Head) return No(HistoryApplyRefusal.BranchMoved);
-        if (preview.OntoHash != proposal.OntoHash) return No(HistoryApplyRefusal.BaseMoved);
-        if (preview.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict)) return No(HistoryApplyRefusal.OpenQuestion);
-        if (result is null || preview.Rows.All(r => r.Outcome == HistoryRowOutcome.Same)) return No(HistoryApplyRefusal.NothingToApply);
-        if (HistoryApplyQuestion.For(proposal, preview, result, asker.Name, _drafts.Get(p.Cwd, preview.Branch).Plan is not null) is not { } question)
+        var (refusal, asked) = await Stands(p.Cwd, p.Proposal, ct).ConfigureAwait(false);
+        if (asked is null) return No(refusal!);
+        var (proposal, preview, result) = asked;
+        if (preview.Rows.All(r => r.Outcome == HistoryRowOutcome.Same)) return No(HistoryApplyRefusal.NothingToApply);
+        if (HistoryApplyQuestion.For(p.Cwd, proposal, preview, result, asker.Name, _drafts.Get(p.Cwd, preview.Branch).Plan is not null) is not { } question)
             return No(HistoryRequestRefusal.TooLongToAsk);
 
-        var answer = await ask(question.Title, question.Detail).ConfigureAwait(false);
-        if (answer != UserConsent.Outcome.Allowed)
-            return No(answer switch
-            {
-                UserConsent.Outcome.Declined => HistoryRequestRefusal.Declined,
-                UserConsent.Outcome.NotAsked => HistoryRequestRefusal.CouldNotAsk,
-                _ => HistoryRequestRefusal.NoAnswer,
-            });
+        if (RefusalOf(await ask(question.Title, question.Detail).ConfigureAwait(false)) is { } no) return No(no);
         if (_drafts.ProposalById(p.Cwd, p.Proposal) is null) return No(HistoryRequestRefusal.ProposalGone);
 
         // The user has said yes: an agent that leaves now does not take that back.
-        var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), Plan,
+        var applied = await _apply.ApplyAsync(p.Cwd, proposal.Summary.Onto, new HistorySeen(proposal.Head, proposal.OntoHash, 0), asked.Plan,
             CancellationToken.None, result: result.Name,
             stack: [.. HistoryApplyQuestion.Along(preview).Select(b => new HistoryStackMove(b.Name, b.From))]).ConfigureAwait(false);
         if (applied.Refusal is null)
         {
             try { _drafts.Settle(p.Cwd, p.Proposal, take: false); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied proposal could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+            _ = Tests?.Tidy(p.Cwd, applied.Branch);
         }
         return applied;
 
         static HistoryApplied No(string reason) => new() { Refusal = reason };
     }
+
+    /// <summary>
+    /// Asks about one command and the commits of one proposal, and runs exactly that. The user can stop it in the history view;
+    /// the agent reads the results by the files of the commits (<c>git.history.testresults</c>).
+    /// </summary>
+    private async Task<object> HistoryRequestTest(GitHistoryRequestTestRequest p, Asker? asker, CancellationToken ct)
+    {
+        if (Tests is null) throw new GitRequestValidationException("this host runs no tests");
+        if (asker?.Ask is not { } ask)
+            throw new GitRequestValidationException("the user is asked on the terminal this comes from: call it from an agent in a BeagleTerm terminal");
+        var (refusal, asked) = await Stands(p.Cwd, p.Proposal, ct).ConfigureAwait(false);
+        if (asked is null) return No(refusal!);
+        var (proposal, preview, result) = asked;
+        if (preview.ResultCommits is not { Count: > 0 } commits) return No(HistoryApplyRefusal.NothingToApply);
+        if (Tests.RunOf(p.Cwd, preview.Branch) is { Phase: not HistoryTests.HistoryTestPhase.Done }) return No(HistoryRequestRefusal.TestRunning);
+        var command = new HistoryTests.HistoryTestCommand(p.Command.Trim(), p.First?.Trim());
+        var tested = p.Again ? [] : Tests.Results(p.Cwd, command, commits.Select(c => c.Tree)).Where(HistoryTests.HistoryTestRuns.IsKnown).Select(r => r.Tree).ToHashSet(StringComparer.Ordinal);
+        var known = commits.Count(c => tested.Contains(c.Tree));
+        if (known == commits.Count) return new { started = false, branch = preview.Branch, resultCommits = commits };
+        var question = HistoryApplyQuestion.ForTest(p.Cwd, proposal, preview, result, command, asker.Name, known);
+
+        if (RefusalOf(await ask(question.Title, question.Detail).ConfigureAwait(false)) is { } no) return No(no);
+        if (_drafts.ProposalById(p.Cwd, p.Proposal) is null) return No(HistoryRequestRefusal.ProposalGone);
+        var started = Tests.Start(p.Cwd, preview.Branch, HistoryTests.HistoryTestDraft.Nobodys(proposal.OntoHash), command, p.Again, async (folder, stop) =>
+        {
+            IReadOnlyList<HistoryTestCommit>? ready = null;
+            await _history.PreviewAsync(p.Cwd, proposal.Summary.Onto, asked.Plan, async (seen, now) =>
+            {
+                // The name does not cover the commits that stay as they are: another base can bring more of them.
+                if (now.Name != result.Name || seen.Head != proposal.Head || seen.OntoHash != proposal.OntoHash || seen.Branch != proposal.Branch) throw new HistoryTests.HistoryTestChangedException();
+                ready = await folder.PrepareAsync(p.Cwd, now, stop).ConfigureAwait(false);
+            }, stop).ConfigureAwait(false);
+            // Without a result there is no such proposal any more: the branch, its base or a setting of git changed.
+            return ready ?? throw new HistoryTests.HistoryTestChangedException();
+        });
+        return started ? new { started, branch = preview.Branch, resultCommits = commits } : No(HistoryRequestRefusal.TestRunning);
+
+        static object No(string reason) => new { refusal = reason };
+    }
+
+    /// <summary>A proposal that still stands, and what comes of it now.</summary>
+    private sealed record Standing(HistoryProposal Proposal, HistoryPreview Preview, HistoryResult Result)
+    {
+        /// <summary>An unknown version is refused, and so is another branch that is on the same commit.</summary>
+        public HistoryDraft Plan(string? branch) => PlanOf(Proposal, branch);
+
+        public static HistoryDraft PlanOf(HistoryProposal proposal, string? branch) =>
+            Once(proposal.Plan) is var plan && branch == proposal.Branch ? plan : plan with { Version = -1 };
+    }
+
+    private async Task<(string? Refusal, Standing? Standing)> Stands(string cwd, string id, CancellationToken ct)
+    {
+        if (_drafts.ProposalById(cwd, id) is not { } proposal) return (HistoryRequestRefusal.ProposalGone, null);
+        HistoryResult? result = null;
+        var preview = await _history.PreviewAsync(cwd, proposal.Summary.Onto, branch => Standing.PlanOf(proposal, branch), (_, now) =>
+        {
+            result = now;
+            return Task.CompletedTask;
+        }, ct).ConfigureAwait(false);
+        var refusal = preview.Refusal
+            ?? (preview.Branch != proposal.Branch || preview.Head != proposal.Head ? HistoryApplyRefusal.BranchMoved
+                : preview.OntoHash != proposal.OntoHash ? HistoryApplyRefusal.BaseMoved
+                : preview.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict) ? HistoryApplyRefusal.OpenQuestion
+                : result is null ? HistoryApplyRefusal.NothingToApply : null);
+        return refusal is null ? (null, new(proposal, preview, result!)) : (refusal, null);
+    }
+
+    /// <summary>Null when the user allowed it.</summary>
+    private static string? RefusalOf(UserConsent.Outcome answer) => answer switch
+    {
+        UserConsent.Outcome.Allowed => null,
+        UserConsent.Outcome.Declined => HistoryRequestRefusal.Declined,
+        UserConsent.Outcome.NotAsked => HistoryRequestRefusal.CouldNotAsk,
+        UserConsent.Outcome.NoWindow => HistoryRequestRefusal.NoWindow,
+        _ => HistoryRequestRefusal.NoAnswer,
+    };
 
     /// <summary>
     /// The user's draft lives through changes of the branch: it keeps a commit it does not know, and a message that
@@ -1175,12 +1298,22 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException($"the message for {inside} would not be used: give it for the first commit of a step");
     }
 
-    private object HistoryEdit(GitHistoryEditRequest p) =>
-        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
+    private object HistoryEdit(GitHistoryEditRequest p)
+    {
+        var now = _drafts.Get(p.Cwd, p.Branch).Plan;
+        // See GitHistoryUncommitted.
+        HistoryChosen[]? chosen = p.Uncommitted is null ? null : [.. p.Uncommitted.Select(u => u.Parts is not null ? new HistoryChosen(u.Path, u.Into, u.Parts, u.Diff!)
+            : u.Whole || now?.Chosen.LastOrDefault(c => c.Path == u.Path) is not { } kept ? null : kept with { Into = u.Into }).OfType<HistoryChosen>()];
+        return DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
             new HistoryPlan(p.Steps, p.Dropped, MessagesOf(p.Messages),
-                p.Answers is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Answers : AnswersOf(p.Answers),
-                p.Uncommitted is null ? _drafts.Get(p.Cwd, p.Branch).Plan?.Uncommitted
-                    : [.. p.Uncommitted.Select(u => new HistoryUncommitted(u.Path, u.Into))]))));
+                p.Answers is null ? now?.Answers : AnswersOf(p.Answers),
+                p.Uncommitted is null ? now?.Uncommitted
+                    : [.. p.Uncommitted.Where(u => !chosen!.Any(c => c.Path == u.Path)).Select(u => new HistoryUncommitted(u.Path, u.Into))],
+                p.Splits is null ? now?.Splits
+                    : [.. p.Splits.Select(s => new HistorySplit(s.Hash, [.. s.Pieces.Select(piece =>
+                        (IReadOnlyList<HistoryChoice>)[.. piece.Select(c => new HistoryChoice(c.Path, c.Parts))])]))],
+                chosen ?? now?.Chosen))));
+    }
 
     private static HistoryMessage[] MessagesOf(IReadOnlyList<GitHistoryMessage>? messages) =>
         [.. (messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))];
@@ -1213,9 +1346,60 @@ internal sealed class GitRpcHandler : CapabilityHandler
             }
             try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+            _ = Tests?.Tidy(p.Cwd, applied.Branch);
         }
         return applied;
     }
+
+    private const int MaxCommandLine = 4000;
+    /// <summary>As much as an environment variable of a terminal takes (<c>process.spawn</c>), which is how a command reaches cmd.exe.</summary>
+    private const int MaxWindowsCommandLine = 512;
+
+    private static void CommandLine(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxCommandLine || value.Any(char.IsControl))
+            throw new GitRequestValidationException($"'{name}' must be one command line");
+        if (OperatingSystem.IsWindows() && Environment.ExpandEnvironmentVariables(value).Length > MaxWindowsCommandLine)
+            throw new GitRequestValidationException($"'{name}' is over {MaxWindowsCommandLine} characters; put it in a script of the repository");
+    }
+
+    private object HistoryTest(GitHistoryTestRequest p, string? branch)
+    {
+        if (Tests is null) throw new GitRequestValidationException("this host runs no tests");
+        var command = new HistoryTests.HistoryTestCommand(p.Command.Trim(), p.First?.Trim());
+        var started = Tests.Start(p.Cwd, branch, new(p.OntoHash, p.Version), command, p.Again, async (folder, ct) =>
+        {
+            IReadOnlyList<HistoryTestCommit>? commits = null;
+            var draft = HistoryDraft.None;
+            await _history.PreviewAsync(p.Cwd, p.Onto, b => draft = _drafts.Get(p.Cwd, b), async (now, result) =>
+            {
+                if (new HistorySeen(now.Head!, now.OntoHash!, draft.Version, now.Remembered, now.Uncommitted)
+                        != new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered, p.Uncommitted) || now.Branch != branch)
+                    throw new HistoryTests.HistoryTestChangedException();
+                commits = await folder.PrepareAsync(p.Cwd, result, ct).ConfigureAwait(false);
+            }, ct, p.Remembered is null ? null : _drafts.Remembered).ConfigureAwait(false);
+            return commits;
+        });
+        return new { started, run = Wire(Tests.RunOf(p.Cwd, branch)) };
+    }
+
+    private object HistoryTestResults(GitHistoryTestResultsRequest p) => new
+    {
+        run = Wire(Tests?.RunOf(p.Cwd, p.Branch)),
+        others = (Tests?.Others(p.Cwd, p.Branch) ?? []).Select(r => new { branch = r.Branch, command = r.Command.Command }).ToArray(),
+        results = (p.Command is null ? [] : Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
+        {
+            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode,
+            // Asked for every second, with up to 200 of these.
+            tail = r.Outcome.Outcome == RunOutcome.Passed ? null : r.Tail, at = r.At, durationMs = r.DurationMs,
+        }).ToArray(),
+    };
+
+    private static object? Wire(HistoryTests.HistoryTestRun? r) => r is null ? null : new
+    {
+        command = r.Command.Command, first = r.Command.First, phase = r.Phase.ToString().ToLowerInvariant(), total = r.Total, finished = r.Finished,
+        tree = r.Tree, processId = r.ProcessId, problem = r.Problem, tail = r.Tail,
+    };
 
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct, StackOf(p.Stack)).ConfigureAwait(false);

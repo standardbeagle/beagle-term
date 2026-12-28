@@ -499,7 +499,7 @@ public class ActivityPublisherTests
     [Fact]
     public async Task AWindowThatHeardAProcess_IsToldWhenItIsGone()
     {
-        // process.exited reaches the owner alone; a window that is not the owner would otherwise keep
+        // process.exited reaches the windows and the owner; one that missed it would otherwise keep
         // the last state it heard for the life of the page.
         var (pub, pty, _, proc, _, clients) = Rig("claude");
         var (_, windowSink) = Window(clients);

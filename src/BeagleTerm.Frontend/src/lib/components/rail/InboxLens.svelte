@@ -94,7 +94,7 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
   import GivenSection from '../posts/GivenSection.svelte';
-  import { noticeHeadline } from '$lib/stores/post-model';
+  import { DISMISS_ALL_HINT, dismissAllLabel, noticeHeadline, onlyInforms } from '$lib/stores/post-model';
   import { openPostInColumn } from '$lib/utils/post-open';
   import { clock } from '$lib/utils/formats.svelte';
   import { given } from '$lib/stores/given.svelte';
@@ -208,6 +208,17 @@
   /** Exactly what is listed at the press: each act names its own ask, so one arriving meanwhile stays. */
   function clearAll() {
     for (const act of lists.needs.flatMap((e) => e.clear ?? e.dismiss ?? [])) run(act, true);
+    listEl?.focus();
+  }
+
+  /** Under To review: the listed messages that ask nothing and want nothing done. */
+  const toDismiss = $derived.by(() => {
+    const listed = new Set(lists.review.flatMap((e) => (e.item.kind === 'project-notice' ? `${e.item.windowKey} ${e.item.noticeId}` : [])));
+    return posts.inInbox.filter((p) => listed.has(`${p.windowKey} ${p.id}`) && onlyInforms(p));
+  });
+
+  function dismissAll() {
+    posts.dismissAll(toDismiss);
     listEl?.focus();
   }
 
@@ -632,7 +643,12 @@
 
   {#if lists.review.length > 0}
     <section aria-labelledby="inbox-sec-review" data-testid="inbox-review">
-      <h3 class="sec" id="inbox-sec-review"><span>To review</span><span class="n">{lists.review.length}</span><span class="line"></span></h3>
+      <div class="sec-row">
+        <h3 class="sec" id="inbox-sec-review"><span>To review</span><span class="n">{lists.review.length}</span><span class="line"></span></h3>
+        {#if toDismiss.length > 0}
+          <button type="button" class="clear-all" onclick={dismissAll} data-testid="inbox-dismiss-all" title={DISMISS_ALL_HINT}>{dismissAllLabel(toDismiss.length)}</button>
+        {/if}
+      </div>
       <ul>
         {#each lists.review as entry (entry.key)}
           {@render row(entry)}

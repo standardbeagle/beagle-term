@@ -109,9 +109,24 @@ public sealed class ProjectPlanMessageHandlerTests
         Assert.True(rig.Sent(rig.Remote).GetProperty("refresh").GetBoolean());
     }
 
+    [Fact]
+    public async Task ATalk_IsAskedOfItsOwnHost_WithTheChoiceAsMade()
+    {
+        var rig = new Rig();
+        rig.Remote.On("project.talk.launch", """{"kind":"claude","args":[],"cwd":"/w","name":"n"}""");
+        var (reply, payload) = await rig.SendAsync("plan:talkLaunch", $$"""{"hostKey":"{{rig.RemoteKey}}","project":"p","way":"chat","agent":"claude","model":"opus"}""");
+        Assert.Equal("plan:talkLaunch:result", reply);
+        Assert.Equal("claude", Assert.Single(payload.GetProperty("hosts").EnumerateArray()).GetProperty("result").GetProperty("kind").GetString());
+        var sent = rig.Sent(rig.Remote);
+        Assert.Equal(("p", "chat", "claude", "opus"), (sent.GetProperty("project").GetString(), sent.GetProperty("way").GetString(), sent.GetProperty("agent").GetString(), sent.GetProperty("model").GetString()));
+        Assert.Empty(rig.Local.Requests);
+    }
+
     [Theory]
     [InlineData("plan:work", """{"project":"repo:/w/web"}""")]
     [InlineData("plan:work", """{"hostKey":"local"}""")]
+    [InlineData("plan:talkOptions", """{"project":"p"}""")]
+    [InlineData("plan:talkLaunch", """{"hostKey":"local","project":"p","way":"chat"}""")]
     [InlineData("plan:overview", """{"hostKey":7}""")]
     [InlineData("plan:backlog", """{"move":{"id":"a","position":"top"}}""")]
     [InlineData("plan:backlog", """{"hostKey":"local","move":{"id":"a","position":"middle"}}""")]

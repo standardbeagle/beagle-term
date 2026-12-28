@@ -1,6 +1,6 @@
 ---
 name: beagleterm-backlog
-description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|show|set-plan|done|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|list|remove or backlog_source_add, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|show|set-plan|done|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|set|list|remove or backlog_source_add, backlog_source_update, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
 ---
 
 # Backlog
@@ -17,6 +17,7 @@ are already busy, or when it belongs to a different project than the one you are
 
     bctl backlog add -- Fix the flaky login test in tests/auth.spec.ts
     bctl backlog add --priority high --title "Upgrade the SDK" --prompt-file task.md
+    bctl backlog add --agent agy --model gemini-helium-high -- Port the date helpers to the new API
     git log -1 --format=%B | bctl backlog add --project web --agent agy
     bctl backlog add --source github:owner/repo#12 --url https://github.com/owner/repo/issues/12 -- Triage issue 12
 
@@ -24,6 +25,10 @@ The prompt is everything after `--`, the file `--prompt-file` names, or stdin wh
 up to 16000 characters. It prints the item's id (`bl_…`). Without `--project` the project is the
 one your working directory is in; `--project` takes a project key, a name or a path inside a
 checkout. The agent starts in the project's root unless `--cwd` names a directory.
+
+`--model` and `--effort` choose what it runs on; without them the agent uses what its CLI is set to. `bctl backlog source list`
+prints the models and efforts of each agent on that host, and a name that is not there is refused. A name of an agy model says
+its effort, so give no `--effort` with it. Name a model only when the user or the task asks for one.
 
 Other options: `--title` (up to 120; default the prompt's first line), `--priority urgent|high|normal|low`
 (default normal), `--desktop D` (the desktop to put its terminal on), `--cores N --mem MB` (what it
@@ -47,6 +52,8 @@ Name every file or folder the work changes in `touches`: an item that turns out 
 Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
 `backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
 the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
+With `--project P` it also lists the project's shared files (a change there makes no plan wrong) and the documents that change so often on main that they
+could be shared. Nothing is shared by itself, and `--shared` replaces the project's list, so name those it should keep as well.
 A host that starts items without plans has neither state; its items are `queued`.
 
 ## When it starts
@@ -74,7 +81,7 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
   An idle one has a `slot`: `held: false` with "finished, waiting for you", or `held: true` with why it still counts
   (it asked something, a background job runs, or it did not say that it is done) and `idleSince`. Its terminal is never
   closed for it. If your own work is done, end your turn with a statement and no leftover background job; a closing
-  question keeps the slot.
+  question keeps the slot. An agy doesn't say whether it asked something, so its place is free only after 15 minutes.
 - **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
 - **finished**, work not on main yet - other items that change the same files wait until it is (`planning.landing`).
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
@@ -83,8 +90,21 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 
 An item runs in its `cwd`, else the project's checkout on that host. If another backlog item or
 any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
-worktree beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
-unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
+worktree in `.worktrees` beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree whose
+work is all on main is removed; one that holds work is kept and its state says why (`kept: 2 commits not on main`).
+
+## Your work ends on main, or is dropped
+
+An item is finished when its work is on main. End with work left on a branch and you are asked to go on; once your terminal is gone,
+a branch that nobody touches for a day (an open pull request too) is left over: an item that settles it is queued, and no new item of
+the project starts until it is merged or dropped. `remove`, `clear` and closing a thread are refused meanwhile.
+
+    bctl branches                                    # what is not on main, and who is on it
+    bctl branches merge bl/3f9a0c1d2e                # queue an agent that brings it there
+    bctl branches drop bl/3f9a0c1d2e --reason "main has it by another way"   # keeps the commits for 90 days
+
+Never delete a branch or its worktree by hand. After the merge both go by themselves.
+MCP: `branch_list`, `branch_merge`, `branch_drop` (`branch`, `reason`).
 
 ## See and change the queue
 
@@ -112,6 +132,10 @@ Pausing only stops new starts: agents already running carry on and finish. MCP: 
 `backlog_resume`. Pause when the user wants the machine left alone; do not pause or resume on your
 own judgment.
 
+    bctl backlog limit 3                # at most 3 agents at once, from now on
+
+A lower limit ends no agent: no new one starts until enough have finished. MCP: `backlog_limit`. Only when the user asks.
+
 ## Import work from a tracker
 
 A source imports another tracker's ready tasks into one project's queue. Today the kind is
@@ -122,11 +146,19 @@ and `web` (the web UI base, for the link back).
     bctl backlog source list                    # what each last pull found, and each kind's settings
     bctl backlog source remove src_4c1d2e3f4a   # its queued items leave the backlog
 
-    backlog_source_add {kind: "worktrack", project: "web", settings: {workspace: "alpha"}}
+    bctl backlog source add worktrack --project web --rule neon=agy:gemini-4-neon-high --rule helium=agy:gemini-helium-high workspace=alpha
+    bctl backlog source set src_4c1d2e3f4a --agent claude --model opus     # for what it imports from now on
+
+    backlog_source_add {kind: "worktrack", project: "web", settings: {workspace: "alpha"}, rules: [{tag: "neon", agent: "agy", model: "gemini-4-neon-high"}]}
 
 The server pulls each source about once a minute and queues every claimable task as an item with
-the source's agent (`--agent`, default claude); in the list it carries `source` (kind, ref, url)
-and, once it starts, `lease`. Pause, priority and removal work on imported items as on any other.
+the source's agent (`--agent`, default claude; `--model`, `--effort`), or with that of the first `--rule` whose tag the task has.
+`source set` (`backlog_source_update`) changes these for later imports: `--rule` replaces all rules, `--no-rules` removes them,
+`--model default` goes back to the CLI's own. The user can let agy run without permission questions for a source, in the window
+only; it then always works in a worktree of its own, and asks as ever where none can be made (`permissions` on the item says
+which). You can only take that back (`--ask-permissions`), for what it imported already too; until then only the user changes
+which tasks the source gives to agy (`window-only`). In the list an imported item carries `source` (kind, ref, url) and, once
+it starts, `lease`. Pause, priority and removal work on imported items as on any other.
 Removing a queued import keeps it from coming back; a task closed or taken in the tracker leaves
 the queue at the next pull.
 

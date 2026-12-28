@@ -25,13 +25,28 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null, b
 /// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
 /// for commits in <c>Steps</c> or <c>Dropped</c>. <c>Answers</c> are the user's
 /// answers to conflicts; null, from a window that does not know them, keeps the ones the draft has. <c>Uncommitted</c>, the
-/// changed files that go into a commit, in the same way.
+/// changed files that go into a commit, and <c>Splits</c>, in the same way. A split commit is named by its pieces everywhere
+/// else in the plan: its hash with /1, /2 and so on.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
     IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null,
-    IReadOnlyList<GitHistoryAnswer>? Answers = null, IReadOnlyList<GitHistoryUncommitted>? Uncommitted = null) : GitCwdRequest(Cwd);
-/// <summary>The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>.</summary>
-public sealed record GitHistoryUncommitted(string Path, string Into);
+    IReadOnlyList<GitHistoryAnswer>? Answers = null, IReadOnlyList<GitHistoryUncommitted>? Uncommitted = null,
+    IReadOnlyList<GitHistorySplit>? Splits = null) : GitCwdRequest(Cwd);
+/// <summary>The commit <c>Hash</c> in pieces. <c>Pieces</c> are what goes into each but the last, which has all the rest.</summary>
+public sealed record GitHistorySplit(string Hash, IReadOnlyList<IReadOnlyList<GitHistoryChoice>> Pieces);
+/// <summary>Changes of one file by their places in the reply to <see cref="GitHistoryChangesRequest"/>; without <c>Parts</c> the whole file.</summary>
+public sealed record GitHistoryChoice(string Path, IReadOnlyList<int>? Parts = null);
+/// <summary>
+/// What the commit <c>Hash</c> changes, file by file, to choose from when it is split; or instead of it <c>Path</c>, a file that is not
+/// committed, as the preview names it.
+/// </summary>
+public sealed record GitHistoryChangesRequest(string Cwd, string? Hash = null, string? Path = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// The changed file <c>Path</c>, as the preview names it, goes into the commit <c>Into</c>. With <c>Parts</c> only these of its changes,
+/// by their places in the reply to <see cref="GitHistoryChangesRequest"/>, whose <c>Diff</c> goes with them. A window that does not know
+/// parts leaves out <c>Whole</c>: a choice the draft has for this file then stays, so that nothing goes in that nobody chose.
+/// </summary>
+public sealed record GitHistoryUncommitted(string Path, string Into, IReadOnlyList<int>? Parts = null, string? Diff = null, bool Whole = false);
 /// <summary>
 /// A plan in the form of <see cref="GitHistoryEditRequest"/>, worked out and not kept. It names every commit of the
 /// branch, in <c>Steps</c> or in <c>Dropped</c>; without <c>Steps</c>, those not dropped stay as they are.
@@ -46,6 +61,8 @@ public sealed record GitHistoryProposeRequest(string Cwd, string Title, IReadOnl
 /// <summary><c>Take</c>: put the proposal in the draft of its branch, as one more version. Either way it is then gone.</summary>
 public sealed record GitHistorySettleRequest(string Cwd, string Proposal, bool Take) : GitCwdRequest(Cwd);
 public sealed record GitHistoryRequestApplyRequest(string Cwd, string Proposal) : GitCwdRequest(Cwd);
+/// <summary><c>Command</c>, <c>First</c> and <c>Again</c> as in <see cref="GitHistoryTestRequest"/>.</summary>
+public sealed record GitHistoryRequestTestRequest(string Cwd, string Proposal, string Command, string? First = null, bool Again = false) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body; in a proposal's reasons, one line.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
@@ -63,6 +80,16 @@ public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, str
 /// </summary>
 public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
     string? Remembered = null, IReadOnlyList<GitHistoryStackMove>? Stack = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// Run <c>Command</c> on every commit that the result on screen would make, and <c>First</c> once before that. The other values are those of
+/// <see cref="GitHistoryApplyRequest"/>. Commits whose files have a result for the same commands are left out unless <c>Again</c>.
+/// </summary>
+public sealed record GitHistoryTestRequest(string Cwd, string Head, string OntoHash, long Version, string Command, string? First = null,
+    bool Again = false, string? Onto = null, string? Remembered = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
+public sealed record GitHistoryTestStopRequest(string Cwd, string? Branch = null) : GitCwdRequest(Cwd);
+/// <summary>The results of these commands for <c>Trees</c>, as <c>resultCommits</c> of the preview names them; without a command only the run, and those of other branches of this worktree.</summary>
+public sealed record GitHistoryTestResultsRequest(string Cwd, string? Command, IReadOnlyList<string> Trees, string? First = null, string? Branch = null)
+    : GitCwdRequest(Cwd);
 /// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>
 public sealed record GitHistoryStackMove(string Name, string From);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>

@@ -108,7 +108,7 @@
   .head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
   .title { margin: 0; margin-right: auto; min-width: 0; font-size: 1.22em; font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .title:focus { outline: none; }
-  .actions { display: flex; gap: 8px; align-items: center; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center; }
   .back { flex: none; }
   .x {
     flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
@@ -138,7 +138,7 @@
     .head:has(.back) .title { grid-column: 2; }
     .back { grid-row: 1; grid-column: 1; }
     .x { grid-row: 1; grid-column: 3; }
-    .actions { grid-column: 1 / 4; flex-wrap: wrap; }
+    .actions { grid-column: 1 / 4; justify-content: flex-start; }
     .actions > :global(.plan-switch) { flex: 1; }
     .sources { margin: -12px -12px 12px; padding: 7px 12px; gap: 3px 12px; }
     .page { padding: 12px 12px 24px; }

@@ -215,7 +215,8 @@ internal sealed partial class PasteRpcHandler
                 return;
             }
             // At the offset, not at the end of the file: a chunk that was cut off left bytes that were never counted.
-            await using (var stream = new FileStream(upload.PartPath, FileMode.Open, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            // A scanner may still read the last one.
+            await using (var stream = SharedFile.OpenWrite(upload.PartPath))
             {
                 stream.Position = offset;
                 await stream.WriteAsync(bytes.AsMemory(0, length), ct);

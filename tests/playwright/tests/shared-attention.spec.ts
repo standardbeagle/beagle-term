@@ -150,6 +150,12 @@ async function showHeld(p: Page): Promise<void> {
   await held.click();
 }
 
+/** Puts off the dialog that asks the same in front of the whole window, to get at the terminal's own card. */
+async function putOff(p: Page): Promise<void> {
+  await p.getByTestId('consent-later').click({ timeout: 30_000 });
+  await expect(p.getByTestId('consent-dialog')).toHaveCount(0);
+}
+
 /** The consent card `p` draws for the held terminal: on the pane, or in the post column its marker opens. */
 async function consentIn(p: Page): Promise<Locator> {
   const direct = p.locator(`${active} [data-testid^="surface-beagle-consent-"]`);
@@ -258,8 +264,10 @@ test.describe('shared attention', () => {
         + `| Set-Content ${psQuote(consentOut)}`);
       await expect(phoneConsent(phone), 'the consent prompt never reached the phone').toHaveCount(1, { timeout: 45_000 });
       await shoot(phone, 'consent-asked-phone');
+      await putOff(page);
       await showHeld(page);
       await consentIn(page);
+      await putOff(windowB);
       await showHeld(windowB);
       const inB = await consentIn(windowB);
       await shoot(windowB, 'consent-asked-window-b');
@@ -268,6 +276,7 @@ test.describe('shared attention', () => {
       await expect(phoneConsent(phone), 'allowed in B, still asking on the phone').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(consentShown(page).filter({ has: page.getByRole('button', { name: 'Allow' }) }), 'allowed in B, still asking in A')
         .toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await expect(page.getByTestId('status-consent-waiting'), 'allowed in B, still waiting in A').toHaveCount(0, { timeout: CLEARS_WITHIN });
       // The held tile is in front in window A (showHeld above).
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the allowed input never reached the held terminal' })
         .toContain(`consented-${token}`);

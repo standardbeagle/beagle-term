@@ -8,8 +8,8 @@
    * move between rows. Every row stays listed: the round orders and marks them, it does not hide them.
    */
   import { onDestroy, tick, untrack } from 'svelte';
-  import { asks } from '$lib/stores/post-model';
-  import { clearsWithAll, dismissible, type InboxRow, type InboxSection } from '../inbox-model';
+  import { DISMISS_ALL_HINT, dismissAllLabel, asks } from '$lib/stores/post-model';
+  import { clearsWithAll, dismissible, rowInforms, type InboxRow, type InboxSection } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { createNeedsRound } from '../needs-round.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
@@ -27,7 +27,7 @@
     empty?: string;
     /** The row a tapped notification points at, if it is in this section. */
     focusKey?: string | null;
-    /** Offers "Clear all" for the section's clearable rows (Needs you, To review, Done). */
+    /** Offers "Clear all" for the section's clearable rows (Needs you, Done). */
     clearable?: boolean;
   }
 
@@ -258,6 +258,8 @@
   }
   let helpOpen = $state(false);
 
+  /** Under To review: what "Dismiss all" takes. What wants something done has its own ✕. */
+  const informs = $derived(id === 'review' ? rows.filter(rowInforms) : []);
   /** What "Clear all" clears: this section's rows that can be cleared on their host. */
   const clearRows = $derived(clearable ? rows.filter(clearsWithAll) : []);
   let clearing = $state(false);
@@ -294,6 +296,10 @@
     {#if paged && rows.length}
       <button type="button" class="keyhelp" data-testid="mobile-keys" aria-expanded={helpOpen} aria-label="Keyboard keys"
         aria-keyshortcuts="?" onclick={() => (helpOpen = !helpOpen)}>?</button>
+    {/if}
+    {#if informs.length}
+      <button type="button" class="clear" onclick={() => store.dismissAll(informs)}
+        data-testid="mobile-dismiss-all" title={DISMISS_ALL_HINT}>{dismissAllLabel(informs.length)}</button>
     {/if}
     {#if clearRows.length}
       <button type="button" class="clear" disabled={clearing} onclick={() => void clearAll()}

@@ -17,6 +17,14 @@ describe('an item and its plan, as the host sends them', () => {
     expect(p.plan).toMatchObject({ touches: ['src/logging/'], touchesTotal: 3, needs: { cores: 4, memMb: 8192, kind: null }, questions: ['Keep the old form?'] });
   });
 
+  it('says what is refactored first, or that nothing is; a plan of an older host says neither', () => {
+    const first = (refactorFirst?: unknown) => parsePlanning({ plan: { ...PLAN, size: 'l', refactorFirst } })!.plan!.refactorFirst;
+    expect(first({ what: 'One reader', serves: ['a', 'b'] })).toEqual({ what: 'One reader', serves: ['a', 'b'] });
+    expect(first({ what: 'The code is ready for it' })).toEqual({ what: 'The code is ready for it', serves: [] });
+    expect(first()).toBeNull();
+    expect(first({ serves: ['a'] })).toBeNull();
+  });
+
   it('a host that starts items without a plan sends none, and neither does an older one', () => {
     expect(item('a', { state: 'queued', planning: null }).planning).toBeNull();
     expect(item('a', { state: 'queued' }).planning).toBeNull();
@@ -27,6 +35,13 @@ describe('an item and its plan, as the host sends them', () => {
     const p = parsePlanning({ plan: { touches: 'all', checkedAt: 'now', needs: {} }, used: { tries: 1 }, answers: [{ answer: 'yes' }], why: { text: 'no code' } })!;
     expect(p).toMatchObject({ revision: 0, why: null, answers: [], used: { tries: 1, seconds: 0, listCostUsd: null } });
     expect(p.plan).toMatchObject({ touches: [], touchesTotal: 0, checkedAt: null, commit: null, needs: { cores: null, memMb: null, kind: null } });
+  });
+
+  it('the user may finish what its host says so of; an older host says it only of an agent that has ended', () => {
+    expect(parsePlanning({ landing: null, maySettle: true })!.maySettle).toBe(true);
+    expect(parsePlanning({ landing: 'waiting' })!.maySettle).toBe(true);
+    expect(parsePlanning({ landing: null })!.maySettle).toBe(false);
+    expect(parsePlanning({ landing: 'landed', maySettle: false })!.maySettle).toBe(false);
   });
 
   it('the host says what it does about plans; a push without it leaves that as it was, and null takes it away', () => {

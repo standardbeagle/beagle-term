@@ -14,12 +14,20 @@ namespace BeagleTerm.App.RemoteAccess;
 internal static class WebControlClient
 {
     public const string SocketName = "web";
-    internal const int MaxLineBytes = 4096;
+    /// <summary>
+    /// The longest answer read. A device list grows with the devices paired, and 4 KB was about fifty; past the
+    /// limit an answer is refused as too large (<see cref="AnswerTooLargeException"/>), never read as silence.
+    /// </summary>
+    internal const int MaxLineBytes = 1024 * 1024;
 
     /// <summary>This instance's web.sock path.</summary>
     public static string PathFor(PathSettings settings) => SocketPathBuilder.Build(SocketName, settings);
 
-    /// <summary>The host's answer, or null when nothing is listening or it did not answer.</summary>
+    /// <summary>
+    /// The host's answer, or null when nothing is listening or it did not answer. An answer too large to read comes
+    /// back as <c>{"error":"too-large","message":…}</c> and is logged: the host answered, and saying it did not would
+    /// send the user looking for a host that is running.
+    /// </summary>
     public static async Task<JsonElement?> CallAsync(string path, object request, CancellationToken ct)
     {
         if (!File.Exists(path)) return null;
@@ -31,7 +39,13 @@ internal static class WebControlClient
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), timeout.Token).ConfigureAwait(false);
             await using var stream = new NetworkStream(socket, ownsSocket: false);
             await stream.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request) + "\n"), timeout.Token).ConfigureAwait(false);
-            var line = await ReadLineAsync(stream, timeout.Token).ConfigureAwait(false);
+            string? line;
+            try { line = await ReadLineAsync(stream, timeout.Token).ConfigureAwait(false); }
+            catch (AnswerTooLargeException tooLarge)
+            {
+                DiagnosticLog.Log($"[WebControl] {tooLarge.Message}");
+                return JsonSerializer.SerializeToElement(new { error = "too-large", message = tooLarge.Message });
+            }
             if (line is null) return null;
             using var doc = JsonDocument.Parse(line);
             return doc.RootElement.Clone();
@@ -42,7 +56,10 @@ internal static class WebControlClient
         }
     }
 
-    /// <summary>One line of at most <see cref="MaxLineBytes"/>; null when it is longer, or nothing came.</summary>
+    /// <summary>An answer over <see cref="MaxLineBytes"/>.</summary>
+    internal sealed class AnswerTooLargeException(int limit) : IOException($"the web host's answer is over {limit} bytes");
+
+    /// <summary>One line of at most <see cref="MaxLineBytes"/>; null when nothing came; too large past the limit.</summary>
     internal static async Task<string?> ReadLineAsync(Stream stream, CancellationToken ct)
     {
         var buffer = new byte[MaxLineBytes];
@@ -55,6 +72,7 @@ internal static class WebControlClient
             n += read;
             if (nl >= 0) return Encoding.UTF8.GetString(buffer, 0, nl);
         }
-        return n == 0 || n >= buffer.Length ? null : Encoding.UTF8.GetString(buffer, 0, n);
+        if (n >= buffer.Length) throw new AnswerTooLargeException(MaxLineBytes);
+        return n == 0 ? null : Encoding.UTF8.GetString(buffer, 0, n);
     }
 }

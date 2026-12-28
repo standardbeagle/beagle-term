@@ -228,9 +228,13 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
+      # On our Windows runners pnpm goes into this runner's own temp directory. The default, ~/setup-pnpm, is one folder for every runner
+      # of the service account, and the step empties it first: a job then lost pnpm while the runner beside it set up (2026-12-28).
+      # Their package store is not in there (npm_config_store_dir in the runner's .env); elsewhere it is, so elsewhere the default stays.
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+          dest: ${{ runner.environment == 'self-hosted' && runner.os == 'Windows' && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
 
       - uses: actions/setup-node@v4
         with:
@@ -363,9 +367,11 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
+      # This runner's own folder, as in the smoke job.
       - uses: pnpm/action-setup@v4
         with:
           version: 10
+          dest: ${{ runner.temp }}/setup-pnpm
 
       - uses: actions/setup-node@v4
         with:

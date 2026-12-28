@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, errandsUp, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, onlyInforms, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -69,7 +69,8 @@ import {
   type InboxHost,
   type MobileInbox,
   type RowHost,
-  type TerminalActivity
+  type TerminalActivity,
+  rowInforms
 } from './inbox-model';
 
 export const PREVIEW_INTERVAL_MS = 3000;
@@ -83,7 +84,7 @@ export const CLOCK_TICK_MS = 15_000;
 /** How long a swiped-away row waits, with Undo, before it is cleared on its host. */
 export const UNDO_MS = 5000;
 
-/** A swipe-cleared row still within its Undo window. */
+/** A swipe-cleared row, or all that "Dismiss all" took, still within its Undo window. */
 export interface PendingClear {
   key: string;
   /** What the snackbar says. */
@@ -251,7 +252,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let projects = $state<Record<string, HostProject>>({});
   /** Swiped-away rows within their Undo window, oldest first; hidden from the inbox until cleared or undone. */
   let pending = $state<PendingClear[]>([]);
-  const pendingRows = new Map<string, { row: InboxRow; timer: ReturnType<typeof setTimeout> }>();
+  /** What is on its way to its host after that: out of view, and past undoing. */
+  let leaving = $state.raw<readonly InboxRow[]>([]);
+  const pendingRows = new Map<string, { rows: readonly InboxRow[]; still: (r: InboxRow) => boolean; timer: ReturnType<typeof setTimeout> }>();
 
   /** Route id → the remote host it reaches, from `hosts:list` / `hosts:changed` (absent: this computer). */
   const hosts = new Map<string, HostRecord>();
@@ -1001,11 +1004,29 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       hostList.push({ sessionManagerId: null, hostKey: null, label: null, reachable: false, reason: 'The connection dropped. Reconnecting…' });
     }
     const built = buildMobileInbox({ posts: Object.values(posts).map((p) => withGiven(p, given)), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
-    if (!pending.length) return built;
+    if (!pending.length && !leaving.length) return built;
     // A swiped-away row is gone from view while its Undo is offered.
-    const hidden = new Set(pending.map((p) => p.key));
+    const hidden = pendingKeys();
     const keep = (rows: InboxRow[]) => rows.filter((r) => !hidden.has(r.key));
     return { ...built, needs: keep(built.needs), review: keep(built.review), done: keep(built.done), working: keep(built.working), noStatus: keep(built.noStatus), idle: keep(built.idle) };
+  }
+
+  /** The rows gone from view: their Undo is offered, or their host has yet to answer. */
+  const pendingKeys = (): Set<string> =>
+    new Set([...pending.flatMap((p) => { const held = pendingRows.get(p.key); return held ? held.rows.filter(held.still) : []; }), ...leaving].map((r) => r.key));
+
+  /** Takes rows out of view and clears them on their hosts after `UNDO_MS`, those that are `still` what was taken. One Undo for all. */
+  function holdClear(key: string, rows: readonly InboxRow[], text: string, still: (r: InboxRow) => boolean = () => true): void {
+    pendingRows.set(key, { rows, still, timer: setTimeout(() => commitPending(key), UNDO_MS) });
+    pending = [...pending, { key, text }];
+    for (const r of rows) ownActs.mark(r.key);
+    flushSync();
+  }
+
+  /** Redrawn under its id, or asking since: it says something the user has not seen. */
+  function unchanged(r: InboxRow): boolean {
+    const p = r.kind === 'post' ? posts[r.post.id] : undefined;
+    return !!p && onlyInforms(p) && p.updatedAt === (r as Extract<InboxRow, { kind: 'post' }>).post.updatedAt;
   }
 
   /** Clears a swiped row once its Undo window has passed (or at once, when the store stops). */
@@ -1014,11 +1035,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (!held) return;
     clearTimeout(held.timer);
     pendingRows.delete(key);
-    void clear([held.row]).finally(() => {
-      if (stoppedStore) return;
-      pending = pending.filter((p) => p.key !== key);
-      flushSync();
-    });
+    pending = pending.filter((p) => p.key !== key);
+    const going = held.rows.filter(held.still);
+    leaving = [...leaving, ...going];
+    // Each host by itself: one that is slow keeps nothing of the others out of view.
+    const hostOf = (r: InboxRow) => (r.kind === 'post' ? r.post.sessionManagerId : null);
+    for (const host of new Set(going.map(hostOf))) {
+      const group = going.filter((r) => hostOf(r) === host);
+      void clear(group).finally(() => {
+        if (stoppedStore) return;
+        leaving = leaving.filter((r) => !group.includes(r));
+        flushSync();
+      });
+    }
+    if (!stoppedStore) flushSync();
   }
 
   function pendingText(row: InboxRow): string {
@@ -1295,11 +1325,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     swipeClear(row: InboxRow): void {
       if (!dismissible(row) || pendingRows.has(row.key) || rowStatus[row.key]?.busy) return;
-      const timer = setTimeout(() => commitPending(row.key), UNDO_MS);
-      pendingRows.set(row.key, { row, timer });
-      pending = [...pending, { key: row.key, text: pendingText(row) }];
-      ownActs.mark(row.key);
-      flushSync();
+      holdClear(row.key, [row], pendingText(row));
+    },
+    /** "Dismiss all": the rows that only want to be read, as one swipe with one Undo. The window's rule (`onlyInforms`). */
+    dismissAll(rows: readonly InboxRow[]): void {
+      const todo = rows.filter((r) => rowInforms(r) && !rowStatus[r.key]?.busy);
+      if (todo.length) holdClear(`all:${todo[0].key}`, todo, `${todo.length} ${todo.length === 1 ? 'notice' : 'notices'} dismissed`, unchanged);
     },
     /** Undo a swipe still within its window: the row comes back, nothing was sent. */
     undoClear(key: string): void {
@@ -1308,7 +1339,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       clearTimeout(held.timer);
       pendingRows.delete(key);
       pending = pending.filter((p) => p.key !== key);
-      ownActs.mark(key);
+      for (const r of held.rows) ownActs.mark(r.key);
       flushSync();
     },
     /** Swiped rows within their Undo window, oldest first. */
@@ -1320,7 +1351,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * notices read or not (as the desktop's project queue lists them), and what is done.
      */
     rowsForProject(projectKey: string, hostKey: string): InboxRow[] {
-      const hidden = new Set(pending.map((p) => p.key));
+      const hidden = pendingKeys();
       return projectMessageRows(this.inbox, Object.values(posts), projectKey, hostKey).filter((r) => !hidden.has(r.key));
     },
     /**

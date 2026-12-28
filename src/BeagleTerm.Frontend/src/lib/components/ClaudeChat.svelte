@@ -13,6 +13,7 @@
     detectPermissionMode,
     buildPermissionResponse,
     buildQuestionResponse,
+    questionAnswers,
     buildInterruptRequest,
     buildControlErrorResponse,
     classifyClaudeMessage,
@@ -30,7 +31,7 @@
   } from '$lib/utils/claude-messages';
   import type {
     ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion, ClaudePermissionMode,
-    ClaudeControlResponseMessage, ClaudeSessionControls,
+    ClaudeControlResponseMessage, ClaudeSessionControls, ClaudeTurnFailure,
   } from '$lib/utils/claude-messages';
   import {
     createClaudeOutputParser,
@@ -69,6 +70,7 @@
     holdEarly, takeEarly, type QueueNews
   } from '$lib/stores/chat-queue-state.svelte';
   import { openedWith } from '$lib/stores/user-open';
+  import { briefInArgs, splitBrief } from '$lib/utils/project-brief';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
@@ -154,6 +156,9 @@
    * component — and shared in shape with ACP's (chat-queue-state.svelte.ts).
    */
   const queueState = chatQueueStateOf(untrack(() => session));
+
+  /** What it was told about the project it plans. After a reload the host says it with the attach. */
+  let brief = $state.raw(untrack(() => briefInArgs(args)));
 
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -261,6 +266,7 @@
   /** Applies a handover state the daemon sent (reply, notification, transcript). Null: it is over. */
   function applyHandover(raw: unknown) {
     handover = parseHandover(raw);
+    session.agentMayRun = handover !== null;
     if (handover) {
       session.isConnected = false;
       session.isProcessing = false;
@@ -399,6 +405,7 @@
     // Whatever was streaming is history: nothing will finish it.
     sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
     sess.isConnected = false;
+    sess.agentMayRun = false;
     sess.isProcessing = false;
     // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
     sess.pendingPermission = null;
@@ -774,7 +781,9 @@
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
     set pendingStart(v) { session.pendingStart = v; },
-    get replacedAttempts() { return session.replacedAttempts; }
+    get replacedAttempts() { return session.replacedAttempts; },
+    get keepOnHost() { return session.keepOnHost; },
+    set agentMayRun(v: boolean) { session.agentMayRun = v; }
   });
 
   /** No reply and no progress within the budget, or the link dropped: say so, don't wait. */
@@ -848,7 +857,9 @@
    * The prompt the user answered last, until the CLI shows it is over ({@link settleAnswered}). Its dialog closes with
    * the click, and a refused answer leaves the CLI blocked on it: the refusal puts it back. Plain: nothing renders it.
    */
-  let answeredPrompt: { correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion } | null = null;
+  let answeredPrompt: {
+    correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion; draft?: Record<string, unknown>;
+  } | null = null;
 
   /** The CLI withdrew it, or its turn ended: a refusal that comes after this must not ask it again. */
   function settleAnswered(requestId?: string) {
@@ -856,9 +867,12 @@
     if (requestId === undefined || asked?.requestId === requestId) answeredPrompt = null;
   }
 
-  /** The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. */
-  let refusedPrompt = $state<{ requestId: string; why: string } | null>(null);
-  const failureOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt.why : null);
+  /**
+   * The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. A
+   * question comes back with what was filled in (`draft`).
+   */
+  let refusedPrompt = $state<{ requestId: string; why: string; draft?: Record<string, unknown> } | null>(null);
+  const refusalOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt : null);
 
   /**
    * Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. Nor after Stop, whose
@@ -871,7 +885,7 @@
     if (session.pendingPermission || session.pendingQuestion || session.turnAbandoned) return;
     if (answered.permission) session.pendingPermission = answered.permission;
     else if (answered.question) session.pendingQuestion = answered.question;
-    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why };
+    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why, draft: answered.draft };
   }
 
   /** Closes a prompt that cannot be answered from here (another window holds the chat, or the link stays down). */
@@ -965,12 +979,13 @@
     else noteUndelivered('permission answer');
   }
 
-  function sendQuestionResponse(response: string) {
+  /** `content`: the card's values; null when the user cancelled it. */
+  function sendQuestionResponse(content: Record<string, unknown> | null) {
     const question = session.pendingQuestion;
     session.pendingQuestion = null;
     if (!question) return;
-    const correlationId = sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL);
-    if (correlationId) answeredPrompt = { correlationId, question };
+    const correlationId = sendResponse(buildQuestionResponse(question, content && questionAnswers(question, content)) + CLAUDE_INPUT_EOL);
+    if (correlationId) answeredPrompt = { correlationId, question, ...(content ? { draft: content } : {}) };
     else noteUndelivered('answer');
   }
 
@@ -1094,6 +1109,19 @@
     return sendResponse(buildInterruptRequest(requestId) + CLAUDE_INPUT_EOL) ? requestId : null;
   }
 
+  /** The CLI said the user stopped the running turn: the error its `result` then reports is not a failure. */
+  let turnInterrupted = false;
+
+  const MAX_FAILURE_CHARS = 500;
+
+  /** Says in the transcript that a turn failed, and why. */
+  function noteTurnFailed({ reason }: ClaudeTurnFailure) {
+    // A refused API call arrives as Claude's own message and again as the reason.
+    const said = session.messages.findLast((m) => m.role === 'assistant')?.content.trim();
+    const short = reason.length > MAX_FAILURE_CHARS ? `${reason.slice(0, MAX_FAILURE_CHARS - 1)}…` : reason;
+    systemNote(reason && reason !== said ? `This turn failed: ${short}` : 'This turn failed.');
+  }
+
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
     switch (msg.type) {
       case 'system':
@@ -1147,7 +1175,7 @@
           session.stats.recordModel(msg.message.model);
           // A model call's input side is the whole conversation it was sent: the context fill.
           const u = msg.message.usage;
-          if (u?.input_tokens !== undefined) {
+          if (u?.input_tokens !== undefined && !msg.subagent) {
             session.stats.recordContext(u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0));
           }
           if (toolUses.length > 0) {
@@ -1162,23 +1190,24 @@
             .map((c) => c.text ?? '')
             .join('');
 
-          if (content) {
+          if (content && !msg.subagent) {
             helpers.setActiveTool(null);
             session.updateStatus('Responding...', session.lastResponse);
-            const existingIdx = session.messages.findIndex(
-              m => m.role === 'assistant' && m.isStreaming
-            );
-
-            if (existingIdx >= 0) {
-              session.messages[existingIdx].content = content;
-              session.messages[existingIdx].isStreaming = msg.message.stop_reason === null;
+            const cliMessageId = msg.message.id;
+            const isStreaming = msg.message.stop_reason === null;
+            const existing = cliMessageId ? session.messages.findLast((m) => m.cliMessageId === cliMessageId) : undefined;
+            if (existing) {
+              existing.content += `\n\n${content}`;
+              existing.isStreaming = isStreaming;
             } else {
-              session.messages = [...session.messages, {
+              // The next message: what came before it is complete, and stays.
+              session.messages = [...session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)), {
                 id: crypto.randomUUID(),
                 role: 'assistant',
-                content: content,
+                content,
                 timestamp: new Date(),
-                isStreaming: msg.message.stop_reason === null
+                isStreaming,
+                ...(cliMessageId ? { cliMessageId } : {})
               }];
             }
           }
@@ -1201,7 +1230,7 @@
       case 'question_request': {
         if (replaying) { replayedPrompts.set(msg.question.requestId, { question: msg.question }); break; }
         if (session.turnAbandoned) {
-          sendResponse(buildQuestionResponse(msg.question, '') + CLAUDE_INPUT_EOL);
+          sendResponse(buildQuestionResponse(msg.question, null) + CLAUDE_INPUT_EOL);
           break;
         }
         session.pendingQuestion = msg.question;
@@ -1228,6 +1257,7 @@
       case 'user':
         // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
         if (msg.seededText) session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: new Date() }];
+        if (msg.interrupted) turnInterrupted = true;
         settleReplayedPrompts(msg.toolResultIds);
         for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
         break;
@@ -1254,6 +1284,11 @@
       case 'result':
         replayedPrompts.clear();
         settleAnswered();
+        // Not for a turn that was stopped, nor for a CLI refusing its `--resume`: it ends, and that is said when it does.
+        if (msg.failure && !msg.failure.stopped && !turnInterrupted && !session.turnAbandoned && !session.startingCli?.resume) {
+          noteTurnFailed(msg.failure);
+        }
+        turnInterrupted = false;
         // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
         session.endAbandonedTurn();
         session.isProcessing = false;
@@ -1428,6 +1463,7 @@
       settleReady();
       const stuck = processId;
       sess.isConnected = false;
+      sess.agentMayRun = true;
       sess.isProcessing = false;
       sess.updateStatus('Not ready', sess.lastResponse);
       reattachFailure = { message, onRetry: () => respawn(stuck) };
@@ -1544,6 +1580,8 @@
       const attachedHandover = (payload as { handover?: unknown }).handover;
       if (attachedHandover) applyHandover(attachedHandover);
       claudeRests.set(attachProcessId, (payload as { rest?: unknown }).rest);
+      const told = (payload as { projectBrief?: unknown }).projectBrief;
+      if (typeof told === 'string') brief = splitBrief(told)?.brief ?? null;
       confirmAttached();
     });
 
@@ -1615,6 +1653,7 @@
       // `chat`: another window brought it back; this one shows the conversation's end here, as history.
       if (raw && typeof raw === 'object' && (raw as { state?: unknown }).state === 'chat') {
         handover = null;
+        session.agentMayRun = true;
         systemNote('This conversation came back to a chat in another window.');
       } else {
         applyHandover(raw);
@@ -1737,6 +1776,7 @@
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = handover !== null || handoverBusy;
         sess.isProcessing = false;
         // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
         sess.pendingPermission = null;
@@ -1813,6 +1853,7 @@
         // raises the interruption toast for this case.
         flushSync(() => {
           sess.isConnected = false;
+          sess.agentMayRun = true;
           sess.isProcessing = false;
           sess.updateStatus('Held by another window', sess.lastResponse);
           sess.messages = [...sess.messages, {
@@ -1838,6 +1879,7 @@
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
+        sess.agentMayRun = !lifecycle.gone;
         sess.isProcessing = false;
         sess.updateStatus('Reattach failed', sess.lastResponse);
         sess.messages = [...sess.messages, {
@@ -1905,7 +1947,7 @@
 
       // The user closed this chat (not: it was unmounted) before its CLI ever came up. The
       // recovered chat it replaced goes with it — closing is the act that discards a transcript.
-      if (sess.closing) forgetSuperseded();
+      if (sess.closing && !sess.keepOnHost) forgetSuperseded();
       if (sess.closing && processId) agentTurns.forget(processId);
     };
   }
@@ -2002,6 +2044,7 @@
 
 <AiChat
   {session}
+  {brief}
   {surfaceOwner}
   {reattachFailure}
   recoveredNotice={shownNotice}
@@ -2099,19 +2142,23 @@
         onApprove={() => sendPermissionResponse(true)}
         onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
-        failure={failureOf(session.pendingPermission.requestId)}
+        failure={refusalOf(session.pendingPermission.requestId)?.why}
         onDismiss={dismissPrompt}
       />
     {/if}
 
     {#if session.pendingQuestion}
-      <QuestionDialog
-        question={session.pendingQuestion.question}
-        onSubmit={(response) => sendQuestionResponse(response)}
-        onCancel={() => sendQuestionResponse('')}
-        failure={failureOf(session.pendingQuestion.requestId)}
-        onDismiss={dismissPrompt}
-      />
+      {@const refusal = refusalOf(session.pendingQuestion.requestId)}
+      {#key session.pendingQuestion.requestId}
+        <QuestionDialog
+          question={session.pendingQuestion}
+          onSubmit={(content) => sendQuestionResponse(content)}
+          onCancel={() => sendQuestionResponse(null)}
+          failure={refusal?.why}
+          draft={refusal?.draft}
+          onDismiss={dismissPrompt}
+        />
+      {/key}
     {/if}
   {/snippet}
 </AiChat>

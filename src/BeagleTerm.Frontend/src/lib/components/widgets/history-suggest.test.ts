@@ -24,6 +24,18 @@ describe('suggestions from titles', () => {
     expect(s.edit.plan).toMatchObject({ steps: [[one, three], [two]], messages: {} });
   });
 
+  it('folds into the last part of a commit that is split, and never takes a part for the whole when it is reverted', () => {
+    const texts: Texts = { subject: (h) => said[h].split('\n')[0], message: (h) => said[h] };
+    const said: Record<string, string> = {
+      [`${one}/1`]: 'Add filter', [`${one}/2`]: 'Add filter', [two]: `fixup! ${one.slice(0, 8)}`, [three]: 'fixup! Add filter',
+      [`${four}/1`]: `Revert “x”\n\nThis reverts commit ${two}.`, [`${four}/2`]: `Revert “x”\n\nThis reverts commit ${two}.`,
+    };
+    const names = Object.keys(said);
+    const commits: Original[] = names.map((hash) => ({ hash, subject: texts.subject(hash), message: said[hash] }));
+    expect(suggest({ steps: names.map((n) => [n]), dropped: [], messages: {} }, commits, texts).map((s) => [s.hash, s.target]))
+      .toEqual([[two, `${one}/2`], [three, `${one}/2`]]);
+  });
+
   it('finds the commit as git does: whole title, then hash, then how a title begins', () => {
     const into = (...m: string[]) => branch(...m).all()[0]?.target;
     expect(into('Add filter bar', 'Add filter', 'fixup! Add filter')).toBe(two);

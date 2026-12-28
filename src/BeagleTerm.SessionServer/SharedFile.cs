@@ -53,6 +53,10 @@ internal static class SharedFile
     public static FileStream OpenAppend(string path) =>
         Retry(() => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 0));
 
+    /// <summary>A handle to write at any place of a file that is there, with readers let in, also one already there.</summary>
+    public static FileStream OpenWrite(string path) =>
+        Retry(() => new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read | FileShare.Delete, 81920, useAsync: true));
+
     /// <summary><c>File.Move(source, dest, overwrite: true)</c>, outlasting a handle briefly open on either.</summary>
     /// <remarks>
     /// On Windows, <c>File.Move</c> (MoveFileEx) refuses to replace a target that any handle holds open,

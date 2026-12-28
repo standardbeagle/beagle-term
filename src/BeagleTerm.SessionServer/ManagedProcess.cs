@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using BeagleTerm.Agents;
 using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
@@ -1407,14 +1408,36 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// What the agent's Stop said about the turn it ended, beside the tasks still running: how many wake-ups it scheduled
     /// for itself, whether its closing message ends on a question to the user, and when. Null members: it did not say.
-    /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone.
+    /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone;
+    /// for agy, its program status does (<see cref="AgyAccountLocked"/>).
     /// </summary>
-    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
+    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At, bool NeverSaysAsked = false);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
     internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount ?? AgyAccountLocked(), _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
+    }
+
+    /// <summary>The app Google Antigravity's CLI (agy) names itself by in its OSC 7501 records.</summary>
+    private const string AgyApp = "antigravity";
+
+    /// <summary>
+    /// The account agy's own <c>done</c> gives. agy has no Stop hook here: it stays at <c>working</c> while anything it left runs
+    /// or is scheduled, and says <c>idle</c>, not <c>done</c>, for a turn stopped with Esc (measured on 1.6.4). Its message is only
+    /// the first line of the answer: a question there was asked, none there says nothing about the rest. It stands until agy says
+    /// something else, whatever a redraw prints meanwhile. Under <c>_activityLock</c>.
+    /// </summary>
+    private StopAccount? AgyAccountLocked()
+    {
+        if (_programStatus.Count == 0) return null;
+        foreach (var v in _programStatus.Snapshot)
+            if (v.Record is { State: ProgramStatusProtocol.Done, Source: ProgramStatusProtocol.SourceOsc7501 } r
+                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgyApp
+                // Reported to be at work since, by whatever means.
+                && !(_reported is { } later && later.State != ActivityClassifier.Idle && later.At > r.UpdatedAt))
+                return new StopAccount(WakeUps: 0, Asked: Posts.TextQuestion.Find(r.Msg) is null ? null : true, r.UpdatedAt, NeverSaysAsked: true);
+        return null;
     }
 
     /// <summary>
@@ -1643,6 +1666,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <inheritdoc cref="CurrentActivity(DateTime)"/>
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow, out ActivityChanges changes)
     {
+        // Also when its own word decides below: whether an agent runs in it decides where it is listed (StaysOn).
+        if (StartedToStayOn && Model.State != ProcessModelState.Exited) EffectiveProgram(utcNow);
         long reading;
         lock (_activityLock)
         {
@@ -2522,6 +2547,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
     internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;
 
+    /// <summary>What a program of this terminal reported of itself, with its pid, or null when none did.</summary>
+    internal (int Pid, IReadOnlyList<string> Argv)? ReportedResume => _resume?.Reported;
+
     /// <summary>
     /// The name someone chose for this terminal (<c>process.rename</c>), or null. The first thing
     /// <see cref="TerminalNaming"/> reads; handed over in a live upgrade.
@@ -3290,6 +3318,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal bool IsService { get => Volatile.Read(ref _isService); set => Volatile.Write(ref _isService, value); }
     private bool _isService;
 
+    /// <summary>
+    /// Every surface lists it with the services, in their one quiet line, until it waits for the user: a declared service, or a
+    /// program started to stay on (<c>bctl op start --service</c>) that has no entry. Never an agent, which is work to follow, nor
+    /// one of which nobody knows yet whether an agent runs in it.
+    /// Read after <see cref="CurrentActivity"/>, which refreshes the agent lookup.
+    /// </summary>
+    internal bool StaysOn => IsService || StartedToStayOn && AgentLookedUp && DetectedAgent is null;
+
+    private bool StartedToStayOn => RelaunchSpec is { ValueKind: JsonValueKind.Object } spec
+        && spec.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True;
+
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
 
@@ -3939,8 +3978,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Volatile.Write(ref _frozen, 1);
         }
         _readCts?.Cancel();
-        var task = _readTask;
-        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+        return await ReadLoopStop.WithinAsync(_readTask, timeout).ConfigureAwait(false);
     }
 
     /// <summary>Undoes <see cref="FreezeAsync"/>: the read loop starts again from where it stopped.</summary>

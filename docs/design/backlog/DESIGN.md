@@ -31,8 +31,10 @@ Where things live follows the tmux model and "core owns decisions":
 | `project`, `projectName` | The daemon's project key (`origin:…`, `repo:…`, `folder:…`; `ProjectRegistry`) and its display name. A client may name the project by key, by name, or by a path inside one of its checkouts. The daemon resolves it. An ambiguous name is refused with the candidates. |
 | host | Implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude` or `agy`. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
+| `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
+| `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
-| `cwd` | Optional absolute folder. Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
+| `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
 | `rank` | The user's order within a priority band (§3). |
 | `estimate` | Optional `{cores, memMb}`. The core never reads it; a capacity provider may. |
@@ -115,7 +117,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, from the daemon's next start; without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -158,7 +160,7 @@ answer to a `plugin.backlogCapacity` call over the same seam. Core does not chan
 `ProcessRpcHandler.StartBacklogItemAsync` starts an **ordinary agent terminal**. Nothing about it is
 special once it runs.
 
-- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"` in the folder §5.1 chose:
+- **Program and folder.** It runs `claude "<prompt>"` or `agy -i "<prompt>"`, with `--model` and `--effort` when the item has them, in the folder §5.1 chose:
   the item's checkout, or a worktree of it.
 - **Session manager.** It starts unheld in one of the daemon's live session managers, like "New
   terminal here". No client's disconnect ends it.
@@ -205,7 +207,8 @@ agent still works in that checkout gets a fresh worktree.**
 
 - **Decided by the service** (`BacklogService.TryStartNextAsync`, `Taken`) last, once capacity is booked and the
   item's source has answered, just before its terminal starts. Its checkout is its `cwd`, else the project's root on
-  this host. It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
+  this host: the repository's main working tree, never a linked worktree somebody made, whose folder they may remove
+  with all that is beside it (only a bare repository has no other). It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
   another `starting` or `running` item of any project (`WorksIn`: its worktree, else its checkout), or **any agent on
   the host, whoever started it** (`AgentFolders`: agents in terminals, `/claude` and `/acp` chats, threads). An idle
   agent counts: it may have unsaved work there, and its user may have another word for it. An item already in a
@@ -213,8 +216,9 @@ agent still works in that checkout gets a fresh worktree.**
   an item's worktree stands for the checkout that worktree was made from, and a thread's worktree is never a
   project's root.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
-  `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
-  it. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+  `git worktree add -b bl/<id> <parent>/.worktrees/<repo>-bl-<id> <HEAD>`: not inside the checkout, and all in one
+  folder beside it, so the folder that holds the user's projects does not fill with them. One made beside the checkout by an
+  earlier version stays where its item says it is. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
 - **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
   about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
   that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in
@@ -231,13 +235,12 @@ gone). Keep work, never keep clutter:
 
 - uncommitted changes, untracked files included (`git status --porcelain --untracked-files=all`) →
   **kept**, `kept: uncommitted changes`;
-- commits reachable from nothing else, not the base it was made from and not any remote-tracking ref
-  (`git rev-list --count HEAD --not <base> --remotes`) → **kept**, `kept: N unpushed commits`;
+- commits that neither the base it was made from nor main has → **kept**, `kept: N commits not on main`. Pushed is not
+  merged: it goes with its branch once its work is on main (§11);
 - otherwise → `git worktree remove` and `git branch -D bl/<id>`; the item says `removed`.
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
-"nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
-item, never its worktree. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
+"nothing to lose". A kept worktree is brought to main or dropped (§11); until then its item can't be removed or cleared. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
 keeps naming the earlier one in `keptWorktrees`. Where git had made the branch but not the folder, the branch is deleted if it
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
@@ -250,9 +253,8 @@ until then, so two finished agents could keep every queued item waiting for as l
 **The rule** (`BacklogSlotRule`, decided by the service on every tick): an agent that is done, and stays so for
 `BacklogService.IdleGrace` (2 minutes), stops counting towards the running cap. The item stays `running` and is
 shown as **"finished, waiting for you"**. Its terminal is never closed, and it keeps its worktree or checkout: the
-user may still have a word for it, so a new item of the same project gets a worktree (§5.1). The project's most
-recently active checkout may be such an agent's worktree: an item that names no folder is then placed against the
-checkout behind it, never in the worktree.
+user may still have a word for it, so a new item of the same project gets a worktree (§5.1). An
+item that names no folder is placed against the project's main checkout, never in such an agent's worktree.
 
 **When it works again** it counts again, from that tick. That can put the host over its cap: nothing running is
 stopped, and new items wait until the count is back under it.
@@ -295,9 +297,18 @@ because the same rest goes on for another reason (the question was dismissed, th
 its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
 does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
 
+**agy** has no hooks here, but it says its state in the terminal (OSC 7501), and that is its account: `done` is a turn that ended
+with nothing left running, while an interrupt leaves it `idle` and background work keeps it `working`. What `done` does not say is
+whether its closing message asked something, so it is not taken for finished: its slot is given up as for a question, after 15
+minutes with nothing busy behind it. Models: [backlog-slot-agy](../../states/backlog-slot-agy.md).
+
+An agent that does not say how its turn ended (after `/clear`, or read off its screen) gives its slot up once its files are free
+([READY.md](READY.md)): it has rested for 15 minutes and all it did is on main, or the user said what became of its work. This is on record, so a
+live upgrade does not take the slot back.
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
-still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
-leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
+still runs"). Where the daemon cannot tell (an older Claude Code that leaves a field out,
+an agy that says nothing of its state), the slot is kept too and the text says what is missing. The item waiting for the cap names the
 holders and since when: `2 of 2 backlog agents running; “Port the parser” idle since Dec 21 14:05: only its screen
 says that its turn is over`.
 
@@ -321,6 +332,22 @@ says that its turn is over`.
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
   any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
   another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
+
+### 5.3 agy without permission questions
+
+A source can be set to start agy with `--dangerously-skip-permissions`. It is off unless the user turns it on.
+
+- **Only a window can turn it on** (`window-only`): an agent that could would free the next agents from being asked. `bctl` and
+  MCP show it and can turn it off. While it is on, only a window changes which tasks the source gives to agy (its agent and the
+  tags and agents of its rules), and an item whose task an agent rewrites is asked again.
+- **Taken back, it is taken back for all**: what the source imported before and has not started asks too.
+- Who can write the tracker's tasks decides what such an agent does. Turn it on for a tracker whose writers you trust.
+- **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
+  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client.
+- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user. The window says that
+  beside the choice.
+- agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
+  item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
 
 ## 6. Pause
 
@@ -387,21 +414,35 @@ interface IBacklogSource
     Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);  // appended to the first prompt
 }
-// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
+// SourceClaim: Claimed(lease, item: the task as it is now) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
-**A source** is one adapter kind bound to one project on the host: `{id, kind, project, settings, agent}`,
+**A source** is one adapter kind bound to one project on the host: `{id, kind, project, settings, agent, model, effort, rules, skipPermissions}`,
 kept in `backlog.db` (`sources` table). At most 50 per host; settings are at most 16 strings of 512.
+
+**What its items start** is decided once, at import (`BacklogSourceConfig.StartFor`): the first of its `rules`
+`{tag, agent, model?, effort?}` (at most 20) whose tag the task has (letter case counts), else the source's own agent,
+model and effort. `backlog.updateSource` changes them for later imports; what waits already keeps its own. It exists because
+removing a source and adding it again would drop its queued items with their plans.
 
 **The core's rules** (`BacklogSources` and the `Claim` / `LeaseEnded` / `StartNote` / `Dismissed` seams on
 `BacklogService`):
 
-- **Pull** every 60 s (`BEAGLE_BACKLOG_SOURCE_POLL_SECONDS`, 15-3600), and at once when a source is added.
+- **Pull** every 60 s (`backlog-source-poll-seconds` in `server.kdl`, 15-3600), and at once when a source is added.
   Each ready ref becomes an item once: `(kind, ref)` is its identity across every state, so a pull never
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
   returns (closed, or taken in the source) leaves the backlog. At most 50 imports per pull. Titles are
   cut to 120 characters, prompts to 16000, and only http(s) links are kept.
+- **What waits follows its task** ([backlog-source-text](../../states/backlog-source-text.md)). A pull brings the title,
+  prompt and priority of a waiting item up to what the source says now. The item records what the source said last
+  (`sourceSaid`), and only a field that still equals that is replaced: what was changed in BeagleTerm stays, also when the task
+  changes again. Another prompt is another task, as when the user edits it: the plan, its answers and "Start now" go, a
+  Ready item is Entered again, and a move under way counts as edited. Another title or priority alone keeps the plan. The worktrack
+  prompt holds the task's title and web address, so a change of those is a change of the prompt. An answer changes
+  nothing on an item that changed since the source was asked; the next pull says it again. An item an older build
+  imported has no record: a field that differs from the task may be the user's, so it stays, and the others follow from
+  then on. What the item starts (agent, model, effort) stays as it was at import.
 - **What left unfinished stays out** ([backlog-removed-import](../../states/backlog-removed-import.md)). An import
   that leaves the backlog while its task is not known to be completed (removed, cleared with "Clear finished", or
   over the limit on ended items) is ready again in its source as soon as its lease is given back. Its ref goes
@@ -414,6 +455,9 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
   the host has no session to start in (`no-session`), so a daemon with no window open does not churn
   leases.
+  - `Claimed` brings the task as it was read under the lease, and the item follows it as after a pull: the agent never begins
+    with older text than that. Where plans come first and the prompt is another one, nothing starts: the lease is
+    given back, and the item goes from `starting` to `entered` for a new plan, no attempt counted.
   - `Taken` → the item leaves the backlog **without a word to the user**; the log and the source's
     `skipped` / `lastSkip` counters say so for whoever asks (`backlog source list`).
   - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s. A claim that was sent and not
@@ -442,14 +486,15 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
 - **An end waits for a renewal under way**, which may take a lapsed lease again.
 
 **RPCs**: `backlog.sources` → `{sources, kinds, host}`, `backlog.addSource {project, kind, settings,
-agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
+agent?, model?, effort?, rules?, skipPermissions?}`, `backlog.updateSource {id, …the same}` (what is left out stays; null or
+empty is the CLI's own; another agent drops the model and effort of the one before), `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
 status changes. The GUI relays them as `backlog:listSources` / `backlog:addSource` /
-`backlog:removeSource` / `backlog:sources`.
+`backlog:updateSource` / `backlog:removeSource` / `backlog:sources`.
 
 **Surfaces.** A project's page shows its trackers under "Imported from" (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
-row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
-/ `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
+row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]]] NAME=VALUE…`
+/ `set ID` / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_update` / `backlog_source_list` / `backlog_source_remove`. Pause,
 priority, reorder and removal apply to imported items as to any other.
 
 ### 8.2 worktrack (built: `WorktrackSource.cs`, `McpStdioClient.cs`)
@@ -485,8 +530,8 @@ the login from its token file, of which BeagleTerm passes the path and never rea
 
 | Step | Call | Notes |
 |---|---|---|
-| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
-| Claim | `task_claim {workspace, id}` | Then a comment naming the host and item. |
+| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported; one imported before is followed wherever it stands. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
+| Claim | `task_claim {workspace, id}`, then `task_get` | The second reads the text the agent starts with; when it fails, the item waits, and the lease is given back like any other. Then a comment naming the host and item. |
 | Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
 | Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
 | Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |
@@ -579,38 +624,39 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 
 | Method | Params |
 |---|---|
-| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
+| `backlog.add` | `{project?, cwd?, agent?, model?, effort?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move and for 60 seconds after the hold (`late`), or the copy that move brought |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
+| `backlog.limit` | `{most}`: the most agents at once, 1 to 64, written to `backlog.kdl`; replies `{maxRunning}`. Same callers as `backlog.pause` |
 | `backlog.retry` | `{id}` |
 | `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
-  `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
+  `backlog.state {paused, maxRunning, settingsProblem, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
-  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
+  (with `candidates`), `bad-agent`, `bad-model`, `bad-rules`, `window-only`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
 - None of the methods starts work on the request path: admission starts work on its own loop.
 
 **GUI relay.** `BacklogMessageHandler` bounds each `backlog:*` message and relays it to the routed host.
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
+**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry` and `clear`.
 The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
-`backlog_resume`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
+`backlog_resume`, `backlog_limit`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
 **The window.** The rail has a **Backlog** lens. It shows:
 
 - a global pause toggle, and "running N of M" (with "K waiting for you" for finished agents) and the capacity
   sentence;
-- one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
-  title);
+- one section per project, each with its own pause toggle and an Add form (prompt, agent, model, effort,
+  priority, title);
 - the Add form opens with the host, project, agent and priority the user last chose. The daemon remembers them
   (`BacklogChoices`, `backlog-choices.json` beside `backlog.db`; `choices` in `backlog.list` and `backlog.state`), from
   adds made in a window only. Which host was last added to is kept by this computer's daemon (`backlog.choseHost`); a
@@ -659,9 +705,41 @@ A plan answers with `order`, a short text that names the queued items' places. A
 5. **Fairness:** priority, then round robin by last start. Per-project caps and weights can come later.
 6. **Worktrees:** not for the first item; only for an item that starts while another item of the
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
-   holds uncommitted or unpushed work, in which case it is kept and the item says why.
+   holds work that is not on main, in which case it is kept and the item says why (§11).
 7. **Ended items:** the last 200 are kept (and any whose agent may still be at work, §5), with Retry, plus "Clear finished" (`backlog.clear`,
    `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)
    only through the web host or a relay.
+
+## 11. No work is left on an unmerged branch
+
+Decided by the user on 2026-12-27: every branch of a project ends as merged, or as dropped on record. How it lives:
+[branch-lifecycle](../../states/branch-lifecycle.md), a model that is driven against the service and a real repository.
+
+- **One owner** (`Branches/BranchLedger.cs`, over `BranchReader`): which work of a project's repositories is not on main. It
+  reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
+  title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
+  branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
+  (`backlog.kdl`, default 24): since its last change, and since the last agent left it. One that only came to settle it doesn't count. An open pull request counts as touched when it was last updated, so one that is green and that
+  nobody merges is left over as well.
+- **It holds new work**: no new item of the project starts, and each says for which branches it waits
+  (`waitingFor: leftovers`). Until this server has looked at a project once, its items wait too.
+- **Who settles it.** An agent whose terminal is still open is asked, once for each commit it got to. Else an item is queued at
+  the front, in the branch's own worktree, that merges or drops it. It needs no plan and waits for no leftover, its own or
+  another's. There is one for each commit the branch is at: if it ends with nothing done, the user is told and no second one is sent.
+- **Only for branches BeagleTerm made** (`bl/…`, `thread/…`) does an item come by itself, and only those go by themselves once
+  they are merged: worktree, branch, and the copy on the remote it was pushed to. A branch made by hand is listed and
+  holds new work, and waits for "Merge it" or "Drop it". A first look at an old repository would otherwise start an agent for each.
+- **Dropping** (`Branches/BranchDrops.cs`) takes a reason and the commit the caller saw. Files nobody committed are committed first.
+  Then a bundle of the commits is written and verified, then the record, and only then does the branch go. While somebody has its folder open or
+  its remote does not answer, that waits for a later look, which checks the bundle again first. A dropped branch that somebody brings back is
+  a branch like any other. Files git ignores are not in the copy, and a folder with another repository in it can't be dropped. The bundle is kept for 90 days in the server's data folder; to read one
+  back: `git fetch <bundle> <branch>`.
+- **Refused meanwhile**: `backlog.remove`, `backlog.clear` (which keeps such items and clears the rest) and closing a chat's thread.
+  The refusal names the branch and both ways on. Force is no way around it.
+- **Followed**: the projects the backlog has items or sources for, and those the user pinned; looked at every five minutes, when an
+  item ends, and when somebody asks.
+- **Surfaces**: "Not on main" in a project's page, a line in All projects, one notice when a branch becomes left over (never again for the same
+  commit), `bctl branches`, and the MCP tools `branch_list`, `branch_merge` and `branch_drop`. A paired device can look, and not merge or drop.

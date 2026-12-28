@@ -13,13 +13,16 @@ internal sealed class BrowserMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly BrowserHub _hub;
     private readonly Action<string> _launch;
+    private readonly LinkBrowserProfile? _profile;
 
     /// <param name="launch">Opens an address in the system browser; a test seam, <see cref="SystemBrowser.Open"/> by default.</param>
-    public BrowserMessageHandler(MessageSender sender, BrowserHub hub, Action<string>? launch = null)
+    /// <param name="profile">The browser profile the user chose for web pages; without it they go to <paramref name="launch"/>.</param>
+    public BrowserMessageHandler(MessageSender sender, BrowserHub hub, Action<string>? launch = null, LinkBrowserProfile? profile = null)
     {
         _sender = sender;
         _hub = hub;
         _launch = launch ?? SystemBrowser.Open;
+        _profile = profile;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -31,7 +34,10 @@ internal sealed class BrowserMessageHandler : IMessageHandler
         register("browser:result", p => { _hub.Complete(p); return Task.CompletedTask; });
         // The page's answer to a window.call (WindowHub.CallAsync); same round trip, its own message pair.
         register("window:callResult", p => { _hub.Windows.Complete(p); return Task.CompletedTask; });
-        register("browser:openExternal", p => { HandleOpenExternal(p); return Task.CompletedTask; });
+        // Both read the browsers' own files, so off the read thread too.
+        register("browser:openExternal", p => Task.Run(() => HandleOpenExternal(p)));
+        register("browser:profiles", p => Task.Run(() => _sender.Reply("browser:profiles", RequestIds.From(p),
+            new Dictionary<string, object?> { ["profiles"] = _profile?.Choices() ?? [] })));
         // What a watched panel's page collected (console, errors, network, navigations), for the daemons watching it.
         register("browser:telemetry", p => { _hub.Telemetry.OnTelemetry(p); return Task.CompletedTask; });
     }
@@ -109,7 +115,8 @@ internal sealed class BrowserMessageHandler : IMessageHandler
     {
         var ids = RequestIds.From(payload);
         var raw = payload.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
-        if ((ExternalUrl(raw) ?? SystemAppUrl(raw)) is not { } url)
+        var web = ExternalUrl(raw);
+        if ((web ?? SystemAppUrl(raw)) is not { } url)
         {
             _sender.ReplyError("browser:openExternal", ids, "Only web, mail and telephone addresses can be opened");
             return;
@@ -117,8 +124,13 @@ internal sealed class BrowserMessageHandler : IMessageHandler
 
         try
         {
-            _launch(url);
+            if (web is null || _profile?.TryOpen(web) is not true) _launch(url);
             _sender.Reply("browser:openExternal", ids, new Dictionary<string, object?> { ["url"] = url });
+        }
+        catch (LinkBrowserProfile.GoneException)
+        {
+            _sender.ReplyError("browser:openExternal", ids,
+                "The browser profile chosen for web pages is not on this computer any more. Choose another in Settings > General > Browser");
         }
         catch (Exception ex)
         {

@@ -68,4 +68,59 @@ public sealed class HistoryPlanTests
         Assert.Equal(["x.txt", "y.txt"], plan.For(["a", "b"]).Uncommitted.Select(u => u.Path));
         Assert.False(new HistoryPlan([["a"]], [], Uncommitted: [new("x.txt", "a")]).ChangesNothing(["a"]));
     }
+
+    /// <summary><c>b</c> is split in three. The plan can know that, know it differently, or name the commit itself.</summary>
+    [Theory]
+    [InlineData("a b/1 b/2 b/3 c", "", "a b/1 b/2 b/3 c", "")]
+    [InlineData("b/3 a+b/1 c", "b/2", "b/3 a+b/1 c", "b/2")]
+    [InlineData("a b c", "", "a b/1 b/2 b/3 c", "")]
+    [InlineData("c b a", "", "c a b/1 b/2 b/3", "")]
+    [InlineData("a c b/1 b/2", "b/4", "a c b/1 b/2 b/3", "")]
+    public void ASplitCommit_IsAllOfItsPieces(string steps, string dropped, string expected, string stillDropped)
+    {
+        var plan = new HistoryPlan([.. Words(steps).Select(s => (IReadOnlyList<string>)s.Split('+'))], Words(dropped), Splits: [InThree("b")]);
+
+        var result = plan.For(["a", "b", "c"]);
+
+        Assert.Equal(expected, string.Join(' ', result.Steps.Select(s => string.Join('+', s))));
+        Assert.Equal(stillDropped, string.Join(' ', result.Dropped));
+        Assert.Equal(["a", "b", "c"], result.Commits.Order());
+        Assert.False(result.ChangesNothing(["a", "b", "c"]));
+    }
+
+    [Fact]
+    public void AfterTheSplitCommitLeftTheBranch_NothingOfItIsLeft()
+    {
+        var result = new HistoryPlan([["a"], ["b/1"], ["b/2"], ["b/3"]], [], Splits: [InThree("b")]).For(["a"]);
+
+        Assert.Equal("a", Assert.Single(Assert.Single(result.Steps)));
+        Assert.Empty(result.Splits);
+        Assert.True(result.ChangesNothing(["a"]));
+    }
+
+    [Theory]
+    [InlineData("b", true, "b/3")]
+    [InlineData("b/1", true, "b/1")]
+    [InlineData("b/1", false, "b")]
+    public void AChangedFile_StaysWithItsCommit_WhenThatIsSplitOrPutTogether(string into, bool split, string expected)
+    {
+        var plan = new HistoryPlan([["a"], ["b"]], [], Uncommitted: [new("x.txt", into)], Splits: split ? [InThree("b")] : []);
+
+        Assert.Equal(expected, Assert.Single(plan.For(["a", "b"]).Uncommitted).Into);
+    }
+
+    [Fact]
+    public void ASplit_IsTheSame_AfterItWasSaved()
+    {
+        var plan = new HistoryPlan([["b/1"], ["b/2"], ["b/3"]], [], Splits: [InThree("b")]);
+
+        var read = System.Text.Json.JsonSerializer.Deserialize<HistoryPlan>(System.Text.Json.JsonSerializer.Serialize(plan))!;
+
+        var split = Assert.Single(read.Splits);
+        Assert.Equal(["b/1", "b/2", "b/3"], split.Names);
+        Assert.Equal([0, 2], split.Pieces[0][0].Parts!);
+        Assert.Null(split.Pieces[1][0].Parts);
+    }
+
+    private static HistorySplit InThree(string commit) => new(commit, [[new("x.txt", [0, 2])], [new("y.txt")]]);
 }

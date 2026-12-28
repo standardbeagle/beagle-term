@@ -124,7 +124,7 @@ desktop record and an interruption, with no single list showing live and ended p
 
 | Event | Producer | Who receives it |
 |---|---|---|
-| `process.exited` | `ProcessRpcHandler.cs:1300-1338` | the current owner only (`:138, 1269`), plus the parent's mailbox through ExitReported |
+| `process.exited` | `ProcessRpcHandler.cs:1300-1338` | every window, and the current owner when that is none, plus the parent's mailbox through ExitReported |
 | `process.activity` | `ActivityPublisher.cs` | the process's owner, if any, and every window |
 | `process.notify`, `process.turn` | `ActivityPublisher`, turn tracker | the owner only |
 | `process.message` | `msg.send` | the holder of the recipient |

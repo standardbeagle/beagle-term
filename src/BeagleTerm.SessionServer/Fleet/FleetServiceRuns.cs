@@ -26,7 +26,7 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
     {
         get
         {
-            if (!fleet.WrapEnabled || Missing) return false;
+            if (!FleetAllocations.WrapEnabled || Missing) return false;
             if (Caps is { HasTman: true } caps) _restarts = CanRestart(caps);
             return _restarts;
         }
@@ -55,7 +55,7 @@ internal sealed class FleetServiceRuns(FleetAllocations fleet, TimeProvider? tim
 
     public bool Missing => Caps?.State == "no-tman";
 
-    public bool RestartsSoon => fleet.WrapEnabled && !Restarts && Caps is not { HasTman: true } && _listed is { } at && _time.GetUtcNow() - at < PollWithin;
+    public bool RestartsSoon => FleetAllocations.WrapEnabled && !Restarts && Caps is not { HasTman: true } && _listed is { } at && _time.GetUtcNow() - at < PollWithin;
 
     public string RunName(string service) =>
         new LaunchBooking.Service(SupervisedKind.Service.Node + "-" + AddonRules.Key(service), null, null).RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName);

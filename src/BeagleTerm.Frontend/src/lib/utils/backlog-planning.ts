@@ -26,6 +26,10 @@ export interface ItemPlan {
   checkedAt: number | null;
   testedBy: string | null;
   needs: { cores: number | null; memMb: number | null; kind: string | null } | null;
+  /** s, m, l or xl; null where the plan does not say. */
+  size: string | null;
+  /** What is refactored before the work; without `serves`, `what` says why nothing is. */
+  refactorFirst: { what: string; serves: string[] } | null;
   dependsOn: string[];
   questions: string[];
   writtenBy: string | null;
@@ -66,6 +70,8 @@ export interface ItemPlanning {
   used: PlanUsage | null;
   /** `waiting`: the agent is done, and its work is not on main yet. */
   landing: string | null;
+  /** Its agent has ended or stopped: the user may say that its work is on main, or was given up. */
+  maySettle: boolean;
 }
 
 /** What a host does about plans as a whole. */
@@ -93,6 +99,8 @@ function parsePlan(raw: unknown): ItemPlan | null {
   if (!r) return null;
   const [touches, reliesOn, changedSince] = [strs(r.touches), strs(r.reliesOn), strs(r.changedSince)];
   const n = obj(r.needs);
+  const first = obj(r.refactorFirst);
+  const what = str(first?.what);
   return {
     summary: str(r.summary) ?? '',
     touches, touchesTotal: total(r.touchesTotal, touches),
@@ -102,6 +110,8 @@ function parsePlan(raw: unknown): ItemPlan | null {
     checkedAt: num(r.checkedAt),
     testedBy: str(r.testedBy),
     needs: n ? { cores: num(n.cores), memMb: num(n.memMb), kind: str(n.kind) } : null,
+    size: str(r.size),
+    refactorFirst: what ? { what, serves: strs(first?.serves) } : null,
     dependsOn: strs(r.dependsOn),
     questions: strs(r.questions),
     writtenBy: str(r.writtenBy),
@@ -142,7 +152,9 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
       return question ? [{ question, answer: str(x?.answer) ?? '' }] : [];
     }),
     used: parseUsage(r.used),
-    landing: str(r.landing)
+    landing: str(r.landing),
+    // An older daemon says it only of an agent that has ended.
+    maySettle: r.maySettle === true || r.landing === 'waiting'
   };
 }
 

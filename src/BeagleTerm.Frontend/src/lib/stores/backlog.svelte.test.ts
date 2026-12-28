@@ -360,6 +360,12 @@ describe('backlogStore', () => {
     });
     expect(backlogStore.host('buildhost2')!.sources.map((x) => x.id)).toEqual(['src_1', 'src_2']);
 
+    const start = { agent: 'agy', model: 'gemini-helium-high', effort: null, rules: [], skipPermissions: false };
+    answers['backlog:updateSource'] = async () => ({ ok: true, value: { source: { ...src('src_1'), ...start } } });
+    expect(await backlogStore.updateSource('buildhost2', 'src_1', start)).toBeNull();
+    expect(asked.at(-1)).toMatchObject({ type: 'backlog:updateSource', payload: { sessionManagerId: 'sm1', id: 'src_1', ...start } });
+    expect(backlogStore.host('buildhost2')!.sources[0]).toMatchObject(start);
+
     answers['backlog:removeSource'] = async () => ({ ok: false, error: { message: 'An item of that source is running' } });
     expect(await backlogStore.removeSource('buildhost2', 'src_1')).toBe('An item of that source is running');
     answers['backlog:removeSource'] = async () => ({ ok: true, value: { id: 'src_1', removed: true } });

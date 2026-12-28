@@ -44,6 +44,9 @@ public static class CapabilityIds
     /// <summary>What the user works towards, and which pieces of work are under it.</summary>
     public const string ProjectGoals = "projectgoals";
 
+    /// <summary>A talk with an AI about planning a project: what can hold one, and what it is told.</summary>
+    public const string ProjectTalk = "projecttalk";
+
     /// <summary>The machines work can run on: what is free, what runs and waits there, and maintenance.</summary>
     public const string MachineOutlook = "machineoutlook";
 
@@ -130,12 +133,21 @@ public static class GitCapabilityMethods
     public const string HistoryProposed = "git.history.proposed";
     /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
     public const string HistoryEdit = "git.history.edit";
+    /// <summary>The changes of one commit, to choose from when it is split.</summary>
+    public const string HistoryChanges = "git.history.changes";
     /// <summary>Goes back or forward to a version of the draft.</summary>
     public const string HistoryGoTo = "git.history.goto";
     public const string HistoryApply = "git.history.apply";
     public const string HistoryGoBack = "git.history.goback";
     /// <summary>Puts the branch on the remote, if the remote branch is still where the user saw it.</summary>
     public const string HistoryPush = "git.history.push";
+    /// <summary>Runs a command on every commit of the result on screen, in a folder apart from the repository.</summary>
+    public const string HistoryTest = "git.history.test";
+    public const string HistoryTestStop = "git.history.teststop";
+    /// <summary>An agent asks the user, on its terminal, for such a run on the commits of its proposal.</summary>
+    public const string HistoryRequestTest = "git.history.requesttest";
+    /// <summary>What such a run found, and where it is now.</summary>
+    public const string HistoryTestResults = "git.history.testresults";
     public const string HistoryRestorePoints = "git.history.restorepoints";
     public const string HistoryForget = "git.history.forget";
 
@@ -145,7 +157,8 @@ public static class GitCapabilityMethods
     /// trying a plan out, proposing one and asking the user to apply it are anyone's.
     /// </summary>
     public static bool IsTheUsers(string method) =>
-        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle or HistoryPush;
+        method is HistoryEdit or HistoryGoTo or HistoryApply or HistoryGoBack or HistoryForget or HistorySettle or HistoryPush
+            or HistoryTest or HistoryTestStop;
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";

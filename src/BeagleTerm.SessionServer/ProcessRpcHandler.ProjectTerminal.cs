@@ -84,7 +84,8 @@ internal sealed partial class ProcessRpcHandler
                 _panes.Bind(managed.Id, pane, window: pane, title: null, cwd: root);
             }
         }
-        catch (ExecutableNotFoundException no) when (no is WindowsShells.WindowsShellUnavailableException or ProgramBlockedException)
+        catch (ExecutableNotFoundException no) when (no is WindowsShells.WindowsShellUnavailableException or ProgramBlockedException
+            or WorkingFolderMissingException)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, no.Message, new { reason = no.Reason }, ct);
             return;

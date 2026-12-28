@@ -157,6 +157,52 @@ function Get-FreeGb {
     [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 }
 
+# How busy the box is, recorded at both ends of every batch. A batch's minutes are only comparable
+# across runs and boxes next to this: a box can look slow because its WSL VM runs other work, which
+# no booking of the box shows. The WSL load is the whole VM's, whichever distro answers; the end
+# sample's 5- and 15-minute averages cover most batches. Windows' CPU is the one-instant reading the
+# counter gives. Bounded: a sample that does not answer in 10s is recorded as null, never waited on.
+function Get-HostLoad {
+    $load = [ordered]@{ wslLoadAvg = $null; wslCores = $null; windowsCpuPct = $null }
+    # wsl.exe as a bare process, not Start-Job: a job is a fresh pwsh, which on a box at full
+    # load took longer to start than the whole bound. Started first so it runs while the CPU
+    # counter (itself a ~1s sample) is read.
+    $p = $null; $read = $null
+    if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+        try {
+            $psi = [Diagnostics.ProcessStartInfo]::new('wsl.exe', '-e sh -c "cat /proc/loadavg; nproc"')
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $p = [Diagnostics.Process]::Start($psi)
+            $read = $p.StandardOutput.ReadToEndAsync()
+        } catch { $p = $null }
+    }
+    try {
+        $load.windowsCpuPct = [math]::Round((Get-CimInstance Win32_Processor -ErrorAction Stop |
+            Measure-Object LoadPercentage -Average).Average, 0)
+    } catch { }
+    if ($p) {
+        try {
+            if ($p.WaitForExit(10000) -and $read.Wait(1000)) {
+                $out = @($read.Result -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                if ($out.Count -ge 2) {
+                    $f = $out[0] -split '\s+'
+                    $load.wslLoadAvg = @($f[0..2] | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+                    $load.wslCores = [int]$out[1]
+                }
+            } else { try { $p.Kill() } catch { } }
+        } catch { } finally { $p.Dispose() }
+    }
+    return $load
+}
+
+function Format-HostLoad($l) {
+    $parts = @()
+    if ($l.wslLoadAvg) { $parts += "wsl load $($l.wslLoadAvg -join ' ')$(if ($l.wslCores) { " on $($l.wslCores) cores" })" }
+    if ($null -ne $l.windowsCpuPct) { $parts += "windows cpu $($l.windowsCpuPct)%" }
+    if ($parts) { $parts -join ', ' } else { 'load unknown' }
+}
+
 function Get-BackendCapacity {
     try {
         $r = Invoke-WebRequest $capacityUrl -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
@@ -807,8 +853,33 @@ function Read-Batches([string]$Dir) {
 # minutes of one shard's work. The guards that make a spec run alone or not at all (@destructive
 # WSL tests, the chaos scenarios) live in the specs and are unaffected: each box has its own
 # fixtures and its own dedicated distro.
+#
+# BEAGLE_E2E_SHARD_SPEED='2.7,1.5' says how slowly each shard's box runs the table's times (one
+# positive factor per shard, in shard order; bt-e2e measures them per box from its earlier runs).
+# The greedy step then gives each spec to the shard that would FINISH it first — least
+# (load + spec) x factor — instead of the least load, so a box twice as slow gets about a third of
+# the suite and both end together. The string is part of the input every box must share: bt-e2e
+# passes the same one to all of them. Missing, malformed or the wrong count: every factor is 1.
 $optInSpecs = @{ 'tests/perf-pty-throughput.spec.ts' = 'BEAGLE_E2E_PERF' }
 $skippedSpecMs = 1000
+
+function Get-ShardSpeeds([int]$Count) {
+    $ones = [double[]](@(1.0) * $Count)
+    if (-not $env:BEAGLE_E2E_SHARD_SPEED) { return $ones }
+    $parts = @($env:BEAGLE_E2E_SHARD_SPEED -split ',' | ForEach-Object { $_.Trim() })
+    $speeds = [double[]]::new($Count)
+    $ok = $parts.Count -eq $Count
+    for ($k = 0; $ok -and $k -lt $Count; $k++) {
+        $v = 0.0
+        $ok = [double]::TryParse($parts[$k], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0
+        $speeds[$k] = $v
+    }
+    if (-not $ok) {
+        Write-Host "[e2e] BEAGLE_E2E_SHARD_SPEED='$($env:BEAGLE_E2E_SHARD_SPEED)' is not $Count positive numbers; splitting as if every box were equal" -ForegroundColor Yellow
+        return $ones
+    }
+    return $speeds
+}
 
 function Select-Shard([string[]]$Specs, [int]$Index, [int]$Count) {
     $tablePath = Join-Path $playwrightDir 'e2e-durations.json'
@@ -831,19 +902,26 @@ function Select-Shard([string[]]$Specs, [int]$Index, [int]$Count) {
     $ordered.Sort([Comparison[object]] { param($a, $b)
         if ($a.ms -ne $b.ms) { return $b.ms.CompareTo($a.ms) }
         return [string]::CompareOrdinal($a.spec, $b.spec) })
+    $speeds = Get-ShardSpeeds $Count
     $loads = [long[]]::new($Count)
     $keep = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($w in $ordered) {
         $target = 0
-        for ($k = 1; $k -lt $Count; $k++) { if ($loads[$k] -lt $loads[$target]) { $target = $k } }
+        for ($k = 1; $k -lt $Count; $k++) {
+            if (($loads[$k] + $w.ms) * $speeds[$k] -lt ($loads[$target] + $w.ms) * $speeds[$target]) { $target = $k }
+        }
         $loads[$target] += $w.ms
         if ($target -eq $Index - 1) { [void]$keep.Add($w.spec) }
     }
     # Run in the usual (alphabetical) order, so batches look like the unsharded run's.
+    # estimateMs stays in the TABLE's time (bt-e2e divides a box's real minutes by it to measure
+    # that box's speed); predictedMs is the same load at each box's speed.
     [pscustomobject]@{
         index = $Index; count = $Count; of = $Specs.Count; table = $table
         specs = @($Specs | Where-Object { $keep.Contains($_) })
         estimateMs = $loads[$Index - 1]; estimatesMs = @($loads)
+        speeds = @($speeds)
+        predictedMs = @(for ($k = 0; $k -lt $Count; $k++) { [long]($loads[$k] * $speeds[$k]) })
     }
 }
 
@@ -853,7 +931,8 @@ if ($forward.Count -ge 1 -and $forward[0] -eq 'shard-plan') {
     $all = @(Get-ChildItem (Join-Path $playwrightDir 'tests') -Filter '*.spec.ts' | Sort-Object Name | ForEach-Object { "tests/$($_.Name)" })
     for ($i = 1; $i -le $n; $i++) {
         $s = Select-Shard -Specs $all -Index $i -Count $n
-        Write-Host ("shard {0}/{1}: {2} specs, ~{3:n1} min" -f $i, $n, $s.specs.Count, ($s.estimateMs / 60000))
+        Write-Host ("shard {0}/{1}: {2} specs, ~{3:n1} min (x{4} = ~{5:n1} min)" -f $i, $n, $s.specs.Count, ($s.estimateMs / 60000),
+            $s.speeds[$i - 1], ($s.predictedMs[$i - 1] / 60000))
         $s.specs | ForEach-Object { "  $_" }
     }
     exit 0
@@ -969,6 +1048,10 @@ if ($modes.Contains('resume')) {
         Write-Host ("[e2e] shard {0}/{1}: {2} of {3} specs, ~{4:n1} min of measured test time (shards: {5} min; table {6})" -f `
             $shard.index, $shard.count, $specs.Count, $shard.of, ($shard.estimateMs / 60000),
             (($shard.estimatesMs | ForEach-Object { '{0:n1}' -f ($_ / 60000) }) -join ' / '), $shard.table) -ForegroundColor Cyan
+        if ($env:BEAGLE_E2E_SHARD_SPEED) {
+            Write-Host ("[e2e] shard speeds {0}: predicted {1} min per box" -f ($shard.speeds -join ','),
+                (($shard.predictedMs | ForEach-Object { '{0:n1}' -f ($_ / 60000) }) -join ' / ')) -ForegroundColor Cyan
+        }
         if ($specs.Count -eq 0) { Write-Host "[e2e] shard $($shard.index)/$($shard.count) has no specs; nothing to run" -ForegroundColor Yellow; exit 0 }
     }
     $runId = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -1316,7 +1399,8 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     }
     $firstBatch = $false
 
-    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free$(if ($workers -gt 1) { ", $workers workers" })): $($batch -join ' ')" -ForegroundColor Cyan
+    $loadStart = Get-HostLoad
+    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free, $(Format-HostLoad $loadStart)$(if ($workers -gt 1) { ", $workers workers" })): $($batch -join ' ')" -ForegroundColor Cyan
     # playwright.config.ts reads it: the worker count, and each worker's lane.
     if ($workers -gt 1) { $env:BEAGLE_E2E_WORKERS = "$workers" } else { Remove-Item Env:BEAGLE_E2E_WORKERS -ErrorAction SilentlyContinue }
     $json = Join-Path $runDir "batch-$n.json"
@@ -1329,11 +1413,14 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $exit = $LASTEXITCODE
     Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
+    $loadEnd = Get-HostLoad
+    Write-Host "[e2e] batch $n took $minutes min ($(Format-HostLoad $loadEnd))" -ForegroundColor DarkGray
 
     $record = [ordered]@{
         batch = $n; specs = $batch; workers = $workers; exitCode = $exit; minutes = $minutes
         passed = $null; failed = $null; skipped = $null; flaky = $null; didNotRun = 0
         freeGbStart = $freeStart; freeGbEnd = (Get-FreeGb); endedAt = (Get-Date).ToString('o'); failures = @()
+        loadStart = $loadStart; loadEnd = $loadEnd
         infrastructure = $null; restartMode = $restartMode
         capacityAtRestart = $script:capacityAtRestart; capacityAfter = (Get-BackendCapacity)
     }

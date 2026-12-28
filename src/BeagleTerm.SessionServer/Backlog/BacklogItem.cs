@@ -11,6 +11,12 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed record BacklogSource(string Kind, string? Ref, string? Url, string? SourceId = null);
 
 /// <summary>
+/// What an item's source last said of its task. A field of the item that still equals it follows the source; one that differs was
+/// changed here, and stays.
+/// </summary>
+internal sealed record SourceText(string Title, string Prompt, string Priority);
+
+/// <summary>
 /// The lease an item holds in its source while it runs (DESIGN.md §8): taken just before its terminal starts, renewed
 /// while it runs, completed or released when it ends.
 /// </summary>
@@ -56,6 +62,17 @@ internal sealed record BacklogItem
     public required string Project { get; init; }
     public required string ProjectName { get; init; }
     public required string Agent { get; init; }
+    /// <summary>The model its agent starts on (<see cref="BacklogAgents.Problem"/>); null: the one the CLI is set to.</summary>
+    public string? Model { get; init; }
+    /// <summary>The effort its agent starts with; null: the one the CLI is set to.</summary>
+    public string? Effort { get; init; }
+    /// <summary>
+    /// Its source wants its agent started without permission questions. Only in a worktree of its own: such an item always gets one,
+    /// and is started with the questions when none can be made (<see cref="PermissionsSkipped"/>).
+    /// </summary>
+    public bool SkipPermissions { get; init; }
+    /// <summary>Of its last start: whether the agent was started without permission questions. Null when nobody wanted that, or it has not started.</summary>
+    public bool? PermissionsSkipped { get; init; }
     public required string Prompt { get; init; }
     public required string Title { get; init; }
     public string? Cwd { get; init; }
@@ -64,6 +81,8 @@ internal sealed record BacklogItem
     public BacklogEstimate? Estimate { get; init; }
     public string? Desktop { get; init; }
     public BacklogSource? Source { get; init; }
+    /// <summary>Null for an item of no adapter, and for one imported by an older build until its source is heard again.</summary>
+    public SourceText? SourceSaid { get; init; }
     public string State { get; init; } = BacklogStates.Queued;
     public string? Reason { get; init; }
     /// <summary>
@@ -100,8 +119,15 @@ internal sealed record BacklogItem
     /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
     public BacklogLease? Lease { get; init; }
 
+    /// <summary>The branch it brings to an end, where it was made for that; null for every other item.</summary>
+    public BacklogSettles? Settles { get; init; }
+    /// <summary>The commit its own agent was last asked to bring to main, so that it is asked once for each.</summary>
+    public string? AskedToLand { get; init; }
+
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
     public WorkPlan? Plan { get; init; }
+    /// <summary>What the last overview of its repository said of it; null: none was given its task as it is now.</summary>
+    public OverviewNote? Overview { get; init; }
     /// <summary>When an agent looked again at the plan because main had changed there; the count outlives a rewritten plan (<see cref="PlanChecks"/>).</summary>
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
@@ -131,8 +157,18 @@ internal sealed record BacklogItem
     public BacklogWorktree? PlanWorktree { get; init; }
     /// <summary>What its agent really changed so far, beside what the plan names; without what it changed in commits that are on main.</summary>
     public IReadOnlyList<string>? ChangedPaths { get; init; }
-    /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>
+    /// <summary>
+    /// What became of a planned item's work (<see cref="BacklogLanding"/>): after its agent ended, or while that rests with its
+    /// terminal open (<see cref="IsFreed"/>); null before that, and again once such an agent goes on.
+    /// </summary>
     public string? Landing { get; init; }
+    /// <summary>
+    /// What the user said of an agent whose terminal is open. It stands when that ends, once a look at the folder shows that nothing was done since;
+    /// null: nobody said anything, and git is asked again.
+    /// </summary>
+    public string? LandingSaid { get; init; }
+    /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
+    public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
     public string? Tip { get; init; }
     /// <summary>The newest commit seen on each branch its agent made itself: what must get to main too, also when the branch is gone.</summary>
@@ -142,13 +178,21 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool IsWaiting => State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready;
 
+    /// <summary>Ready, and Entered again when an urgent item needs its files.</summary>
+    [JsonIgnore]
+    public bool GivesWay => State == BacklogStates.Ready && Priority != BacklogPriority.Urgent && StartAskedAt is null;
+
     /// <summary>Of those that wait, one the backlog may start.</summary>
     [JsonIgnore]
     public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;
 
     /// <summary>Its files are taken: it is ready, at work or may be, or its work is not on main yet.</summary>
     [JsonIgnore]
-    public bool HoldsFiles => State == BacklogStates.Ready || IsActive || MayBeRunning || Landing == BacklogLanding.Waiting;
+    public bool HoldsFiles => State == BacklogStates.Ready || (IsActive && !IsFreed) || MayBeRunning || Landing == BacklogLanding.Waiting;
+
+    /// <summary>Its agent rests with its terminal open, and all it did is on main or was given up: it holds nothing until it goes on.</summary>
+    [JsonIgnore]
+    public bool IsFreed => State == BacklogStates.Running && Landing is (BacklogLanding.Landed or BacklogLanding.GivenUp);
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
@@ -178,7 +222,7 @@ internal static class BacklogStates
     public const string Failed = "failed";
 }
 
-/// <summary>Whether the work of an ended item is on main: until then it holds its files.</summary>
+/// <summary>Whether the work of an ended item, or of one whose agent rests, is on main: until then it holds its files.</summary>
 internal static class BacklogLanding
 {
     public const string Waiting = "waiting";
@@ -207,30 +251,12 @@ internal static class BacklogPriority
     public static bool IsValid(string? p) => p is not null && All.Contains(p);
 }
 
-/// <summary>The agent CLIs a backlog item may start, and the argv each is started with.</summary>
-internal static class BacklogAgents
-{
-    public const string Claude = "claude";
-    public const string Agy = "agy";
-
-    public static readonly IReadOnlyList<string> All = [Claude, Agy];
-
-    public static bool IsValid(string? a) => a is not null && All.Contains(a);
-
-    /// <summary>
-    /// The program and arguments, each CLI's way of opening an INTERACTIVE session with a first prompt, so the started
-    /// terminal is an ordinary agent session the user can answer and continue: <c>claude "&lt;prompt&gt;"</c> (a positional
-    /// prompt), <c>agy -i "&lt;prompt&gt;"</c> (<c>--prompt-interactive</c>; agy's <c>-p</c> is non-interactive print mode).
-    /// With no prompt, the CLI alone: an interactive session at its own prompt.
-    /// </summary>
-    public static (string Command, string[] Args) Argv(string agent, string prompt) => (agent, string.IsNullOrWhiteSpace(prompt)) switch
-    {
-        (Agy, true) => (Agy, []),
-        (Agy, false) => (Agy, ["-i", prompt]),
-        (_, true) => (Claude, []),
-        _ => (Claude, [prompt]),
-    };
-}
+/// <summary>
+/// Work left on a branch, for an item that merges or drops it. Such an item waits for no plan and for no other, nor for the leftovers of its
+/// project: it is what ends them (statewalk model <c>branch-lifecycle</c>).
+/// </summary>
+/// <param name="Tip">The commit the branch was at: one item is made for each.</param>
+internal sealed record BacklogSettles(string Branch, string Tip);
 
 /// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>
 internal static class BacklogWaits
@@ -241,6 +267,8 @@ internal static class BacklogWaits
     public const string RunningCap = "running-cap";
     public const string NoSession = "no-session";
     public const string RetryLater = "retry-later";
+    /// <summary>Its project has work left off main, and only what settles that starts.</summary>
+    public const string Leftovers = "leftovers";
     /// <summary>Its start cannot be recorded; one that is not on record could be made again after a restart.</summary>
     public const string NotSaved = "not-saved";
     public const string Behind = "behind";

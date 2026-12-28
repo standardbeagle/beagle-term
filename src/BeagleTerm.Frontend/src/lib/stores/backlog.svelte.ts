@@ -24,6 +24,7 @@ import {
   parseBacklogSourceKinds,
   type BacklogSourceInfo,
   type BacklogSourceKind,
+  type BacklogSourceStart,
   type BacklogAgent,
   type BacklogHostState,
   type BacklogItem,
@@ -48,7 +49,7 @@ export interface BacklogAddSourceRequest {
   project: string;
   kind: string;
   settings: Record<string, string>;
-  agent?: BacklogAgent;
+  start?: Partial<BacklogSourceStart>;
 }
 
 export interface BacklogAddRequest {
@@ -57,6 +58,8 @@ export interface BacklogAddRequest {
   project?: string;
   cwd?: string;
   agent?: BacklogAgent;
+  model?: string | null;
+  effort?: string | null;
   prompt: string;
   title?: string;
   priority?: BacklogPriority;
@@ -270,7 +273,7 @@ function createBacklogStore() {
     },
     async add(req: BacklogAddRequest): Promise<string | null> {
       const { hostKey, ...params } = req;
-      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
+      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''));
       const refused = await itemAct(hostOf(hostKey), 'backlog:add', clean);
       // This computer's daemon keeps which host was added to; the item's own daemon keeps the rest. A daemon from before
       // this has no such method, and the add stands either way. Another device's choice is not this window's.
@@ -342,16 +345,36 @@ function createBacklogStore() {
     resume(hostKey: string, project?: string): Promise<string | null> {
       return pauseAct(hostOf(hostKey), 'backlog:resume', project);
     },
+    /** The most agents the host runs at once, kept there. Fewer than now ends none. */
+    async limit(hostKey: string, most: number): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act<{ maxRunning?: unknown }>(host, 'backlog:limit', { most });
+      if ('refused' in r) return r.refused;
+      const { maxRunning } = r.value;
+      change(host, 'list', (h) => ({ ...h, maxRunning: parseBacklogHostState({ maxRunning }, h).maxRunning }));
+      flushSync();
+      return null;
+    },
     /** Adds a source on a host: the daemon resolves the project and judges the settings. */
     async addSource(req: BacklogAddSourceRequest): Promise<string | null> {
       const host = hostOf(req.hostKey);
-      const params: Record<string, unknown> = { project: req.project, kind: req.kind, settings: req.settings };
-      if (req.agent) params.agent = req.agent;
-      const r = await act<{ source?: unknown }>(host, 'backlog:addSource', params);
+      const r = await act<{ source?: unknown }>(host, 'backlog:addSource', { project: req.project, kind: req.kind, settings: req.settings, ...req.start });
       if ('refused' in r) return r.refused;
       const added = parseBacklogSource(r.value.source);
       if (added) {
         change(host, 'sources', (h) => (h.sources.some((x) => x.id === added.id) ? h : { ...h, sources: [...h.sources, added] }));
+        flushSync();
+      }
+      return null;
+    },
+    /** Changes what a source's items start, for those it imports from now on. */
+    async updateSource(hostKey: string, id: string, start: BacklogSourceStart): Promise<string | null> {
+      const host = hostOf(hostKey);
+      const r = await act<{ source?: unknown }>(host, 'backlog:updateSource', { id, ...start });
+      if ('refused' in r) return r.refused;
+      const now = parseBacklogSource(r.value.source);
+      if (now) {
+        change(host, 'sources', (h) => ({ ...h, sources: h.sources.map((x) => (x.id === id ? now : x)) }));
         flushSync();
       }
       return null;

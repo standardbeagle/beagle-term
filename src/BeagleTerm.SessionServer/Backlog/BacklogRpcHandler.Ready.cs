@@ -14,6 +14,7 @@ internal sealed partial class BacklogRpcHandler
         if (!Service.PlansFirst) return null;
         var why = Service.NotReadyBecause(i);
         var planning = Service.IsPlanning(i.Id);
+        var changed = Service.ChangedSince(i);
         return new
         {
             revision = i.PlanRevision,
@@ -24,7 +25,7 @@ internal sealed partial class BacklogRpcHandler
             waits = Service.WaitsForPlan(i),
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why, i) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i) } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
@@ -32,12 +33,14 @@ internal sealed partial class BacklogRpcHandler
                 touchesTotal = p.Touches.Count,
                 reliesOn = p.ReliesOn.Take(MaxWirePaths).ToArray(),
                 reliesOnTotal = p.ReliesOn.Count,
-                changedSince = p.ChangedSince.Take(MaxWirePaths).ToArray(),
-                changedSinceTotal = p.ChangedSince.Count,
+                changedSince = changed.Take(MaxWirePaths).ToArray(),
+                changedSinceTotal = changed.Count,
                 commit = p.CheckedCommit == BacklogMain.NoGit ? null : p.CheckedCommit,
                 checkedAt = Ms(p.CheckedAt),
                 testedBy = p.TestedBy,
                 needs = p.Needs is { } n ? new { cores = n.Cores, memMb = n.MemMb, kind = n.Kind } : null,
+                size = p.Size,
+                refactorFirst = p.RefactorFirst is { } r ? new { what = r.What, serves = r.Serves } : null,
                 dependsOn = p.DependsOn,
                 questions = p.Questions,
                 writtenBy = p.WrittenBy,
@@ -46,8 +49,15 @@ internal sealed partial class BacklogRpcHandler
             answers = i.PlanAnswers?.Select(a => new { question = a.Question, answer = a.Answer }).ToArray(),
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
+            maySettle = Service.MaySettle(i),
         };
     }
+
+    /// <summary>Why an item that waits has not started, in the words its row shows; null when nothing holds it.</summary>
+    internal string? WhyWaits(BacklogItem i) =>
+        (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) : null) ?? Service.WaitOf(i).Text;
+
+    private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? HeldText(i) : WhyText(why, i);
 
     private static object UseWire(PlanUse u) => new
     {
@@ -64,22 +74,27 @@ internal sealed partial class BacklogRpcHandler
     private string WhyText(ReadyVerdict why, BacklogItem item)
     {
         var other = why.ItemId is { } id ? Service.Store.Get(id)?.Title is { } title ? $"“{title}”" : "another item" : "";
+        // Nothing here says that its work is done; the user may know.
+        var rests = why.ItemId is { } holder && Service.Store.Get(holder) is { State: BacklogStates.Running, IsFreed: false } open
+            && Service.SlotOf(open) is { Finished: true } or { Kind: BacklogSlotKind.Unsure }
+            ? ". Its agent has stopped, and its work is not seen on main; if it is done, say so on that item" : "";
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
             NotReady.PlannedAgain => "Its plan is written again",
             NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
-            NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
-            NotReady.WaitsFor => $"Waits until the work of {other} is on main",
+            NotReady.WaitsFor when item.Plan is null => $"It is planned once the work of {other} is on main{rests}",
+            NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
             NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
-            NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files",
-            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}" : $"{other} may change any file of this project",
+            NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files{rests}",
+            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}{rests}" : $"{other} may change any file of this project{rests}",
             _ => "Not ready",
         };
     }
 
-    private object? PlansWire(string? project)
+    /// <param name="proposed">Documents that could be shared too; null where nobody looked, or main's history can't be read.</param>
+    private object? PlansWire(string? project, IReadOnlyList<SharedFileProposal>? proposed = null)
     {
         if (!Service.PlansFirst) return null;
         var used = Service.List().Where(i => i.PlanUse is not null).Select(i => i.PlanUse!).ToList();
@@ -92,6 +107,7 @@ internal sealed partial class BacklogRpcHandler
             used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
             usedItems = used.Count,
             shared = project is null ? null : Service.SharedIn(project).All.Select(f => new { path = f.Path, merge = f.Merge }).ToArray(),
+            proposedShared = proposed?.Select(p => new { path = p.File.Path, merge = p.File.Merge, changes = p.Changes, days = (int)SharedFileProposals.Within.TotalDays }).ToArray(),
         };
     }
 
@@ -173,9 +189,19 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp);
-        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, "That item holds no files", "not-waiting", ct);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id)), "not-waiting", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
+
+    private string NothingToFinish(BacklogItem? item) => item switch
+    {
+        { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
+        { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
+        { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
+        { IsWaiting: true } => "It has not started, so there is no work to finish",
+        _ => "That item holds no files",
+    };
 
     private async Task HandlePlanSettings(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -195,7 +221,8 @@ internal sealed partial class BacklogRpcHandler
                 return;
             }
         }
-        if (onItsOwn is not null || shared is not null)
+        var changes = onItsOwn is not null || shared is not null;
+        if (changes)
         {
             var outcome = Service.SetPlanSettings(onItsOwn, project, shared);
             if (outcome != BacklogService.Outcome.Done)
@@ -204,7 +231,9 @@ internal sealed partial class BacklogRpcHandler
                 return;
             }
         }
-        await client.ReplyAsync(request, new { plans = PlansWire(project) }, ct);
+        // Reads git, so a change is answered without it.
+        var proposed = project is null || changes || !Service.PlansFirst ? null : await Service.ProposeSharedAsync(project, ct);
+        await client.ReplyAsync(request, new { plans = PlansWire(project, proposed) }, ct);
     }
 
     private static (BacklogService.Outcome, BacklogItem?, string?) With((BacklogService.Outcome Outcome, BacklogItem? Item) answer) => (answer.Outcome, answer.Item, null);

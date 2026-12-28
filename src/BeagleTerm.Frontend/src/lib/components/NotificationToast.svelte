@@ -6,6 +6,8 @@
   import { openPage } from '$lib/stores/browser-open';
   import { clearOfEntry } from '$lib/actions/clear-of-entry';
   import { leaderStore } from '$lib/stores/leader.svelte';
+  import { posts } from '$lib/stores/posts.svelte';
+  import { isTextField } from '$lib/utils/panel-keys';
 
   function severityColor(severity: FrontendNotification['severity']): string {
     switch (severity) {
@@ -47,10 +49,31 @@
     });
     notificationStore.dismissToast(toastId);
   }
+
+  /** The time to undo is short, and the line is far from where the button was pressed. */
+  function undoKey(e: KeyboardEvent) {
+    const undo = posts.dismissedAll?.undo;
+    if (!undo || e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || isTextField(document.activeElement)) return;
+    e.preventDefault();
+    undo();
+  }
 </script>
 
-{#if notificationStore.toasts.length > 0}
+<svelte:window onkeydown={undoKey} />
+
+{#if notificationStore.toasts.length > 0 || posts.dismissedAll}
   <div class="toast-container" use:clearOfEntry={leaderStore.state.shown}>
+    {#if posts.dismissedAll}
+      {@const { text, undo } = posts.dismissedAll}
+      <div class="toast" style="--severity-color: {severityColor('info')}" role="status" data-testid="dismissed-all">
+        <div class="toast-accent"></div>
+        <div class="toast-content line">
+          <span class="line-text">{text}</span>
+          {#if undo}<button type="button" class="toast-action" title="Undo (Ctrl+Z outside a text field)" aria-keyshortcuts="Control+Z" onclick={undo}>Undo</button>{/if}
+          <button data-panel-close type="button" class="toast-close" onclick={() => posts.closeDismissedAll()} title="Close" aria-label="Close this message">&times;</button>
+        </div>
+      </div>
+    {/if}
     {#each notificationStore.toasts as toast (toast.id)}
       {@const n = toast.notification}
       <div
@@ -141,6 +164,29 @@
     flex: 1;
     padding: 8px 10px;
     min-width: 0;
+  }
+
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.85em;
+  }
+
+  .line-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .line .toast-action {
+    padding: 3px 10px;
+    font-size: inherit;
+    font-weight: 600;
+  }
+
+  .line .toast-close {
+    margin: 0 -4px 0 0;
   }
 
   .toast-actions {

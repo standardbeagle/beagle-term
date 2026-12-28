@@ -21,6 +21,7 @@ public class UiActionRpcTests : IDisposable
     private readonly List<(UiActionOpen Open, string? Desktop, bool Focus)> _placed = [];
     private readonly List<string> _asked = [];
     private bool _allow = true;
+    private UserConsent.Outcome _refusal = UserConsent.Outcome.Declined;
     private int? _exitDuringSpawn;
     private TaskCompletionSource? _placeGate;
     private readonly HashSet<string> _live = new(StringComparer.Ordinal);
@@ -92,7 +93,7 @@ public class UiActionRpcTests : IDisposable
             AskUser = (_, pid, title, md, _) =>
             {
                 _asked.Add(md);
-                return Task.FromResult(_allow);
+                return Task.FromResult(_allow ? UserConsent.Outcome.Allowed : _refusal);
             },
         };
     }
@@ -353,6 +354,23 @@ public class UiActionRpcTests : IDisposable
         Assert.Equal(agent.Id, _spawned[0].Env["BEAGLE_ACTION_CALLER"]);
     }
 
+    /// <summary>What asks the user first may take ten minutes: a live upgrade does not wait with it, the successor asks again.</summary>
+    [Fact]
+    public async Task ALiveUpgrade_AsksAgain_OnlyWhatWaitsForTheUser()
+    {
+        var h = NewHandler();
+        using var t = new Terminal();
+        await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "mine"));
+        BeagleTerm.SessionServer.LiveUpgrade.HandoverRule? RuleOf(string method, string args) =>
+            h.HandoverRuleOf(JsonRpcProtocol.TryParseRequest($$"""{"jsonrpc":"2.0","id":1,"method":"{{method}}","params":{{args}}}""")!);
+        var again = BeagleTerm.SessionServer.LiveUpgrade.HandoverRule.AskAgain;
+        Assert.Equal(again, RuleOf(UiActionMethods.Register, """{"callerToken":"t","id":"new","install":true}"""));
+        Assert.Equal(again, RuleOf(UiActionMethods.Remove, """{"callerToken":"t","id":"new-agent-here"}"""));
+        Assert.Null(RuleOf(UiActionMethods.Register, """{"callerToken":"t","id":"new"}"""));
+        Assert.Null(RuleOf(UiActionMethods.Remove, """{"callerToken":"t","id":"mine"}"""));
+        Assert.Null(RuleOf(UiActionMethods.Remove, """{"id":"new-agent-here"}"""));
+    }
+
     [Fact]
     public async Task InstallingReplacingOrRemovingTheUsersActions_IsAskedOfTheUser_NamingWhatWouldRun()
     {
@@ -365,6 +383,14 @@ public class UiActionRpcTests : IDisposable
         Assert.Contains("\"sh\" \"-c\" \"make deploy\"", Assert.Single(_asked));
         Assert.DoesNotContain(h.Store.List(), x => x.Id == "deploy");
         Assert.False(File.Exists(Path.Combine(_dir, "actions", "deploy.json")));
+
+        _refusal = UserConsent.Outcome.NoAnswer;
+        Assert.Contains("\"reason\":\"user-no-answer\"", await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "deploy", ""","install":true""")));
+        _refusal = UserConsent.Outcome.NoWindow;
+        Assert.Contains("\"reason\":\"user-no-window\"", await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "deploy", ""","install":true""")));
+        Assert.DoesNotContain(h.Store.List(), x => x.Id == "deploy");
+        _refusal = UserConsent.Outcome.Declined;
+        _asked.RemoveRange(1, 2);
 
         _allow = true;
         await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "deploy", ""","install":true"""));

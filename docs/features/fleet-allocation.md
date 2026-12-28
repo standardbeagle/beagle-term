@@ -303,7 +303,7 @@ drive, home, the cache, temp and any `BEAGLE_DISK_WATCH` path, plus every fixed 
 or 20 GB free, an error under 3% or 5 GB; an absolute bar is at most a quarter of the volume). Being over its
 share is a load alert too. The disk bars move with `BEAGLE_DISK_LOW_PERCENT`, `BEAGLE_DISK_LOW_GB`,
 `BEAGLE_DISK_CRITICAL_PERCENT`, `BEAGLE_DISK_CRITICAL_GB`, and PSI's with `BEAGLE_HOST_PSI_BUSY`, set on the
-daemon of the host they judge.
+daemon of the host they judge, or with the same names in its `server.kdl` ([live settings](../design/live-settings.md)).
 
 ## Runs: builds, tests and CI now
 
@@ -463,7 +463,8 @@ Efficiency section (`fleet:stats`) render it.
 - **A resting agent books nothing** (`FleetAllocations.Rest.cs`, model `spawn-admission`). A slot counts work that uses
   this host, by the backlog's rule (`BacklogSlot`, backlog DESIGN.md §5.2): an agent that says its turn is over with
   nothing left gives its slot back after 2 minutes, one that waits for the user after 15, one that waits for quiet work
-  after 5; one whose rest cannot be judged (no hooks) keeps it. It holds for every agent terminal, whoever started it, as a
+  after 5; one whose rest cannot be judged (no hooks) keeps it, also when the
+  backlog knows its item's work to be on main. It holds for every agent terminal, whoever started it, as a
   terminal can outlive its backlog item. The daemon looks every 15 seconds. When the agent goes on it is never held up:
   its slot is booked again (`--running`) and stands in tman's line until one frees, so the host may go over its slots
   meanwhile and the work agents launch waits behind it. A booking tman ends before it admits it is made again a minute
@@ -529,7 +530,8 @@ Efficiency section (`fleet:stats`) render it.
   queues and holds nearly nothing until tman's own measurement raises the floor. A served folder booked as a finite
   run held 1 core and 1 GB of a 2-core queue for 35 hours. Every other launch keeps the booking tman measures.
   Since a service skips the queue, the over-use check holds it to what a service is (Over-use, "A service booking").
-- `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
+- `fleet-gate "off"` and `fleet-wrap "off"` in `server.kdl` switch these off while the daemon runs ([live settings](../design/live-settings.md)); so do
+  `BEAGLE_FLEET_GATE=off` and `BEAGLE_FLEET_WRAP=off` at its start. `BEAGLE_FLEET=off` switches the whole fleet part off.
 - **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
   `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
   inventory beside it. The fake answers "no tman" until `tests/fleet-allocation.spec.ts` writes its
@@ -545,7 +547,7 @@ Efficiency section (`fleet:stats`) render it.
 Booking is voluntary: a run that booked 2 cores can start a tool that uses every core on the machine
 (measured: five `dotnet build/test` runs booked at 2 peaked at 6.7-8, load 132 on 12 cores). The
 aggregating daemon checks for it (`Fleet/FleetOveruse.cs`, started by `FleetAllocations.StartOveruseCheck`;
-`BEAGLE_FLEET_OVERUSE=off` turns it off). It reaches core only through generic seams, never by
+`fleet-overuse "off"` in `server.kdl` stops it taking up anything new). It reaches core only through generic seams, never by
 name: its questions through the surfaces' daemon-question registry
 (`SurfaceRpcHandler.RegisterDaemonQuestions`, which reserves its id prefix and routes the window's
 answers to it), its notes through `MessageRpcHandler.SendFromDaemonAsync` (the sender name is a
@@ -801,7 +803,8 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 - per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
   `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
   `predictedEndAt` as `estimatedEndAt` (only while the run's history speaks: 3 runs or more, and not yet past its
-  usual length; to any other run tman gives its age again, an end that never comes nearer), `toComeMb`,
+  usual length; to any other run tman gives its age again, an end that never comes nearer; a service has
+  neither a usual length nor an end, so it only shows how long it has been up), `toComeMb`,
   `restPeakMb`. (`waitedSeconds` is not sent: it moves on
   every poll; the wait is `queuedAt`'s age.)
 - `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it

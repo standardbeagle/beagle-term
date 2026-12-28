@@ -1,13 +1,15 @@
-// Applying a rebase draft that puts a changed file into a commit (GitHistoryApplyService), raced by a commit in another terminal,
-// the user saving the file again, and the session server dying.
+// Applying a rebase draft that puts a changed file into a commit, and of a second file only a chosen change
+// (GitHistoryApplyService), raced by a commit in another terminal, the user saving the files again, and the session server dying.
 //
-// The file is staged first, then a commit with exactly its text goes on top of the branch, and from there the branch moves as in
+// The files are staged first, of the second one only the chosen change, then a commit with exactly that goes on top of the branch, and from there the branch moves as in
 // history-apply-race. When it cannot, that commit is taken off again and the index is as before.
 //
 // The protections: the branch moves only from the commit the last step left, and a commit on top that could not be taken off
 // is told. An index entry that the branch has by now stays: the other terminal's commit took it.
 //
-// Safety: a commit made in another terminal is never dropped (`other-commit-kept`), when the user is told that nothing changed
+// Files saved again since the user looked do not go in: the places of the chosen changes could mean other lines by now.
+//
+// Safety: only what the user saw goes in (`only-what-was-seen`), a commit made in another terminal is never dropped (`other-commit-kept`), when the user is told that nothing changed
 // the index is as before (`refused-as-before`), it never undoes the other commit (`theirs-not-undone`), and what the user saved last is on disk (observed with every state of `Disk`).
 //
 // The other terminal uses `git commit`, which takes what we staged.
@@ -33,7 +35,14 @@ machine "Apply" {
         move from="Ready" to="Staged"
         roles "daemon"
         requires "branch is AtOld" bound=#true
+        requires "disk is Seen" bound=#true
         effect instance="index" from="AsBefore" to="Taken"
+    }
+    action "stageRefusedSaved" environment=#true description="the files were saved again: do nothing" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "disk is SavedAgain" bound=#true
     }
     action "stageRefused" environment=#true description="the branch has moved: do nothing" {
         move from="Ready" to="Refused"
@@ -102,6 +111,7 @@ machine "Index" {
     state "AsBefore" initial=#true terminal=#true observe="the index has the file as the old history does"
     state "Taken" terminal=#true observe="the index has the text that the user saw"
     state "InTheirs" terminal=#true observe="it has that text, and so has the other terminal's commit on the old history"
+    state "Unseen" terminal=#true observe="it has a text that the user did not see when they chose"
     state "Undoes" terminal=#true observe="it has the earlier text, and the next commit would undo the other terminal's"
     instance "index"
 }
@@ -111,16 +121,17 @@ machine "Disk" {
     state "SavedAgain" terminal=#true observe="the file is as the user saved it last"
     instance "disk"
 
-    action "save" environment=#true description="the user saves the file again" {
+    action "save" environment=#true description="the user saves the files again" {
         move from="Seen" to="SavedAgain"
         roles "daemon"
-        requires "apply in (Staged, OnTop)" bound=#true
+        requires "apply in (Ready, Staged, OnTop)" bound=#true
     }
 }
 
 invariant "other-commit-kept" "branch in (AtOld, OtherOnOld, OnTop, OtherOnTop, AtNew, OtherOnNew)"
 invariant "refused-as-before" "apply is Refused => index in (AsBefore, InTheirs)"
-invariant "theirs-not-undone" "index in (AsBefore, Taken, InTheirs)"
+invariant "theirs-not-undone" "index in (AsBefore, Taken, Unseen, InTheirs)"
+invariant "only-what-was-seen" "index in (AsBefore, Taken, InTheirs, Undoes)"
 
 variant "no-old-value" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
     change "Apply.goRefused" "move" from="OnTop" to="Applied"
@@ -132,5 +143,12 @@ variant "no-old-value" expect="other-commit-kept" description="the branch is mov
 variant "index-put-back" expect="theirs-not-undone" description="the index is put back without a look at what the branch has by now" {
     add "Apply.putOnTopRefused" {
         effect instance="index" from="InTheirs" to="Undoes"
+    }
+}
+
+variant "saved-again-goes-in" expect="only-what-was-seen" description="the files go in as they are now, although they were saved again" {
+    change "Apply.stageRefusedSaved" "move" from="Ready" to="Staged"
+    add "Apply.stageRefusedSaved" {
+        effect instance="index" from="AsBefore" to="Unseen"
     }
 }

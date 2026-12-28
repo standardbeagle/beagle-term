@@ -13,6 +13,8 @@
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { windowKeyOf } from '$lib/utils/rail-projects';
   import { planGroup, type PlanGroupBy } from '$lib/stores/plan-group.svelte';
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { NEW_GOAL_PICK, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
@@ -51,6 +53,10 @@
   const groups = $derived(projectGroups(projectGoalsStore.projects));
   const idleHere = $derived(groups.idle.filter((p) => !isAway(p)));
   const idleAway = $derived(groups.idle.filter(isAway));
+
+  /** Projects with work that nobody brings to main: nothing new starts in them. */
+  const leftOver = $derived(backlogStore.hosts.flatMap((h) => (h.branches ?? []).filter((b) => b.leftovers > 0)
+    .map((b) => ({ key: windowKeyOf(b.project, h.hostKey), name: b.name, count: b.leftovers }))));
 
   const machines = $derived(projectPlanStore.machines.map((m) => machineRoom(m, now)));
   const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, namesRepeat(all))));
@@ -151,6 +157,12 @@
     <p class="say" data-testid="plan-say">{#each leadSentence(o, silent, now) as s, i (i)}{#if s.strong}<b data-tone={s.tone}>{s.text}</b>{:else}{s.text}{/if}{/each}</p>
     {#if projectPlanStore.error('overview')}<p class="caution" role="status">This could not be read again: {projectPlanStore.error('overview')}</p>{/if}
     {#each cautions(o, sources) as c (c)}<p class="caution" data-testid="plan-caution">{c}</p>{/each}
+
+    {#if leftOver.length > 0}
+      <p class="caution" data-testid="plan-left-over">Work left on branches that are not on main, so nothing new starts there:
+        {#each leftOver as p, i (`${p.key} ${i}`)}<button type="button" class="plan-link" onclick={() => planView.open('project', { projectKey: p.key, section: 'project-branches' })}>{p.name} ({count(p.count)})</button>{' '}{/each}
+      </p>
+    {/if}
 
     <div class="two" class:alone={machines.length + accounts.length === 0}>
       <div class="waiting">

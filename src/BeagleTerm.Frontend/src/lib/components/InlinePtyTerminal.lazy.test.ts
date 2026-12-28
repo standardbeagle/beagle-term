@@ -882,6 +882,56 @@ describe('an inline terminal with no box on screen', () => {
     await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
   });
 
+  // A pane an agent splits off attaches to a program this page did not start. Its attach named the host and its resizes
+  // did not, so they went to this computer's daemon and the program kept the size it was attached with.
+  it('tells a program this page did not start its new size on the host its attach named', async () => {
+    box(808, 300);
+    mountBlock({ executionId: 'exec-foreign', attachSessionId: 'proc-foreign', sessionManagerId: 'sm-remote' });
+    await vi.waitFor(() => expect(sent('process:attach')).toEqual([
+      expect.objectContaining({ processId: 'proc-foreign', sessionManagerId: 'sm-remote', cols: 99 })]));
+    box(1010, 300);
+    await vi.waitFor(() => expect(sent('process:resize')).toEqual([
+      expect.objectContaining({ processId: 'proc-foreign', sessionManagerId: 'sm-remote', cols: 125, rows: 18 })]), { timeout: 4000 });
+  });
+
+  it('follows its box from the start: a pane still being laid out is not left at its first size', async () => {
+    box(808, 300);
+    mountBlock({ executionId: 'exec-early-box', attachSessionId: 'proc-early-box' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    box(1010, 300);
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 125 }), { timeout: 600 });
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 125, rows: 18 });
+  });
+
+  it('an attach answered with another size than it has now is told the size again, and only then', async () => {
+    box(808, 300);
+    mountBlock({ executionId: 'exec-overtaken', attachSessionId: 'proc-overtaken' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    deliver('process:attached', { processId: 'proc-overtaken', state: 'Running', cols: 99, rows: 18 });
+    expect(sent('process:resize')).toHaveLength(0);
+    box(1010, 300);
+    await vi.waitFor(() => expect(sent('process:resize')).toHaveLength(1), { timeout: 4000 });
+    mockSend.mockClear();
+    // The resize was handled before the attach it followed, which then applied its older size.
+    deliver('process:attached', { processId: 'proc-other', state: 'Running', cols: 99, rows: 18 });
+    expect(sent('process:resize')).toHaveLength(0);
+    deliver('process:attached', { processId: 'proc-overtaken', state: 'Running', cols: 99, rows: 18 });
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-overtaken', cols: 125, rows: 18 })]);
+  });
+
+  it('a size it took while its program was starting is told once the program is there', async () => {
+    const shows: Array<() => void> = [];
+    const desktop = { isActive: true, onHide: () => () => {}, onShow: (cb: () => void) => { shows.push(cb); return () => {}; } };
+    box(808, 300);
+    mountBlock({ executionId: 'exec-shown-starting' }, new Map([['desktop-lifecycle', desktop]]));
+    await vi.waitFor(() => expect(sent('process:spawn')).toEqual([expect.objectContaining({ cols: 99 })]));
+    box(1010, 300);
+    shows[0]();
+    expect(FakeTerminal.instances.at(-1)!.cols).toBe(125);
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-shown', pid: 9, sessionManagerId: 'sm-1' });
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-shown', cols: 125 }), { timeout: 4000 });
+  });
+
   it('attaches to nothing until it is seen: the program runs already', async () => {
     mountBlock({ executionId: 'exec-unseen-attach', attachSessionId: 'proc-runs' });
     await new Promise((resolve) => setTimeout(resolve, 800));

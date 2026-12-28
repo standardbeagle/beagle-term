@@ -150,6 +150,25 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
 
         _writeStream = new WorkspaceWriteStream(_connection, sessionId);
         _readerStream = _outputPipe.Reader.AsStream();
+        TellIfEnded(result);
+    }
+
+    /// <summary>
+    /// Whether an attach was answered with a session whose program has already ended. Its last screen came before the
+    /// answer; after it, this tells the end, which no later message would.
+    /// </summary>
+    private bool TellIfEnded(JsonElement attached)
+    {
+        if (!attached.TryGetProperty("alive", out var alive) || alive.ValueKind != JsonValueKind.False) return false;
+
+        var exitCode = attached.TryGetProperty("exitCode", out var code) && code.ValueKind == JsonValueKind.Number
+            ? code.GetInt32()
+            : 0;
+        DiagnosticLog.Log($"[WorkspacePtyTransport] Session {_sessionId} had ended when it was attached (exitCode={exitCode})");
+        _exitTcs?.TrySetResult(exitCode);
+        CompletePipeWriter();
+        RaiseProcessExitedOnce(exitCode);
+        return true;
     }
 
     // Serialize resize notifications so concurrent fire-and-forget sends apply in call
@@ -485,7 +504,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
         }
 
         _manager.BridgeReconnectFailed += OnManagerReconnectFailed;
-        Disconnected?.Invoke(this, e);
+        Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(e.Reason, e.Exception) { ComesBack = true });
     }
 
     private void OnManagerReconnected(object? sender, SessionBridgeReconnectedEventArgs e)
@@ -606,23 +625,8 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
             _manager.BridgeReconnected -= OnManagerReconnected;
             _manager.BridgeReconnected += OnManagerReconnected;
 
-            // Check if the session exited while we were disconnected
-            var result = response.Result!.Value;
-            if (result.TryGetProperty("alive", out var aliveEl) && aliveEl.ValueKind == JsonValueKind.False)
-            {
-                var exitCode = 0;
-                if (result.TryGetProperty("exitCode", out var ecEl) && ecEl.ValueKind == JsonValueKind.Number)
-                    exitCode = ecEl.GetInt32();
-
-                DiagnosticLog.Log(
-                    $"[WorkspacePtyTransport] Session {_sessionId} exited while disconnected (exitCode={exitCode})");
-
-                _exitTcs?.TrySetResult(exitCode);
-                CompletePipeWriter();
-                RaiseProcessExitedOnce(exitCode);
-                // Attached, but to a corpse. Not a reattach — the caller must not paint this live.
-                return false;
-            }
+            // Attached, but to a corpse. Not a reattach — the caller must not paint this live.
+            if (TellIfEnded(response.Result!.Value)) return false;
 
             // A close issued while the bridge was down was deferred, not dropped. Replay it now,
             // after the attach (the daemon needs a holder to accept it) — otherwise this reattach

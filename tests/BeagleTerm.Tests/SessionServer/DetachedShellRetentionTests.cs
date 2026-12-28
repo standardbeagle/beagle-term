@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Reflection;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer.Settings;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using Xunit;
@@ -249,6 +250,9 @@ public class DetachedShellRetentionTests
 /// <summary>The retention setting's parse: anything unclear keeps the shell, never shortens it.</summary>
 public class DetachedShellRetentionParseTests
 {
+    private static TimeSpan? Parse(string? raw) =>
+        ServerSettings.FromVariables(n => n == DetachedShellRetention.EnvVar ? raw : null).DetachedShellRetention;
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -259,14 +263,14 @@ public class DetachedShellRetentionParseTests
     [InlineData("-3")]
     [InlineData("soon")]
     [InlineData("NaN")]
-    public void NoLimit(string? raw) => Assert.Null(DetachedShellRetention.ParseLimit(raw));
+    public void NoLimit(string? raw) => Assert.Null(Parse(raw));
 
     [Theory]
     [InlineData("24", 24.0)]
     [InlineData("0.5", 0.5)]
     [InlineData(" 168 ", 168.0)]
     public void HoursLimit(string raw, double hours)
-        => Assert.Equal(TimeSpan.FromHours(hours), DetachedShellRetention.ParseLimit(raw));
+        => Assert.Equal(TimeSpan.FromHours(hours), Parse(raw));
 
     [Fact]
     public void WithoutALimitNothingExpires()

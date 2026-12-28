@@ -11,9 +11,11 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// The question is a surface on the held terminal itself — the same card <c>surface_ask</c> posts, so
 /// the window renders it with no new UI: a markdown body naming who asks and what for, and Allow / Deny
-/// buttons. It is the daemon's own (<see cref="Carrier"/>), so no emitter can update, close or answer it:
+/// buttons — and the window puts it in front of the user wherever they are (<c>ConsentDialog.svelte</c>), whether or not
+/// they ignore that terminal. It is the daemon's own (<see cref="Carrier"/>), so no emitter can update, close or answer it:
 /// only a window's <c>surface.action</c> answers it, a window's dismiss declines it, and silence for
-/// <see cref="Timeout"/> declines it. Nothing proceeds on anything but Allow.
+/// <see cref="Timeout"/> declines it. Nothing proceeds on anything but Allow. With no window to show it, nothing is asked and
+/// the caller hears so at once (<see cref="Outcome.NoWindow"/>); one that waits is told that it does (<see cref="Waiting"/>).
 /// </para>
 /// <para>
 /// An Allow is remembered for that caller connection, that terminal and that holder (<see cref="Grant"/>):
@@ -33,11 +35,36 @@ internal sealed class UserConsent
     internal const string AllowAction = "allow";
     internal const string DenyAction = "deny";
     internal const int MaxPending = 16;
+    /// <summary>Of those, how many on one terminal: a program that asks in a loop does not keep the others from asking.</summary>
+    internal const int MaxPendingPerTerminal = 4;
     /// <summary>Answers remembered for the record (<see cref="Recent"/>).</summary>
     internal const int MaxRecent = 64;
-    internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
+    /// <summary>Long enough to come back to the window.</summary>
+    internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(10);
 
-    internal enum Outcome { Allowed, Declined, NoAnswer, NotAsked }
+    /// <summary>Tells the client that asked that the user is being asked: <c>{seconds}</c>, the longest it waits.</summary>
+    internal const string WaitingMethod = "consent.waiting";
+
+    /// <summary><see cref="NotAsked"/>: the question could not be posted. <see cref="NoWindow"/>: there is no window to show it.</summary>
+    internal enum Outcome { Allowed, Declined, NoAnswer, NotAsked, NoWindow }
+
+    /// <summary>Why nothing was done, for the one who asked: a clause to put after "Refused: " or the like.</summary>
+    internal static string Why(Outcome outcome) => outcome switch
+    {
+        Outcome.Declined => "the user declined in the window",
+        Outcome.NoWindow => "no BeagleTerm window is open to ask the user in",
+        Outcome.NotAsked => "the user could not be asked",
+        _ => "the user did not answer in the window",
+    };
+
+    /// <summary>The same as a refusal's <c>reason</c>.</summary>
+    internal static string ReasonOf(Outcome outcome) => outcome switch
+    {
+        Outcome.Declined => "user-declined",
+        Outcome.NoWindow => "user-no-window",
+        Outcome.NotAsked => "user-not-asked",
+        _ => "user-no-answer",
+    };
 
     /// <summary>One answered (or unanswered) question, for the record. <paramref name="By"/> says who answered.</summary>
     internal sealed record Answer(DateTime At, string Id, string ProcessId, string Verb, Outcome Outcome, string By)
@@ -66,7 +93,9 @@ internal sealed class UserConsent
     /// <summary>An open question: its answer, and who gave it.</summary>
     private sealed class Pending
     {
-        public TaskCompletionSource<bool> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Outcome> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Whose request waits on it; null when what was asked for goes on without its sender (a message).</summary>
+        public string? CallerClientId { get; init; }
         /// <summary>Who answered; claimed once (compare-and-set), so the record names the answer that won.</summary>
         public string? By;
     }
@@ -77,12 +106,23 @@ internal sealed class UserConsent
     private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly Queue<Answer> _recent = new();
     private readonly ConcurrentDictionary<Grant, byte> _grants = new();
-    private long _seq;
+    // Not from 1: a window may still show what an earlier daemon asked on the same terminal, and its answer names only the id.
+    private long _seq = Random.Shared.NextInt64(1_000_000_000, 1_000_000_000_000);
 
     public UserConsent(SurfaceStore store) => _store = store;
 
-    /// <summary>How long the user has to answer. Tests shorten it.</summary>
-    public TimeSpan Timeout { get; set; } = DefaultTimeout;
+    /// <summary>How long the user has to answer.</summary>
+    public TimeSpan Timeout { get; set; } = TimeoutFrom(Environment.GetEnvironmentVariable("BEAGLE_CONSENT_SECONDS"));
+
+    /// <summary><c>BEAGLE_CONSENT_SECONDS</c> shortens the wait, for an E2E run that lets a question lapse; it never lengthens it.</summary>
+    internal static TimeSpan TimeoutFrom(string? seconds) =>
+        int.TryParse(seconds, out var s) && s > 0 && s < DefaultTimeout.TotalSeconds ? TimeSpan.FromSeconds(s) : DefaultTimeout;
+
+    /// <summary>Whether a window is there to show a question; wired by the surface handler, which knows who is shown surfaces.</summary>
+    internal Func<bool> HasWindow { get; set; } = () => true;
+
+    /// <summary>Tells a client (by id) that its request waits for the user, for at most this long; wired by <see cref="CallerDirectory"/>.</summary>
+    internal Action<string, TimeSpan>? Waiting { get; set; }
 
     /// <summary>The clock <see cref="Timeout"/> runs on.</summary>
     internal TimeProvider Time { get; set; } = TimeProvider.System;
@@ -91,17 +131,20 @@ internal sealed class UserConsent
 
     /// <summary>
     /// Asks the user whether <paramref name="callerClientId"/> may <paramref name="verb"/> the terminal
-    /// <paramref name="processId"/>, which <paramref name="holderClientId"/> (a window) holds.
+    /// <paramref name="processId"/>, which <paramref name="holderClientId"/> (a window) holds. The question goes when the caller
+    /// disconnects, unless what it asked for <paramref name="outlivesCaller"/>.
     /// </summary>
     public async Task<Outcome> AskAsync(string callerClientId, string holderClientId, string processId,
-        string who, string verb, string what, CancellationToken ct)
+        string who, string verb, string what, CancellationToken ct, bool outlivesCaller = false)
     {
         var grant = new Grant(callerClientId, processId, holderClientId);
         if (_grants.ContainsKey(grant)) return Outcome.Allowed;
         var markdown = $"**{Clean(who)}** wants to **{verb}** this terminal ({Clean(what)}), which you hold.\n\n" +
                        "Allow it only if you asked for this. Deny, dismiss, or leave it to decline.";
         var outcome = await AskCoreAsync(callerClientId, processId, verb,
-            "Allow another client to " + verb + " this terminal?", markdown, ct).ConfigureAwait(false);
+            "Allow another client to " + verb + " this terminal?", markdown, ct,
+            // Its window is on its way back after a live upgrade, and is shown what waits when it is there.
+            windowComing: holderClientId == OwnershipGuard.ReturningWindow, outlivesCaller).ConfigureAwait(false);
         if (outcome == Outcome.Allowed) _grants[grant] = 0;
         return outcome;
     }
@@ -111,25 +154,31 @@ internal sealed class UserConsent
     /// client act on this terminal": the caller IS that terminal, asking for something only the user may grant
     /// (<c>chat open --permission allow-all</c>). Never remembered: each request is its own question, because what it
     /// grants is not a standing right over one terminal. <paramref name="detail"/> is markdown; agent-supplied parts
-    /// must already be cleaned (<see cref="Clean"/>). <paramref name="timeout"/>: for a question that takes longer to read.
+    /// must already be cleaned (<see cref="Clean"/>).
     /// </summary>
     public Task<Outcome> AskOnceAsync(string callerClientId, string processId, string verb, string title, string detail,
-        CancellationToken ct, TimeSpan? timeout = null)
+        CancellationToken ct)
         => AskCoreAsync(callerClientId, processId, verb, title,
-            detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct, timeout);
+            detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct);
 
     private async Task<Outcome> AskCoreAsync(string callerClientId, string processId, string verb, string title,
-        string markdown, CancellationToken ct, TimeSpan? timeout = null)
+        string markdown, CancellationToken ct, bool windowComing = false, bool outlivesCaller = false)
     {
-        var wait = timeout ?? Timeout;
-        if (_pending.Count >= MaxPending)
+        var wait = Timeout;
+        if (!windowComing && !HasWindow())
         {
-            ServerLog.Log($"consent: {processId} not asked, {MaxPending} questions already open");
+            ServerLog.Log($"consent: {processId} not asked, no window is open");
+            return Outcome.NoWindow;
+        }
+        var ofTerminal = SurfaceStore.KeyOf(processId, "");
+        if (_pending.Count >= MaxPending || _pending.Keys.Count(k => k.StartsWith(ofTerminal, StringComparison.Ordinal)) >= MaxPendingPerTerminal)
+        {
+            ServerLog.Log($"consent: {processId} not asked, too many questions already open");
             return Outcome.NotAsked;
         }
 
         var id = IdPrefix + Interlocked.Increment(ref _seq);
-        var data = JsonSerializer.SerializeToElement(new { markdown });
+        var data = JsonSerializer.SerializeToElement(new { markdown, expiresAt = (Time.GetUtcNow() + wait).UtcDateTime });
         var actions = new List<SurfaceAction>
         {
             new(AllowAction, "Allow", null, new SurfaceEffect("event", null, null), "danger"),
@@ -139,7 +188,7 @@ internal sealed class UserConsent
             "markdown", title, "panel", data, actions, "fresh",
             _store.NextSeq(), DateTime.UtcNow, markdown.Length + 256);
 
-        var pending = new Pending();
+        var pending = new Pending { CallerClientId = outlivesCaller ? null : callerClientId };
         var key = SurfaceStore.KeyOf(processId, id);
         _pending[key] = pending;
         try
@@ -150,8 +199,9 @@ internal sealed class UserConsent
                 return Outcome.NotAsked;
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
-            bool allowed;
-            try { allowed = await pending.Answer.Task.WaitAsync(wait, Time, ct).ConfigureAwait(false); }
+            Waiting?.Invoke(callerClientId, wait);
+            Outcome answer;
+            try { answer = await pending.Answer.Task.WaitAsync(wait, Time, ct).ConfigureAwait(false); }
             catch (TimeoutException)
             {
 #if STATEWALK_SEAMS
@@ -177,7 +227,7 @@ internal sealed class UserConsent
                 Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 throw;
             }
-            return Settled(allowed);
+            return Settled(answer);
         }
         finally
         {
@@ -185,11 +235,10 @@ internal sealed class UserConsent
             _store.Remove(processId, id, "answered");
         }
 
-        Outcome Settled(bool allowed)
+        Outcome Settled(Outcome outcome)
         {
             var by = Volatile.Read(ref pending.By) ?? "window";
-            var outcome = allowed ? Outcome.Allowed : Outcome.Declined;
-            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
+            ServerLog.Log($"consent: {id} for {processId} {outcome} by {by}");
             Record(id, processId, verb, outcome, by);
             return outcome;
         }
@@ -203,7 +252,7 @@ internal sealed class UserConsent
     {
         if (!_pending.TryGetValue(SurfaceStore.KeyOf(ownerProcessId, id), out var pending)) return false;
         if (Interlocked.CompareExchange(ref pending.By, by ?? "window", null) is not null) return false;
-        return pending.Answer.TrySetResult(allow);
+        return pending.Answer.TrySetResult(allow ? Outcome.Allowed : Outcome.Declined);
     }
 
     /// <summary>The last <see cref="MaxRecent"/> outcomes, oldest first: who answered which question, how.</summary>
@@ -227,14 +276,20 @@ internal sealed class UserConsent
         var prefix = SurfaceStore.KeyOf(processId, "");
         foreach (var (key, pending) in _pending)
             if (key.StartsWith(prefix, StringComparison.Ordinal))
-                if (Interlocked.CompareExchange(ref pending.By, "terminal gone", null) is null) pending.Answer.TrySetResult(false);
+                if (Interlocked.CompareExchange(ref pending.By, "terminal gone", null) is null) pending.Answer.TrySetResult(Outcome.Declined);
         foreach (var g in _grants.Keys)
             if (g.ProcessId == processId) _grants.TryRemove(g, out _);
     }
 
-    /// <summary>A client left: no grant it was given, or that named it as the holder, survives it.</summary>
+    /// <summary>
+    /// A client left: no grant it was given, or that named it as the holder, survives it, and what it asked is taken back.
+    /// An Allow that was taken before that still counts.
+    /// </summary>
     public void ForgetClient(string clientId)
     {
+        foreach (var pending in _pending.Values)
+            if (pending.CallerClientId == clientId && Interlocked.CompareExchange(ref pending.By, "nobody", null) is null)
+                pending.Answer.TrySetResult(Outcome.NoAnswer);
         foreach (var g in _grants.Keys)
             if (g.CallerClientId == clientId || g.HolderClientId == clientId) _grants.TryRemove(g, out _);
     }

@@ -26,12 +26,14 @@ const backlogReadyUsage = `
   bctl backlog start ID        Start a ready item before the others, as soon as there is room
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
-                                    The work of an ended item is on main, or was given up: other items
-                                    may change its files again
+                                    The work of an item is on main, or was given up: other items may
+                                    change its files again. Its agent has ended or has stopped working;
+                                    if it goes on, it needs its files again
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
-                                    the files that nearly every change touches. --shared replaces the
-                                    project's own list`
+                                    the files that nearly every change touches. With --project also the
+                                    documents that change so often on main that they could be shared.
+                                    --shared replaces the project's own list`
 
 const backlogMaxPlanBytes = 256 * 1024
 
@@ -48,11 +50,15 @@ type backlogPlanning struct {
 		Text   string  `json:"text"`
 	} `json:"why"`
 	Plan *struct {
-		Summary   string   `json:"summary"`
-		Touches   []string `json:"touches"`
-		ReliesOn  []string `json:"reliesOn"`
-		Commit    *string  `json:"commit"`
-		TestedBy  *string  `json:"testedBy"`
+		Summary  string   `json:"summary"`
+		Touches  []string `json:"touches"`
+		ReliesOn []string `json:"reliesOn"`
+		Commit   *string  `json:"commit"`
+		TestedBy *string  `json:"testedBy"`
+		First    *struct {
+			What   string   `json:"what"`
+			Serves []string `json:"serves"`
+		} `json:"refactorFirst"`
 		DependsOn []string `json:"dependsOn"`
 		Questions []string `json:"questions"`
 		WrittenBy string   `json:"writtenBy"`
@@ -99,6 +105,10 @@ func (p *backlogPlanning) note() string {
 
 func printBacklogItem(out io.Writer, it backlogItem) {
 	fmt.Fprintf(out, "%s  %s\n%s, %s priority, %s\n", it.ID, it.Title, it.State, it.Priority, it.ProjectName)
+	fmt.Fprintln(out, "Runs with:", it.backlogStart)
+	if it.Permissions != nil {
+		fmt.Fprintln(out, "Permissions:", it.Permissions.Text)
+	}
 	p := it.Planning
 	if p == nil {
 		return
@@ -114,6 +124,11 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 	}
 	if pl := p.Plan; pl != nil {
 		fmt.Fprintf(out, "\n%s\n\n", pl.Summary)
+		if f := pl.First; f != nil && len(f.Serves) > 0 {
+			fmt.Fprintf(out, "Refactored first: %s\nIt serves: %s\n", f.What, strings.Join(f.Serves, ", "))
+		} else if f != nil {
+			fmt.Fprintln(out, "Nothing is refactored first:", f.What)
+		}
 		list("Questions for the user", pl.Questions)
 		list("Changes", pl.Touches)
 		list("Relies on", pl.ReliesOn)
@@ -357,6 +372,12 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 					Path  string `json:"path"`
 					Merge string `json:"merge"`
 				} `json:"shared"`
+				ProposedShared []struct {
+					Path    string `json:"path"`
+					Merge   string `json:"merge"`
+					Changes int    `json:"changes"`
+					Days    int    `json:"days"`
+				} `json:"proposedShared"`
 			} `json:"plans"`
 		}
 		if err := json.Unmarshal(raw, &reply); err != nil {
@@ -382,6 +403,13 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		for _, s := range p.Shared {
 			fmt.Fprintf(r.out, "shared  %s: %s\n", s.Path, s.Merge)
 		}
+		for _, s := range p.ProposedShared {
+			path := oneLine(stripControl(s.Path), 300)
+			fmt.Fprintf(r.out, "could be shared  %s: changed %d times on main in %d days  (--shared %s)\n", path, s.Changes, s.Days, shellQuote(path+"="+s.Merge))
+		}
+		if len(p.ProposedShared) > 0 {
+			fmt.Fprintln(r.out, "A change of a shared file makes no plan wrong. --shared replaces the project's list: name those it should keep as well.")
+		}
 		return 0, true
 	}
 	return 0, false
@@ -402,12 +430,15 @@ func backlogReadyMCPTools() []mcpTool {
 				"id":       id,
 				"revision": {"type": "integer", "description": "planning.revision of the item you read. Default 0: it has no plan yet."},
 				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary", "touches"}, "properties": map[string]any{
-					"commit":    str("Full id of the commit you read."),
-					"summary":   str("What changes, in a few sentences."),
-					"touches":   list("Files and folders it changes, relative to the repository."),
-					"reliesOn":  list("Files it assumes but does not change."),
-					"testedBy":  str("How it is tested."),
-					"needs":     map[string]any{"type": "object", "description": "{cores, memMb, kind: linux | windows}"},
+					"commit":   str("Full id of the commit you read."),
+					"summary":  str("What changes, in a few sentences."),
+					"touches":  list("Files and folders it changes, relative to the repository."),
+					"reliesOn": list("Files it assumes but does not change."),
+					"testedBy": str("How it is tested."),
+					"needs":    map[string]any{"type": "object", "description": "{cores, memMb, kind: linux | windows}"},
+					"size":     str("s, m, l or xl. A plan of size l or xl needs refactorFirst."),
+					"refactorFirst": map[string]any{"type": "object", "description": "{what, serves: [ids]}: the refactoring that comes first, as a pull request of its own without a change of behaviour, " +
+						"and the items it serves. When none is worth it, what says why and serves is empty."},
 					"dependsOn": list("Items whose work must be on main first."),
 					"questions": list("What only the user can answer. The item waits for the answer."),
 				}},
@@ -463,7 +494,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that an ended item's work is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")

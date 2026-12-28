@@ -461,7 +461,7 @@
       <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs} clearable
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
       {#if inbox.review.length}
-        <InboxSection {store} {focusKey} id="review" title="To review" rows={inbox.review} clearable />
+        <InboxSection {store} {focusKey} id="review" title="To review" rows={inbox.review} />
       {/if}
       <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}

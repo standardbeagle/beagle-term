@@ -234,7 +234,7 @@ internal sealed partial class ProcessRpcHandler
             new OwnershipGuard.Subject(target.Id, name), ct);
         return outcome == UserConsent.Outcome.Allowed
             ? null
-            : new PaneRefusal(OwnershipGuard.ConsentReason(outcome), OwnershipGuard.DeclinedMessage(outcome), null);
+            : new PaneRefusal(UserConsent.ReasonOf(outcome), OwnershipGuard.DeclinedMessage(outcome), null);
     }
 
     /// <summary>Why a destructive pane verb was refused.</summary>

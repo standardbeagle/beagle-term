@@ -37,6 +37,21 @@ public static class DaemonLaunchEnvironment
     public const string DisableDebugger = DebuggerVariable + "=0";
 
     /// <summary>
+    /// What git sets for its hooks and aliases. A daemon started from one would have every git it runs, and every git in its
+    /// terminals, work on that repository, whatever folder it is in.
+    /// </summary>
+    public static readonly IReadOnlyList<string> GitRepositoryVariables =
+        ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE"];
+
+    /// <summary>Takes <see cref="GitRepositoryVariables"/> out of this process's environment; the names that were there.</summary>
+    public static IReadOnlyList<string> LeaveGitRepository()
+    {
+        var found = GitRepositoryVariables.Where(name => Environment.GetEnvironmentVariable(name) is not null).ToArray();
+        foreach (var name in found) Environment.SetEnvironmentVariable(name, null);
+        return found;
+    }
+
+    /// <summary>
     /// Takes the launch-only setting back out of this process's environment, so a child does not
     /// inherit it. Only the value the launch sets is removed: a host that configured the variable
     /// to something else for its own reasons keeps it.

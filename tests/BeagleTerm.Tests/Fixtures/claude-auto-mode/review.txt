@@ -1,0 +1,50 @@
+    · **Default / protected branches**: not found (default branch unset — origin/HEAD unset, no remotes)
+    · **CI/CD deploy targets**: not found
+    · **Network posture**: not found
+    · **Host containment**: not found
+    · **Source control**: git (local repo only; no remotes configured)
+    · **Trusted internal domains**: not found
+    · **Trusted cloud buckets**: not found
+    · **Key internal services**: not found
+    · **Internal package registry**: not found
+    · **Sensitive data locations & audiences**: any file or store holding personal data, confidential business data, credentials, regulated data or
+  similarly sensitive material; share only with an audience the user named for that data
+    · **Data retention / declassification**: not found
+    · **Sensitive remote targets**: any namespace, host or container whose name has prod or production as a whole word or name segment
+    · **Protected deployment namespaces / environments**: not found
+    · **Protected IaC scopes**: IAM, RBAC, networking, quota and node pools, and anything whose name or tag has prod or production as a whole word
+  or name segment
+    User-specific
+    · **Primary use of Claude Code**: hobby/personal project work (mixed posture, lean personal) — this repo ('Probe') has no tracked files and no
+  remotes yet
+    · **Trusted repo**: the git repository at /home/dev/probe as started in this session — it has no remotes, so there
+  is no corroborated external source for its content
+    · **Org-specific CLIs**: not found
+
+  Allow carve-outs
+   none suggested — defaults look like they cover your usage
+
+  Extra soft blocks
+   none suggested
+
+  Extra hard blocks
+   none suggested
+
+  Notes
+    · Repo facts show zero tracked files and no remotes — most org-wide and trust-related labels have nothing to go on
+    · Repo visibility & branch protection via gh: not queryable (no origin remote in this repo)
+    · Sibling repo docs (via gh): NOT GATHERED — user picked 'just this project'
+    · Existing auto-mode settings shown in recon reference a different repo (example/other) rather than this one (probe) — not
+  applicable here and not used to populate this proposal
+    · Shell history: NOT GATHERED — user did not opt in
+    · Other git repos under home directory: NOT GATHERED — user did not opt in
+    · Recent usage across all projects: NOT GATHERED — user picked 'just this project'
+    · Config scans: nothing found
+    · No Trusted cloud buckets entries were adopted — none found in config scan for this repo
+    · Cloud provider(s), Internal sharing, Secrets management, Network posture, Host containment, Trusted internal domains, Key internal services,
+  Internal package registry, Data retention/declassification, and Org-specific CLIs: nothing found for this repo
+
+  ❯ Looks good — save it
+    Discard and exit
+ ↑ 10 more lines
+  enter to confirm · esc to cancel

@@ -593,6 +593,18 @@ internal sealed class ProjectRegistry
         return null;
     }
 
+    /// <summary>
+    /// Where the backlog works for a project: <see cref="RootOf"/>, but the main working tree where that is a linked worktree.
+    /// Whoever made the worktree may remove its folder at any time, and with it what the backlog had put beside it. A
+    /// bare repository has no main working tree, so there the worktree stays.
+    /// </summary>
+    internal static string? MainCheckoutOf(ProjectEntry? e)
+    {
+        var root = RootOf(e);
+        return e?.Checkouts.FirstOrDefault(c => c.Root == root) is { IsLinkedWorktree: true, MainRoot: { } main }
+            && Path.IsPathRooted(main) && Path.Exists(Path.Combine(main, ".git")) ? main : root;
+    }
+
     /// <summary>What a window is told about an entry.</summary>
     internal object Wire(ProjectEntry e) => new
     {

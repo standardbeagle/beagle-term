@@ -5,7 +5,7 @@ namespace BeagleTerm.Services.Diagnostics;
 
 /// <summary>
 /// Structured diagnostic trace — opt-in via BEAGLE_TRACE env var.
-/// Emits JSONL to %TEMP%/beagle-trace-{pid}-{yyyyMMdd}.jsonl.
+/// Emits JSONL to trace/beagle-trace-{pid}-{yyyyMMdd}.jsonl in this instance's log directory.
 ///
 /// Zero cost when disabled: every instrumentation site begins with
 /// <c>if (!BeagleTrace.IsEnabled(Category.X)) return;</c> — a single bitmask test
@@ -166,7 +166,11 @@ public static class BeagleTrace
                     var factory = FilePathFactoryForTests ?? DefaultFilePath;
                     s_filePath = factory(Environment.ProcessId, DateTime.UtcNow);
                     var dir = Path.GetDirectoryName(s_filePath);
-                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        BeagleTerm.Utilities.PrivateDirectory.Ensure(dir); // it can name hosts, commands and paths
+                        BeagleTerm.App.DiagnosticLog.PruneOldLogs(dir, s_filePath, DateTime.UtcNow, "beagle-trace-*.jsonl");
+                    }
                 }
                 catch
                 {
@@ -222,9 +226,10 @@ public static class BeagleTrace
 
     internal static string DefaultFilePath(int pid, DateTime utcNow)
     {
-        var tempDir = Path.GetTempPath();
         var date = utcNow.ToString("yyyyMMdd");
-        return Path.Combine(tempDir, $"beagle-trace-{pid}-{date}.jsonl");
+        var logs = BeagleTerm.App.DiagnosticLog.DirectoryFor(BeagleTerm.Utilities.BeagleTermPaths.InstanceName,
+            Environment.GetEnvironmentVariable(BeagleTerm.App.DiagnosticLog.DirectoryOverrideEnvVar));
+        return Path.Combine(logs, "trace", $"beagle-trace-{pid}-{date}.jsonl");
     }
 
     /// <summary>Tests only: expose current resolved file path (may be null if nothing emitted yet).</summary>

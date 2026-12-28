@@ -95,7 +95,8 @@ that layout. The PTY host trades it for a process boundary we own and a protocol
 the objections above shrink on Windows specifically: the host is ~1 kLoC with one dependency, so
 "its own upgrade" is rare; the screen, ring and flow control stay in the daemon (the host only keeps
 a byte ring to resume from); and the extra hop is one local pipe write per chunk. Linux keeps (a);
-the host also runs there (`BEAGLE_PTY_HOST=on`), which is how the gate exercises it.
+for terminals; there the host runs the pipes processes, which no descriptor of the daemon's could carry
+on (§10.1), and terminals too with `BEAGLE_PTY_HOST=on`.
 
 ## 4. What moves, and what does not
 
@@ -124,6 +125,8 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | A linked child's needs-input note | `HandedAttention`: whether this wait was told to its parent, so it is told once |
 | Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
 | Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it. The acts are also on disk (`unheard_answers`), and `answersOnDisk` in the manifest tells the adopter to trust the disk for which are still unheard |
+| Status-bar items | every item a moving process pushed (`status.set`): text, tooltip, tone, click, rich parts, place in the bar and when the program last set it (`StatusItems`, `HandedStatusItem`), so an old item does not look fresh. They are in place before the terminals are adopted, so one that exits then takes its items along. An item of a process that does not move is dropped. The adopter makes the others itself: configured items when a window sends its commands, an add-on's mark from its supervisor. From a donor without the list: gone until the program sets it again |
+| UI actions of a terminal | every action a moving process registered for itself (`UiActions`, `HandedUiAction`), by the same rules. Installed and bundled ones are the adopter's own to load, and win when an id is held by both |
 | What each tile was started as | which process, the digest of its command line and how it ended (`Starts`, `HandedStart`): a window that asks the successor for a tile that was started before it is given that start, not a second one. From a donor without the list: the first terminal of the session a tile has to itself. To an adopter without it: the desktop row, which the window writes when its start is answered |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
@@ -472,10 +475,11 @@ What can take that long, and why it is waited for or not:
 
 | Request | How long | Rule |
 |---|---|---|
-| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 60 s for the user's answer, before anything is done | `AskAgain` |
+| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
 | `secret.restore`, `secret.store`, `secret.setDelivery` without a vault | until the user answers | `AskAgain` |
 | `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
 | `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
+| `action.register`, `action.remove` by a terminal, of what is or becomes the user's own | up to 10 minutes for the user's answer, before anything is done | `AskAgain` |
 | `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
 | `desktop.shutdown` | as many stops as the desktop has, one after another; asked by a terminal or `bctl`, until the window has ended what is on other hosts | `PassOn`: its last step forgets the desktop, which the adopter would otherwise bring back |
 | `secret.lease` | no wait: the window asked the user before it lends | `PassOn` |
@@ -592,8 +596,9 @@ adopter resolves to the same process.
   its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
   reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
-  through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
-  it on), so there a `/claude` chat moves only with the host on.
+  through the ledger, as before. On Linux pipes processes go to the host by default, so a `/claude` chat
+  moves there too. One started before the server had this default, or by the self-contained server (which
+  brings no host), still restarts.
 - **An ACP agent over the host's stdio session** is tractable but not done. The child and its bytes
   would move as a pipes process does; what does not move is `AcpRpcHandler`'s in-process state: the
   JSON-RPC client's request ids and their pending completions (a `session/prompt` in flight, a
@@ -615,6 +620,40 @@ adopter resolves to the same process.
   question still asked when it next polls, but the terminal stops reading `needs-input` once the
   hold runs out. `bctl`'s `surface wait`, `surface_ask`, `surface_wait_event` and interviews
   follow a replace (`followingCaller`), as `op wait` does.
+
+### 8.1 Every reason an upgrade is refused or cuts something off
+
+The rule is the one of [live settings](live-settings.md): an update needs no drain and no idle moment.
+What still breaks it is listed here, with what would remove it. How often each happens is counted from the
+server's log (`live-upgrade: refused at ...`, `live-upgrade: cut off ...`). Before those lines existed a refusal
+in the preflight left none, so the frequencies below say when a reason can apply, not how often it was seen.
+On one busy Linux host, all 69 handovers that began in five days (2847 terminals) were completed.
+
+A refusal keeps the old server and everything it runs, and the replace can be asked again.
+
+| Refused because | When | What removes it |
+|---|---|---|
+| Terminals inside and outside the PTY host | Was: Linux with a host that could not be started for a while, or with remote terminals in a holder beside local ones | **Removed.** One manifest carries both; the state model is [upgrade-mixed-terminals](../states/upgrade-mixed-terminals.md). An adopter without the feature `mixed-terminals` is still refused, at `format` |
+| A terminal outside the PTY host, not on Linux | macOS: always, with any terminal. Windows: only one started while the host could not be | macOS: its own handover (§3). Windows: starting the host again before the next terminal, and nothing for one already started |
+| A terminal of a remote PowerShell session that no holder keeps | Any upgrade while one is open | A holder for it on this computer, as other remote terminals have |
+| No pidfd (Linux before 5.3), a poller that cannot be bound, a terminal that cannot be read without blocking | An old kernel or a broken build | Nothing; it is a fact of the host |
+| Too many open files, too little memory | A host in trouble | Nothing here; it is asked again |
+| Terminals from before a crash are still being reconnected | Seconds after a crash | Nothing; it ends by itself |
+| An upgrade is already in progress | Two replaces at once | Nothing; the first one does it |
+| The successor did not start, connect or serve, or cannot read the format | A broken or much older build | Nothing; the old server going on is the point |
+| A request did not finish in time, a terminal's read did not stop, a file could not be saved | A slow disk or a stuck request | Nothing in general; the gate (§5.6) already waits for the short ones |
+| The server is stopping | A stop was asked for | Nothing |
+
+A cut ends only what it names, and what the ledger can restart it does.
+
+| Cut off | When | What removes it |
+|---|---|---|
+| `/claude` pipes processes on Linux | Was: every upgrade while a chat was open | **Removed** where the server has the PTY host beside it: they start there by default |
+| A PowerShell session's variables and running command | Every upgrade while one is open and no runspace host keeps it | Runspace hosts on by default (§11) |
+| ACP agents | Every upgrade while one is open | A serializable client state (above) |
+
+Those that are worth removing and are not removed here are tasks of their own: the macOS handover, Windows
+terminals outside the host, terminals of remote PowerShell sessions, runspace hosts by default, and ACP agents.
 
 ## 9. Status
 
@@ -651,8 +690,10 @@ named pipe (`PipeOptions.CurrentUserOnly`), named per user, per instance and per
 screen emulator, the ring and flow control are unchanged; `PortaPtySpawn.SpawnAsync` is the one
 place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a pipes process (`PtyHostRouting`).
 
-- **On by default** for the real daemon on Windows; off elsewhere (descriptor passing does the job)
-  unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
+- **On by default** for the real daemon on Windows. On Linux, by default, for pipes processes only
+  (descriptor passing does the job for terminals), when the server has the host beside it; without one
+  they are spawned directly and nobody is told. `BEAGLE_PTY_HOST=on` sends terminals there too,
+  `BEAGLE_PTY_HOST=off` nothing. An isolated test daemon never
   routes on its own.
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
   `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app

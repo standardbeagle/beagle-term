@@ -14,6 +14,7 @@
   import { capitalized, least, notListed, plural } from '$lib/utils/plan-words';
   import { projectRootOf } from '$lib/utils/ui-actions';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import ProjectTalk from './ProjectTalk.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
@@ -34,6 +35,7 @@
   import GoalHead from './GoalHead.svelte';
   import GoalPanel from './GoalPanel.svelte';
   import GoalUndo from './GoalUndo.svelte';
+  import LeftoverBranches from './LeftoverBranches.svelte';
   import MoveTop from './MoveTop.svelte';
   import MoveUndo from './MoveUndo.svelte';
   import PieceDetail from './PieceDetail.svelte';
@@ -251,6 +253,7 @@
   {#if queues.length > 0}
     {#if planAccess.mayManage}<button type="button" class="plan-btn" data-testid="project-pause" onclick={togglePause}>{paused ? 'Resume project' : 'Pause project'}</button>{/if}
     {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>{/if}
+    {#if planShell.openTalk}<ProjectTalk places={queues} />{/if}
   {/if}
   {#if terminals.length > 0}
     <button type="button" class="plan-btn" onclick={() => go(planShell.openTerminal(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>
@@ -389,6 +392,7 @@
       </section>
     {/if}
 
+    <LeftoverBranches {queues} {now} {manyHosts} />
     <MoveTop {move} />
     <section class="backlog" tabindex="-1" aria-labelledby="project-backlog" data-testid="project-backlog" data-plan-section="project-backlog">
       <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>

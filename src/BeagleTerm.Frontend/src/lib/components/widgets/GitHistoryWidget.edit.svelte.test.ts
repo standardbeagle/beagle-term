@@ -18,8 +18,12 @@ vi.mock('$lib/stores/messages', () => ({
   discardQueued: () => {}
 }));
 
+const HOSTS: Record<string, object> = vi.hoisted(() => ({ here: { connectionKind: 'local' }, there: { connectionKey: 'ssh:there' } }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: (id: string) => HOSTS[id] } }));
+
 import { mount, unmount, tick } from 'svelte';
 import GitHistoryWidget from './GitHistoryWidget.svelte';
+import { rowsInPieces, type Split } from './history-split';
 import { HANG_MS } from '../../../test-setup/test-timeouts';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -49,7 +53,7 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
 const applyButton = () => host!.querySelector<HTMLButtonElement>('.apply button')!;
 const text = () => host!.textContent!.replace(/\s+/g, ' ');
 
-interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string }[] }
+interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[]; answers?: Record<string, unknown>[]; uncommitted?: { path: string; into: string; parts?: number[]; diff?: string }[]; splits?: Split[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
 function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
@@ -80,8 +84,14 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** The branch on the remote, as the last fetch left it. */
     copy: null as Record<string, unknown> | null,
     /** What is not committed. */
-    open: [] as { status: string; path: string; problem?: string }[],
+    open: [] as { status: string; path: string; problem?: string; all?: boolean }[],
     failNext: false,
+    /** What each commit changes. */
+    canPutParts: false,
+    changes: { files: [
+      { path: 'src/a.ts', status: 'M', parts: [{ line: 3, removed: 1, added: 1, text: '-old\n+new\n' }, { line: 9, removed: 0, added: 1, text: '+more\n' }] },
+      { path: 'logo.png', status: 'A', binary: true, parts: [] },
+    ] } as Record<string, unknown>,
     /** Hold every answer until `go`, or the answers up to the next `hold` until the function it returns. */
     hold() { h.gate = new Promise<void>((r) => { release = r; }); return release!; },
     go() { h.gate = null; release?.(); },
@@ -94,6 +104,17 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         current: true, shown, ...(shown ? { reasons: [{ hash: B, text: 'It fixes the first' }] } : {}),
         summary: { id: 'p1', by: 'Claude', title: p.name, onto: p.onto, commits: commits.length, becomes: p.steps.length, conflicts: false, fileCount: 0, answers: 0 },
       };
+    },
+    canTest: false,
+    /** Holds the answers about the tests back. */
+    slow: undefined as Promise<void> | undefined,
+    testRun: null as Record<string, unknown> | null,
+    testOthers: [] as { branch: string; command: string }[],
+    testResults: [] as Record<string, unknown>[],
+    /** The files after a commit are those of all up to it, whatever their order. */
+    trees: (): string[] => {
+      const steps = state.at ? state.versions[state.at - 1].steps : commits.map(([hash]) => [hash]);
+      return steps.map((_, i) => `tree ${steps.slice(0, i + 1).flat().sort().join(' ')}`);
     },
     preview(proposal?: string): Record<string, unknown> {
       if (proposal && h.proposal) {
@@ -113,13 +134,16 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         answers: now.answers, canRemember: h.canRemember, remembered: given && given === h.kept ? 'r1' : null,
         branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: h.files,
         head: h.head, ontoHash: 'base', canApply: h.canApply, unfinished: h.unfinished, stack: h.stack,
-        rows: commits.map(([hash, subject], i) => ({
+        canSplit: true, splits: now.splits,
+        rows: rowsInPieces(commits.map(([hash, subject]) => ({ hash, subject })), now.splits).map(({ hash, subject }, i) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
           ...(i !== 1 || !h.question ? {} : given ? { answered: [{ ...given, text: null }], ...(given.take === 'below' ? { outcome: 'already-there' } : {}) }
             : { outcome: 'conflict', conflictFiles: [h.question.path], questions: [{ ...h.question, remembered: !!h.kept }] }),
         })),
-        openFiles: h.open.map((f) => ({ ...f, into: now.uncommitted?.find((u) => u.path === f.path)?.into })), changedFiles: h.open.length, untrackedFiles: 0,
+        canPutParts: h.canPutParts,
+        openFiles: h.open.map((f) => ({ ...now.uncommitted?.find((u) => u.path === f.path), ...f })), changedFiles: h.open.length, untrackedFiles: 0,
         uncommitted: now.uncommitted?.length ? 'texts1' : null,
+        canTest: h.canTest, resultCommits: h.trees().map((tree, i) => ({ tree, from: now.steps[i] })),
         steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false), remoteCopy: state.at ? null : h.copy,
       };
     },
@@ -127,8 +151,26 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.calls.push(method);
       h.sent.push([method, p]);
       await h.gate;
+      if (method === 'git:historyTestResults') {
+        await h.slow;
+        return { ok: true, value: { run: h.testRun, others: h.testOthers, results: h.testResults.filter((r) => r.command === p.command && p.trees.includes(r.tree)) } };
+      }
+      if (method === 'git:historyTest') {
+        if (h.testRun && h.testRun.phase !== 'done') return { ok: true, value: { started: false, run: h.testRun } };
+        h.testRun = { command: p.command, first: p.first, phase: 'running', total: 3, finished: 0, tree: h.trees()[0] };
+        return { ok: true, value: { started: true, run: h.testRun } };
+      }
+      if (method === 'git:historyTestStop') {
+        if (h.testOthers.some((o) => o.branch === p.branch)) {
+          h.testOthers = h.testOthers.filter((o) => o.branch !== p.branch);
+          return { ok: true, value: { stopped: true } };
+        }
+        h.testRun = { ...h.testRun, phase: 'done', problem: 'stopped', tree: null };
+        return { ok: true, value: { stopped: true } };
+      }
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
+      if (method === 'git:historyChanges') return { ok: true, value: h.changes };
       if (method === 'git:fetch') return { ok: true, value: { success: true } };
       if (method === 'git:historyPush') {
         if (h.refuse) return { ok: true, value: { name: p.name, refusal: h.refuse, message: h.message } };
@@ -155,7 +197,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
           stack: p.stack.map((b: { name: string }) => ({ name: b.name, after: 'n1' })), notMoved: h.notMoved } };
       }
       const accepted = p.version === state.version;
-      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers, uncommitted: p.uncommitted });
+      if (accepted && method === 'git:historyEdit') h.save({ name: p.name, steps: p.steps, dropped: p.dropped, messages: p.messages, answers: p.answers, uncommitted: p.uncommitted, splits: p.splits });
       else if (accepted) { state.at = p.at; state.version++; }
       return { ok: true, value: { accepted, draft: h.draft() } };
     },
@@ -181,6 +223,163 @@ const settled = async () => {
 const button = (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!;
 const press = (key: string, extra: KeyboardEventInit = {}) =>
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+
+describe('tests of each commit in GitHistoryWidget', () => {
+  const field = (label: string) => host!.querySelector<HTMLInputElement>(`.test #${[...host!.querySelectorAll<HTMLLabelElement>('.test label')].find((l) => l.textContent === label)!.htmlFor}`)!;
+  const type = async (label: string, text: string) => {
+    field(label).value = text;
+    field(label).dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+  };
+  const marks = () => after().map((r) => r.querySelector('.mark')?.textContent ?? null);
+  const say = () => host!.querySelector('.test [role=status]')!.textContent;
+  const submit = () => host!.querySelector<HTMLButtonElement>('.test [type=submit]')!;
+  const result = (tree: string, outcome: string, cause: string, tail = '') => ({ command: 'npm test', tree, outcome, cause, tail, at: '2026-12-27T20:00:00Z' });
+
+  it('runs the command on exactly the result on screen, and marks each commit', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    expect(submit().disabled).toBe(true);
+    await type('Command', ' npm test ');
+    await type('Run once first', 'npm ci');
+    submit().click();
+    await waitFor(() => say()!.includes('Testing commit 1 of 3'), 'the run');
+    expect(h.sent.find(([m]) => m === 'git:historyTest')![1]).toEqual({ command: 'npm test', first: 'npm ci', head: 'h1', ontoHash: 'base', version: 0, onto: 'main', again: false });
+    expect(marks()).toEqual(['not tested', 'not tested', 'testing…']);
+
+    const [one, two, three] = h.trees();
+    h.testResults = [result(one, 'passed', ''), result(two, 'failed-verdict', 'exit-1', 'expected 1, was 2'), result(three, 'infra-failed', 'tool-missing')];
+    h.testRun = { ...h.testRun, phase: 'done', finished: 3, tree: null };
+    await waitFor(() => marks()[2] === 'passed', 'the results');
+    expect(marks()).toEqual(['could not run: program not found', 'failed', 'passed']);
+    // Only said: the button stays.
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('1 of 3 commits fails, 1 without a clear result.');
+    expect(submit().textContent).toBe('Test the rest');
+    after()[1].click();
+    await tick();
+    expect(host!.querySelector('.detail')!.textContent).toContain('expected 1, was 2');
+
+    // What passed or failed with that says nothing of another command.
+    await type('Command', 'npm run lint');
+    expect(marks()).toEqual([null, null, null]);
+    expect(host!.querySelector('.apply .tested')).toBeNull();
+    await type('Command', 'npm test');
+    expect(marks()[2]).toBe('passed');
+  });
+
+  it('shows the end of a run also when each answer takes longer than the time between two questions', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.clear();
+      const h = fakeHost();
+      h.canTest = true;
+      render(h);
+      await type('Command', 'npm test');
+      submit().click();
+      await vi.advanceTimersByTimeAsync(100);
+      h.testResults = h.trees().map((tree) => result(tree, 'passed', ''));
+      h.testRun = { ...h.testRun, phase: 'done', finished: 3, tree: null };
+      Object.defineProperty(h, 'slow', { get: () => new Promise<void>((r) => setTimeout(r, 1500)) });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(marks()).toEqual(['passed', 'passed', 'passed']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows a run from another window, and says that its own was not started', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    await type('Command', 'npm run lint');
+    h.testRun = { command: 'npm test', phase: 'running', total: 3, finished: 1, tree: h.trees()[1] };
+    submit().click();
+    await waitFor(() => !!host!.querySelector('.test [role=alert]'), 'the refusal');
+    expect(host!.querySelector('.test [role=alert]')!.textContent).toContain('yours was not started');
+    expect(say()).toContain('Testing commit 2 of 3 with “npm test”');
+
+    await unmount(mounted!);
+    host!.remove();
+    render(h);
+    await waitFor(() => marks()[1] === 'testing…', 'the run');
+    expect(field('Command').value).toBe('npm test');
+  });
+
+  it('says that a crash has no clear result', async () => {
+    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['local /repo', { command: 'npm test', first: '' }]]));
+    const h = fakeHost();
+    h.canTest = true;
+    h.testResults = h.trees().map((tree) => result(tree, 'unknown', 'signal-11'));
+    render(h, { sessionManagerId: 'here', repoPath: '/repo' });
+    await waitFor(() => marks()[0] !== null, 'the results');
+    expect(marks()[0]).toBe('no clear result: signal 11');
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('No clear result for 3 commits.');
+  });
+
+  it('keeps the marks of commits with the same files after an edit, and knows the command the next time', async () => {
+    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['local /repo', { command: 'npm test', first: '' }], ['ssh:there /repo', { command: 'make', first: '' }]]));
+    const h = fakeHost();
+    h.canTest = true;
+    h.testResults = h.trees().map((tree) => result(tree, 'passed', ''));
+    render(h, { sessionManagerId: 'here', repoPath: '/repo' });
+    await waitFor(() => marks().every((m) => m === 'passed'), 'the results from before');
+    expect(field('Command').value).toBe('npm test');
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('All 3 commits pass.');
+    expect(submit().textContent).toBe('Test again');
+
+    // The newest one below the one before it: only the files in the middle are new.
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    await waitFor(() => marks().includes('not tested'), 'the new files');
+    expect(marks()).toEqual(['passed', 'not tested', 'passed']);
+    expect(submit().textContent).toBe('Test the rest');
+  });
+
+  it('stops, and says so', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    await type('Command', 'npm test');
+    submit().click();
+    await waitFor(() => !!button('Stop'), 'the run');
+    await waitFor(() => !button('Stop').disabled, 'Stop');
+    button('Stop').click();
+    await waitFor(() => say()!.startsWith('Stopped.'), 'the end');
+    expect(host!.querySelector<HTMLDetailsElement>('.test')!.open).toBe(true);
+    expect(marks()).toEqual([null, null, null]);
+  });
+
+  it('lets the user stop a run that the section for tests does not show', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    // As with an open conflict: the draft has no commits to test.
+    h.trees = () => [];
+    const run = { command: 'make check', phase: 'running', total: 3, finished: 1, tree: null };
+    h.testRun = run;
+    h.testOthers = [{ branch: 'left', command: 'make old' }];
+    render(h);
+    const lines = () => [...host!.querySelectorAll<HTMLElement>('.run')].filter((l) => l.querySelector('code'));
+    await waitFor(() => lines().length === 2, 'both runs');
+    expect(host!.querySelector('.test')).toBeNull();
+    expect(lines().map((l) => l.querySelector('code')!.textContent)).toEqual(['make check', 'make old']);
+
+    lines()[1].querySelector('button')!.click();
+    await waitFor(() => lines().length === 1, 'the end of the other');
+    expect(h.sent.filter(([m]) => m === 'git:historyTestStop').map(([, p]) => p)).toEqual([{ branch: 'left' }]);
+    lines()[0].querySelector('button')!.click();
+    await waitFor(() => lines().length === 0, 'the end of this one');
+    expect(h.sent.filter(([m]) => m === 'git:historyTestStop').at(-1)![1]).toEqual({ branch: 'feature' });
+  });
+
+  it('is not there with an older session server', () => {
+    render(fakeHost());
+    expect(host!.querySelector('.test')).toBeNull();
+  });
+});
 
 describe('changed files in GitHistoryWidget', () => {
   const list = () => host!.querySelector('.open-files')!.textContent!.replace(/\s+/g, ' ');
@@ -213,6 +412,72 @@ describe('changed files in GitHistoryWidget', () => {
     expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toMatchObject({ uncommitted: 'texts1' });
   });
 
+  it('puts only the chosen changes of a file into the commit', async () => {
+    const h = fakeHost();
+    const part = (line: number) => ({ line, removed: 1, added: 1, text: `-old ${line}\n+new ${line}\n` });
+    const texts = { files: [{ path: 'a.ts', status: 'M', parts: [part(3), part(15), part(40)] }], diff: 't1..t2' };
+    Object.assign(h, { canPutParts: true, changes: texts, open: [{ status: 'M', path: 'a.ts' }, { status: '?', path: 'new.ts' }] });
+    const props = render(h);
+    const box = (line: number) => host!.querySelector<HTMLInputElement>(`[aria-label="a.ts, line ${line}"]`)!;
+    const choose = () => host!.querySelector<HTMLButtonElement>('[aria-label="Choose changes of a.ts"]')!;
+    const put = () => button('Put chosen changes into this commit');
+    const open = async () => {
+      choose().click();
+      await waitFor(() => !!box(3), 'the changes');
+    };
+    expect(host!.querySelector('[aria-label="Choose changes of new.ts"]')).toBeNull();
+
+    await open();
+    box(15).click(); box(3).click();
+    await tick();
+    expect(list()).toContain('2 of 3 changes chosen. Choose a commit for them.');
+    expect(put().disabled).toBe(true);
+    after()[2].click();
+    await tick();
+    expect(list()).toContain('They go into “Add filter”; the rest stays uncommitted.');
+    put().click();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Put 2 changes of a.ts into “Add filter”', uncommitted: [{ path: 'a.ts', into: A, parts: [0, 1], diff: 't1..t2' }] });
+    expect(list()).toContain('2 changes go into “Add filter”, the rest stays uncommitted');
+    expect(host!.querySelector('.apply')!.textContent).toContain('The chosen changes of 1 file become part of your commits.');
+
+    // What was chosen is chosen again, and Escape changes nothing.
+    await open();
+    await waitFor(() => box(3).checked && box(15).checked && !box(40).checked, 'the earlier choice');
+    box(40).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    expect(box(3)).toBeNull();
+    expect(document.activeElement).toBe(choose());
+
+    h.open = [{ status: 'M', path: 'a.ts', problem: 'saved-again' }];
+    props.data = h.preview();
+    await tick();
+    expect(list()).toContain('None of it goes in until you choose again.');
+    expect(host!.querySelector('.apply')!.textContent).not.toContain('chosen changes');
+
+    // All of them, but only of the text that was read.
+    h.changes = { ...texts, diff: 't1..t3' };
+    await open();
+    expect(box(3).checked).toBe(false);
+    for (const line of [3, 15, 40]) box(line).click();
+    await tick();
+    put().click();
+    await settled();
+    expect(h.state.versions.at(-1)!.uncommitted).toEqual([{ path: 'a.ts', into: A, parts: [0, 1, 2], diff: 't1..t3' }]);
+    h.open = [{ status: 'M', path: 'a.ts', all: true }];
+    props.data = h.preview();
+    await tick();
+    expect(list()).toContain('goes into “Add filter”');
+    expect(list()).not.toContain('the rest stays');
+  });
+
+  it('offers no single changes on a host that would take the whole file', () => {
+    const h = fakeHost();
+    h.open = [{ status: 'M', path: 'a.ts' }];
+    render(h);
+    expect(host!.querySelector('[aria-label="Choose changes of a.ts"]')).toBeNull();
+  });
+
   it('goes to a file that is in no commit yet', async () => {
     const h = fakeHost();
     h.open = [{ status: 'M', path: 'a.ts' }, { status: 'M', path: 'b.ts' }];
@@ -239,6 +504,222 @@ describe('changed files in GitHistoryWidget', () => {
     h.unfinished = { branch: 'feature', restorePoint: '', fileCount: 0, files: [], stashName: '', stack: [], onTop: 'f'.repeat(40) };
     render(h);
     expect(host!.querySelector('.unfinished')!.textContent).toContain('git reset --soft HEAD~1');
+  });
+});
+
+describe('splitting a commit in GitHistoryWidget', () => {
+  const panel = () => host!.querySelector<HTMLElement>('.split');
+  const box = (name: string) => [...panel()!.querySelectorAll<HTMLInputElement>('input[type=checkbox]')]
+    .find((b) => (b.getAttribute('aria-label') ?? b.closest('label')!.textContent!.trim()) === name)!;
+  async function open(h: ReturnType<typeof fakeHost>, row = 1) {
+    const props = render(h);
+    after()[row].focus();
+    press('x');
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes');
+    return props;
+  }
+
+  it('makes a commit of what was chosen, shows it at once, and moves the part into another commit', async () => {
+    const h = fakeHost();
+    await open(h);
+    expect(h.sent.at(-1)).toEqual(['git:historyChanges', { hash: B }]);
+    expect(document.activeElement).toBe(panel());
+    expect(panel()!.textContent).toContain('added, not text: only as a whole');
+    expect(button('Split').disabled).toBe(true);
+    box('src/a.ts, line 9').click();
+    await tick();
+    expect(box('src/a.ts').indeterminate).toBe(true);
+    const message = panel()!.querySelector('textarea')!;
+    message.value = 'More of it';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    h.hold();
+    message.focus();
+    press('Enter', { ctrlKey: true });
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'More of it', 'Add filter']);
+    expect(panel()).toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(`${B}/1`);
+    h.go();
+    await settled();
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Split “Sort list”', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], messages: [{ hash: `${B}/1`, text: 'More of it' }],
+      splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }]] }],
+    });
+    expect(host!.querySelector('h3')!.textContent).toBe('3 commits become 4 on top of main, 1 with a new message');
+    expect(after()[2].textContent).toContain('part 1 of 2');
+
+    press('f');
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(host!.querySelector('h3')!.textContent).toBe('3 commits with changes moved between them on top of main');
+    press('b');
+    await tick();
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'b' }));
+    await tick();
+    button('As it is now').click();
+    await settled();
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(0);
+  });
+
+  it('moves a change into the commit chosen for it, as one step', async () => {
+    const h = fakeHost();
+    render(h);
+    after()[1].focus();
+    press('m');
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes');
+    const move = () => button('Move to another commit…');
+    expect(move().disabled).toBe(true);
+    box('src/a.ts, line 9').click();
+    await tick();
+    const message = panel()!.querySelector('textarea')!;
+    message.focus();
+    press('m');
+    await tick();
+    expect(panel()!.closest('[hidden]')).toBeNull();
+    message.value = 'Mine';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect([move().disabled, button('Split').disabled]).toEqual([true, false]);
+    expect(panel()!.textContent).toContain('clear it to move them');
+    message.value = '';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    const asked = () => host!.textContent!.includes('Move 1 change from “Sort list” into which commit?');
+    box('src/a.ts, line 9').focus();
+    press('m');
+    await tick(); await tick();
+    expect(asked()).toBe(true);
+    expect(panel()!.closest('[hidden]')).not.toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(B);
+
+    // Not into itself, and nothing else can be done to a commit now.
+    press('Enter');
+    press('d');
+    press('r');
+    await tick();
+    expect(asked()).toBe(true);
+    press('Escape');
+    await tick(); await tick();
+    expect(document.activeElement).toBe(panel());
+    expect(box('src/a.ts, line 9').checked).toBe(true);
+
+    move().click();
+    await tick(); await tick();
+    const saved = h.state.versions.length;
+    press('j');
+    await tick();
+    press('Enter');
+    await settled();
+    expect(panel()).toBeNull();
+    expect(h.state.versions).toHaveLength(saved + 1);
+    expect(h.state.versions.at(-1)).toMatchObject({
+      name: 'Moved 1 change from “Sort list” into “Add filter”', steps: [[A, `${B}/1`], [`${B}/2`], [C]],
+      splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }]] }],
+    });
+    expect((document.activeElement as HTMLElement).dataset.hash).toBe(A);
+    button('Undo').click();
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(host!.textContent).not.toContain('into which commit?');
+  });
+
+  it('keeps what was chosen while the branch is looked at, another commit is asked for, or the view is away', async () => {
+    const h = fakeHost();
+    const props = await open(h);
+    box('src/a.ts, line 9').click();
+    const message = panel()!.querySelector('textarea')!;
+    message.value = 'More of it';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    const kept = () => [box('src/a.ts, line 9').checked, panel()!.querySelector('textarea')!.value];
+    after()[0].focus();
+    press('b');
+    await tick();
+    expect(panel()!.closest('[hidden]')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'b' }));
+    await tick();
+    expect(panel()!.closest('[hidden]')).toBeNull();
+    expect(kept()).toEqual([true, 'More of it']);
+    after()[2].focus();
+    press('x');
+    await tick(); await tick();
+    expect(document.activeElement).toBe(panel());
+    expect(panel()!.textContent).toContain('Split “Sort list”');
+    props.data = { refusal: 'in-progress', branch: 'feature', draft: h.draft(), rows: [] };
+    await tick();
+    expect(panel()).toBeNull();
+    props.data = h.preview();
+    await waitFor(() => !!panel()?.querySelector('ul'), 'the changes again');
+    expect(kept()).toEqual([true, 'More of it']);
+  });
+
+  it('does not save a message to what has the same name after Undo', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts' }]] }] });
+    h.save({ name: 'y', steps: [[A], [`${B}/1`], [`${B}/2`], [`${B}/3`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [0] }], [{ path: 'src/a.ts', parts: [1] }]] }] });
+    render(h);
+    after()[2].focus();
+    press('r');
+    await waitFor(() => !!host!.querySelector('form.detail'), 'the message');
+    button('Undo').click();
+    await settled();
+    expect(host!.querySelector('form.detail')).toBeNull();
+    button('Redo').click();
+    await settled();
+    expect(host!.querySelector('form.detail')).not.toBeNull();
+  });
+
+  it('shows only what is in the piece, and leaves something in both', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[A], [`${B}/1`], [`${B}/2`], [C]], dropped: [], splits: [{ hash: B, pieces: [[{ path: 'src/a.ts' }]] }] });
+    await open(h, 2);
+    expect(panel()!.textContent).not.toContain('logo.png');
+    box('src/a.ts').click();
+    await tick();
+    expect(panel()!.textContent).toContain('Leave at least one change');
+    expect(button('Split').disabled).toBe(true);
+    box('src/a.ts, line 3').click();
+    await tick();
+    button('Split').click();
+    await settled();
+    expect(h.state.versions.at(-1)!.splits).toEqual([{ hash: B, pieces: [[{ path: 'src/a.ts', parts: [1] }], [{ path: 'src/a.ts', parts: [0] }]] }]);
+    after()[1].focus();
+    press('x');
+    await waitFor(() => !!panel()?.textContent!.includes('only one change'), 'the last piece');
+    press('Escape');
+    await tick();
+    expect(panel()).toBeNull();
+  });
+
+  it('says why when the host cannot list the changes, or cannot split like that', async () => {
+    const h = fakeHost();
+    h.changes = { refusal: 'cannot-split', files: [] };
+    const props = render(h);
+    after()[1].focus();
+    press('x');
+    await waitFor(() => !!panel()?.textContent!.includes('cannot be split here'), 'the reason');
+    h.save({ name: 'x', steps: [[A], [B], [C]], dropped: [] });
+    props.data = { refusal: 'cannot-split', branch: 'feature', draft: h.draft(), rows: [] };
+    await tick();
+    expect(text()).toContain('cannot be split like this');
+    button('Undo').click();
+    await settled();
+    expect(h.state.at).toBe(0);
+    expect(subjects()).toHaveLength(3);
+  });
+
+  it('is not offered by a host that cannot do it', async () => {
+    const h = fakeHost();
+    const props = render(h);
+    props.data = { ...h.preview(), canSplit: undefined };
+    await tick();
+    after()[1].click();
+    await tick();
+    expect(button('Split…')).toBeUndefined();
+    after()[1].focus();
+    press('x');
+    await tick();
+    expect(panel()).toBeNull();
   });
 });
 
@@ -301,6 +782,65 @@ describe('editing in GitHistoryWidget', () => {
     await settled();
     expect(subjects()).toHaveLength(3);
     expect(button('Redo').disabled).toBe(false);
+  });
+
+  it('shows the branch as it is now only once it differs, or when asked', async () => {
+    const before = () => host!.querySelectorAll('[data-side=before]').length;
+    const h = fakeHost();
+    render(h);
+    expect(before()).toBe(0);
+    expect(after()[0].querySelector('code')!.textContent).toBe(C.slice(0, 7));
+    after()[0].focus();
+    press('d');
+    await settled();
+    expect(before()).toBe(3);
+
+    // Back to the same list: the keys go on in the one that stays.
+    host!.querySelector<HTMLElement>(`[data-side=before][data-hash="${B}"]`)!.focus();
+    press('z', { ctrlKey: true });
+    await waitFor(() => before() === 0, 'one list');
+    await waitFor(() => (document.activeElement as HTMLElement).dataset.side === 'after', 'the focus');
+
+    press('B', { shiftKey: true });
+    await tick();
+    expect(before()).toBe(3);
+    // The button that was used is gone; the other one has the focus, and the keys go on.
+    button('Hide').focus();
+    button('Hide').click();
+    await waitFor(() => document.activeElement === button('Compare with your branch now'), 'the focus');
+    button('Compare with your branch now').click();
+    await waitFor(() => document.activeElement === button('Hide'), 'the focus back');
+    press('B', { shiftKey: true });
+    await waitFor(() => before() === 0, 'the key');
+
+    after()[0].focus();
+    press('d');
+    await settled();
+    // Hidden on purpose, so it stays so, and says what is missing.
+    expect(before()).toBe(0);
+    expect(host!.querySelector('.head')!.textContent).toContain('1 commit left out');
+
+    // Finding that commit shows it where it still is.
+    press('/');
+    await waitFor(() => !!host!.querySelector('.list input'), 'the search');
+    const input = host!.querySelector<HTMLInputElement>('.list input')!;
+    input.value = C.slice(0, 7);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => before() === 3, 'the dropped commit');
+  });
+
+  it('says that commits are left out while the list with them is hidden', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[C], [A]], dropped: [B] });
+    h.proposal = { name: 'Less', steps: [[A]], dropped: [B, C], onto: 'main' };
+    render(h);
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+    button('Hide').click();
+    await tick();
+    expect(host!.querySelector('.head')!.textContent).toContain('1 commit left out');
+    // Another list, so the choice is open again.
+    button('Look at it').click();
+    await waitFor(() => host!.querySelectorAll('[data-side=before]').length === 3, 'both lists');
   });
 
   it('puts a dropped commit back from the left side', async () => {
@@ -536,6 +1076,8 @@ describe('editing in GitHistoryWidget', () => {
     render(h);
     // The newest eight are always there; the twelve older ones are one line on each side.
     expect(subjects()).toEqual([...Array.from({ length: 8 }, (_, i) => `Commit ${20 - i}`), '12 commits']);
+    button('Compare with your branch now').click();
+    await tick();
     expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(9);
     after()[7].focus();
     press('j');

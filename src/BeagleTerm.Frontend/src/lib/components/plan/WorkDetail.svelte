@@ -4,7 +4,7 @@
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
-  import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
+  import { needsWords, partOf, placeBeside, rowNote, rowWhen, runsWith, usageWords, type WorkRow } from '$lib/utils/work-list';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { planAccess } from '$lib/stores/plan-access.svelte';
@@ -143,8 +143,8 @@
         <button type="button" class="plan-btn" data-testid="work-later" disabled={busy || !beside.down} onclick={() => beside.down && workActs.reorder(row, beside.down)}>Move down</button>
       </div>
     {/if}
-    {#if may.manage && planning?.landing === 'waiting'}
-      <p>Its work is not on main yet, so nothing that changes the same files can start.</p>
+    {#if may.manage && planning?.maySettle}
+      <p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes the same files can start.</p>
       <div class="acts"><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Given up</button></div>
     {/if}
 
@@ -156,12 +156,14 @@
         {#if plan.reliesOn.length > 0}<dt>Relies on</dt>{@render files(plan.reliesOn, plan.reliesOnTotal)}{/if}
         {#if plan.changedSince.length > 0}<dt>Changed on main since</dt>{@render files(plan.changedSince, plan.changedSinceTotal)}{/if}
         {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main, ' : ''}{dayTime(plan.checkedAt, now)}</dd>{/if}
+        {#if plan.refactorFirst}<dt>Refactored first</dt><dd>{plan.refactorFirst.serves.length > 0 ? plan.refactorFirst.what : `Nothing. ${plan.refactorFirst.what}`}</dd>{/if}
         {#if plan.testedBy}<dt>Tested by</dt><dd>{plan.testedBy}</dd>{/if}
         {#if needsWords(plan.needs)}<dt>Needs</dt><dd>{needsWords(plan.needs)}</dd>{/if}
       {/if}
       {#each planning?.answers ?? [] as a (a.question)}<dt>You answered</dt><dd>{a.question}<br /><b>{a.answer}</b></dd>{/each}
       <dt>Runs with</dt>
-      <dd>{agentName(item.agent)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
+      <dd>{runsWith(item)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
+      {#if item.permissionsText}<dt>Permissions</dt><dd data-testid="work-permissions">{capitalized(item.permissionsText)}</dd>{/if}
       <dt>Priority</dt>
       <dd>
         {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}

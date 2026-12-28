@@ -47,6 +47,9 @@ bctl action result --toast "$n Go files in $(basename "$BEAGLE_ACTION_PATH")"
 | `installed` | `bctl action register --install`, which asks the user first | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | the user: their window, or a terminal they allow |
 | `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | always | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
 
+A live upgrade of the session server moves a `terminal` action with its terminal. If the new server ships or has
+installed an action with the same id, that one stays and the terminal's is dropped.
+
 The owner of a `terminal` action is the terminal its `BEAGLE_PROCESS_TOKEN` proves (`callerToken`,
 AGENTS.md security item 6). Outside a BeagleTerm terminal, `register` is refused with `no-identity`.
 `<plugins>` is `BeagleTermPaths.PluginsDirectory` (the `plugins` path setting, else
@@ -56,9 +59,10 @@ Installed actions are not per instance: like plugins and templates, they are the
 **What stays in the user's menus is the user's to choose.** An installed action outlives the terminal that
 added it and runs, when chosen, as the user's own act; so a terminal's `--install`, its re-register of an
 id that is installed (a replacement), and its `remove` of an installed or bundled action each ask the user
-first, on that terminal (`UserConsent`: a card naming the terminal, the action and the exact argv — every word,
+first, in the window and on that terminal (`UserConsent`: a question naming the terminal, the action and the exact argv — every word,
 uncut and JSON-quoted in a code block, and a note when the program is a path relative to the folder it
-runs in; Allow or Deny, 60 s). Anything but Allow is refused with `user-declined`. The user's local window removes
+runs in; Allow or Deny, 10 minutes). Anything but Allow is refused: `user-declined`, `user-no-answer`,
+`user-no-window` when no window is open to ask in, or `user-not-asked` when too many questions are open. The user's local window removes
 without asking; a remote window cannot remove them. The menus say where an action came from: a terminal's
 "from <name>", an installed one's "installed by <name>".
 

@@ -1,5 +1,5 @@
 using System.Globalization;
-using BeagleTerm.Utilities;
+using BeagleTerm.SessionServer.Settings;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -7,53 +7,46 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// The backlog's settings on this host, from <c>backlog.kdl</c> beside <c>backlog.db</c>: <c>plans "on"</c>
 /// (docs/design/backlog/READY.md) and <c>max-running "3"</c> (DESIGN.md §4). A file, and it wins over the variables, because a variable
 /// does not hold: a live upgrade's daemon has the environment of the daemon before it, whatever the deploy sets, and one started by a
-/// connect after a crash has none of it. Read once, at the start.
+/// connect after a crash has none of it. A changed file counts at once (<see cref="SettingsFile{T}"/>).
 /// </summary>
 /// <param name="PlansFirst">Whether an item needs a plan before it starts.</param>
 /// <param name="MaxRunning">The most agents at once, items and chat threads together.</param>
 internal sealed record BacklogSettings(bool PlansFirst, int MaxRunning)
 {
+    /// <summary>How long nobody has touched a branch before its work counts as left behind (<c>leftover-after "24"</c>, in hours).</summary>
+    public TimeSpan LeftoverAfter { get; init; } = Branches.BranchRule.DefaultQuiet;
+    internal const string LeftoverAfterName = "leftover-after";
+    internal const int MostLeftoverHours = 24 * 30;
     internal const string FileName = "backlog.kdl";
     internal const string PlansVariable = "BEAGLE_BACKLOG_PLANS";
     internal const string MaxRunningVariable = "BEAGLE_BACKLOG_MAX_RUNNING";
+    internal const string MaxRunningName = "max-running";
     internal const int MostRunning = 64;
 
     /// <summary>
-    /// What the file says; for what it leaves out the variable, then the default. A file that is there and can't be understood counts as
+    /// What the file says; for what it leaves out the variable, then the default. A file that can't be understood at the start counts as
     /// plans on: an item that waits is put right by mending the file, an agent that began is not.
     /// </summary>
-    internal static BacklogSettings Read(string directory, Func<string, string?> variable, Action<string> log)
+    internal static SettingsFile<BacklogSettings> In(string directory, Func<string, string?> variable, Action<string> log)
     {
         var max = int.TryParse(variable(MaxRunningVariable), out var n) && n > 0 ? Math.Min(n, MostRunning) : BacklogService.DefaultMaxRunning;
         var without = new BacklogSettings(variable(PlansVariable) == "on", max);
-        try { return Parse(File.ReadAllText(Path.Combine(directory, FileName)), without); }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return without; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
-        {
-            log($"{FileName} can't be used, so items wait for a plan and at most {max} run at once: {(ex is FormatException ? ex.Message : ex.GetType().Name)}");
-            return without with { PlansFirst = true };
-        }
+        return new(Path.Combine(directory, FileName), () => without, Set, log, s => s with { PlansFirst = true });
     }
 
-    private static BacklogSettings Parse(string text, BacklogSettings settings)
+    private static BacklogSettings Set(BacklogSettings settings, string name, string? value) => name switch
     {
-        var reader = new KdlReader(text);
-        while (reader.TryReadNode(out var node, out var value))
+        "plans" => settings with { PlansFirst = value switch { "on" => true, "off" => false, _ => throw new FormatException("plans is \"on\" or \"off\", in quotes") } },
+        MaxRunningName => settings with
         {
-            settings = node switch
-            {
-                "plans" => settings with { PlansFirst = value switch { "on" => true, "off" => false, _ => throw new FormatException("plans is \"on\" or \"off\", in quotes") } },
-                "max-running" => settings with
-                {
-                    MaxRunning = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and <= MostRunning
-                        ? n : throw new FormatException($"max-running is a number from 1 to {MostRunning}, in quotes"),
-                },
-                // A setting of a newer build is passed over.
-                _ => settings,
-            };
-            reader.ReadMoreArguments([]);
-            reader.SkipBlock();
-        }
-        return reader.IsAtEnd() ? settings : throw new FormatException("every line is a setting such as  plans \"on\"");
-    }
+            MaxRunning = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and <= MostRunning
+                ? n : throw new FormatException($"{MaxRunningName} is a number from 1 to {MostRunning}, in quotes"),
+        },
+        LeftoverAfterName => settings with
+        {
+            LeftoverAfter = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours) && hours is > 0 and <= MostLeftoverHours
+                ? TimeSpan.FromHours(hours) : throw new FormatException($"{LeftoverAfterName} is a number of hours from 1 to {MostLeftoverHours}, in quotes"),
+        },
+        _ => settings,
+    };
 }

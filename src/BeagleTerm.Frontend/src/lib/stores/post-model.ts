@@ -488,6 +488,21 @@ export const snoozedOf = <P extends Post>(posts: readonly P[]): P[] =>
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 
+/** A button that only opens something here; any other is an answer to whoever posted it. */
+const onlyOpens = (a: NoticeAction): boolean => a.effect.startsWith('open-');
+
+/**
+ * Whether a post only wants to be read, read or not: what "Dismiss all" takes. Not one that asks in any way (a question, a reply, a
+ * button its poster hears, an errand), that wants something done, or that its daemon says waits. In doubt it stays.
+ */
+export const onlyInforms = (p: Post): boolean =>
+  inQueue(p) && p.state === 'open' && p.snoozedUntil === null && !p.errand && !p.answerWaits && !asks(p) && p.waits === 'none'
+  && postSection(p) !== 'needs' && !asksUser({ ...p, readAt: null }) && p.actions.every(onlyOpens);
+
+/** What each "Dismiss all" says: how many, and what they leave. */
+export const dismissAllLabel = (n: number): string => `Dismiss all ${n}`;
+export const DISMISS_ALL_HINT = 'Dismiss the listed notices that only want to be read. Questions and whatever else waits for you stay.';
+
 /**
  * What an unread post is by its demand, else by its kind: `needs` wants something done (`decide`, `blocked`, kind `action`),
  * `review` informs, null is ambient. Whether it is counted under "Needs you" is {@link needsYou}: only what asks the user is.

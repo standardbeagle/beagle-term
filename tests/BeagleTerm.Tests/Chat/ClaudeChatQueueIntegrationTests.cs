@@ -308,7 +308,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             var row = Assert.Single(queue.GetProperty("threads").EnumerateArray());
             Assert.Equal(thread, row.GetProperty("chatId").GetString());
             var folder = row.GetProperty("cwd").GetString()!;
-            Assert.StartsWith(Path.Combine(_bin, "app-thread-"), folder);
+            Assert.StartsWith(Path.Combine(_bin, ".worktrees", "app-thread-"), folder);
             Assert.Equal("src", Path.GetFileName(folder));
             Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
             Assert.False(File.Exists(Path.Combine(folder, "b.txt")));
@@ -336,6 +336,16 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             var again = await client.RequestAsync("process.spawn", spawn);
             Assert.Equal("thread-gone", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
 
+            // What it wrote is on no other branch: its row names the branch, and stays until the work is merged or dropped.
+            foreach (var op in new[] { "threadBack", "threadHide" })
+            {
+                var refused = await client.RequestAsync("process.queue", new { processId = chat, op, itemId });
+                Assert.Contains("2 files nobody committed are on thread/", refused.GetProperty("error").GetProperty("message").GetString());
+            }
+            Assert.Equal(thread, Row().GetProperty("chatId").GetString());
+
+            await File.WriteAllTextAsync(Path.Combine(folder, "a.txt"), await File.ReadAllTextAsync(Path.Combine(repo, "src", "a.txt")));
+            File.Delete(Path.Combine(folder, "new.txt"));
             var back = await QueueAsync(client, chat, "threadBack", itemId: itemId);
             Assert.Equal("something else", back.GetProperty("queue").GetProperty("items")[0].GetProperty("text").GetString());
             Assert.Equal(0, back.GetProperty("queue").GetProperty("threads").GetArrayLength());

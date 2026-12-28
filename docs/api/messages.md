@@ -274,6 +274,7 @@ its own process when several spawn at once.
 |------|---------|-------------|
 | `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string, existing?: boolean, ended?: { exitCode?: number, lostWith?: string } }` | Spawn succeeded. `existing`: the tile was already started, and this is its process (attach to it); with `ended`, it is over, and with `lostWith` it went with that daemon before anybody saw it end |
 | `process:resized` / `process:killed` / `process:backgrounded` / `process:foregrounded` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
+| *(field)* `process:attached.projectBrief` | `string` | What the program was told about its project when Plan work started it: the brief in its arguments (`docs/features/project-view.md`). Absent for every other process |
 | `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere' \| 'not-found' \| 'daemon-restarted' \| 'resting', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
 | `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |
 
@@ -352,6 +353,7 @@ on `acp:error` with how to install it.
 | `acp:list` | `{ sessionManagerId?: string, correlationId?: string }` | What that host is still holding, for restore. Answered by `acp:sessions` |
 | `acp:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string, takeover?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `acp:created`. A session another live window holds is REFUSED (`acp:error` with `code: "held-elsewhere"` and `holderClientId`) unless `takeover` names that holder; the displaced window then receives `acp:displaced { sessionId, byClientId }` |
 | *(request field)* `acp:create.resumeAgentSessionId` | `string` | A restart of a recovered chat: sent as `session/load` when the agent advertised `loadSession`, else a fresh session; falls through to a new session if the agent refuses. Claude has no message field: the chat re-spawns with `--resume <session_id>` from the CLI's init message |
+| *(request field)* `acp:create.model`, `acp:create.effort` | `string` | What the agent is put on before its first message, as its own settings name them (a talk opened by Plan work). One it does not take is said on `acp:error`, and the chat goes on |
 
 ### Backend to Frontend
 

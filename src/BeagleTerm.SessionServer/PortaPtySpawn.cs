@@ -31,7 +31,7 @@ internal static class PortaPtySpawn
         // outlives this process. Anything the host cannot do is done here instead — a refused spawn
         // is retried directly, so a missing program fails with Porta's own exception, as before, unless Windows blocked it. A host that was asked and did
         // not answer may have started it, so that is passed on (PtyHostSpawnUnsureException) and nothing is started here.
-        if (PtyHost.PtyHostRouting.Enabled && await PtyHost.PtyHostRouting.GetAsync(ct).ConfigureAwait(false) is { } host)
+        if (PtyHost.PtyHostRouting.TakesTerminals && await PtyHost.PtyHostRouting.GetAsync(ct).ConfigureAwait(false) is { } host)
         {
             try { return await host.SpawnAsync(options, ct).ConfigureAwait(false); }
             catch (PtyHost.PtyHostRequestException ex) when (ProgramBlockedException.From(options.App, ex) is { } blocked) { throw blocked; }

@@ -32,6 +32,8 @@ public static class ProcessRunner
         /// <summary>Approximate character cap on captured stdout and stderr (UTF-8 bytes are never fewer than characters, so memory stays bounded).</summary>
         public long? MaxOutputBytes { get; init; }
         public IReadOnlyDictionary<string, string>? Environment { get; init; }
+        /// <summary>Variables of this process that the child does not get.</summary>
+        public IReadOnlyList<string>? WithoutEnvironment { get; init; }
         /// <summary>Redirect stdin and close it immediately, so a child that reads stdin sees EOF instead of inheriting the daemon's.</summary>
         public bool NullStandardInput { get; init; }
         /// <summary>Text written to stdin as UTF-8, which is then closed. Takes precedence over <see cref="NullStandardInput"/>.</summary>
@@ -145,6 +147,8 @@ public static class ProcessRunner
         if (options.StandardInput is not null)
             psi.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
+        foreach (var name in options.WithoutEnvironment ?? [])
+            psi.Environment.Remove(name);
         if (options.Environment is not null)
             foreach (var (key, value) in options.Environment)
                 psi.Environment[key] = value;

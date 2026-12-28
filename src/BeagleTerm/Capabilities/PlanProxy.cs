@@ -42,6 +42,14 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     public Task<(object? Result, string? Error, bool Unsupported)> GoalHistoryAsync(IReadOnlyDictionary<string, object?> of, CancellationToken ct) =>
         AskAsync(ProjectGoalCapabilityMethods.History, of, ct);
 
+    /// <summary>What the host can hold a talk about a project with.</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> TalkOptionsAsync(string project, CancellationToken ct) =>
+        AskAsync(ProjectTalkCapabilityMethods.Options, new { project }, ct);
+
+    /// <summary>What to open for one such talk (<see cref="ProjectTalkLaunch"/>).</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> TalkLaunchAsync(IReadOnlyDictionary<string, object?> choice, CancellationToken ct) =>
+        AskAsync(ProjectTalkCapabilityMethods.Launch, choice, ct);
+
     /// <summary>How well the host could take one more agent for a project (<see cref="BacklogFit"/>).</summary>
     public async Task<(BacklogFit? Result, string? Error, bool Unsupported)> FitAsync(string project, string? agent, CancellationToken ct)
     {

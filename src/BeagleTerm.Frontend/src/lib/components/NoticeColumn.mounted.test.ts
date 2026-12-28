@@ -62,6 +62,7 @@ import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
 import './surfaces/interview/InterviewSurface.svelte';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
+import NotificationToast from './NotificationToast.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
@@ -1375,6 +1376,76 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     } finally {
       surfaces.reset();
     }
+  });
+});
+
+describe('Dismiss all in the panel', () => {
+  const question = { kind: 'action', title: 'Which region?', question: { options: [{ id: 'eu', label: 'Europe' }], recommended: ['eu'], multiple: false, freeText: false }, answerable: true, waits: 'new' };
+  const all = () => column()?.querySelector<HTMLButtonElement>('[data-testid="notice-column-dismiss-all"]') ?? null;
+
+  it('takes the listed notices that only inform and opens the question that stays', async () => {
+    await listed([wire('n1'), wire('n2'), wire('n3'), wire('q', question)]);
+    render(NoticeColumn, {});
+    render(NotificationToast, {});
+    noticeColumn.open(notices.find('local', 'n1')!);
+    await settle();
+    expect(all()?.textContent?.trim()).toBe('Dismiss all 3');
+    expect(all()?.title).toMatch(/questions.*stay/i);
+    all()!.click();
+    await settle();
+    expect(noticeColumn.ref?.noticeId).toBe('q');
+    expect(all()).toBeNull();
+    const said = () => host!.querySelector<HTMLElement>('[data-testid="dismissed-all"]');
+    expect(said()?.textContent).toContain('3 notices dismissed.');
+    button(said()!, 'Undo')!.click();
+    await settle();
+    expect(said()).toBeNull();
+    expect(all()?.textContent?.trim()).toBe('Dismiss all 3');
+    expect(mockTryRequest.mock.calls.filter(([t]) => /dismiss/.test(String(t)))).toEqual([]);
+  });
+
+  it('stays on a question that is shown, and goes when nothing is left', async () => {
+    await listed([wire('n1'), wire('n2'), wire('q', question)]);
+    render(NoticeColumn, {});
+    noticeColumn.open(notices.find('local', 'q')!);
+    await settle();
+    all()!.click();
+    await settle();
+    expect(noticeColumn.ref?.noticeId).toBe('q');
+
+    notices.dismissedAll!.undo!();
+    await listed([wire('n1'), wire('n2')]);
+    noticeColumn.open(notices.find('local', 'n1')!);
+    await settle();
+    all()!.click();
+    await settle();
+    expect(column()).toBeNull();
+  });
+
+  it('goes on as well when it was pressed in the Inbox, and Ctrl+Z brings everything back', async () => {
+    await listed([wire('n1'), wire('n2'), wire('q', question)]);
+    render(NoticeColumn, {});
+    render(NotificationToast, {});
+    noticeColumn.open(notices.find('local', 'n1')!);
+    await settle();
+    notices.dismissAll(notices.all);
+    await settle();
+    expect(noticeColumn.ref?.noticeId).toBe('q');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true }));
+    await settle();
+    expect(notices.all).toHaveLength(3);
+    expect(notices.dismissedAll).toBeNull();
+  });
+
+  it("the project's list has the same button, and its question stays", async () => {
+    await listed([wire('n1'), wire('n2'), wire('q', question)]);
+    render(ProjectNotices, { windowKey: notices.find('local', 'n1')!.windowKey, name: 'app' });
+    await settle();
+    const press = host!.querySelector<HTMLButtonElement>('[data-testid="notices-dismiss-all"]')!;
+    expect(press.textContent?.trim()).toBe('Dismiss all 2');
+    press.click();
+    await settle();
+    expect([...host!.querySelectorAll<HTMLElement>('[data-testid="project-notice"]')].map((n) => n.dataset.notice)).toEqual(['q']);
   });
 });
 

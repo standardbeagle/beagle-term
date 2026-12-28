@@ -861,7 +861,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // durable binding, and when the owner is gone the viewer falls back to any live session on that
     // host — never to this machine, where the same path is another file (viewer-owner.ts).
     const ownerProcess = viewer.owner
-      ? ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === viewer.owner)
+      ? ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === viewer.owner) ?? ctx.shellRow(viewer.owner)
       : undefined;
     const named = viewer.host && viewer.host.kind !== 'local' && viewer.host.uri ? viewer.host : undefined;
     const host = named ?? viewerSourceOf(ownerProcess);

@@ -11,7 +11,7 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Edit } from './history-edit';
+  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, putIn, reword, short, stepOf, type Action, type Chosen, type Edit } from './history-edit';
   import HistoryApply from './HistoryApply.svelte';
   import { foldAll, suggest, type Suggestion } from './history-suggest';
   import HistoryUnfinished from './HistoryUnfinished.svelte';
@@ -21,11 +21,18 @@
   import HistoryPush from './HistoryPush.svelte';
   import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
-  import { dateText } from '$lib/utils/formats.svelte';
+  import HistorySplit from './HistorySplit.svelte';
+  import HistoryTest from './HistoryTest.svelte';
+  import HistoryTestRuns from './HistoryTestRuns.svelte';
+  import { markText, Tester } from './history-test.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { commitOf, moveInto, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
+  import { dateText, stamp } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
-    asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
+    asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPieces, inPlace, isRun, isSameList, layout,
     outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, whoseAnswers, GAP, ROW, type HistoryRow, type ResultRow, type Run,
   } from './git-history';
 
@@ -67,17 +74,35 @@
   /** Whether to remember an answer that is not given yet, by question. */
   const ticked = new Map<string, boolean>();
 
-  const preview = $derived(extractHistory(data));
+  /** As the host sent it. */
+  const sent = $derived(extractHistory(data));
   /** Another base was asked for from outside, and what is on screen is still from before. */
   const pending = $derived(!!data.pending);
   const failed = $derived(data.pending === 'failed');
-  const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
+  const draft = new DraftEditor(() => client, () => sent, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
+  const preview = $derived(inPieces(sent, plan));
   const base = $derived(preview ? baseName(preview) : 'the new base');
   const result = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
+  const tester = new Tester(() => client, () => preview, () => {
+    const target = client.target;
+    const host = target && sessionManagerStore.getSessionManager(target.sessionManagerId);
+    const key = host && managerConnectionKey(host);
+    return key ? `${key} ${target.repoPath}` : null;
+  });
+  /** What is on screen is the draft as it is now, so that a mark stands beside the commit it is about. */
+  const canTest = $derived(!!preview?.draft && !preview.refusal && preview.canTest && !!preview.resultCommits?.length);
+  const showsTests = $derived(canTest && !peeking && !draft.updating);
+  const markOf = (row: ResultRow) => (showsTests ? tester.markOf(row) : null);
+  /** A commit that did not pass is never inside a line of many. */
+  const fails = (hash: string): boolean => {
+    const row = all?.after.find((r) => r.hash === hash);
+    const mark = row && markOf(row);
+    return mark === 'failed' || mark === 'not-run' || mark === 'unclear';
+  };
   /** What is on screen, with every commit, also the ones a line stands for. */
   const all = $derived(result && peeking && preview ? asItIs(preview) : result);
-  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing));
+  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing || h === splitting || fails(h)));
   /** What an action on the selected commit is about, oldest first. */
   const chosen = $derived.by(() => {
     if (selected === null) return [];
@@ -93,6 +118,24 @@
   const selectedResult = $derived(resultWith(selected) ?? null);
   const texts = $derived(textsOf(preview, plan));
   const order = $derived(preview?.rows.map((r) => r.hash) ?? []);
+  const subject = $derived(`${preview?.head} ${preview?.onto} ${preview?.proposal?.shown && preview.proposal.id}`);
+  /** The user's choice for one list, or null: shown once it differs from the result. Not kept for
+      another list, where a column that stays away could keep a dropped commit from being seen. */
+  let choice = $state<{ of: string; on: boolean } | null>(null);
+  const comparing = $derived(choice?.of === subject ? choice.on : null);
+  /** The branch as it is now would be the same list twice. Not from what is on screen, so that a look with B moves nothing. */
+  const folded = $derived(!(comparing ?? !(result && isSameList(result))));
+  /** Commits that only the list of now has. */
+  const leftOut = $derived(result ? result.before.length - new Set(result.after.flatMap((r) => r.sources.map((s) => s.hash))).size : 0);
+  /** Room for the chosen commit beside the list. Text of files needs the whole width. */
+  const beside = $derived.by(() => folded && !splittingNow
+    && !(result?.after.find((r) => r.sources.some((s) => s.hash === selected))?.sources ?? [selectedRow]).some((s) => s?.questions.length));
+  $effect.pre(() => {
+    // The keys go on in the list that stays.
+    const on = folded ? document.activeElement : null;
+    if (!(on instanceof HTMLElement) || on.dataset.side !== 'before' || !root?.contains(on)) return;
+    untrack(() => void focusRow('after', resultWith(on.dataset.hash ?? null)?.hash ?? result?.after[0]?.hash ?? ''));
+  });
   const rightTitle = $derived(peeking ? 'Your branch without changes' : 'After the rebase');
   let root = $state<HTMLElement | null>(null);
   const listId = `history-bases-${crypto.randomUUID()}`;
@@ -145,7 +188,7 @@
 
   async function look(id: string): Promise<void> {
     ownBase = preview?.onto ?? null;
-    selected = anchor = folding = null;
+    selected = anchor = folding = moving = null;
     await load(wanted, id);
     root?.querySelector<HTMLElement>('.proposal button:not(.commit)')?.focus();
   }
@@ -207,7 +250,7 @@
   function select(event: MouseEvent, hash: string): void {
     // Not every engine focuses a clicked button, and the keys act on the focused commit.
     (event.currentTarget as HTMLElement).focus();
-    if (picking) { foldTo(hash); return; }
+    if (choosing) { goesInto(hash); return; }
     const end = event.shiftKey ? resultWith(hash)?.hash : undefined;
     const from = resultWith(selected)?.hash;
     if (end !== undefined && from !== undefined) { extend(from, end); return; }
@@ -315,10 +358,18 @@
   const takes = $derived(canEdit && chosen.length === 1 && stepOf(plan, chosen[0]) >= 0 ? chosen[0] : null);
 
   /** The list as it will be once the host has worked out the last edit. */
-  const openFiles = $derived((preview?.openFiles ?? []).map((f) => ({ ...f, into: plan.uncommitted?.find((u) => u.path === f.path)?.into ?? null })));
+  const openFiles = $derived((preview?.openFiles ?? []).map((f) => {
+    const put = plan.uncommitted?.find((u) => u.path === f.path);
+    return {
+      status: f.status, path: f.path, into: put?.into ?? null, parts: put?.parts, diff: put?.diff,
+      // It was about an earlier choice.
+      problem: f.problem === 'saved-again' && put?.diff !== f.diff ? null : f.problem,
+      all: f.all && put?.diff === f.diff && `${put?.parts}` === `${f.parts}`,
+    };
+  }));
 
-  function putFile(path: string, into: string | null): void {
-    const made = canEdit && !writingNow && putIn(plan, path, into, texts);
+  function putFile(path: string, into: string | null, chosen: Chosen | null = null): void {
+    const made = canEdit && !writingNow && putIn(plan, path, into, texts, chosen);
     if (!made) return;
     draft.edit(made);
     // The button that was used goes, and the keys act on the focused commit.
@@ -336,7 +387,8 @@
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
   let writing = $state<string | null>(null);
   /** A message being written was started from the old one: saving it would undo a joined one. */
-  const writingNow = $derived(writing !== null && order.includes(writing));
+  let writingAs = $state('');
+  const writingNow = $derived(writing !== null && order.includes(writing) && pieceKey(plan, writing) === writingAs);
   /** Not cleared with `writing`: the text field reads it once more after its last input. */
   let written = $state('');
   let messageField = $state<HTMLTextAreaElement | null>(null);
@@ -345,8 +397,9 @@
   async function write(hash: string): Promise<void> {
     if (!canWrite(hash)) return;
     // One at a time: what is written already is not thrown away for another commit.
-    if (!writing || !order.includes(writing)) {
+    if (!writingNow) {
       writing = hash;
+      writingAs = pieceKey(plan, hash);
       written = texts.message(hash)!;
     }
     await tick();
@@ -360,7 +413,7 @@
   }
 
   function saveMessage(): void {
-    if (!writing || !canEdit || !written.trim()) return;
+    if (!writing || !writingNow || !canEdit || !written.trim()) return;
     const hash = writing;
     const original = preview?.rows.find((r) => r.hash === hash)?.message ?? '';
     const next = reword(plan, hash, written, original);
@@ -377,9 +430,76 @@
     event.stopPropagation();
   }
 
+  /** The commit being taken apart. It stays, whatever else is selected, until it is split or left. */
+  let splitting = $state<string | null>(null);
+  let splittingAs = $state('');
+  const canSplit = (hash: string): boolean =>
+    !!preview?.canSplit && !!preview.draft && order.includes(hash) && stepOf(plan, hash) >= 0;
+  const splittingNow = $derived(splitting !== null && canSplit(splitting) && pieceKey(plan, splitting) === splittingAs ? splitting : null);
+  let splitChosen = $state.raw<ReadonlySet<string>>(new Set());
+  let splitMessage = $state('');
+  /** What was chosen there, while the commit it goes into is being chosen. */
+  let moving = $state.raw<{ files: ChangedFile[]; changes: ReadonlySet<string> } | null>(null);
+  const movingNow = $derived(canEdit && splittingNow ? moving : null);
+  // Not to come back with a Redo, when a click on a commit is only meant to look at it.
+  $effect(() => { if (!splittingNow) moving = null; });
+
+  async function startSplit(hash: string): Promise<void> {
+    if (!canEdit || writingNow || !canSplit(hash)) return;
+    // One at a time: what is chosen already is not thrown away for another commit.
+    if (!splittingNow || (splittingNow !== hash && !splitChosen.size && !splitMessage.trim())) {
+      selected = splitting = hash;
+      splittingAs = pieceKey(plan, hash);
+      anchor = null;
+      splitChosen = new Set();
+      splitMessage = '';
+      moving = null;
+    }
+    await toSplit();
+  }
+
+  async function toSplit(): Promise<void> {
+    await tick();
+    root?.querySelector<HTMLElement>('.split')?.focus();
+  }
+
+  function pickPlace(files: ChangedFile[], changes: ReadonlySet<string>): void {
+    if (!canEdit || !splittingNow) return;
+    folding = null;
+    moving = { files, changes };
+    void focusRow('after', resultWith(splittingNow)?.hash ?? splittingNow);
+  }
+
+  function moveTo(target: string): void {
+    const made = movingNow && moveInto(plan, splittingNow!, movingNow.files, movingNow.changes, target);
+    // The commit they are in, or one that is dropped: still choosing.
+    if (!made) return;
+    const [from, into] = [quoted(splittingNow!), quoted(plan.steps[stepOf(plan, target)][0])];
+    const name = `Moved ${count(movingNow!.changes.size, 'change')} from ${from} into ${from === into ? 'another part of it' : into}`;
+    splitting = moving = null;
+    make({ name, plan: made.plan }, made.into);
+  }
+
+  function stopSplit(): void {
+    const hash = splitting;
+    splitting = moving = null;
+    if (hash) void focusRow(resultWith(hash) ? 'after' : 'before', resultWith(hash)?.hash ?? hash);
+  }
+
+  function split(files: ChangedFile[], changes: ReadonlySet<string>, message: string): void {
+    const made = splitting !== null && canEdit && splitOff(plan, splitting, files, changes, message);
+    if (!made) return;
+    const name = `Split ${quoted(splitting!)}`;
+    splitting = null;
+    make({ name, plan: made.plan }, made.made);
+  }
+
   /** The commits to fold into another one, oldest first, while that other one is being chosen. */
   let folding = $state.raw<string[] | null>(null);
   const picking = $derived(folding && canEdit && folding.every((h) => leads(plan, h)) ? folding : null);
+
+  /** The next commit that is chosen is where something goes, so nothing else can be done to one. */
+  const choosing = $derived(!!picking || !!movingNow);
 
   function pickTarget(hash: string): void {
     folding = targets(hash);
@@ -387,13 +507,17 @@
   }
 
   function stopPicking(): void {
+    if (movingNow) { moving = null; void toSplit(); return; }
     // Back to where the choosing began, which need not be the selected commit.
     const hash = selected && folding?.includes(selected) ? selected : folding?.[0];
     folding = null;
     if (hash) void focusRow('after', hash);
   }
 
-  function foldTo(target: string): void {
+  function goesInto(target: string): void {
+    // It is not in the result, and a commit with only its title would be. Still choosing.
+    if (preview?.rows.find((r) => r.hash === target)?.outcome === 'already-there') return;
+    if (movingNow) { moveTo(target); return; }
     const made = picking && foldAllInto(plan, picking, target, texts);
     // One of them, or one that is dropped: still choosing.
     if (!made) return;
@@ -417,7 +541,7 @@
   });
 
   function press(event: PointerEvent, hash: string): void {
-    if (!canEdit || picking) return;
+    if (!canEdit || choosing) return;
     endDrag?.();
     const el = event.currentTarget as HTMLElement;
     // The list, not the row: a refresh can take the row away while it is dragged.
@@ -450,9 +574,23 @@
   /** A moved row is a moved element, which loses the focus. */
   async function focusRow(side: string, hash: string): Promise<void> {
     await tick();
+    if (side === 'before' && folded) {
+      // It is only in the list of now: that shows by itself where the two differ.
+      choice = null;
+      await tick();
+      if (folded) [side, hash] = ['after', resultWith(hash)?.hash ?? hash];
+    }
     const row = rowOf(side, hash);
     row?.focus();
     row?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** The button that was used is in the part that goes: the other one takes its focus. */
+  async function compare(on: boolean): Promise<void> {
+    const pressed = !!document.activeElement?.closest('.head button') && root?.contains(document.activeElement);
+    choice = { of: subject, on };
+    await tick();
+    if (pressed) root?.querySelector<HTMLElement>('.head button')?.focus();
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -470,11 +608,15 @@
       draft.go(key === 'y' || event.shiftKey ? 1 : -1);
       return true;
     }
-    if (picking && event.key === 'Escape') { stopPicking(); return true; }
+    if (choosing && event.key === 'Escape') { stopPicking(); return true; }
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (all && plain && event.key === '/') { finding = true; return true; }
     if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
-    if (plain && key === 'a' && !picking && suggestions.length) {
+    if (all && plain && event.shiftKey && key === 'b') {
+      if (!event.repeat && !peeking) void compare(folded);
+      return true;
+    }
+    if (plain && key === 'a' && !choosing && suggestions.length) {
       if (event.shiftKey) take(null);
       else root?.querySelector<HTMLElement>('.suggestions button')?.focus();
       return true;
@@ -486,14 +628,15 @@
     if (plain && by) { step(side, hash, by, event.shiftKey); return true; }
     // A line of several commits is only passed or opened.
     if (row.classList.contains('run')) return false;
-    if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
-    if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
-    if (!picking && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
-    if (!picking && plain && key === 'f' && event.shiftKey) {
+    if (choosing && plain && event.key === 'Enter') { goesInto(hash); return true; }
+    if (!choosing && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
+    if (!choosing && plain && key === 'u' && !event.shiftKey) { void chooseFile(hash); return true; }
+    if (!choosing && plain && (key === 'x' || key === 'm') && !event.shiftKey) { void startSplit(hash); return true; }
+    if (!choosing && plain && key === 'f' && event.shiftKey) {
       if (canEdit && leads(plan, hash)) pickTarget(hash);
       return true;
     }
-    const action = picking ? null : actionForKey(event);
+    const action = choosing ? null : actionForKey(event);
     // Taken even where there is nothing to do, so the page does not scroll at the end of the list.
     if (action) act(action, hash, true);
     return action !== null;
@@ -506,13 +649,13 @@
     const next = list[here + by];
     if (!next) return;
     let to = next.hash;
-    if (more && side === 'after' && !picking && !isRun(list[here])) {
+    if (more && side === 'after' && !choosing && !isRun(list[here])) {
       if (isRun(next)) {
         opened = new Set([...opened, ...next.hashes]);
         if (by < 0) to = next.hashes.at(-1)!;
       }
       extend(hash, to);
-    } else if (!picking && !isRun(next)) {
+    } else if (!choosing && !isRun(next)) {
       selected = to;
       anchor = null;
     }
@@ -547,6 +690,8 @@
     if (!hash) return;
     selected = hash;
     anchor = null;
+    // One that is left out is only in the list of now.
+    if (folded && !resultWith(hash)) choice = null;
     await tick();
     rowOf(resultWith(hash) ? 'after' : 'before', resultWith(hash)?.hash ?? hash)?.scrollIntoView?.({ block: 'nearest' });
   }
@@ -574,6 +719,12 @@
   }
 </script>
 
+{#snippet known(row: HistoryRow)}
+  <code>{row.hash.slice(0, 7)}</code>
+  {#if row.onRemote}<span>pushed</span>{/if}
+  {#each row.branches as name}<span class="chip">{name}</span>{/each}
+{/snippet}
+
 {#snippet beforeRow(row: HistoryRow)}
   {@const fate = preview && !peeking ? fateText(preview, plan, row) : null}
   <button
@@ -589,21 +740,21 @@
   >
     <span class="subject">{row.subject}</span>
     <span class="meta">
-      <code>{row.hash.slice(0, 7)}</code>
+      {@render known(row)}
+      {#if partText(plan, row.hash)}<span>{partText(plan, row.hash)}</span>{/if}
       {#if fate}<span class="fate">{fate}</span>{/if}
-      {#if row.onRemote}<span>pushed</span>{/if}
-      {#each row.branches as name}<span class="chip">{name}</span>{/each}
     </span>
   </button>
 {/snippet}
 
 {#snippet afterRow(row: ResultRow)}
+  {@const mark = markOf(row)}
   {@const isSelected = row.sources.some((s) => marked.has(s.hash))}
   <button
     type="button"
     class="commit {row.outcome}"
     class:selected={isSelected}
-    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash)}
+    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash) || (movingNow && row.sources.some((s) => s.hash === splittingNow))}
     data-side="after"
     data-hash={row.hash}
     aria-pressed={isSelected}
@@ -614,8 +765,11 @@
     <span class="subject">{row.subject}</span>
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
+      {#if partText(plan, row.hash)}<span>{partText(plan, row.hash)}</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
+      {#if mark}<span class="mark {mark}">{markText(mark, tester.resultOf(row))}</span>{/if}
       <span class="outcome">{outcomeText(row, base, whoseAnswers(preview))}</span>
+      {#if folded}{#each row.sources as source (source.hash)}{@render known(source)}{/each}{/if}
     </span>
   </button>
 {/snippet}
@@ -635,8 +789,8 @@
   >
     <span class="subject">{count(run.hashes.length, 'commit')}</span>
     <span class="meta">
-      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base, whoseAnswers(preview))}</span>
-      {:else}<span class="fate">from “{short(run.oldest)}” to “{short(run.newest)}”</span>{/if}
+      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base, whoseAnswers(preview))}</span>{/if}
+      {#if side === 'before' || folded}<span class="fate">from “{short(run.oldest)}” to “{short(run.newest)}”</span>{/if}
     </span>
   </button>
 {/snippet}
@@ -650,6 +804,12 @@
   >{text}</button>
 {/snippet}
 
+{#snippet splitButton(hash: string)}
+  {#if preview?.canSplit}
+    <button type="button" title="Split… (X)" disabled={!canEdit || writingNow || !canSplit(hash)} onclick={() => void startSplit(hash)}>Split…</button>
+  {/if}
+{/snippet}
+
 {#snippet changes(hash: string)}
   {@render action('up', 'Move up', 'Alt+K')}
   {@render action('down', 'Move down', 'Alt+J')}
@@ -658,6 +818,7 @@
   <button type="button" title="Fold into… (Shift+F)" disabled={!canEdit || plan.steps.length <= chosen.length} onclick={() => pickTarget(hash)}>Fold into…</button>
   {#if chosen.length === 1}
     <button type="button" title="Edit message (R)" disabled={!canWrite(hash)} onclick={() => void write(hash)}>Edit message</button>
+    {@render splitButton(hash)}
   {/if}
   {@render action('drop', 'Drop', 'D')}
 {/snippet}
@@ -740,13 +901,19 @@
       onLook={() => void look(preview.proposal!.id)}
       onBack={() => void load(wanted)}
       onSettle={(take) => void settle(take)}
-      onSelect={(hash) => { selected = hash; anchor = null; }}
+      onSelect={(hash) => { selected = order.find((h) => h === hash || commitOf(h) === hash) ?? hash; anchor = null; }}
     />
   {/if}
+  <HistoryTestRuns {tester} {connected} branch={preview?.branch ?? null} shown={canTest} />
   {#if !preview}
     <div class="empty">{!connected ? 'Reconnect this panel to see the result.' : failed ? 'Could not work out the result.' : 'Working out the result…'}</div>
   {:else if preview.refusal}
-    <div class="problem" role="status">{refusalText(preview)}</div>
+    <div class="problem refused" role="status">
+      <span>{refusalText(preview)}</span>
+      {#if preview.refusal === 'cannot-split' && preview.draft && draft.at > 0}
+        <button type="button" disabled={!connected} onclick={() => draft.go(-1)}>Undo</button>
+      {/if}
+    </div>
   {:else}
     <h3>{title(preview, plan)}</h3>
     {#if hasColumns(preview)}
@@ -756,7 +923,9 @@
             <span class="label">{cell.label}</span>
             <span class="value">{cell.value}</span>
             {#if cell.id === 'files' && preview.fileCount > 0}
-              <button type="button" aria-expanded={filesOpen} onclick={() => (filesOpen = !filesOpen)}>{filesOpen ? 'Hide' : 'See'}</button>
+              <button type="button" aria-expanded={filesOpen} aria-label="{filesOpen ? 'Hide' : 'See'} the final files" onclick={() => (filesOpen = !filesOpen)}>{filesOpen ? 'Hide' : 'See'}</button>
+            {:else if cell.id === 'uncommitted' && preview.draft && openFiles.length}
+              <button type="button" class="jump" aria-label="See the files that are not committed" onclick={() => root?.querySelector('.open-files')?.scrollIntoView?.({ block: 'nearest' })}>See</button>
             {/if}
           </div>
         {/each}
@@ -771,6 +940,7 @@
           after={result.after.length}
           busy={loading || pending || draft.updating}
           writing={writingNow}
+          tested={showsTests ? tester.verdict : null}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
         </div>
@@ -821,6 +991,8 @@
         </div>
       {/if}
 
+      <div class="work" class:beside>
+      <div class="about">
       {#if suggestions.length}
         <section class="suggestions" aria-labelledby="{listId}-suggestions">
           <h4 id="{listId}-suggestions">Suggested clean-up</h4>
@@ -845,19 +1017,6 @@
         </section>
       {/if}
 
-      {#if preview.draft && openFiles.length && !peeking}
-        <div class="open-files">
-          <HistoryOpenFiles
-            files={openFiles}
-            total={preview.changedFiles + preview.untrackedFiles}
-            target={takes}
-            subject={(hash) => (plan.dropped.includes(hash) ? null : short(texts.subject(hash)))}
-            disabled={!canEdit || writingNow}
-            onPut={putFile}
-          />
-        </div>
-      {/if}
-
       {#if writing && writingNow}
         <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
           <label for="{listId}-message">Message of {quoted(writing)}</label>
@@ -877,7 +1036,31 @@
         </form>
       {/if}
 
-      {#if picking}
+      {#if splittingNow}
+        {#key splittingNow}
+          <div hidden={peeking || !!movingNow}>
+            <HistorySplit
+              {client}
+              {plan}
+              name={splittingNow}
+              subject={quoted(splittingNow)}
+              disabled={!canEdit || writingNow}
+              bind:chosen={splitChosen}
+              bind:message={splitMessage}
+              onSplit={split}
+              onMove={pickPlace}
+              onClose={stopSplit}
+            />
+          </div>
+        {/key}
+      {/if}
+
+      {#if movingNow}
+        <div class="detail" role="status">
+          <span>Move {count(movingNow.changes.size, 'change')} from {quoted(splittingNow!)} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
+          <div class="actions"><button type="button" title="Back to the changes (Escape)" onclick={stopPicking}>Back</button></div>
+        </div>
+      {:else if picking}
         <div class="detail" role="status">
           <span>Fold {picking.length > 1 ? `these ${picking.length} commits` : quoted(picking[0])} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
           <div class="actions"><button type="button" title="Cancel (Escape)" onclick={stopPicking}>Cancel</button></div>
@@ -936,20 +1119,32 @@
           {#if selectedResult && selectedResult.sources.length > 1 && leads(plan, selectedRow.hash)}
             <span>Folded in: {selectedResult.sources.slice(1).map((s) => s.subject).join(', ')}</span>
           {/if}
+          {#if showsTests && selectedResult}
+            {@const tested = tester.resultOf(selectedResult)}
+            {#if tester.markOf(selectedResult) === 'testing'}
+              <span>Being tested now.</span>
+            {:else if tested}
+              <span>Test of {stamp(tested.at)}: {markText(tester.markOf(selectedResult) ?? 'none', tested)}</span>
+              {#if tested.outcome.outcome !== 'passed' && tested.tail}<pre>{tested.tail}</pre>{/if}
+            {/if}
+          {/if}
           {#if preview.draft}
             <div class="actions" role="group" aria-label="Change this commit">
               {#if leads(plan, selectedRow.hash)}
                 {@render changes(selectedRow.hash)}
               {:else}
                 {@render action('back', plan.dropped.includes(selectedRow.hash) ? 'Put back' : 'Take out again', null)}
+                {#if !plan.dropped.includes(selectedRow.hash)}{@render splitButton(selectedRow.hash)}{/if}
               {/if}
             </div>
           {/if}
         </div>
       {:else if preview.draft}
-        <p class="note">Choose a commit to change it, or drag it on the right to move it.</p>
+        <p class="note">Choose a commit to change it, or drag it to move it.</p>
       {/if}
 
+      </div>
+      <div class="list">
       {#if finding}
         <HistoryFind
           {query}
@@ -962,9 +1157,10 @@
       {/if}
 
       {#if columns}
-        <div class="columns">
+        <div class="columns" class:folded>
+          {#if !folded}
           <section aria-label="Your branch now">
-            <h4>Your branch now</h4>
+            <div class="head"><h4>Your branch now</h4><button type="button" title="Hide your branch as it is now (Shift+B)" onclick={() => void compare(false)}>Hide</button></div>
             <div class="rows">
               {#each columns.before as row (row.hash)}{#if isRun(row)}{@render runLine(row, 'before')}{:else}{@render beforeRow(row)}{/if}{/each}
               <div class="ground">Where your branch started</div>
@@ -980,8 +1176,13 @@
               <path d={path(join.from, join.to)} class={join.outcome} class:selected={marked.has(join.hash)} vector-effect="non-scaling-stroke" />
             {/each}
           </svg>
+          {/if}
           <section aria-label={rightTitle}>
-            <h4>{rightTitle}</h4>
+            <div class="head">
+              <h4>{rightTitle}</h4>
+              {#if folded && leftOut > 0 && !peeking}<span class="left">{count(leftOut, 'commit')} left out</span>{/if}
+              {#if folded}<button type="button" title="Show your branch as it is now beside it (Shift+B)" onclick={() => void compare(true)}>Compare with your branch now</button>{/if}
+            </div>
             <div class="rows">
               {#each columns.after as row (row.hash)}{#if isRun(row)}{@render runLine(row, 'after')}{:else}{@render afterRow(row)}{/if}{/each}
               {#if dropLine !== null}<div class="drop-line" style:top="{dropLine}px"></div>{/if}
@@ -990,6 +1191,27 @@
           </section>
         </div>
       {/if}
+      </div>
+      <div class="extras">
+      {#if preview.draft && openFiles.length}
+        <div class="open-files" hidden={peeking}>
+          <HistoryOpenFiles
+            {client}
+            canChoose={preview.canPutParts}
+            files={openFiles}
+            total={preview.changedFiles + preview.untrackedFiles}
+            target={takes}
+            subject={(hash) => (plan.dropped.includes(hash) ? null : short(texts.subject(hash)))}
+            disabled={!canEdit || writingNow}
+            onPut={putFile}
+          />
+        </div>
+      {/if}
+      {#if canTest}
+        <HistoryTest {tester} {connected} busy={loading || pending || draft.updating} />
+      {/if}
+      </div>
+      </div>
     {/if}
   {/if}
 </div>
@@ -1000,6 +1222,7 @@
     font-size: calc(12 * var(--px));
     color: var(--text-primary);
     overflow: auto;
+    container-type: inline-size;
   }
   .base { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   input {
@@ -1024,7 +1247,7 @@
     padding: 4px 6px;
     resize: vertical;
   }
-  .base button, .cell button, .actions button, .versions button, .refused button, .suggestions button {
+  .base button, .cell button, .head button, .actions button, .versions button, .refused button, .suggestions button {
     background: var(--surface-raised);
     color: var(--text-primary);
     border: 1px solid var(--border);
@@ -1040,7 +1263,7 @@
   .problem { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--intent-warning); border-radius: 4px; }
   h3 { margin: 10px 0 6px; font-size: calc(14 * var(--px)); }
   h4 { margin: 0 0 6px; font-size: calc(11 * var(--px)); }
-  .bar { display: flex; flex-wrap: wrap; gap: 6px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-bottom: 8px; }
   .bar.updating { opacity: 0.5; }
   .refused, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .actions { margin-top: 4px; }
@@ -1057,28 +1280,34 @@
   .versions .version { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .versions .version[aria-current] { background: var(--surface-selected); border-color: var(--intent-info); }
   .versions .undone { color: var(--text-muted); border-style: dashed; }
-  .cell {
-    display: grid;
-    grid-template-columns: auto auto;
-    column-gap: 8px;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-  }
-  .cell .label { grid-column: 1; font-size: calc(11 * var(--px)); }
-  .cell .value { grid-column: 1; font-weight: 600; }
-  .cell button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-  .cell.warn { border-color: var(--intent-warning); }
+  .cell { display: flex; align-items: baseline; gap: 6px; }
   .cell.warn .value { color: var(--intent-warning); }
   .cell.good .value { color: var(--intent-success); }
   .note { margin: 6px 0 10px; }
   .files, .detail ul { margin: 0 0 10px; padding-left: 16px; max-height: 180px; overflow: auto; }
   .files .status { display: inline-block; min-width: 60px; color: var(--text-muted); }
   .detail { display: grid; gap: 2px; margin-bottom: 10px; padding: 6px 8px; background: var(--surface-raised); border-radius: 4px; }
+  .extras { margin-top: 10px; }
+  /* The commits come before what is about the files beside them, also for the keys and a screen reader. */
+  @container (min-width: 760px) {
+    .work.beside { display: grid; grid-template: "about list" auto "extras list" 1fr / minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; }
+    .beside .about { grid-area: about; }
+    .beside .list { grid-area: list; }
+    .beside .extras { grid-area: extras; margin-top: 0; }
+    /* They are on screen. */
+    .git-history:has(.beside) .jump { display: none; }
+  }
+  .head { display: flex; align-items: baseline; gap: 8px; height: calc(20 * var(--px)); }
+  .head h4 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+  .head h4, .head button, .left { white-space: nowrap; }
+  .left { flex: none; color: var(--intent-warning); font-size: calc(11 * var(--px)); }
+  .head button { flex: none; margin-left: auto; padding: 0 6px; font-size: calc(11 * var(--px)); }
+  .columns.folded { grid-template-columns: minmax(0, 1fr); }
+  .rows { margin-top: 4px; }
   .columns { display: grid; grid-template-columns: minmax(0, 1fr) 48px minmax(0, 1fr); align-items: end; }
   /* The columns differ in length, so they are read, and joined, from the top. */
   .columns > * { align-self: start; }
-  svg { width: 100%; margin-top: calc(11 * var(--px) * 1.4 + 6px); }
+  svg { width: 100%; margin-top: calc(20 * var(--px) + 4px); }
   h4 { line-height: 1.4; }
   .detail pre { margin: 4px 0; max-height: 120px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); }
   .rows { position: relative; display: grid; gap: var(--gap); }
@@ -1108,6 +1337,8 @@
   .subject { font-weight: 600; }
   .meta { display: flex; gap: 8px; font-size: calc(11 * var(--px)); }
   .meta .outcome, .meta .fate { overflow: hidden; text-overflow: ellipsis; }
+  .mark.passed { color: var(--intent-success); }
+  .mark.failed, .mark.not-run, .mark.unclear { color: var(--intent-warning); font-weight: 600; }
   .chip { border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 6px; }
   path { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
   path.conflict { stroke: var(--intent-warning); }

@@ -99,7 +99,7 @@ internal sealed class FakeAddonHost(FakeTimeProvider time) : IAddonHost
     public IReadOnlyList<string> SpawnedSecrets = [];
     public IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names) => names.Where(n => !HeldSecrets.Contains(n)).ToList();
     public void Mark(string name, string? text, string? title, string? tone) => Marks[name] = (text, title, tone);
-    public void AddedOutside(string name, string commandLine) => Outside.Add(name);
+    public void AddedOutside(string name, string? commandLine) => Outside.Add(name);
 
     public Task<string> SpawnAsync(string name, string program, string[] args, string? cwd, string tag, AddonBooking? booking,
         IReadOnlyList<string> secrets, CancellationToken ct, bool once = false, bool comesBack = false)

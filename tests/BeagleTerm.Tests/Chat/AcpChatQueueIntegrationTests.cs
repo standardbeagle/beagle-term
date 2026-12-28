@@ -114,6 +114,38 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
         return conn;
     }
 
+    /// <summary>A talk about a project ("Plan work") names its model: the agent is on it before it answers the first prompt.</summary>
+    [SkippableFact]
+    public async Task AChatStartedOnAModel_IsOnIt_BeforeItsFirstPrompt_AndAnEffortTheAgentHasNotIsSaid()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        await using var conn = await ConnectAsync();
+        var created = await RequestAsync(conn, "acp.create", new
+            { sessionId = "on-model", command, cwd = AppContext.BaseDirectory, initialPrompt = "first", model = "mock/model-b", effort = "high" });
+        Assert.False(created.TryGetProperty("error", out _));
+        await ReadUntilAsync(conn, n => Deltas(n).Any(d => d.Contains("Echo: first", StringComparison.Ordinal)));
+
+        var on = conn.Notifications.FindIndex(e => Method(e) == "acp.configOptions" && e.GetRawText().Contains("\"currentValue\":\"mock/model-b\"", StringComparison.Ordinal));
+        Assert.InRange(on, 0, conn.Notifications.FindIndex(e => Method(e) == "acp.delta") - 1);
+        Assert.Contains(conn.Notifications, e => Method(e) == "acp.error" && e.GetRawText().Contains("uses its own setting", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task AModelTheAgentNeverAnswersAbout_DoesNotHoldTheChat()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var handler = (BeagleTerm.SessionServer.AcpRpcHandler)typeof(BeagleTerm.SessionServer.SessionServer)
+            .GetField("_acpHandler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(_server)!;
+        handler.SettingWait = TimeSpan.FromMilliseconds(50);
+        await using var conn = await ConnectAsync();
+        var created = await RequestAsync(conn, "acp.create", new { sessionId = "silent", command, cwd = AppContext.BaseDirectory, initialPrompt = "first", model = "mock/silent" });
+        Assert.False(created.TryGetProperty("error", out _));
+        await ReadUntilAsync(conn, n => Deltas(n).Any(d => d.Contains("Echo: first", StringComparison.Ordinal)));
+        Assert.Contains(conn.Notifications, e => Method(e) == "acp.error" && e.GetRawText().Contains("could not be set", StringComparison.Ordinal));
+    }
+
     [SkippableFact]
     public async Task PromptsQueuedDuringATurn_AreSentOnePerTurnEnd_InOrder()
     {

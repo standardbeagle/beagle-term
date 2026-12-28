@@ -72,8 +72,10 @@ describe('GitHistoryWidget', () => {
   it('shows both columns, and no Apply for a host that keeps no draft', async () => {
     render({ data: reply('main', 'conflict'), client: { call: vi.fn() } });
     await waitFor(() => text().includes('After the rebase'), 'the columns');
-    expect(text()).toContain('Your branch now');
     expect(text()).toContain('Conflict in x.ts');
+    [...host!.querySelectorAll('button')].find((b) => b.textContent === 'Compare with your branch now')!.click();
+    await tick();
+    expect(text()).toContain('Your branch now');
     expect(text()).toContain('Preview only: nothing has been changed.');
     expect(text()).not.toContain('Apply');
   });

@@ -88,7 +88,7 @@ sealed class BacklogLeaseEndDriver : IScenarioDriver, IBacklogSource
 
     public async Task<Reply?> StartAsync()
     {
-        if (_sources.Add(Kind, "web", "WEB", new Dictionary<string, string>(), null).Source is null) return Reply.Fault("the source was refused");
+        if (_sources.Add(Kind, "web", "WEB", new Dictionary<string, string>(), new()).Source is null) return Reply.Fault("the source was refused");
         await _sources.PullAsync(CancellationToken.None);
         await _backlog.TickAsync(CancellationToken.None);
         _id = _backlog.List().Single().Id;
