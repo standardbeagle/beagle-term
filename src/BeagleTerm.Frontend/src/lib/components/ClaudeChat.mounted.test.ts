@@ -610,6 +610,68 @@ describe('ClaudeChat Stop and dialogs', () => {
     }]);
   });
 
+  describe('what the CLI says in a turn', () => {
+    // Records of one real turn (CLI 2.1.358): one content block each, blocks of a message under its id, stop_reason always null.
+    const say = (id: string, text: string, extra: object = {}) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'text', text }], stop_reason: null }, parent_tool_use_id: null, ...extra });
+    const tool = (id: string, toolId: string) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'echo hi' } }], stop_reason: null } });
+    const toolResult = (toolId: string) =>
+      ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'hi' }] } });
+    const spoken = (session: AiChatSession) => session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const notes = (session: AiChatSession) => session.messages.filter((m) => m.role === 'system').map((m) => m.content);
+
+    it('keeps the text before a tool when more text follows it', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', "I'll run it."), tool('msg_1', 't1'), toolResult('t1'),
+        say('msg_2', 'It printed hi.'), tool('msg_2', 't2'), toolResult('t2'), say('msg_3', 'All done.'));
+      await settle();
+      expect(spoken(session)).toEqual(["I'll run it.", 'It printed hi.', 'All done.']);
+      expect(session.messages.filter((m) => m.isStreaming).map((m) => m.content)).toEqual(['All done.']);
+      output('proc-1', { type: 'result', subtype: 'success', is_error: false, result: 'All done.' });
+      await settle();
+      expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+      expect(notes(session)).toEqual([]);
+    });
+
+    it('keeps two texts of one message together, and leaves out what a subagent says', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'First.'), say('msg_sub', 'inner', { parent_tool_use_id: 't1' }), say('msg_1', 'Second.'));
+      await settle();
+      expect(spoken(session)).toEqual(['First.\n\nSecond.']);
+    });
+
+    it('says that a turn failed, and why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'),
+        { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (3)'] });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: Reached maximum number of turns (3)']);
+      expect(session.isProcessing).toBe(false);
+    });
+
+    it('does not repeat a reason Claude has just said', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('x', 'No such model.'), { type: 'result', subtype: 'success', is_error: true, result: 'No such model.' });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed.']);
+    });
+
+    it.each([
+      ['by its own reason', [], { terminal_reason: 'aborted_tools' }],
+      ['by the notice before it', [{ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }], {}]
+    ])('does not call a turn the user stopped a failure (%s)', async (_how, before, extra) => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'), ...before, { type: 'result', subtype: 'error_during_execution', is_error: true, ...extra });
+      await settle();
+      expect(notes(session)).toEqual([]);
+      // Only that turn: the next one can fail.
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: error during execution']);
+    });
+  });
+
   it('a prompt whose answer cannot be sent is still dismissed', async () => {
     const session = openSession();
     mountChat(session);

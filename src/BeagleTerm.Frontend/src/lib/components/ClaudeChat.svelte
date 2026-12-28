@@ -30,7 +30,7 @@
   } from '$lib/utils/claude-messages';
   import type {
     ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion, ClaudePermissionMode,
-    ClaudeControlResponseMessage, ClaudeSessionControls,
+    ClaudeControlResponseMessage, ClaudeSessionControls, ClaudeTurnFailure,
   } from '$lib/utils/claude-messages';
   import {
     createClaudeOutputParser,
@@ -1094,6 +1094,16 @@
     return sendResponse(buildInterruptRequest(requestId) + CLAUDE_INPUT_EOL) ? requestId : null;
   }
 
+  /** The CLI said the user stopped the running turn: the error its `result` then reports is not a failure. */
+  let turnInterrupted = false;
+
+  /** Says in the transcript that a turn failed, and why. */
+  function noteTurnFailed({ reason }: ClaudeTurnFailure) {
+    // A refused API call arrives as Claude's own message and again as the reason.
+    const said = session.messages.findLast((m) => m.role === 'assistant')?.content.trim();
+    systemNote(reason && reason !== said ? `This turn failed: ${reason}` : 'This turn failed.');
+  }
+
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
     switch (msg.type) {
       case 'system':
@@ -1147,7 +1157,7 @@
           session.stats.recordModel(msg.message.model);
           // A model call's input side is the whole conversation it was sent: the context fill.
           const u = msg.message.usage;
-          if (u?.input_tokens !== undefined) {
+          if (u?.input_tokens !== undefined && !msg.subagent) {
             session.stats.recordContext(u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0));
           }
           if (toolUses.length > 0) {
@@ -1162,23 +1172,24 @@
             .map((c) => c.text ?? '')
             .join('');
 
-          if (content) {
+          if (content && !msg.subagent) {
             helpers.setActiveTool(null);
             session.updateStatus('Responding...', session.lastResponse);
-            const existingIdx = session.messages.findIndex(
-              m => m.role === 'assistant' && m.isStreaming
-            );
-
-            if (existingIdx >= 0) {
-              session.messages[existingIdx].content = content;
-              session.messages[existingIdx].isStreaming = msg.message.stop_reason === null;
+            const cliMessageId = msg.message.id;
+            const isStreaming = msg.message.stop_reason === null;
+            const existing = cliMessageId ? session.messages.findLast((m) => m.cliMessageId === cliMessageId) : undefined;
+            if (existing) {
+              existing.content += `\n\n${content}`;
+              existing.isStreaming = isStreaming;
             } else {
-              session.messages = [...session.messages, {
+              // The next message: what came before it is complete, and stays.
+              session.messages = [...session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)), {
                 id: crypto.randomUUID(),
                 role: 'assistant',
-                content: content,
+                content,
                 timestamp: new Date(),
-                isStreaming: msg.message.stop_reason === null
+                isStreaming,
+                ...(cliMessageId ? { cliMessageId } : {})
               }];
             }
           }
@@ -1228,6 +1239,7 @@
       case 'user':
         // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
         if (msg.seededText) session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: new Date() }];
+        if (msg.interrupted) turnInterrupted = true;
         settleReplayedPrompts(msg.toolResultIds);
         for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
         break;
@@ -1254,6 +1266,11 @@
       case 'result':
         replayedPrompts.clear();
         settleAnswered();
+        // Not for a turn that was stopped, nor for a CLI refusing its `--resume`: it ends, and that is said when it does.
+        if (msg.failure && !msg.failure.stopped && !turnInterrupted && !session.turnAbandoned && !session.startingCli?.resume) {
+          noteTurnFailed(msg.failure);
+        }
+        turnInterrupted = false;
         // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
         session.endAbandonedTurn();
         session.isProcessing = false;

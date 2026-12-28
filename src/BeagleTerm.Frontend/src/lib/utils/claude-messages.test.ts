@@ -289,7 +289,39 @@ describe('classifyClaudeMessage', () => {
 		})).toEqual({ type: 'user', toolResultIds: ['toolu_01L'] });
 		expect(classifyClaudeMessage({
 			type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
-		})).toEqual({ type: 'user', toolResultIds: [] });
+		})).toEqual({ type: 'user', toolResultIds: [], interrupted: true });
+	});
+
+	// The shapes below are the real CLI's (2.1.358), shortened.
+	it('says that a turn failed, and why', () => {
+		const failure = (fields: object) => {
+			const msg = classifyClaudeMessage({ type: 'result', ...fields });
+			return msg.type === 'result' ? msg.failure : undefined;
+		};
+		expect(failure({ subtype: 'success', is_error: false, result: 'done' })).toBeUndefined();
+		// The API refused the call: an error whose subtype still says success.
+		expect(failure({ subtype: 'success', is_error: true, terminal_reason: 'api_error', result: 'There\'s an issue with the selected model.' }))
+			.toEqual({ reason: 'There\'s an issue with the selected model.', stopped: false });
+		expect(failure({ subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (3)'] }))
+			.toEqual({ reason: 'Reached maximum number of turns (3)', stopped: false });
+		expect(failure({ subtype: 'error_during_execution', is_error: true })).toEqual({ reason: 'error during execution', stopped: false });
+		expect(failure({ subtype: 'success', is_error: true })).toEqual({ reason: '', stopped: false });
+		expect(failure({ subtype: 'success', is_error: true, result: 'x'.repeat(5000) })?.reason.length).toBeLessThanOrEqual(500);
+	});
+
+	it('knows a turn the user stopped from one that failed', () => {
+		const msg = classifyClaudeMessage({
+			type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools',
+			errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+		});
+		expect(msg).toMatchObject({ type: 'result', failure: { reason: 'error during execution', stopped: true } });
+	});
+
+	it('keeps which message a record belongs to, and whether a subagent wrote it', () => {
+		const record = { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'hi' }] } };
+		expect(classifyClaudeMessage(record)).toMatchObject({ type: 'assistant', message: { id: 'msg_1' } });
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: null })).not.toHaveProperty('subagent');
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: 'toolu_1' })).toMatchObject({ subagent: true });
 	});
 
 	it('shows a seeded prompt (a terminal conversation opened as a chat) and never a CLI line\'s text', () => {

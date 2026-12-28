@@ -188,8 +188,13 @@ export interface ClaudeUsage {
 
 /** Body of an `assistant` stream message. */
 export interface ClaudeAssistantBody {
+  /**
+   * Which message the record belongs to. The CLI sends a message block by block, a record for each: records under one
+   * id are parts of one message, and another id is the next message (measured with 2.1.358).
+   */
+  id?: string;
   content: ClaudeContentBlock[];
-  /** `null` while the assistant is still streaming; a string once it stops. */
+  /** `null` on what the CLI streams, the last record of a turn included; the turn's `result` is what ends it. */
   stop_reason?: string | null;
   /** The record's model call: its input side is how full the context window is right now. */
   usage?: ClaudeUsage;
@@ -215,6 +220,8 @@ export interface ClaudeSystemMessage {
 export interface ClaudeAssistantMessage {
   type: 'assistant';
   message: ClaudeAssistantBody | null;
+  /** A subagent wrote it (`parent_tool_use_id`): its words are not this conversation's. */
+  subagent?: true;
 }
 
 /** The CLI asks permission to use a tool. */
@@ -257,6 +264,8 @@ export interface ClaudeUserMessage {
   type: 'user';
   /** Tool calls this record settles — a replayed prompt for one of these was answered. */
   toolResultIds: string[];
+  /** The CLI's notice that the user stopped the turn; its `result` follows. */
+  interrupted?: true;
   /**
    * The user's own prompt, on a line the daemon seeded from Claude's transcript when a terminal's conversation
    * opened as a chat (`beagleterm_seed`). The CLI's own `user` lines never carry it: they echo tool results only.
@@ -264,8 +273,20 @@ export interface ClaudeUserMessage {
   seededText?: string;
 }
 
+/** Why a turn ended without finishing. */
+export interface ClaudeTurnFailure {
+  /** The CLI's words, cut to {@link MAX_FAILURE_CHARS}, or its name for the error; empty when it gave neither. */
+  reason: string;
+  /** The user stopped the turn: the CLI reports that as an error too. */
+  stopped: boolean;
+}
+
+export const MAX_FAILURE_CHARS = 500;
+
 export interface ClaudeResultMessage {
   type: 'result';
+  /** Set when the turn failed (`is_error`). */
+  failure?: ClaudeTurnFailure;
   total_cost_usd?: number;
   usage?: ClaudeUsage;
   /** The turn's wall time, as the CLI measured it (real even when the record is replayed). */
@@ -337,6 +358,7 @@ function parseAssistantBody(raw: unknown): ClaudeAssistantBody | null {
   const stop_reason = typeof sr === 'string' ? sr : sr === null ? null : undefined;
   const usage = parseUsage(raw.usage);
   return {
+    ...(str(raw.id) ? { id: str(raw.id) } : {}),
     content,
     stop_reason,
     ...(usage ? { usage } : {}),
@@ -357,6 +379,22 @@ function parseUsage(raw: unknown): ClaudeUsage | undefined {
   if (cr !== undefined) u.cache_read_input_tokens = cr;
   if (cw !== undefined) u.cache_creation_input_tokens = cw;
   return u;
+}
+
+/**
+ * A `result`'s failure. `is_error` decides, not `subtype`: a call the API refused is an error of subtype `success`.
+ * Lines the CLI writes for its own developers (`[ede_diagnostic]`) are no reason to show anyone.
+ */
+function parseTurnFailure(raw: Record<string, unknown>): ClaudeTurnFailure | undefined {
+  if (raw.is_error !== true) return undefined;
+  const errors = (Array.isArray(raw.errors) ? raw.errors : [])
+    .filter((e): e is string => typeof e === 'string' && !e.startsWith('[ede_diagnostic]'));
+  const subtype = str(raw.subtype);
+  const reason = (str(raw.result) ?? errors.join('\n')).trim() || (subtype && subtype !== 'success' ? subtype.replace(/_/g, ' ') : '');
+  return {
+    reason: reason.length > MAX_FAILURE_CHARS ? `${reason.slice(0, MAX_FAILURE_CHARS - 1)}…` : reason,
+    stopped: str(raw.terminal_reason)?.startsWith('aborted') === true,
+  };
 }
 
 function maxContextWindow(raw: unknown): number | undefined {
@@ -413,7 +451,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(raw.compact_metadata !== undefined ? { compactMetadata: raw.compact_metadata } : {}),
       };
     case 'assistant':
-      return { type: 'assistant', message: parseAssistantBody(raw.message) };
+      return { type: 'assistant', message: parseAssistantBody(raw.message), ...(str(raw.parent_tool_use_id) ? { subagent: true } : {}) };
     case 'control_request': {
       const question = parseUserQuestion(raw);
       if (question) return { type: 'question_request', question };
@@ -455,16 +493,20 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
             .map((c) => c.text as string).join('\n');
         if (text.trim()) return { type: 'user', toolResultIds, seededText: text };
       }
-      return { type: 'user', toolResultIds };
+      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
+      return { type: 'user', toolResultIds, ...(interrupted ? { interrupted: true } : {}) };
     }
-    case 'result':
+    case 'result': {
+      const failure = parseTurnFailure(raw);
       return {
         type: 'result',
+        ...(failure ? { failure } : {}),
         total_cost_usd: typeof raw.total_cost_usd === 'number' ? raw.total_cost_usd : undefined,
         usage: parseUsage(raw.usage),
         ...(num(raw.duration_ms) !== undefined ? { duration_ms: num(raw.duration_ms) } : {}),
         ...(maxContextWindow(raw.modelUsage) !== undefined ? { contextWindow: maxContextWindow(raw.modelUsage) } : {}),
       };
+    }
     case 'rate_limit_event':
       return parseRateLimit(raw);
     default:
