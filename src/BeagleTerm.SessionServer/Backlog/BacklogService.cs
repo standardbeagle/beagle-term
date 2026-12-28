@@ -1839,12 +1839,21 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>A running item's slot when its agent is not working; null while it works, or for an item not running.</summary>
     public BacklogSlot? SlotOf(BacklogItem item)
     {
-        lock (_gate) return item.State == BacklogStates.Running ? _slots.GetValueOrDefault(item.Id) : null;
+        lock (_gate) return item.State == BacklogStates.Running ? SlotFor(item) : null;
     }
+
+    /// <summary>
+    /// The slot as it counts. An agent need not say how its turn ended while nothing of its item is left to do; that is read from the
+    /// record each time, so a daemon that takes over knows it too, and it ends with the record. Under <c>_gate</c>.
+    /// </summary>
+    private BacklogSlot? SlotFor(BacklogItem item) =>
+        _slots.GetValueOrDefault(item.Id) is { } slot
+            ? item.IsFreed && slot.Kind == BacklogSlotKind.Unsure ? slot with { Free = true } : slot
+            : null;
 
     /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
     private bool HoldsSlot(BacklogItem i) =>
-        i.IsActive && !(i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Free);
+        i.IsActive && !(i.State == BacklogStates.Running && SlotFor(i) is { Free: true });
 
     private bool IsFinishedWaiting(BacklogItem i) =>
         i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
@@ -1899,19 +1908,14 @@ internal sealed partial class BacklogService : IDisposable
             {
                 var was = _slots.GetValueOrDefault(id);
                 var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
-                if (!_displaced && _store.Get(id) is { IsFreed: true } freed)
-                {
-                    if (GoesOn(was, slot))
-                    {
-                        var holds = HoldAgain(freed);
-                        _store.Put(holds);
-                        wentOn.Add(holds);
-                    }
-                    // Nothing of its item is left to do, so it need not say how its turn ended. That is on record, for a daemon that takes over too.
-                    else if (slot is { Kind: BacklogSlotKind.Unsure }) slot = slot with { Free = true };
-                }
                 if (slot is null) _slots.Remove(id);
                 else _slots[id] = slot;
+                if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
+                {
+                    var holds = HoldAgain(freed);
+                    _store.Put(holds);
+                    wentOn.Add(holds);
+                }
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
@@ -1961,7 +1965,7 @@ internal sealed partial class BacklogService : IDisposable
         // Below the limit, what holds the next start back is the turn of a thread that asked first.
         if (running < MaxRunning) text += "; a chat's thread is next";
         var idle = items.Where(HoldsSlot)
-            .Select(i => (Item: i, Slot: _slots.GetValueOrDefault(i.Id)))
+            .Select(i => (Item: i, Slot: SlotFor(i)))
             .Where(x => x.Slot is { Text: not null })
             .OrderBy(x => x.Slot!.Since).ToList();
         foreach (var (item, slot) in idle.Take(MaxNamedIdle))
@@ -1985,7 +1989,7 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private string ToldKey(BacklogItem i, IReadOnlyList<BacklogItem> items)
     {
-        if (i.State == BacklogStates.Running) return _slots.GetValueOrDefault(i.Id) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
+        if (i.State == BacklogStates.Running) return SlotFor(i) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
         return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved ? wait + "|" + text : wait ?? "";
     }

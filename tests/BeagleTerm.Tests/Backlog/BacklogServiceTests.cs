@@ -351,6 +351,13 @@ public sealed class BacklogServiceTests : IDisposable
         await next.TickAsync(CancellationToken.None);
         Assert.Equal((landing is not null, 1), (next.Store.Get(second.Id)!.State == BacklogStates.Running, next.RunningCount));
 
+        // A file changed by hand: the look at git takes its work back, and nothing the agent says is new.
+        next.Store.Put(next.Store.Get(first.Id)! with { Landing = null });
+        Assert.Equal(landing is null ? 1 : 2, next.RunningCount);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(landing is null ? 1 : 2, next.RunningCount);
+        next.Store.Put(next.Store.Get(first.Id)! with { Landing = landing });
+
         facts["p-" + first.Id] = new("working", OwnWord: true);
         await next.TickAsync(CancellationToken.None);
         Assert.Equal((null, landing is null ? 1 : 2), (next.Store.Get(first.Id)!.Landing, next.RunningCount));

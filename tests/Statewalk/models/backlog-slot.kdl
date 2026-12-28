@@ -14,7 +14,7 @@
 // goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
 // `jobComesHere` leave `next` alone); the agent's terminal is live throughout (the driver faults otherwise).
 // An agent that never says how its turn ended keeps its slot until all it did is on main or was given up (`landed`): nothing of the
-// item is left to do then, and should it go on after all, it counts again. How that is read from git: checked/backlog-ready.kdl.
+// item is left to do then. Should it go on after all, or its folder change, it counts again. How that is read from git: checked/backlog-ready.kdl.
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree.
@@ -134,6 +134,11 @@ machine "Work" {
         requires "turn is Unsaid" bound=#true
         effect instance="slot" from="Held" to="Free"
         effect instance="next" from="Queued" to="Started"
+    }
+    action "changedByHand" environment=#true description="a file changes in its folder, without a word from the agent" {
+        move from="OnMain" to="Open"
+        roles "agent"
+        effect instance="slot" from="Free" to="Held"
     }
 }
 

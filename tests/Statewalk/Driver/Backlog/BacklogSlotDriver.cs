@@ -24,7 +24,7 @@ namespace BeagleTerm.Statewalk;
 ///   lateStop                  stopDone's Stop, fired just before the last prompt
 ///   minutesPass…, quarterPasses…  the test clock moves on five (fifteen) minutes, in half minutes with a tick after each;
 ///                             a job on this host uses a whole core meanwhile (ProcessRpcHandler.HostCpuOverride)
-///   landed                    what the look at git writes on the item (BacklogItem.Landing)
+///   landed, changedByHand     what the look at git writes on the item (BacklogItem.Landing)
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
 /// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
 /// </summary>
@@ -135,7 +135,9 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 break;
             case "minutesPassFree" or "minutesPassHeld": await PassAsync(TimeSpan.FromMinutes(5)); break;
             case "quarterPassesAsked": await PassAsync(TimeSpan.FromMinutes(15)); break;
-            case "landed": _backlog.Store.Put(_backlog.Store.Get(_item)! with { Landing = BacklogLanding.Landed }); break;
+            case "landed" or "changedByHand":
+                _backlog.Store.Put(_backlog.Store.Get(_item)! with { Landing = r.Action == "landed" ? BacklogLanding.Landed : null });
+                break;
             case "endsWhileHeld" or "endsWhileFree":
                 _others.Remove("p-" + _next);
                 _backlog.OnExited("p-" + _next, 0);
