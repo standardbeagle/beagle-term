@@ -11,7 +11,7 @@
  * With the hint switched on, text still being typed is checked too.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
@@ -64,7 +64,11 @@ async function say(p: Page, text: string, key = 'Enter') {
   await input.press(key);
 }
 
-const copies = (repo: string) => readdirSync(dirname(repo)).filter((n) => n.startsWith(`${basename(repo)}-thread-`));
+/** The worktrees made of the project, by their paths from its parent folder: they are in one folder beside it. */
+const copies = (repo: string) => {
+  const folder = join(dirname(repo), '.worktrees');
+  return existsSync(folder) ? readdirSync(folder).filter((n) => n.startsWith(`${basename(repo)}-thread-`)).map((n) => join('.worktrees', n)) : [];
+};
 
 test('Alt+Enter answers a message in its own chat, in its own copy of the project', async ({ localPage: page, tempDir }) => {
   const repo = project(tempDir);

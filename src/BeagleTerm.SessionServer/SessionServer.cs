@@ -120,7 +120,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler,
     ];
 
@@ -1613,6 +1613,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Notice = n => _hostNotices.ClaudeAccountLow(n),
         };
         _capabilities.Catalog.Register(_claudeAccountsHandler);
+        _capabilities.Catalog.Register(_processHandler.Conversations);
     }
 
     /// <summary>How much of a Claude session's screen end is read for its limit message: the message, the input box and its hints.</summary>

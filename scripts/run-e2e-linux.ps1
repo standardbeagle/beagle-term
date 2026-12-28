@@ -106,6 +106,10 @@ $env:BEAGLE_FRONTEND_PORT = "$frontendPort"
 $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
 # The specs gate on these to know the mocks are wired (run-e2e.ps1 sets the same).
 $env:BEAGLE_CLAUDE_PATH = "node $([IO.Path]::GetFullPath((Join-Path $playwrightDir 'fixtures/mock-claude.js')))"
+# Claude's own folder is the run's too: the daemon lists the conversations kept there, and must not list this user's. A project
+# with a `.mock-claude-keeps` file has the mock keep its conversations in it (claude-resume-list.spec.ts).
+$env:CLAUDE_CONFIG_DIR = Join-Path $root 'claude'
+New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
 $env:BEAGLE_ACP_COMMAND = "node $([IO.Path]::GetFullPath((Join-Path $repo 'tests/BeagleTerm.Tests/Fixtures/mock-acp.js')))"
 $env:BEAGLE_E2E_AGENT_SHIMS = Join-Path $playwrightDir 'fixtures/agent-shims'
 

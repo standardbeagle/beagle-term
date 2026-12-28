@@ -16,6 +16,8 @@ internal sealed partial class ProcessRpcHandler
         Resting,
         /// <summary>A thread that is being stopped or started again.</summary>
         Moving,
+        /// <summary>A CLI is on its way up in it.</summary>
+        Starting,
     }
 
     /// <summary>Who has a conversation: <paramref name="ChatId"/> is the chat it belongs to.</summary>
@@ -27,27 +29,59 @@ internal sealed partial class ProcessRpcHandler
         if (_terminalHandovers.HolderOf(sessionId) is { } handedOver) return new(ConversationHolderKind.Handover, handedOver);
         if (_rests.HolderOf(sessionId) is { } rest)
             return new(rest.Phase == ClaudeRestPhase.Resting ? ConversationHolderKind.Resting : ConversationHolderKind.Moving, rest.ChatId);
-        return null;
+        return sessionId is not null && _startingOn.ContainsKey(sessionId) ? new(ConversationHolderKind.Starting, "") : null;
+    }
+
+    /// <summary>The conversations a CLI is being started on: from the check that it may until it is among the live processes.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _startingOn = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A conversation reserved for one start; disposed, it is free again.</summary>
+    private sealed class ConversationStart(ProcessRpcHandler handler, string sessionId) : IDisposable
+    {
+        public void Dispose() => handler._startingOn.TryRemove(sessionId, out _);
+    }
+
+    /// <summary>The running chat or terminal whose Claude is in <paramref name="sessionId"/>, or null when none here is known to be.</summary>
+    private ManagedProcess? LiveOn(string sessionId) => LiveProcesses().FirstOrDefault(p => !p.IsReadOnly
+        && string.Equals(ConversationOf(p), sessionId, StringComparison.OrdinalIgnoreCase));
+
+    private string? ConversationOf(ManagedProcess process) =>
+        (IsClaudeChat(process) ? _claudeQueue.SessionIdOf(process.Id) ?? ClaudeResumeArgv.OwnSessionId([process.Model.Command, .. process.Model.Args]) : null)
+        ?? (process.CurrentResume is { Kind: ResumeKinds.Argv, Argv: [{ } program, ..] argv } && ClaudeResumeArgv.IsClaude(program)
+            ? ClaudeTurnTail.FromArgv(argv)?.SessionId : null);
+
+    /// <summary>
+    /// Reserves the conversation a <c>/claude</c> spawn resumes until <paramref name="start"/> is disposed; null when it names none.
+    /// Returns why it may not go ahead, or null. One at rest goes to whoever resumes it: its chat is then an ended one.
+    /// </summary>
+    private string? ReserveForSpawn(string command, string[]? args, bool usePty, out IDisposable? start)
+    {
+        start = null;
+        if (usePty || !ClaudeResumeArgv.IsClaude(command)) return null;
+        return ClaudeTurnTail.FromArgv([command, .. args ?? []])?.SessionId is { } sessionId ? TakeConversation(sessionId, out start) : null;
     }
 
     /// <summary>
-    /// Why a <c>/claude</c> spawn may not resume the conversation it names now, or null when it may go ahead. One at rest goes to
-    /// whoever resumes it: its chat is then an ended one.
+    /// Takes <paramref name="sessionId"/> for a CLI about to start on it: null, or why it may not. It stays taken until
+    /// <paramref name="start"/> is disposed.
     /// </summary>
-    private string? ConversationRefusesSpawn(string command, string[]? args, bool usePty)
+    private string? TakeConversation(string sessionId, out IDisposable? start)
     {
-        if (usePty || !ClaudeResumeArgv.IsClaude(command)) return null;
-        return ClaudeTurnTail.FromArgv([command, .. args ?? []])?.SessionId is { } sessionId ? TakeConversation(sessionId) : null;
+        start = null;
+        var refusal = ConversationHolderOf(sessionId) switch
+        {
+            null => null,
+            { Kind: ConversationHolderKind.Handover } => "This conversation is continuing in a terminal. Exit it there, then use Back to chat.",
+            { Kind: ConversationHolderKind.Resting } at when TakeFromRest(at.ChatId) => null,
+            _ => ConversationStarting,
+        };
+        if (refusal is not null) return refusal;
+        if (!_startingOn.TryAdd(sessionId, 0)) return ConversationStarting;
+        start = new ConversationStart(this, sessionId);
+        return null;
     }
 
-    /// <summary>Takes <paramref name="sessionId"/> for a CLI about to start on it: null, or why it may not.</summary>
-    private string? TakeConversation(string sessionId) => ConversationHolderOf(sessionId) switch
-    {
-        null => null,
-        { Kind: ConversationHolderKind.Handover } => "This conversation is continuing in a terminal. Exit it there, then use Back to chat.",
-        { Kind: ConversationHolderKind.Resting } at when TakeFromRest(at.ChatId) => null,
-        _ => "This conversation is starting again in its own chat. Try once it is up.",
-    };
+    private const string ConversationStarting = "This conversation is starting again in its own chat. Try once it is up.";
 
     /// <summary>
     /// Starts a <c>/claude</c> chat whose conversation has a past: <paramref name="seed"/> is what it shows of it. Unheld: the
@@ -55,8 +89,9 @@ internal sealed partial class ProcessRpcHandler
     /// left running behind the exception.
     /// </summary>
     /// <param name="adoptQueueOf">The chat whose prompt queue moves here once the CLI is up; null: none.</param>
+    /// <param name="beforeReading">Told of the chat before its first byte is read.</param>
     private async Task<ManagedProcess> StartChatOnConversationAsync(SessionManagerInstance sm, IReadOnlyList<string> argv, string? cwd,
-        List<byte[]> seed, string? adoptQueueOf, CancellationToken ct)
+        List<byte[]> seed, string? adoptQueueOf, CancellationToken ct, Action<ManagedProcess>? beforeReading = null)
     {
         var command = argv[0];
         var args = argv.Skip(1).ToArray();
@@ -74,6 +109,7 @@ internal sealed partial class ProcessRpcHandler
                 // The queue moves on the new CLI's init: drained when its --resume is proven, paused ("fresh conversation") otherwise.
                 ExpectQueueAdoption(chat, adoptQueueOf, command, args);
             }
+            beforeReading?.Invoke(chat);
             chat.AttachAndStartReading(null);
             return chat;
         }

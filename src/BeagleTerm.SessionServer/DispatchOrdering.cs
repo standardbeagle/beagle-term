@@ -340,6 +340,8 @@ internal static class DispatchOrdering
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
             "process.threadDiff",
+            // Starts a chat nobody holds yet and waits for its CLI to answer; one conversation's starts exclude each other by themselves.
+            "process.claudeResume",
             // Asks a model about text not sent yet: on the process's chain it would hold the chat's own input for seconds.
             "process.threadHint",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
@@ -536,6 +538,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
+            BeagleTerm.Capabilities.ClaudeConversationMethods.List,
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,

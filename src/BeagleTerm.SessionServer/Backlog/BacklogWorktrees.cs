@@ -69,10 +69,12 @@ internal interface IBacklogWorktrees
 /// A chat's thread (<c>ProcessRpcHandler.ChatThreads</c>) uses the same rules under the prefix <c>thread</c>.
 /// Repository config that could run something on these calls (hooks, fsmonitor) is switched off on the command line.
 /// </summary>
-internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktrees
+internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.ItemPrefix) : IBacklogWorktrees
 {
     /// <summary>What the copies of a chat's threads are named with.</summary>
     internal const string ThreadPrefix = "thread";
+    /// <summary>What those of backlog items are named with.</summary>
+    internal const string ItemPrefix = "bl";
 
     /// <summary>Names tried for one item: far more starts than anyone leaves work behind in.</summary>
     private const int MaxNames = 100;
@@ -85,6 +87,21 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
     {
         var parent = System.IO.Path.GetDirectoryName(root) ?? root;
         return System.IO.Path.GetFileName(parent) == FolderName ? parent : System.IO.Path.Combine(parent, FolderName);
+    }
+
+    /// <summary>How the paths of all worktrees made of <paramref name="root"/> here begin, also of those removed since.</summary>
+    internal static string[] NamesFor(string root)
+    {
+        var stem = System.IO.Path.Combine(FolderFor(root), System.IO.Path.GetFileName(root));
+        return [$"{stem}-{ThreadPrefix}-", $"{stem}-{ItemPrefix}-"];
+    }
+
+    /// <summary>The worktree made of <paramref name="root"/> that <paramref name="path"/> is in, going by its name; null when it is in none.</summary>
+    internal static string? WorktreeHolding(string root, string path)
+    {
+        if (!NamesFor(root).Any(name => path.StartsWith(name, ClaudeSessionDirectory.PathComparison))) return null;
+        var end = path.IndexOfAny([System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar], FolderFor(root).Length + 1);
+        return end < 0 ? path : path[..end];
     }
 
     internal static bool IsThreadBranch(string? branch) => branch?.StartsWith(ThreadPrefix + "/", StringComparison.Ordinal) == true;

@@ -131,6 +131,10 @@ RUN chmod +x /tmp/setup-filesystem.sh && /tmp/setup-filesystem.sh && rm /tmp/set
 COPY mock-acp.py /usr/local/bin/mock-acp.py
 RUN chmod +x /usr/local/bin/mock-acp.py
 
+# Mock Claude CLI that keeps its conversations, for resuming them over SSH. Not on the PATH: hosts without Claude are tested too.
+COPY mock-claude.py /usr/local/share/beagle-fixtures/mock-claude.py
+RUN chmod +x /usr/local/share/beagle-fixtures/mock-claude.py
+
 # Store auth mode for runtime inspection
 ENV SSH_AUTH_MODE=$AUTH_MODE
 

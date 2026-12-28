@@ -30,6 +30,7 @@ public sealed class DrainPolicyTests
         ["pane.respawn"] = RpcWork.NewWork,
         // A /claude chat to a terminal and back (D8): starts claude in a terminal, or the chat's CLI again.
         ["process.handover"] = RpcWork.NewWork,
+        ["process.claudeResume"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,
         ["ai.create"] = RpcWork.NewWork,
         // A status-bar item clicked: runs its configured command now (docs/features/status-items.md).
