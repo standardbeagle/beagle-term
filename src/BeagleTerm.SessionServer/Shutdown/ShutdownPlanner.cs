@@ -427,17 +427,8 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>How long a proceeding plan is held: a replacer that never came, or a stop that did not end the process, is not a state to keep for ever.</summary>
     internal static readonly TimeSpan ProceedingHold = TimeSpan.FromMinutes(2);
 
-    /// <summary><c>BEAGLE_SHUTDOWN_GRACE_SECONDS</c>, else 30s: the deadline of a stop that names none.</summary>
-    internal static TimeSpan DefaultGrace
-    {
-        get
-        {
-            var raw = Environment.GetEnvironmentVariable("BEAGLE_SHUTDOWN_GRACE_SECONDS");
-            return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var s) && s >= 0
-                ? TimeSpan.FromSeconds(Math.Min(s, MaxGrace.TotalSeconds))
-                : TimeSpan.FromSeconds(30);
-        }
-    }
+    /// <summary>The deadline of a stop that names none, as this host is set (<see cref="Settings.ServerSettings.ShutdownGrace"/>).</summary>
+    internal static TimeSpan DefaultGrace => Settings.ServerSettings.Current.ShutdownGrace;
 
     private sealed class Plan
     {

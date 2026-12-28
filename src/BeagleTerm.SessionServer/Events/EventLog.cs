@@ -69,7 +69,7 @@ internal sealed class EventLog : IAsyncDisposable
         var bytes = long.TryParse(Environment.GetEnvironmentVariable(BytesEnvVar), out var b) && b > 0 ? b : DefaultMaxBytes;
         var dir = Path.Combine(dataDirectory, "events");
         return new EventLog(dir, days, bytes,
-            disk: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "event log writes"));
+            disk: new DiskSpaceGuard(dir, DiskSpaceGuard.HostFloor, "event log writes"));
     }
 
     /// <summary>Queues one event. Never blocks; a full queue drops it and counts it.</summary>

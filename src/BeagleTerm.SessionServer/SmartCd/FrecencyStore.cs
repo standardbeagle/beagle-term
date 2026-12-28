@@ -315,7 +315,7 @@ internal sealed class FrecencyStore
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.FloorFromEnvironment(), "smart cd writes");
+            _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.HostFloor, "smart cd writes");
             if (!_space.HasRoom(out var transition))
             {
                 if (transition is not null) ServerLog.Log($"smart cd: {transition}; visits are kept for this daemon's life only");

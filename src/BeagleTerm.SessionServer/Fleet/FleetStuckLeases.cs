@@ -260,6 +260,7 @@ internal sealed class FleetStuckLeases : IDisposable
                 // A silent command stays silent whatever else its machine does; only work of its own ends it.
                 : w.Since is { } said && lease is { Measured: true, QuietSince: not null } && !(w.WorkedAt > said) ? said
                 : StuckLeaseRule.SinceOf(lease, w.WorkedAt, w.BusyAt, now);
+            if (w.Since is null && !FleetOveruse.TakesUp) since = null;
             if (since is not null && w.Since is null)
             {
                 w.CalledAt = now;

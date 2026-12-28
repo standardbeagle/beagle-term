@@ -163,6 +163,7 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:reorder")]
     [InlineData("backlog:update")]
     [InlineData("backlog:pause")]
+    [InlineData("backlog:limit")]
     [InlineData("backlog:resume")]
     [InlineData("backlog:clear")]
     [InlineData("backlog:choseHost")]

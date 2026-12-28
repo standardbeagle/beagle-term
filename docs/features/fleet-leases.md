@@ -167,7 +167,7 @@ for 5, is not judged, and after its computer slept it watches 10 minutes again f
 check's incidents are: after the daemon restarts, a lease still silent gets one more message.
 
 Nothing is released or stopped by the check; Release is the user's and the holder's. When the command works again, or a run of its own does,
-the mark goes, and a later silence is a new one. `BEAGLE_FLEET_OVERUSE=off` switches it off with the over-use check. The rule's model is
+the mark goes, and a later silence is a new one. `fleet-overuse "off"` in `server.kdl` (or `BEAGLE_FLEET_OVERUSE=off`) switches it off with the over-use check. The rule's model is
 `tests/Statewalk/models/lease-stuck.kdl` ([its page](../states/lease-stuck.md)).
 
 ## Wire (daemon JSON-RPC, all `Unordered`)

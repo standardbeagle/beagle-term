@@ -79,6 +79,38 @@ public sealed class BacklogReadyServiceTests : IDisposable
     private static string? Why(BacklogService s, string id) => s.NotReadyBecause(s.Store.Get(id)!)?.Why;
 
     [Fact]
+    public async Task Plans_switched_on_while_it_runs_hold_what_waits_and_leave_what_runs()
+    {
+        var s = NewService(plansFirst: false, maxRunning: 1);
+        var (running, waiting) = (Add(s), Add(s));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Queued), (State(s, running), State(s, waiting)));
+
+        s.Configure(new BacklogSettings(PlansFirst: true, MaxRunning: 2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Entered), (State(s, running), State(s, waiting)));
+        Assert.Equal([running], _started);
+
+        s.Configure(new BacklogSettings(PlansFirst: false, MaxRunning: 2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([running, waiting], _started);
+    }
+
+    [Fact]
+    public async Task A_lower_limit_ends_nobody_and_starts_nobody_until_there_is_room()
+    {
+        var s = NewService(plansFirst: false, maxRunning: 2);
+        var (one, two, three) = (Add(s), Add(s), Add(s));
+        await s.TickAsync(CancellationToken.None);
+        s.Configure(new BacklogSettings(false, 1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogStates.Running, BacklogStates.Queued), (State(s, one), State(s, two), State(s, three)));
+        s.Configure(new BacklogSettings(false, 3));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([one, two, three], _started);
+    }
+
+    [Fact]
     public async Task A_new_item_is_entered_and_does_not_start_however_urgent()
     {
         var s = NewService();

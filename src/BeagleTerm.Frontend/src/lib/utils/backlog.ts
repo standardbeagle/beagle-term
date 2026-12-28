@@ -201,6 +201,8 @@ export interface BacklogHostState {
   choices?: BacklogChoices;
   paused: BacklogPaused;
   maxRunning: number;
+  /** Why the host's settings file does not count. Absent: it does. */
+  settingsProblem?: string;
   running: number;
   /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
   finishedWaiting: number;
@@ -472,12 +474,14 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const threads = num(r.threads, prior?.threads ?? 0);
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   const agents = parseAgents(r.agents) ?? prior?.agents;
+  const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
   const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
       : (prior?.paused ?? { global: false, projects: [] }),
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
+    ...(settingsProblem ? { settingsProblem } : {}),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     ...(threads > 0 ? { threads } : {}),

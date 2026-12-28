@@ -153,7 +153,7 @@ public class LastOutputDeliveredTests
         var sent = Sent(sink);
         Assert.Contains($"line {PtyScreen.ScrollbackLines + 199}", sent);
         Assert.DoesNotContain("line 0\r", sent);
-        Assert.EndsWith(Encoding.UTF8.GetString(PtyOutputPump.MissingLine), sent);
+        Assert.EndsWith(Encoding.UTF8.GetString(PtyOutputPump.MissingLine(PtyScreen.ScrollbackLines)), sent);
         Assert.Equal(2, sent.Split("earlier output is missing").Length);
     }
 
@@ -173,7 +173,7 @@ public class LastOutputDeliveredTests
         pump.ProgramEnded();
         await pump.EndAsync().WaitAsync(TestTimeouts.Hang);
 
-        Assert.EndsWith("the last words" + Encoding.UTF8.GetString(PtyOutputPump.MissingLine), Sent(sink));
+        Assert.EndsWith("the last words" + Encoding.UTF8.GetString(PtyOutputPump.MissingLine(PtyScreen.ScrollbackLines)), Sent(sink));
     }
 
     [Fact]

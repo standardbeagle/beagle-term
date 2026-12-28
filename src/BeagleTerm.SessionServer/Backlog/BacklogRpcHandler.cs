@@ -25,6 +25,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
+/// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
 /// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes (docs/design/backlog/READY.md).</item>
@@ -95,6 +96,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.update", HandleUpdate);
         On("backlog.pause", (c, r, ct) => HandlePause(c, r, true, ct));
         On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
+        On("backlog.limit", HandleLimit);
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
         On("backlog.setPlan", HandleSetPlan);
@@ -224,6 +226,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         {
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running = Service.RunningCount,
             threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
@@ -476,6 +479,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             items = list.Select(Wire).ToArray(),
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running,
             threads = Service.ThreadCount,
             finishedWaiting,
@@ -897,6 +901,18 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         var outcome = Service.SetPaused(key, paused);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+    }
+
+    private async Task HandleLimit(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (request.GetParam("most") is not { ValueKind: JsonValueKind.Number } told || !told.TryGetInt32(out var most) || most is < 1 or > BacklogSettings.MostRunning)
+        {
+            await RefuseAsync(client, request, $"The limit is a number from 1 to {BacklogSettings.MostRunning}", "bad-request", ct);
+            return;
+        }
+        if (Service.SetMaxRunning(most) is { } problem) await RefuseAsync(client, request, problem, "not-saved", ct);
+        else await client.ReplyAsync(request, new { maxRunning = Service.MaxRunning }, ct);
     }
 
     private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)

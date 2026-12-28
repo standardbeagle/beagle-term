@@ -121,7 +121,7 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     private readonly string _instance = instanceId ?? SessionServer.InstanceId;
     private readonly BootIdentity _boot = boot ?? BootIdentity.Current;
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly DiskSpaceGuard _space = space ?? new(path, DiskSpaceGuard.FloorFromEnvironment(), "restart record writes");
+    private readonly DiskSpaceGuard _space = space ?? new(path, DiskSpaceGuard.HostFloor, "restart record writes");
     /// <summary>Closed or started again, and not known to be out of the file yet: a pass that read them before must not bring them back.</summary>
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
     /// <summary>The terminals that show the saved lines of an earlier one, by their id, until they have a file of their own.</summary>

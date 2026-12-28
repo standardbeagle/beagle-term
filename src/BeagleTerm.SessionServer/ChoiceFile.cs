@@ -24,7 +24,7 @@ internal sealed class ChoiceFile
         _content = content;
         _all = all ?? new UnsavedChoices();
         if (path is null) return;
-        _space = new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), $"writes of {Path.GetFileName(path)}");
+        _space = new DiskSpaceGuard(path, DiskSpaceGuard.HostFloor, $"writes of {Path.GetFileName(path)}");
         _all.Add(this);
     }
 

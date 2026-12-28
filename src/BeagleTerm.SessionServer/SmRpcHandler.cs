@@ -102,7 +102,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
     /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
     /// </summary>
-    internal DetachedShellRetention ShellRetention { get; } = DetachedShellRetention.FromEnvironment();
+    internal DetachedShellRetention ShellRetention { get; } = new();
 
     // The daemon's client registry, to ask whether a manager's holder is still a live holder
     // (ServerClient.IsLiveHolder). Null (some tests): every attached holder counts as live.

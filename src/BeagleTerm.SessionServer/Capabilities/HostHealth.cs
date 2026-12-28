@@ -39,23 +39,6 @@ internal sealed record HostHealthThresholds
     public double DiskCriticalGb { get; init; } = 5;
 
     public static HostHealthThresholds Default { get; } = new();
-
-    /// <summary>The defaults, moved by whichever variables are set to a usable number.</summary>
-    public static HostHealthThresholds FromEnvironment(Func<string, string?>? read = null)
-    {
-        read ??= Environment.GetEnvironmentVariable;
-        double Or(string name, double fallback) =>
-            double.TryParse(read(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v >= 0 && double.IsFinite(v) ? v : fallback;
-        var d = Default;
-        return d with
-        {
-            PsiBusy = Or("BEAGLE_HOST_PSI_BUSY", d.PsiBusy),
-            DiskLowPercent = Or("BEAGLE_DISK_LOW_PERCENT", d.DiskLowPercent),
-            DiskLowGb = Or("BEAGLE_DISK_LOW_GB", d.DiskLowGb),
-            DiskCriticalPercent = Or("BEAGLE_DISK_CRITICAL_PERCENT", d.DiskCriticalPercent),
-            DiskCriticalGb = Or("BEAGLE_DISK_CRITICAL_GB", d.DiskCriticalGb),
-        };
-    }
 }
 
 /// <summary>

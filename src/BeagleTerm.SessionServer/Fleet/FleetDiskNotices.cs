@@ -53,7 +53,8 @@ internal sealed class FleetDiskNotices : IDisposable
     internal const string LeaveChoice = "leave";
 
     private readonly IFleetDiskNoticesHost _host;
-    private readonly HostHealthThresholds _bars;
+    private readonly HostHealthThresholds? _given;
+    private HostHealthThresholds Bars => _given ?? Settings.ServerSettings.Current.Health;
     private readonly TimeProvider _time;
     private readonly Func<ViewerFormats> _formats;
     private readonly object _gate = new();
@@ -112,9 +113,10 @@ internal sealed class FleetDiskNotices : IDisposable
         private static List<Low> InOrder(IEnumerable<Low> lows) => lows.OrderBy(l => l.What.Temp).ThenBy(l => l.What.Files).ToList();
     }
 
-    public FleetDiskNotices(IFleetDiskNoticesHost host, HostHealthThresholds bars, TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null)
+    /// <param name="bars">Null: as this host is set.</param>
+    public FleetDiskNotices(IFleetDiskNoticesHost host, HostHealthThresholds? bars, TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null)
     {
-        (_host, _bars, _time, _formats) = (host, bars, time ?? TimeProvider.System, formats ?? (() => ViewerFormatsBook.Here));
+        (_host, _given, _time, _formats) = (host, bars, time ?? TimeProvider.System, formats ?? (() => ViewerFormatsBook.Here));
         if (startTimer) _timer = _time.CreateTimer(BeagleTerm.Utilities.CallbackGuard.ForTimer("disk notices", m => ServerLog.Log(m), () => _ = SafeTickAsync()), null, TickEvery, TickEvery);
     }
 
@@ -180,14 +182,14 @@ internal sealed class FleetDiskNotices : IDisposable
     /// <summary>What a reading changes: what is short stays so until there is room to spare, or for as long as the reading does not tell.</summary>
     private void Take(Watch w, FleetDiskReading disk, DateTimeOffset now)
     {
-        var spare = FleetDisk.Shortages(disk, _bars, RoomToSpare).ToList();
+        var spare = FleetDisk.Shortages(disk, Bars, RoomToSpare).ToList();
         foreach (var low in w.Lows.Where(l => FleetDisk.Tells(disk, l.What)).ToList())
         {
             if (spare.FirstOrDefault(low.What.SameAs) is not { } still) { w.Lows.Remove(low); continue; }
             low.What = still;
             low.Again |= !ReferenceEquals(disk, low.First);
         }
-        w.Lows.AddRange(FleetDisk.Shortages(disk, _bars).Where(s => !w.Lows.Any(l => s.SameAs(l.What))).Select(s => new Low(s, now, disk)).ToList());
+        w.Lows.AddRange(FleetDisk.Shortages(disk, Bars).Where(s => !w.Lows.Any(l => s.SameAs(l.What))).Select(s => new Low(s, now, disk)).ToList());
     }
 
     /// <summary>Tells the fixer, where one is set and free. After it the user is told, or the fixer has its time.</summary>

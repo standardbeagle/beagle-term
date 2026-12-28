@@ -45,6 +45,8 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:update", p => RelayAsync("backlog:update", "backlog.update", p, UpdateArgs));
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
+        register("backlog:limit", p => RelayAsync("backlog:limit", "backlog.limit", p,
+            args => args.TryGetProperty("most", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetInt32(out var most) ? new() { ["most"] = most } : null));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
         register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
         register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, StartArgs));

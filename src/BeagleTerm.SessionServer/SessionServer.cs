@@ -89,6 +89,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     // fd is released rather than held for the daemon's lifetime.
     private static readonly TimeSpan ExitedProcessTtl = TimeSpan.FromMinutes(10);
     private Timer? _abandonedSweepTimer;
+    private Settings.SettingsFile<Settings.ServerSettings>? _serverSettings;
+    private Settings.SettingsFile<Backlog.BacklogSettings>? _backlogSettings;
+    private Timer? _settingsTimer;
     private ActivityPublisher? _activityPublisher;
     /// <summary>The Inbox follows what happens at each terminal (<see cref="InboxRule"/>); set in both constructors.</summary>
     private InboxFollow? _inboxFollow;
@@ -428,7 +431,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var postsPath = Path.Combine(dir, "posts.db");
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
-            disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+            disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.HostFloor, "post store writes"));
         offer?.Reasons.Add(new("unread notices", Keys: () => posts.IsPersistent ? posts.UnreadProjects() : null));
         processes.TileStarts.OpenFile = posts.OpenFile;
         processes.TileStarts.Load();
@@ -466,7 +469,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private static ProcessMailboxes OpenMailboxes(string? isolatedStateRoot)
     {
         var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "posts.db");
-        return new ProcessMailboxes(new MailboxStore(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "mailbox writes")));
+        return new ProcessMailboxes(new MailboxStore(path, new DiskSpaceGuard(path, DiskSpaceGuard.HostFloor, "mailbox writes")));
     }
 
     /// <summary>
@@ -1240,6 +1243,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireServe();
         WireStart();
         WireClaudeAccounts();
+        _serverSettings = Settings.ServerSettings.Use(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
         WireBacklog();
         WireUiActions();
         WireFleet();
@@ -1606,7 +1610,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         var dir = _isolatedStateRoot is { } root ? Path.Combine(root, "actions") : BeagleTermPaths.ActionsDirectory(PathSettings.Current);
         var files = new Capabilities.UiActions.UiActionFiles(dir,
-            space: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "installed action writes"));
+            space: new DiskSpaceGuard(dir, DiskSpaceGuard.HostFloor, "installed action writes"));
         // The bundled actions run bctl by its full path, never a bare name: the run's cwd is the folder clicked, and a
         // bare name there could be a program that folder carries. No bctl beside the daemon: no bundled actions.
         var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory);
@@ -1698,19 +1702,17 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
-        var (plansFirst, maxRunning) = Backlog.BacklogSettings.Read(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
-        var planner = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null;
+        var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
         async Task<bool> IsShort(string provider, CancellationToken ct) =>
             Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: maxRunning, plansFirst: plansFirst,
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
-            Main = plansFirst ? new Backlog.BacklogMain() : null,
+            SettingsFile = settings,
+            Main = new Backlog.BacklogMain(),
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
-            PlanWriter = planner,
-            SparePlanWriter = planner is not null ? Backlog.AgyPlanWriter.Detect() : null,
             AskAccountShort = ct => IsShort("claude", ct),
             AskSpareShort = ct => IsShort("agy", ct),
             Start = _processHandler.StartBacklogItemAsync,
@@ -1724,6 +1726,19 @@ public sealed partial class SessionServer : IAsyncDisposable
             HasSession = () => _processHandler.CanStartBacklogItem,
             ServerEnds = () => IsEnding,
         };
+        FindPlanWriters();
+        settings.Changed = () =>
+        {
+            FindPlanWriters();
+            service.Configure(settings.Now);
+        };
+        // Looked for when plans are first wanted: a host without them needs neither program.
+        void FindPlanWriters()
+        {
+            if (!settings.Now.PlansFirst || service.PlanWriter is not null) return;
+            service.PlanWriter = Backlog.ClaudePlanWriter.Detect();
+            if (service.PlanWriter is not null) service.SparePlanWriter = Backlog.AgyPlanWriter.Detect();
+        }
         _projectHandler.Registry.Offer?.Reasons.AddRange(
         [
             new("backlog", Keys: () => service.Store.IsPersistent
@@ -1746,6 +1761,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
+        _serverSettings!.Changed = () => sources.PullInterval = _serverSettings.Now.BacklogSourcePoll;
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
         _processHandler.ThreadSlots = service;
@@ -1808,8 +1824,17 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         StartActivityPublisher();
         StartBacklogLoops();
+        _settingsTimer ??= new Timer(CallbackGuard.ForTimer("settings", m => ServerLog.Log(m), LookAtSettings), null,
+            Settings.ServerSettings.LookEvery, Settings.ServerSettings.LookEvery);
         _follow.Schedule();
         _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), Sweep), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    /// <summary>Takes up what somebody changed in the settings files (docs/design/live-settings.md).</summary>
+    internal void LookAtSettings()
+    {
+        _serverSettings?.Look();
+        _backlogSettings?.Look();
     }
 
     /// <summary>What the sweep timer does.</summary>
@@ -3206,6 +3231,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _settingsTimer?.Dispose();
+        if (_serverSettings is { } hostSettings) Settings.ServerSettings.Forget(hostSettings);
         _crashNoteTimer?.Dispose();
         _restartRecordTimer?.Dispose();
         StopHostWatches();

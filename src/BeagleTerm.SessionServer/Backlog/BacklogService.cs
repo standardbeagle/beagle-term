@@ -229,6 +229,30 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says (<see cref="BacklogSettings"/>).</summary>
     public int MaxRunning { get; set; }
 
+    /// <summary>
+    /// The host's settings were changed (<see cref="SettingsFile"/>). What runs goes on to its end, also when there are more of them than
+    /// may be now, and a start under way ends as it began. With plans switched on what waits is planned first; off, it is in line.
+    /// </summary>
+    internal void Configure(BacklogSettings settings)
+    {
+        lock (_gate) (PlansFirst, MaxRunning) = (settings.PlansFirst, settings.MaxRunning);
+        // While another daemon takes over, that one weighs what it finds in the file.
+        if (!IsFrozen && !_unread) Settle();
+        StateChanged?.Invoke();
+        Nudge();
+        LookSoon();
+        RoomChanged?.Invoke();
+    }
+
+    /// <summary>The file the settings are in, for whoever changes one or says what is wrong with it; null on a backlog without one (tests).</summary>
+    internal Settings.SettingsFile<BacklogSettings>? SettingsFile { get; init; }
+
+    /// <summary>Puts another limit into the host's file, which counts at once. Null, or why it can't be saved.</summary>
+    internal string? SetMaxRunning(int most) =>
+        _displaced ? AnotherServesText
+        : SettingsFile is not { } file ? "This backlog has no settings file"
+        : file.Write(BacklogSettings.MaxRunningName, most.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     public BacklogStore Store => _store;
 
     /// <summary>Who decides room; null: only <see cref="MaxRunning"/>.</summary>
@@ -338,7 +362,7 @@ internal sealed partial class BacklogService : IDisposable
     public void StartLoop()
     {
         _timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);
-        if (PlansFirst) _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
+        _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
     }
 
     /// <summary>Whether a change runs a tick at once. Tests turn it off and drive <see cref="TickAsync"/> themselves.</summary>
@@ -641,6 +665,8 @@ internal sealed partial class BacklogService : IDisposable
     private async Task<bool> StartNextAsync(CancellationToken ct)
     {
         var start = Start;
+        // As it is now, to the end of this start.
+        var plansFirst = PlansFirst;
         BacklogItem next;
         BacklogItem? elsewhere = null;
         string? checkout;
@@ -693,7 +719,7 @@ internal sealed partial class BacklogService : IDisposable
                 return false;
             }
             // It could start. Main is read for it outside the lock, and all of this is asked again with what that said.
-            if (PlansFirst && !StillReady(candidate, look, items))
+            if (plansFirst && !StillReady(candidate, look, items))
             {
                 _toLookAt = candidate;
                 return true;
@@ -761,7 +787,7 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     var leased = (_store.Get(next.Id) ?? next) with { Lease = lease };
                     next = claimed.Said is { } said ? Following(leased, said) : leased;
-                    needsPlan = PlansFirst && next.Prompt != leased.Prompt;
+                    needsPlan = plansFirst && next.Prompt != leased.Prompt;
                     _store.Put(next);
                 }
             }
@@ -780,7 +806,7 @@ internal sealed partial class BacklogService : IDisposable
                 // Looked at last: booking and asking the source take seconds, and an agent that came meanwhile counts.
                 // An agent that is not asked for permission gets its own folder even where nobody else works. When there is none to
                 // be had it may still work in the checkout, and is asked.
-                bool MustBeApart() => PlansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
+                bool MustBeApart() => plansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
                 var apart = MustBeApart();
                 if (Worktrees is { } worktrees && (apart || MaySkipPermissions(next)))
                 {
@@ -794,7 +820,7 @@ internal sealed partial class BacklogService : IDisposable
                             return true;
                         }
                     }
-                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record, PlansFirst ? next.Plan?.CheckedCommit : null).ConfigureAwait(false); }
+                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record, plansFirst ? next.Plan?.CheckedCommit : null).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is not (OperationCanceledException or BacklogWorktreeNotRecordedException))
                     {
                         if (apart || MustBeApart()) throw new BacklogWorktreeException(ex.Message);
@@ -819,7 +845,7 @@ internal sealed partial class BacklogService : IDisposable
                         if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
                         // Nor beside an agent that went on in the same files while this one got ready. Its files are free no more.
                         // Whether its plan may be looked at again is settled: it has the commit it was taken with, and is told what changed.
-                        if (PlansFirst && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
+                        if (plansFirst && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
                                 _store.List().Select(AsPlanned), SharedIn(RepositoryOf(next))).IsReady)
                             throw new BacklogHeldException((BacklogWaits.Behind, "An agent went on in the same files"));
                         next = (_store.Get(next.Id) ?? next) with

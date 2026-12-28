@@ -375,6 +375,33 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task The_limit_is_kept_in_the_hosts_file_and_a_mistake_there_is_not_written_over()
+    {
+        var file = BacklogSettings.In(_root, _ => null, _ => { });
+        using var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, SettingsFile = file };
+        file.Changed = () => service.Configure(file.Now);
+        var handler = new BacklogRpcHandler(service, _projects);
+        var peer = NewPeer();
+        async Task<JsonElement> LimitAsync(object args)
+        {
+            peer.Sink.SetLength(0);
+            await handler.HandleAsync("backlog.limit", peer.Client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "backlog.limit", args))!, CancellationToken.None);
+            return Frames(peer).First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
+        }
+
+        Assert.Equal(3, (await LimitAsync(new { most = 3 })).GetProperty("result").GetProperty("maxRunning").GetInt32());
+        Assert.Equal((3, 3), (service.MaxRunning, BacklogSettings.In(_root, _ => null, _ => { }).Now.MaxRunning));
+        foreach (var bad in new object[] { new { most = 0 }, new { most = 65 }, new { most = "3" }, new { } })
+            Assert.Equal("bad-request", Reason(await LimitAsync(bad)));
+
+        File.WriteAllText(Path.Combine(_root, BacklogSettings.FileName), "max-running 3");
+        var refused = await LimitAsync(new { most = 4 });
+        Assert.Equal("not-saved", Reason(refused));
+        Assert.Contains(BacklogSettings.FileName, refused.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(3, service.MaxRunning);
+    }
+
+    [Fact]
     public async Task A_running_item_says_what_its_terminal_asks_and_a_queued_one_says_nothing()
     {
         var service = _handler.Service;
