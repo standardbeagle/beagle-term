@@ -439,6 +439,31 @@ public sealed partial class ClaudeChatQueueIntegrationTests
     }
 
     [SkippableFact]
+    public async Task AThreadAtRest_PickedInTheResumeList_IsPointedTo_AndStartsNothing()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var started = await StartThreadAsync(client, claude!);
+            await RestAsync(server, client, started.Id);
+
+            var answer = Ok(await client.RequestAsync("process.claudeResume", new
+            {
+                sessionManagerId = started.Sm, sessionId = server.ProcessHandlerForTests.ThreadRestsForTest.Get(started.Id)!.SessionId,
+                command = claude, args = StreamArgs, cwd = _binTemp.Path,
+            }), "process.claudeResume");
+            Assert.Equal(("elsewhere", "resting", started.Id), (answer.GetProperty("status").GetString(),
+                answer.GetProperty("state").GetString(), answer.GetProperty("processId").GetString()));
+            Assert.Equal(ClaudeRestPhase.Resting, server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(started.Id));
+            Assert.DoesNotContain("waking", RestStates(client, started.Id));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
     public async Task UndoingAThreadAtRest_BringsTheMessageBack_AndStartsNothing()
     {
         var claude = FakeClaude();

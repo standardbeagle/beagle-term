@@ -56,6 +56,9 @@ public static class CapabilityIds
     /// <summary>The slash commands an agent CLI running in a terminal offers: its built-ins, and the commands and skills on the host.</summary>
     public const string AgentCommands = "agentcmd";
 
+    /// <summary>A project's Claude Code conversations on the host, for the resume list of a <c>/claude</c> chat.</summary>
+    public const string ClaudeConversations = "claudeconv";
+
     /// <summary>What a file or folder on the host can be served with: a static server, or its web-app config's commands.</summary>
     public const string Serve = "serve";
 

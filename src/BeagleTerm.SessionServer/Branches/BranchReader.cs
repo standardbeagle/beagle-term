@@ -27,7 +27,6 @@ internal sealed class BranchReader(BacklogMain main)
     internal sealed record Read(IReadOnlyList<BranchFacts> Branches, string? Main, bool Cut = false, string? Error = null);
 
     private sealed record Ref(string Name, string Tip, DateTime At, string By);
-    private sealed record Tree(string Path, string Tip, string? Branch);
 
     /// <summary>How many commits of a tip are not on a main; for one pair of commits that never changes.</summary>
     private readonly ConcurrentDictionary<(string Tip, string Main), int> _counted = new();
@@ -40,12 +39,12 @@ internal sealed class BranchReader(BacklogMain main)
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null || reference == "HEAD") return new([], null, Error: NoMain);
         var (head, _) = await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false);
-        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await TreesAsync(folder, ct).ConfigureAwait(false) is not { } trees
+        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await RepositoryGit.WorktreesAsync(folder, ct).ConfigureAwait(false) is not { } trees
             || await OutsideAsync(folder, head, ct).ConfigureAwait(false) is not { } outside)
             return new([], null, Error: "The repository's branches can't be read");
 
         var mainName = reference.StartsWith(Heads, StringComparison.Ordinal) ? reference[Heads.Length..] : reference[(Remotes + "origin/").Length..];
-        var found = new List<(string Name, Ref At, bool Local, string? Remote, Tree? Tree)>();
+        var found = new List<(string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree)>();
         var pushed = new Dictionary<string, (string Remote, Ref At)>(StringComparer.Ordinal);
         foreach (var r in refs.Where(r => r.Name.StartsWith(Remotes, StringComparison.Ordinal)))
         {
@@ -63,7 +62,7 @@ internal sealed class BranchReader(BacklogMain main)
             if (there.At is { } remote && remote.Tip != r.Tip && !await HoldsAsync(folder, r.Tip, remote.Tip, ct).ConfigureAwait(false))
                 found.Add((there.Remote + "/" + name, remote, false, there.Remote, null));
         }
-        found.AddRange(pushed.Select(p => (p.Key, p.Value.At, false, (string?)p.Value.Remote, (Tree?)null)));
+        found.AddRange(pushed.Select(p => (p.Key, p.Value.At, false, (string?)p.Value.Remote, (GitWorktree?)null)));
         foreach (var t in trees.Where(t => t.Branch is null))
             if (await AtAsync(folder, t.Tip, ct).ConfigureAwait(false) is { } at) found.Add((t.Tip[..Math.Min(12, t.Tip.Length)], at, false, null, t));
 
@@ -161,21 +160,6 @@ internal sealed class BranchReader(BacklogMain main)
     {
         var r = await RepositoryGit.ReadAsync(folder, ["log", "-1", "--format=%ct%x00%an", commit, "--"], ct).ConfigureAwait(false);
         return Whole(r) && r.Stdout.Trim().Split('\0') is [var at, var by] ? new Ref("", commit, Time(at), by) : null;
-    }
-
-    private static async Task<List<Tree>?> TreesAsync(string folder, CancellationToken ct)
-    {
-        var r = await RepositoryGit.ReadAsync(folder, ["worktree", "list", "--porcelain", "-z"], ct).ConfigureAwait(false);
-        if (!Whole(r)) return null;
-        var trees = new List<Tree>();
-        foreach (var one in r.Stdout.Split("\0\0", StringSplitOptions.RemoveEmptyEntries).Select(t => t.Split('\0')))
-        {
-            string? Of(string key) => one.FirstOrDefault(l => l.StartsWith(key + " ", StringComparison.Ordinal))?[(key.Length + 1)..];
-            if (Of("worktree") is { } path && Of("HEAD") is { } tip && tip.Any(c => c != '0'))
-                // git writes "/" on Windows too; every other folder here is spelled the system's way, and they are compared as text.
-                trees.Add(new(Path.GetFullPath(path), tip, Of("branch") is { } b ? b.StartsWith(Heads, StringComparison.Ordinal) ? b[Heads.Length..] : b : null));
-        }
-        return trees;
     }
 
     /// <summary>Whether git noted a push from this repository to the branch.</summary>

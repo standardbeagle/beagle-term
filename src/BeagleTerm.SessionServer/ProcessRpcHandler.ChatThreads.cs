@@ -194,13 +194,19 @@ internal sealed partial class ProcessRpcHandler
         {
             if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd)
                 throw new ChatQueueRefusedException("The chat is not running, so its folder is not known. The prompt is still here.");
+            return await CreateInAsync(cwd).ConfigureAwait(false);
+        }
+
+        /// <summary>A new worktree of the project <paramref name="cwd"/> is in, and the same place in it.</summary>
+        public async Task<ChatThreadPlace> CreateInAsync(string cwd)
+        {
             BacklogWorktree? made;
             // A name of its own: the folder of an undone request, or one a restart left behind, may still be there.
             try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None, handler.KeepNewThreadFolder).ConfigureAwait(false); }
             catch (InvalidOperationException ex)
             {
                 // git's own first line names paths: for the log, not the reply.
-                ServerLog.Log($"thread folder for {chatId}: {ex.Message}");
+                ServerLog.Log($"thread folder in {cwd}: {ex.Message}");
                 throw new ChatQueueRefusedException(ChatQueuePauses.ThreadFailed);
             }
             // Two agents in one folder would overwrite each other's edits.

@@ -181,9 +181,10 @@ agent automatically), which is P1.
 | Interrupt | ✅ | ✅ | `interrupt` control request | — | — |
 | Typing mid-turn | queues | ❌ | Blocked in the GUI | The daemon queue (§6.1) | **P0** |
 | Resume after restart | ✅ | ◐ | `--resume <id>` (`ClaudeChat.svelte:470-475`); a fallback to a fresh session is not labelled | Honest resume (§6.2 D) | **P0** |
+| Resume an older conversation | `/resume` picker | ✅ | `/resume`, or Resume on an empty chat (chat-threads.md §4.6); shown as resumed only once the CLI proved it | — | — |
 | Rewind / checkpoints | `/rewind`, Esc Esc | ❌ | Interactive only | "Open in terminal" (§4.5) | P1 |
 | Edit the previous prompt, prompt history | Esc Esc, ↑ | ❌ | Not offered | ↑ recalls the last prompts; "Edit and resend" after Stop or an error | P2 |
-| Fork | `--fork-session` | ❌ | Not offered | "Fork" spawns `--resume <id> --fork-session` as a new chat beside the original | P2 |
+| Fork | `--fork-session` | ✅ | "Copy to new worktree" in the resume list, or from a folder that is gone (chat-threads.md §4.6) | A copy in the same folder is not offered | — |
 | File @-mentions | ✅ | ❌ | String content only (`claude-pty.ts:70-73`) | An `@` picker sending path text | P1 |
 | Images | paste | ❌ | String content only | Image content blocks in the stream-json user message; paste and drop | P1 |
 | `!` shell commands | ✅ | ❌ | Not offered | "Run in terminal beside": BeagleTerm's terminal is the better shell | P2 |
@@ -510,8 +511,7 @@ Sources were read on 2026-12-12 unless a date is given.
 **P2**
 - history-based estimates (§4.6, 4), the density setting, highlights on the rail and carousel;
 - worktree task at chat start;
-- session history picker;
-- fork;
+- session history picker and fork for `/acp` (`/claude` has both: chat-threads.md §4.6);
 - prompt history and edit/resend;
 - thinking;
 - ACP `terminal/*` (only if an agent needs it);

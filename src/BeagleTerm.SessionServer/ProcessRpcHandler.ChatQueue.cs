@@ -72,12 +72,13 @@ internal sealed partial class ProcessRpcHandler
 
     private void InitChatQueue()
     {
+        InitClaudeResume();
         _claudeQueue = new ClaudeChatQueueAgent(new ClaudeChatProcesses(this));
         _chatQueue = new ChatQueueService(_claudeQueue,
             _transcripts is null ? null : new ChatQueueStore(_transcripts, ChatQueueStore.ClaudeSurface), PublishQueue,
             log: msg => ServerLog.Log(msg))
         {
-            ThreadHost = new ClaudeThreadHost(this),
+            ThreadHost = _threadHost = new ClaudeThreadHost(this),
             ThreadStore = _transcripts is null ? null : new ChatThreadStore(_transcripts),
             WorkLeft = thread => ThreadWorkLeft?.Invoke(thread) ?? Task.FromResult<string?>(null),
         };
@@ -132,6 +133,8 @@ internal sealed partial class ProcessRpcHandler
         {
             _claudeQueue.OnOutputFact(id, fact);
             OnRestFact(id, fact);
+            OnResumeFact(id, fact);
+            LinkThread(id, fact);
         }, midStream);
     }
 

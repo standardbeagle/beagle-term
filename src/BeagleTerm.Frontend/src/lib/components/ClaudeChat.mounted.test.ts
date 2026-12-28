@@ -1913,6 +1913,16 @@ describe('ClaudeChat handover to a terminal', () => {
     expect(session.messages.some((m) => /could not resume the conversation/.test(m.content))).toBe(true);
   });
 
+  it('a conversation picked in the resume list says that, and nothing of a terminal', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1',
+      { type: 'system', subtype: 'beagleterm_handover', session_id: UUID, detail: 'Resumed here.' },
+      { type: 'system', subtype: 'init', session_id: UUID, model: 'm' });
+    await settle();
+    expect(session.messages.at(-1)?.content).toBe('Resumed here.');
+    expect(session.messages.some((m) => /terminal/.test(m.content))).toBe(false);
+  });
+
   it('says that part of the chat is missing where the host could not keep it', async () => {
     const session = await liveChat('proc-1');
     deliver('process:output', { processId: 'proc-1', data: btoa('\n[earlier output is missing: 23 KB could not be kept]\n') });
@@ -2098,5 +2108,51 @@ describe('ClaudeChat whose finished thread was stopped', () => {
     await settle();
     expect(onRestart.mock.calls[0][0]).toMatchObject({ attachProcessId: 'proc-1', recovered: true });
     expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+});
+
+/** `/resume` is the window's own: another conversation of the project opens in a chat of its own, and this one stays as it is. */
+describe('ClaudeChat /resume', () => {
+  const ID = '11111111-2222-4333-8444-555555555555';
+  const props = () => ({ folder: '/home/dev/app', onResumed: vi.fn(), onShowConversation: vi.fn() });
+  const list = () => host!.querySelector('[data-testid="claude-resume-list"]');
+
+  function type(session: AiChatSession, value: string) {
+    session.inputValue = value;
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  it('opens the list and sends Claude nothing', async () => {
+    const session = await liveChat('proc-1', props());
+    mockSend.mockClear();
+    type(session, '/resume parser');
+    await settle();
+    expect(list()).not.toBeNull();
+    expect(sent('claudeconv:list')[0]).toMatchObject({ sessionManagerId: 'sm-1', cwd: '/home/dev/app', query: 'parser' });
+    expect(inputs('proc-1')).toEqual([]);
+    expect(session.messages.some((m) => m.role === 'user')).toBe(false);
+    expect(session.inputValue).toBe('');
+  });
+
+  it('goes straight to a named conversation, and opens the chat the host started', async () => {
+    const p = props();
+    const session = await liveChat('proc-1', p);
+    type(session, `/resume ${ID}`);
+    await settle();
+    const asked = sent('process:claude-resume')[0];
+    expect(asked).toMatchObject({ conversationId: ID, command: 'claude', cwd: '/home/dev/app' });
+    expect(asked.args).toEqual(expect.arrayContaining(['--print', '--model', 'm']));
+    deliver('process:claude-resume:result', { correlationId: asked.correlationId, status: 'resumed', chatProcessId: 'proc-2', conversationId: ID, cwd: '/home/dev/app' });
+    await settle();
+    expect(p.onResumed).toHaveBeenCalledWith(expect.objectContaining({ chatProcessId: 'proc-2' }));
+    expect(list()).toBeNull();
+    expect(session.sessionId).toBe('proc-1');
+  });
+
+  it('is offered on a chat nobody has written in', async () => {
+    await liveChat('proc-1', props());
+    (host!.querySelector('[data-testid="claude-resume-entry"]') as HTMLButtonElement).click();
+    await settle();
+    expect(list()).not.toBeNull();
   });
 });

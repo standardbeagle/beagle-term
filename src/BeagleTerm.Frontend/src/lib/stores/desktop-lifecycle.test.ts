@@ -109,6 +109,24 @@ describe('closing a desktop detaches it', () => {
     expect(desktopStore.detachedDesktops[0]).toMatchObject({ id: 'd-two', closeSummary: summary });
   });
 
+  /** What the resume list goes to instead of opening a second view of the chat. */
+  it('knows where a /claude chat is: on a tab, closed here, and detached before this page loaded', () => {
+    const chat = (id: string, sessionKey: string) => ({
+      id, name: 'Claude', type: 'agent', command: 'claude', sessionKey, state: 'running', isForeground: false, sourceKind: 'local'
+    });
+    restore([
+      attachedDesktop(),
+      attachedDesktop({ id: 'd-two', name: 'Two', isActive: false, foregroundProcessId: null, processes: [chat('row-2', 'chat-2')] }),
+      attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, foregroundProcessId: null, detachedAt: new Date().toISOString(), processes: [chat('row-3', 'chat-3')] })
+    ]);
+
+    expect(desktopStore.locateClaudeChat('chat-2')).toEqual({ desktopId: 'd-two', processId: 'row-2', detached: false });
+    desktopStore.closeDesktop('d-two');
+    expect(desktopStore.locateClaudeChat('chat-2')).toEqual({ desktopId: 'd-two', processId: 'row-2', detached: true });
+    expect(desktopStore.locateClaudeChat('chat-3')).toEqual({ desktopId: 'd-old', processId: 'row-3', detached: true });
+    expect(desktopStore.locateClaudeChat('proc-1')).toBeUndefined();
+  });
+
   it('a close with no summary sends none', () => {
     restore([
       attachedDesktop(),

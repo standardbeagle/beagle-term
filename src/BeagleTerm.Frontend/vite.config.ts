@@ -179,11 +179,16 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // A component compiled for the page imports this to set up Svelte's access to the DOM (since 5.60). Under the
+    // tests' resolve conditions the package answers with its server file, which does nothing, and every mount fails.
+    alias: {
+      'svelte/internal/init-operations': resolve(__dirname, 'node_modules/svelte/src/internal/init-operations.js')
+    },
     include: ['src/**/*.test.ts'],
     // Each file waits for the lazy imports it started (lazyModule): see the file for the ~55s it took off every run.
     // hang-bound-waits: vi.waitFor / vi.waitUntil wait for an OUTCOME, so they default to the shared
     // hang bound (src/test-setup/test-timeouts.ts) instead of vitest's 1s.
-    setupFiles: ['src/test-setup/settle-lazy-loads.ts', 'src/test-setup/hang-bound-waits.ts'],
+    setupFiles: ['src/test-setup/settle-lazy-loads.ts', 'src/test-setup/hang-bound-waits.ts', 'src/test-setup/cancelled-animations.ts'],
     // vitest's defaults (5s per test, 10s per hook) are wall-clock limits that failed tests on a
     // loaded runner for being slow, not wrong. A test fails on its outcome; these only stop a test
     // that will never finish, and sit above HANG_MS so the wait inside names the failure first.

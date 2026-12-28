@@ -63,7 +63,8 @@ internal sealed partial class ProcessRpcHandler
             var now = ActivityClock.GetUtcNow().UtcDateTime;
             foreach (var chatId in _queuedChats.Keys)
             {
-                if (!_chatQueue.IsThread(chatId) || !TryGetLiveProcess(chatId, out var managed))
+                var thread = _chatQueue.IsThread(chatId);
+                if ((!thread && !CameFromAnother(chatId)) || !TryGetLiveProcess(chatId, out var managed))
                 {
                     _threadSlots.TryRemove(chatId, out _);
                     continue;
@@ -82,7 +83,7 @@ internal sealed partial class ProcessRpcHandler
                 // other counts, also one the user started again by hand.
                 if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
                 else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
-                else if (!await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
+                else if (!thread || !await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
             }
             ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
             RetryWaitingThreads();
@@ -90,6 +91,9 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread rest", ex); }
         finally { Volatile.Write(ref _restTicking, 0); }
     }
+
+    /// <summary>A copy, or a thread that was resumed: it counts while it works, and is never stopped, for no chat lists it.</summary>
+    private bool CameFromAnother(string chatId) => _links.Get(_claudeQueue.SessionIdOf(chatId) ?? "")?.Parent is not null;
 
     /// <summary>
     /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be

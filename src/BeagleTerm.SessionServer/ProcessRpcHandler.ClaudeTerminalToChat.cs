@@ -95,6 +95,13 @@ internal sealed partial class ProcessRpcHandler
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             var cwd = resume.Cwd ?? terminal.LaunchCwd ?? sm.Cwd;
 
+            // Nobody else may start on it between the end of the one CLI and the start of the other.
+            if (TakeConversation(sessionId!, out var start) is { } taken)
+            {
+                await RefuseHandoverAsync(client, request, ClaudeTerminalToChat.Refusals.Busy, taken, ct);
+                return;
+            }
+            using var reserved = start;
             if (!await EndTerminalClaudeAsync(ownerPid, ct))
             {
                 await RefuseHandoverAsync(client, request, ClaudeTerminalToChat.Refusals.StopTimedOut,
@@ -103,7 +110,7 @@ internal sealed partial class ProcessRpcHandler
             }
             ServerLog.Log($"process.handover: claude {ownerPid} in terminal {terminalId} ended for a chat session={sessionId}");
 
-            var seed = TerminalChatSeed(configDir, sessionId!);
+            var seed = ConversationSeed(ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(configDir), sessionId)?.FullName, sessionId!);
             ManagedProcess chat;
             try
             {
@@ -167,23 +174,24 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// The transcript the chat opens on: Claude's own record of the conversation, as stream lines, and the marker that
-    /// tells the chat its next init must name this conversation (else it says the resume failed).
+    /// tells the chat its next init must name this conversation (else it says the resume failed), with what the chat says there.
     /// </summary>
-    private static List<byte[]> TerminalChatSeed(string configDir, string sessionId)
+    private static List<byte[]> ConversationSeed(string? file, string sessionId)
     {
         var seed = new List<byte[]>();
         try
         {
-            if (ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(configDir), sessionId) is { } file)
-                seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(file.FullName), sessionId);
+            if (file is not null) seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(file), sessionId);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // The chat opens without its history rather than not at all: the CLI still resumes the whole conversation.
-            RpcErrorScrub.LogFault("process.handover transcript seed", ex);
-            seed.Clear();
+            RpcErrorScrub.LogFault("claude transcript seed", ex);
         }
-        var marker = JsonSerializer.Serialize(new { type = "system", subtype = HandoverMarkerSubtype, session_id = sessionId });
+        var detail = seed.Count == 0 ? "Resumed here. Its earlier messages could not be shown, but Claude still has them."
+            : new FileInfo(file!) is { Exists: true, Length: > ClaudeTerminalToChat.MaxSeedBytes } ? "Resumed here. Only the newest of its earlier messages are shown above."
+            : "Resumed here.";
+        var marker = JsonSerializer.Serialize(new { type = "system", subtype = HandoverMarkerSubtype, session_id = sessionId, detail });
         seed.Add(Encoding.UTF8.GetBytes(marker + "\n"));
         return seed;
     }

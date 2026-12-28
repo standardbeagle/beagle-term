@@ -57,7 +57,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
   'connections:list', 'connections:resolve', 'copilot:transcript',
   'delivery:given', 'desktop:consoleRead', 'desktop:list', 'desktop:shutdownPreview', 'env:list', 'feedback:preview',
-  'file:read', 'files:download', 'filetree:list', 'filetree:stat',
+  'claudeconv:list', 'file:read', 'files:download', 'filetree:list', 'filetree:stat',
   'forward:list',
   'getBackgroundOutput', 'getEnvironment', 'getHistory', 'git:worktree:list',
   'history:recent', 'host:resources', 'hosts:list', 'listBackgroundProcesses', 'listJobs',

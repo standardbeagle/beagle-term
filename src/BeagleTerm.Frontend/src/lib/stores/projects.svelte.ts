@@ -44,6 +44,7 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { agentLaunchOf } from './agent-attachment';
 import { processActivity } from './process-activity.svelte';
 import { railGraph } from './rail.svelte';
+import { withEffectRoot } from '$lib/utils/effect-root.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { notificationStore } from './notifications.svelte';
@@ -495,7 +496,7 @@ let store: ReturnType<typeof createProjectsStore> | null = null;
 export function projectsStore(): ReturnType<typeof createProjectsStore> {
   if (!store) {
     railGraph();
-    store = createProjectsStore();
+    store = withEffectRoot(createProjectsStore).value;
   }
   return store;
 }

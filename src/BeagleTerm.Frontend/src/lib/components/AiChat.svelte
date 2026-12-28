@@ -135,6 +135,10 @@
     belowMessages?: Snippet;
     /** What this provider shows under a work-fold row (an ACP agent's terminals). */
     foldRowDetail?: FoldRowDetail;
+    /** More to do in a chat nobody has written in yet. */
+    emptyExtra?: Snippet;
+    /** A command the provider answers itself, wherever the chat stands: true, and it goes no further. */
+    onLocalCommand?: (content: string) => boolean;
     /** Extra overlays (permission/question dialogs). */
     overlays?: Snippet;
     /**
@@ -181,7 +185,7 @@
     inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -477,6 +481,10 @@
    * slash command that merely starts the same way still reaches it.
    */
   function runLocalCommand(content: string): boolean {
+    if (onLocalCommand?.(content)) {
+      session.inputValue = '';
+      return true;
+    }
     if (!pane) return false;
     if (/^\/term(inal)?-?here$|^\/term$/i.test(content)) {
       session.inputValue = '';
@@ -1001,6 +1009,7 @@
       <div class="empty-state">
         <p>{provider.emptyStateText}</p>
         <p class="hint">Type a message below and press Enter to send.</p>
+        {@render emptyExtra?.()}
       </div>
     {/if}
   </div>

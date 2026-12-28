@@ -53,7 +53,8 @@ internal sealed partial class ChatQueueService
         lock (st.Items) return st.Threads.FirstOrDefault(t => t.Id == threadId && !t.Hidden);
     }
 
-    private (string ChatId, ChatThread Thread)? ParentOf(string threadChatId)
+    /// <summary>The chat a thread was started from, and the thread as that chat lists it.</summary>
+    public (string ChatId, ChatThread Thread)? ParentOf(string threadChatId)
     {
         foreach (var st in _chats.Values)
             lock (st.Items)
