@@ -234,13 +234,12 @@ gone). Keep work, never keep clutter:
 
 - uncommitted changes, untracked files included (`git status --porcelain --untracked-files=all`) →
   **kept**, `kept: uncommitted changes`;
-- commits reachable from nothing else, not the base it was made from and not any remote-tracking ref
-  (`git rev-list --count HEAD --not <base> --remotes`) → **kept**, `kept: N unpushed commits`;
+- commits that neither the base it was made from nor main has → **kept**, `kept: N commits not on main`. Pushed is not
+  merged: it goes with its branch once its work is on main (§11);
 - otherwise → `git worktree remove` and `git branch -D bl/<id>`; the item says `removed`.
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
-"nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
-item, never its worktree. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
+"nothing to lose". A kept worktree is brought to main or dropped (§11); until then its item can't be removed or cleared. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
 keeps naming the earlier one in `keptWorktrees`. Where git had made the branch but not the folder, the branch is deleted if it
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
@@ -706,9 +705,40 @@ A plan answers with `order`, a short text that names the queued items' places. A
 5. **Fairness:** priority, then round robin by last start. Per-project caps and weights can come later.
 6. **Worktrees:** not for the first item; only for an item that starts while another item of the
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
-   holds uncommitted or unpushed work, in which case it is kept and the item says why.
+   holds work that is not on main, in which case it is kept and the item says why (§11).
 7. **Ended items:** the last 200 are kept (and any whose agent may still be at work, §5), with Retry, plus "Clear finished" (`backlog.clear`,
    `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)
    only through the web host or a relay.
+
+## 11. No work is left on an unmerged branch
+
+Decided by the user on 2026-12-27: every branch of a project ends as merged, or as dropped on record. How it lives:
+[branch-lifecycle](../../states/branch-lifecycle.md), a model that is driven against the service and a real repository.
+
+- **One owner** (`Branches/BranchLedger.cs`, over `BranchReader`): which work of a project's repositories is not on main. It
+  reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
+  title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
+  branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
+  (`backlog.kdl`, default 24). An open pull request counts as touched when it was last updated, so one that is green and that
+  nobody merges is left over as well.
+- **It holds new work**: no new item of the project starts, and each says for which branches it waits
+  (`waitingFor: leftovers`). Until this server has looked at a project once, its items wait too.
+- **Who settles it.** An agent whose terminal is still open is asked, once for each commit it got to. Else an item is queued at
+  the front, in the branch's own worktree, that merges or drops it. It needs no plan and waits for no leftover, its own or
+  another's. There is one for each commit the branch is at: if it ends with nothing done, the user is told and no second one is sent.
+- **Only for branches BeagleTerm made** (`bl/…`, `thread/…`) does an item come by itself, and only those go by themselves once
+  they are merged: worktree, branch, and the copy on the remote it was pushed to. A branch made by hand is listed and
+  holds new work, and waits for "Merge it" or "Drop it". A first look at an old repository would otherwise start an agent for each.
+- **Dropping** (`Branches/BranchDrops.cs`) takes a reason and the commit the caller saw. Files nobody committed are committed first.
+  Then a bundle of the commits is written and verified, then the record, and only then does the branch go. While somebody has its folder open or
+  its remote does not answer, that waits for a later look. The bundle is kept for 90 days in the server's data folder; to read one
+  back: `git fetch <bundle> <branch>`.
+- **Refused meanwhile**: `backlog.remove`, `backlog.clear` (which keeps such items and clears the rest) and closing a chat's thread.
+  The refusal names the branch and both ways on. Force is no way around it.
+- **Followed**: the projects the backlog has items or sources for, and those the user pinned; looked at every five minutes, when an
+  item ends, and when somebody asks.
+- **Surfaces**: "Not on main" in a project's page, a line in All projects, one notice when a branch becomes left over (never again for the same
+  commit), `bctl branches`, and the MCP tools `branch_list`, `branch_merge` and `branch_drop`. A paired device can look, and not merge or drop.

@@ -107,6 +107,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.finish", HandleFinish);
         On("backlog.planSettings", HandlePlanSettings);
         On("backlog.choseHost", HandleChoseHost);
+        On("backlog.branches", HandleBranches);
+        On("backlog.mergeBranch", HandleMergeBranch);
+        On("backlog.dropBranch", HandleDropBranch);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
         On("backlog.updateSource", HandleUpdateSource);
@@ -232,6 +235,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
             plans = PlansWire(null),
+            branches = BranchCountsWire(),
             choices = ChoicesWire(),
         };
     }
@@ -490,6 +494,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
             plans = PlansWire(null),
+            branches = BranchCountsWire(),
         }, ct);
     }
 
@@ -713,6 +718,12 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        // A move takes the task elsewhere and leaves nothing of it unsaid; removing it here forgets where its work is.
+        if (request.GetParam("move") is null && Service.Store.Get(id) is { } item && await Service.WorkLeftAsync(item, ct).ConfigureAwait(false) is { } left)
+        {
+            await RefuseAsync(client, request, left, "unmerged", ct);
+            return;
+        }
         var outcome = Service.Remove(id, request.GetParam("ifHeld") is { ValueKind: JsonValueKind.True }, Clean(request.GetStringParam("move"), MaxIdChars));
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { id, removed = true }, ct);
@@ -920,9 +931,10 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        var (outcome, removed) = Service.ClearEnded(key);
+        var left = await Service.WorkLeftAsync(Service.List().Where(i => !i.IsWaiting && !i.IsActive && (key is null || i.Project == key)), ct).ConfigureAwait(false);
+        var (outcome, removed) = Service.ClearEnded(key, left.Keys.ToHashSet(StringComparer.Ordinal));
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
-        else await client.ReplyAsync(request, new { removed }, ct);
+        else await client.ReplyAsync(request, new { removed, kept = left.Values.Distinct().ToArray() }, ct);
     }
 
     /// <summary>

@@ -67,7 +67,7 @@ public sealed class GitBacklogWorktreesTests : IDisposable
     }
 
     [Fact]
-    public async Task A_worktree_with_uncommitted_or_unpushed_work_is_kept_and_says_why()
+    public async Task A_worktree_whose_work_is_not_on_main_is_kept_and_says_why_pushed_or_not()
     {
         var repo = await NewRepo();
         var dirty = (await _worktrees.CreateAsync(repo, "bl_aaaaaaaaaa", CancellationToken.None))!;
@@ -79,7 +79,10 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(committed.Path, "fix.txt"), "fixed\n");
         await Git(committed.Path, "add", "fix.txt");
         await Git(committed.Path, "commit", "-q", "-m", "fix");
-        Assert.Equal("kept: 1 unpushed commit", await _worktrees.CleanupAsync(committed, CancellationToken.None));
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(committed, CancellationToken.None));
+        // As after a push: what a remote has is not on main for that.
+        await Git(committed.Path, "update-ref", "refs/remotes/origin/" + committed.Branch, "HEAD");
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(committed, CancellationToken.None));
         Assert.True(Directory.Exists(committed.Path));
     }
 

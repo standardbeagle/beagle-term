@@ -368,7 +368,8 @@ public sealed class BacklogMainTests : IDisposable
         s.OnExited("p-" + one, 0);
         live.Clear();
         Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
-        Assert.Equal((tip, "removed"), (s.Store.Get(one)!.Tip, s.Store.Get(one)!.WorktreeState));
+        // Pushed is not merged: its worktree stays for whoever brings it to main.
+        Assert.Equal((tip, "kept: 1 commit not on main"), (s.Store.Get(one)!.Tip, s.Store.Get(one)!.WorktreeState));
         await s.WatchAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Entered, State(two));
 

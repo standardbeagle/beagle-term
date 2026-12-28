@@ -63,8 +63,7 @@ internal interface IBacklogWorktrees
 /// earlier start still has the name. Not inside the checkout, so its own tooling never sees it; not
 /// loose beside it either, so the folder a person keeps their projects in lists projects only.</item>
 /// <item><b>Cleanup</b> (the user's rule: keep work, never keep clutter): a worktree with uncommitted changes
-/// (<c>status --porcelain</c>, untracked files included) or commits reachable from nothing else — not its base, not any
-/// remote-tracking ref — is KEPT and says why. Otherwise it is removed with <c>git worktree remove</c> and its branch
+/// (<c>status --porcelain</c>, untracked files included) or commits that neither its base nor main has is KEPT and says why. Otherwise it is removed with <c>git worktree remove</c> and its branch
 /// deleted. A check that fails keeps it: "could not tell" is never "nothing to lose".</item>
 /// </list>
 /// A chat's thread (<c>ProcessRpcHandler.ChatThreads</c>) uses the same rules under the prefix <c>thread</c>.
@@ -144,10 +143,12 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
         var status = await RepositoryGit.RunAsync(wt.Path, ["status", "--porcelain", "--untracked-files=all"], ct).ConfigureAwait(false);
         if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
         if (status.Stdout.Trim().Length > 0) return "uncommitted changes";
-        var unpushed = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", "HEAD", "--not", wt.BaseSha, "--remotes"], ct).ConfigureAwait(false);
-        if (unpushed.ExitCode != 0 || !int.TryParse(unpushed.Stdout.Trim(), out var count)) return "its commits could not be read";
-        if (count > 0) return $"{count} unpushed commit{(count == 1 ? "" : "s")}";
-        return null;
+        // Pushed is not merged: until its work is on main it stays, and goes with its branch then (BranchLedger).
+        var (reference, _) = await RepositoryGit.MainOfAsync(wt.Checkout, ct).ConfigureAwait(false);
+        string[] onMain = reference is null or "HEAD" ? [] : [reference];
+        var own = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", "HEAD", "--not", wt.BaseSha, .. onMain], ct).ConfigureAwait(false);
+        if (own.ExitCode != 0 || !int.TryParse(own.Stdout.Trim(), out var count)) return "its commits could not be read";
+        return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on main" : null;
     }
 
     private static string FirstLine(string s)

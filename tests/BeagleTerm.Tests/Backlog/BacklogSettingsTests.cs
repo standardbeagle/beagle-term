@@ -55,6 +55,8 @@ public sealed class BacklogSettingsTests : IDisposable
     [InlineData("= on")]
     [InlineData("plans \"off\"\nmax-running \"0\"")]
     [InlineData("max-running \"65\"")]
+    [InlineData("leftover-after \"0\"")]
+    [InlineData("leftover-after \"1000\"")]
     [InlineData("max-running 3")]
     [InlineData("max-running \"-1\"\nplans \"off\"")]
     public void AFileNobodyUnderstandsStartsNothingWithoutAPlan(string file)
@@ -62,6 +64,10 @@ public sealed class BacklogSettingsTests : IDisposable
         Assert.Equal(new BacklogSettings(true, 2), Read(file));
         Assert.Contains(BacklogSettings.FileName, Assert.Single(_log));
     }
+
+    [Fact]
+    public void ABranchIsLeftOverAfterADayOrWhatTheFileSays() =>
+        Assert.Equal((TimeSpan.FromHours(24), TimeSpan.FromHours(6)), (Read(null).LeftoverAfter, Read("leftover-after \"6\"").LeftoverAfter));
 
     [Fact]
     public void AFolderThatIsNotThereIsNoSetting() =>

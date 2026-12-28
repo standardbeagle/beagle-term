@@ -67,6 +67,9 @@ internal sealed partial class ProcessRpcHandler
         foreach (var chatId in _queuedChats.Keys) _chatQueue.AnnounceJudge(chatId);
     }
 
+    /// <summary>What a thread's branch holds that is not on main (the server's branch ledger), in words for the user.</summary>
+    internal Func<ChatThread, Task<string?>>? ThreadWorkLeft { get; set; }
+
     private void InitChatQueue()
     {
         _claudeQueue = new ClaudeChatQueueAgent(new ClaudeChatProcesses(this));
@@ -76,6 +79,7 @@ internal sealed partial class ProcessRpcHandler
         {
             ThreadHost = new ClaudeThreadHost(this),
             ThreadStore = _transcripts is null ? null : new ChatThreadStore(_transcripts),
+            WorkLeft = thread => ThreadWorkLeft?.Invoke(thread) ?? Task.FromResult<string?>(null),
         };
         _claudeQueue.Queue = _chatQueue;
         // A chat continuing in a terminal (D8) sends nothing until it is back.
