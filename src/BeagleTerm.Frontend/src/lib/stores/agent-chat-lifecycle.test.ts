@@ -39,7 +39,7 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   const recorded: string[] = [];
   const watchers = new Map<string, { created(id: string, resumeRefused?: boolean): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
-  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>() };
+  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>(), keepOnHost: false };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
@@ -200,6 +200,15 @@ describe('teardown', () => {
     restarting.lifecycle.requestRestart();
     restarting.lifecycle.teardown(true);
     expect(restarting.closed).toEqual([]);
+  });
+
+  it('a close that keeps the conversation on its host ends nothing there', () => {
+    const h = harness();
+    h.lifecycle.create();
+    h.lifecycle.bind(h.creates[0], 's-1');
+    h.slot.keepOnHost = true;
+    h.lifecycle.teardown(true);
+    expect(h.closed).toEqual([]);
   });
 
   it('closing during an attach closes the session it named', () => {

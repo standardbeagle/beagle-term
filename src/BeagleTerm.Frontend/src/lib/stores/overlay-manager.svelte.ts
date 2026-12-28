@@ -16,6 +16,7 @@ import {
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore, PendingOverlayRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import { consoleStore } from './console.svelte';
 import { centerFocus } from './center-focus.svelte';
@@ -105,7 +106,7 @@ const nullAiChatSession: AiChatSession = {
   // session replaces it, and a stale-looking clock is the safer of the two lies.
   lastActivityAt: 0,
   updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
-  renewCorrelationId: () => '', closing: false,
+  renewCorrelationId: () => '', closing: false, keepOnHost: false, inTerminal: false,
   settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {}
 };
 
@@ -637,6 +638,33 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const slot = overlay?.chatForProcess(processId);
     if (overlay && slot) overlay.closeChat(slot.kind, slot.id);
   }));
+
+  // A chat with nothing behind it goes with one press, and its host keeps the conversation: closing it is not ending it.
+  $effect(() => {
+    const slotOf = (desktopId: string, processId: string) => overlayStates.get(desktopId)?.chatForProcess(processId);
+    const recordOf = (desktopId: string, processId: string) => slotOf(desktopId, processId)?.session.sessionId
+      ?? desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId)?.agentChatId;
+    return agentProcesses.registerDeadChats({
+      has(desktopId, processId) {
+        const session = slotOf(desktopId, processId)?.session;
+        if (!session || session.isConnected || session.pendingStart || session.inTerminal) return false;
+        // Not reached, or held by another window: its agent may well run.
+        const recordId = recordOf(desktopId, processId);
+        if (recordId && interruptions.reasonFor(recordId) === 'unverified') return false;
+        const host = typeof session.init?.sessionManagerId === 'string'
+          ? sessionManagerStore.getSessionManager(session.init.sessionManagerId)?.state : undefined;
+        return host === 'connected' || host === 'retired';
+      },
+      dismiss(desktopId, processId) {
+        const slot = slotOf(desktopId, processId);
+        if (!slot) return;
+        const recordId = recordOf(desktopId, processId);
+        slot.session.keepOnHost = true;
+        overlayStates.get(desktopId)?.closeChat(slot.kind, slot.id);
+        if (recordId) send('desktop:forgetAttachment', { id: recordId });
+      }
+    });
+  });
 
   // A chat's id is known once it binds (`*:created`, or the /claude spawn); its process records it
   // so a reload reopens the chat into the same process. Driven by the (reactive) desktop list, not

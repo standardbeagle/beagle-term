@@ -304,6 +304,8 @@ export interface AgentChatSessionSlot {
    * because an answer can come after the chat was unmounted and shown again.
    */
   readonly replacedAttempts: Set<string>;
+  /** Closing takes the chat off the desktop and ends nothing on its host (`AiChatSession.keepOnHost`). */
+  readonly keepOnHost?: boolean;
 }
 
 export function createAgentChatLifecycle(
@@ -644,6 +646,10 @@ export function createAgentChatLifecycle(
         && slot.pendingStart.correlationId === pendingCreateId) {
         holdCreateForRemount(pendingCreateId, types);
       }
+      return;
+    }
+    if (slot.keepOnHost) {
+      slot.pendingStart = null;
       return;
     }
     if (boundSessionId) {

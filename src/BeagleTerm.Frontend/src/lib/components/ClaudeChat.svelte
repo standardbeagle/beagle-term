@@ -261,6 +261,7 @@
   /** Applies a handover state the daemon sent (reply, notification, transcript). Null: it is over. */
   function applyHandover(raw: unknown) {
     handover = parseHandover(raw);
+    session.inTerminal = handover !== null;
     if (handover) {
       session.isConnected = false;
       session.isProcessing = false;
@@ -1905,7 +1906,7 @@
 
       // The user closed this chat (not: it was unmounted) before its CLI ever came up. The
       // recovered chat it replaced goes with it — closing is the act that discards a transcript.
-      if (sess.closing) forgetSuperseded();
+      if (sess.closing && !sess.keepOnHost) forgetSuperseded();
       if (sess.closing && processId) agentTurns.forget(processId);
     };
   }

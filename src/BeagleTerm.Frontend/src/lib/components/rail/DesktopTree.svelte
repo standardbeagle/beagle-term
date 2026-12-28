@@ -69,6 +69,7 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { desktopProjectLead, type ProjectLead } from '$lib/utils/desktop-project-lead';
   import { desktopBadges } from '$lib/terminal/activity-badges';
+  import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
@@ -1007,7 +1008,7 @@
             onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
             dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
             settling={settlingKey === node.key}
-            actions={pid && proc?.type === 'pty' && proc.state === 'exited' ? endedActions : undefined}
+            actions={pid && ((proc?.type === 'pty' && proc.state === 'exited') || (proc?.type === 'agent' && agentProcesses.isChatDead(desktop.id, pid))) ? endedActions : undefined}
           />
           {#snippet endedActions()}
             <EndedTileActions desktopId={desktop.id} processId={pid!} compact />

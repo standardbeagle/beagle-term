@@ -274,6 +274,13 @@ export interface AiChatSession {
    * not a signal and is not reverted, which is the whole reason this one is not `$state`.
    */
   readonly closing: boolean;
+  /**
+   * The close under way only takes the chat off the desktop: what its host keeps of the conversation stays there
+   * (`agentProcesses.dismissChat`). A plain field, as {@link closing} is; cleared by `open()`.
+   */
+  keepOnHost: boolean;
+  /** The conversation goes on in a terminal ("Open in terminal"), so the chat is not disconnected for good. A plain field. */
+  inTerminal: boolean;
   /** Background the session (hide but keep alive). */
   background(onDone?: () => void): void;
   /** Bring a backgrounded session to the foreground. */
@@ -417,6 +424,8 @@ export function createAiChatSession(
   // Deliberately NOT $state. Read from a component's teardown, which runs while Svelte has
   // reverted every signal to its pre-batch value — see the interface remarks on `closing`.
   let _closing = false;
+  let _keepOnHost = false;
+  let _inTerminal = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
   const _replacedAttempts = new Set<string>();
@@ -674,6 +683,8 @@ export function createAiChatSession(
       // match this new one and bind it to a dead backend session.
       _correlationId = crypto.randomUUID();
       _closing = false;
+      _keepOnHost = false;
+      _inTerminal = false;
       _pendingStart = null;
       _replacedAttempts.clear();
       _resumeRefused = false;
@@ -709,6 +720,10 @@ export function createAiChatSession(
     },
 
     get closing() { return _closing; },
+    get keepOnHost() { return _keepOnHost; },
+    set keepOnHost(v) { _keepOnHost = v; },
+    get inTerminal() { return _inTerminal; },
+    set inTerminal(v) { _inTerminal = v; },
 
     close() {
       // Set BEFORE reset, on a plain field — see the interface remarks on `closing`.
