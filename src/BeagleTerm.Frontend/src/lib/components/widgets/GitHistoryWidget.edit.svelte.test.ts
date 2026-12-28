@@ -102,6 +102,14 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         summary: { id: 'p1', by: 'Claude', title: p.name, onto: p.onto, commits: commits.length, becomes: p.steps.length, conflicts: false, fileCount: 0, answers: 0 },
       };
     },
+    canTest: false,
+    testRun: null as Record<string, unknown> | null,
+    testResults: [] as Record<string, unknown>[],
+    /** The files after a commit are those of all up to it, whatever their order. */
+    trees: (): string[] => {
+      const steps = state.at ? state.versions[state.at - 1].steps : commits.map(([hash]) => [hash]);
+      return steps.map((_, i) => `tree ${steps.slice(0, i + 1).flat().sort().join(' ')}`);
+    },
     preview(proposal?: string): Record<string, unknown> {
       if (proposal && h.proposal) {
         const p = h.proposal;
@@ -129,6 +137,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         canPutParts: h.canPutParts,
         openFiles: h.open.map((f) => ({ ...now.uncommitted?.find((u) => u.path === f.path), ...f })), changedFiles: h.open.length, untrackedFiles: 0,
         uncommitted: now.uncommitted?.length ? 'texts1' : null,
+        canTest: h.canTest, resultCommits: h.trees().map((tree, i) => ({ tree, from: now.steps[i] })),
         steps: now.steps, messages: now.messages, draft: h.draft(), proposal: h.offer(false), remoteCopy: state.at ? null : h.copy,
       };
     },
@@ -136,6 +145,17 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       h.calls.push(method);
       h.sent.push([method, p]);
       await h.gate;
+      if (method === 'git:historyTestResults') {
+        return { ok: true, value: { run: h.testRun, results: h.testResults.filter((r) => r.command === p.command && p.trees.includes(r.tree)) } };
+      }
+      if (method === 'git:historyTest') {
+        h.testRun = { command: p.command, first: p.first, phase: 'running', total: 3, finished: 0, tree: h.trees()[0] };
+        return { ok: true, value: { started: true, run: h.testRun } };
+      }
+      if (method === 'git:historyTestStop') {
+        h.testRun = { ...h.testRun, phase: 'done', problem: 'stopped', tree: null };
+        return { ok: true, value: { stopped: true } };
+      }
       if (h.failNext) { h.failNext = false; return { ok: false, error: { code: 'x', message: 'Git command failed' } }; }
       if (method === 'git:historyPreview') return { ok: true, value: h.preview(p.proposal) };
       if (method === 'git:historyChanges') return { ok: true, value: h.changes };
@@ -191,6 +211,85 @@ const settled = async () => {
 const button = (name: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent!.trim() === name)!;
 const press = (key: string, extra: KeyboardEventInit = {}) =>
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+
+describe('tests of each commit in GitHistoryWidget', () => {
+  const field = (label: string) => host!.querySelector<HTMLInputElement>(`.test #${[...host!.querySelectorAll<HTMLLabelElement>('.test label')].find((l) => l.textContent === label)!.htmlFor}`)!;
+  const type = async (label: string, text: string) => {
+    field(label).value = text;
+    field(label).dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+  };
+  const marks = () => after().map((r) => r.querySelector('.mark')?.textContent ?? null);
+  const say = () => host!.querySelector('.test [role=status]')!.textContent;
+  const submit = () => host!.querySelector<HTMLButtonElement>('.test [type=submit]')!;
+  const result = (tree: string, outcome: string, cause: string, tail = '') => ({ command: 'npm test', tree, outcome, cause, tail, at: '2026-12-27T20:00:00Z' });
+
+  it('runs the command on exactly the result on screen, and marks each commit', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    expect(submit().disabled).toBe(true);
+    await type('Command', ' npm test ');
+    await type('Run once first', 'npm ci');
+    submit().click();
+    await waitFor(() => say()!.includes('Testing commit 1 of 3'), 'the run');
+    expect(h.sent.find(([m]) => m === 'git:historyTest')![1]).toEqual({ command: 'npm test', first: 'npm ci', head: 'h1', ontoHash: 'base', version: 0, onto: 'main', again: false });
+    expect(marks()).toEqual(['not tested', 'not tested', 'testing…']);
+
+    const [one, two, three] = h.trees();
+    h.testResults = [result(one, 'passed', ''), result(two, 'failed-verdict', 'exit-1', 'expected 1, was 2'), result(three, 'infra-failed', 'tool-missing')];
+    h.testRun = { ...h.testRun, phase: 'done', finished: 3, tree: null };
+    await waitFor(() => marks()[2] === 'passed', 'the results');
+    expect(marks()).toEqual(['could not run: program not found', 'failed', 'passed']);
+    // Only said: the button stays.
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('1 of 3 commits fails.');
+    expect(submit().textContent).toBe('Test the other 1');
+    after()[1].click();
+    await tick();
+    expect(host!.querySelector('.detail')!.textContent).toContain('expected 1, was 2');
+  });
+
+  it('keeps the marks of commits with the same files after an edit, and knows the command the next time', async () => {
+    localStorage.setItem('beagle.history-test.v1', JSON.stringify([['', { command: 'npm test', first: '' }]]));
+    const h = fakeHost();
+    h.canTest = true;
+    h.testResults = h.trees().map((tree) => result(tree, 'passed', ''));
+    render(h);
+    await waitFor(() => marks().every((m) => m === 'passed'), 'the results from before');
+    expect(field('Command').value).toBe('npm test');
+    expect(host!.querySelector('.apply .tested')!.textContent).toBe('All 3 commits pass.');
+    expect(submit().textContent).toBe('Test again');
+
+    // The newest one below the one before it: only the files in the middle are new.
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    await waitFor(() => marks().includes('not tested'), 'the new files');
+    expect(marks()).toEqual(['passed', 'not tested', 'passed']);
+    expect(submit().textContent).toBe('Test the other 1');
+  });
+
+  it('stops, and says so', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    render(h);
+    await type('Command', 'npm test');
+    submit().click();
+    await waitFor(() => !!button('Stop'), 'the run');
+    await waitFor(() => !button('Stop').disabled, 'Stop');
+    button('Stop').click();
+    await waitFor(() => say()!.startsWith('Stopped.'), 'the end');
+    expect(host!.querySelector<HTMLDetailsElement>('.test')!.open).toBe(true);
+    expect(marks()).toEqual([null, null, null]);
+  });
+
+  it('is not there with an older session server', () => {
+    render(fakeHost());
+    expect(host!.querySelector('.test')).toBeNull();
+  });
+});
 
 describe('changed files in GitHistoryWidget', () => {
   const list = () => host!.querySelector('.open-files')!.textContent!.replace(/\s+/g, ' ');

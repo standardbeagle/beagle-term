@@ -22,8 +22,10 @@
   import { Pusher } from './history-push.svelte';
   import HistoryQuestion from './HistoryQuestion.svelte';
   import HistorySplit from './HistorySplit.svelte';
+  import HistoryTest from './HistoryTest.svelte';
+  import { markText, Tester } from './history-test.svelte';
   import { commitOf, moveInto, partText, pieceKey, splitOff, type ChangedFile } from './history-split';
-  import { dateText } from '$lib/utils/formats.svelte';
+  import { dateText, stamp } from '$lib/utils/formats.svelte';
   import { type Answer, answer, fileName, keyOf, type QuestionKey, type Take } from './history-answers';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
@@ -79,9 +81,19 @@
   const preview = $derived(inPieces(sent, plan));
   const base = $derived(preview ? baseName(preview) : 'the new base');
   const result = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
+  const tester = new Tester(() => client, () => preview);
+  /** What is on screen is the draft as it is now, so that a mark stands beside the commit it is about. */
+  const showsTests = $derived(!!preview?.draft && preview.canTest && !!preview.resultCommits?.length && !peeking && !draft.updating);
+  const markOf = (row: ResultRow) => (showsTests ? tester.markOf(row) : null);
+  /** A commit that did not pass is never inside a line of many. */
+  const fails = (hash: string): boolean => {
+    const row = all?.after.find((r) => r.hash === hash);
+    const mark = row && markOf(row);
+    return mark === 'failed' || mark === 'not-run';
+  };
   /** What is on screen, with every commit, also the ones a line stands for. */
   const all = $derived(result && peeking && preview ? asItIs(preview) : result);
-  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing || h === splitting));
+  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing || h === splitting || fails(h)));
   /** What an action on the selected commit is about, oldest first. */
   const chosen = $derived.by(() => {
     if (selected === null) return [];
@@ -685,6 +697,7 @@
 {/snippet}
 
 {#snippet afterRow(row: ResultRow)}
+  {@const mark = markOf(row)}
   {@const isSelected = row.sources.some((s) => marked.has(s.hash))}
   <button
     type="button"
@@ -703,6 +716,7 @@
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
       {#if partText(plan, row.hash)}<span>{partText(plan, row.hash)}</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
+      {#if mark}<span class="mark {mark}">{markText(mark, tester.resultOf(row))}</span>{/if}
       <span class="outcome">{outcomeText(row, base, whoseAnswers(preview))}</span>
     </span>
   </button>
@@ -871,9 +885,13 @@
           after={result.after.length}
           busy={loading || pending || draft.updating}
           writing={writingNow}
+          tested={showsTests ? tester.verdict : null}
           onSettled={(applied) => { if (applied) ticked.clear(); void load(wanted); }}
         />
         </div>
+      {/if}
+      {#if preview.draft && preview.canTest && preview.resultCommits?.length}
+        <HistoryTest {tester} {connected} busy={loading || pending || draft.updating} />
       {/if}
       {#if preview.draft}
         <HistoryPush
@@ -1062,6 +1080,13 @@
           {#if selectedResult && selectedResult.sources.length > 1 && leads(plan, selectedRow.hash)}
             <span>Folded in: {selectedResult.sources.slice(1).map((s) => s.subject).join(', ')}</span>
           {/if}
+          {#if showsTests && selectedResult}
+            {@const tested = tester.resultOf(selectedResult)}
+            {#if tested}
+              <span>Test of {stamp(tested.at)}: {markText(tester.markOf(selectedResult) ?? 'none', tested)}</span>
+              {#if tested.outcome.outcome !== 'passed' && tested.tail}<pre>{tested.tail}</pre>{/if}
+            {/if}
+          {/if}
           {#if preview.draft}
             <div class="actions" role="group" aria-label="Change this commit">
               {#if leads(plan, selectedRow.hash)}
@@ -1235,6 +1260,8 @@
   .subject { font-weight: 600; }
   .meta { display: flex; gap: 8px; font-size: calc(11 * var(--px)); }
   .meta .outcome, .meta .fate { overflow: hidden; text-overflow: ellipsis; }
+  .mark.passed { color: var(--intent-success); }
+  .mark.failed, .mark.not-run { color: var(--intent-warning); font-weight: 600; }
   .chip { border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 6px; }
   path { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
   path.conflict { stroke: var(--intent-warning); }

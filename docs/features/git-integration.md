@@ -377,9 +377,19 @@ offers to push, for as long as your draft has no edits.
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux (WSL and SSH hosts included), Windows and macOS.
 
-### Test each commit: the session server's part
+### Test each commit
 
-The window does not offer this yet. The session server can run a command on every commit that the preview would make, oldest first.
+Open **Test each commit** in the preview and give a command, such as `npm test`. BeagleTerm runs it on every commit that your
+branch would have, oldest first, before you apply anything. That includes commits that stay as they are. Your files and your branch are not touched.
+
+- **Run once first** is for what the tests need, such as `npm ci`. This window remembers both commands for the repository on that host.
+- Each commit on the right says **passed**, **failed**, **could not run** or **not tested**. Choose one to see when it was tested
+  and, when it did not pass, the last lines of its output.
+- Beside **Apply** you see how many fail. You can apply all the same.
+- After an edit, **Test the other 2** runs only the commits that have no result yet. When all have one, **Test again** runs them all.
+- You can close the panel during a run. It goes on, and the panel shows it again when you open it.
+
+Where the tests run, and what is kept:
 
 - The commits are tested in a repository of their own under BeagleTerm's data folder. It reads the objects of yours and writes nothing
   into it. It has none of your hooks, remotes or branches, no submodules, and no ignored files such as `.env`.
