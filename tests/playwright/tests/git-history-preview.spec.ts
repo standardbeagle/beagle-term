@@ -509,3 +509,50 @@ test('A commit is split, a part of it goes into another commit, and Go back puts
   await expect(view).toContainText('feature is back on its earlier commits.');
   expect([git('rev-parse', 'feature'), files()]).toEqual([old, before]);
 });
+
+test('Each commit of the result is tested before Apply, and an edit keeps the results that still hold', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const commit = (file: string, text: string, message: string) => {
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  commit('.gitignore', 'packages\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'filter\n', 'Add a filter');
+  commit('list.txt', 'half done\n', 'Sort the list');
+  commit('list.txt', 'sorted\n', 'Finish the sorting');
+  const state = () => [git('for-each-ref'), git('--no-optional-locks', 'status', '--porcelain', '--ignored')].join('\n');
+  const before = state();
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  await view.getByText('Test each commit').click();
+  await view.getByLabel('Run once first').fill('touch packages');
+  await view.getByLabel('Command', { exact: true }).fill('test -e packages && ! grep half list.txt');
+  await view.getByRole('button', { name: 'Test 3 commits' }).click();
+
+  await expect(after.getByRole('button')).toHaveText([/Finish the sorting.*passed/s, /Sort the list.*failed/s, /Add a filter.*passed/s]);
+  await expect(view).toContainText('1 of 3 commits fails.');
+  await after.getByRole('button', { name: /Sort the list/ }).click();
+  await expect(view.locator('.detail pre').last()).toContainText('half done');
+  const shot = test.info().outputPath('rebase-tested.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-tested', { path: shot, contentType: 'image/png' });
+
+  // Folded together, the commit has the files that passed: nothing has to run again.
+  await after.getByRole('button', { name: /Finish the sorting/ }).click();
+  await page.keyboard.press('f');
+  await expect(after.getByRole('button')).toHaveText([/Sort the list.*passed/s, /Add a filter.*passed/s]);
+  await expect(view).toContainText('All 2 commits pass.');
+  expect(state()).toBe(before);
+});

@@ -835,7 +835,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitHistoryTestStopRequest p: Required(p.Cwd, "cwd"); break;
             case GitHistoryTestResultsRequest p:
-                Required(p.Cwd, "cwd"); CommandLine(p.Command, "command");
+                Required(p.Cwd, "cwd"); if (p.Command is not null) CommandLine(p.Command, "command");
                 if (p.Trees is null || p.Trees.Count > GitHistoryPreviewService.MaxCommits) throw new GitRequestValidationException("'trees' must name the files of the commits");
                 foreach (var tree in p.Trees) FullHash(tree, "trees");
                 break;
@@ -1121,7 +1121,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         }
         _ = Tests?.Tidy();
         // Not for a proposal: a run is about the user's own draft.
-        if (p.Proposal is null && result is { NewCommits: { } commits, OntoHash: { } ontoHash })
+        if (p.Proposal is null && result is { ResultCommits: { } commits, OntoHash: { } ontoHash })
             Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
         return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
@@ -1321,9 +1321,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private object HistoryTestResults(GitHistoryTestResultsRequest p) => new
     {
         run = Wire(Tests?.RunOf(p.Cwd, p.Branch)),
-        results = (Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
+        results = (p.Command is null ? [] : Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
         {
-            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode, tail = r.Tail, at = r.At, durationMs = r.DurationMs,
+            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode,
+            // Asked for every second, with up to 200 of these.
+            tail = r.Outcome.Outcome == RunOutcome.Passed ? null : r.Tail, at = r.At, durationMs = r.DurationMs,
         }).ToArray(),
     };
 

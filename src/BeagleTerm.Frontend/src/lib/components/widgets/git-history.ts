@@ -131,6 +131,10 @@ export interface HistoryPreview {
   draft: HistoryDraft | null;
   proposal: Proposal | null;
   remoteCopy: RemoteCopy | null;
+  /** The commits the branch would have, oldest first: the files of each, by git's name, and what it is made of. Null while that is open. */
+  resultCommits: { tree: string; from: string[] }[] | null;
+  /** The host can run a command on each of them. */
+  canTest: boolean;
 }
 
 const OUTCOMES: readonly string[] = ['same', 'replayed', 'known', 'already-there', 'dropped', 'empty', 'conflict', 'unknown'];
@@ -199,6 +203,8 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     draft: extractDraft(data.draft),
     proposal: extractProposal(data.proposal),
     remoteCopy: extractCopy(data.remoteCopy, str(data.branch)),
+    resultCommits: Array.isArray(data.resultCommits) ? records(data.resultCommits).map((c) => ({ tree: str(c.tree), from: strings(c.from) })) : null,
+    canTest: data.canTest === true,
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
     head: str(data.head) || null,

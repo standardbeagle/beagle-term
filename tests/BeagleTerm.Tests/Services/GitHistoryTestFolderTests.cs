@@ -31,6 +31,30 @@ public sealed class GitHistoryTestFolderTests
         Assert.Equal(before, Files(repo.Path));
     }
 
+    [SkippableTheory]
+    [InlineData(1, new[] { 0, 2, 1 })]
+    [InlineData(3, new[] { 0, 1, 2 })]
+    public async Task CommitsThatStayAsTheyAre_AreTestedToo(int kept, int[] order)
+    {
+        using var repo = Feature();
+        var before = Files(repo.Path);
+
+        var (folder, commits) = await Prepare(repo, order);
+
+        var theirs = repo.Git("rev-list", "--reverse", "main..feature").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(order.Select(i => "abc"[i].ToString()), commits.Select(c => c.Subject));
+        Assert.Equal(theirs.Take(kept), commits.Take(kept).Select(c => c.Hash));
+        Assert.Equal(order.Select(i => theirs[i]), commits.SelectMany(c => c.From));
+        // Oldest first, and also after a test tidied up the folder's own objects.
+        foreach (var commit in commits)
+        {
+            Assert.Null(await folder.CheckOutAsync(commit, default));
+            Assert.Equal(commit.Tree, repo.GitIn(folder.Files, "rev-parse", "HEAD^{tree}"));
+            repo.GitIn(folder.Files, "gc", "-q", "--prune=now");
+        }
+        Assert.Equal(before, Files(repo.Path));
+    }
+
     [SkippableFact]
     public async Task WhatATestLeaves_IsGoneForTheNextCommit_ButIgnoredFilesStay()
     {
