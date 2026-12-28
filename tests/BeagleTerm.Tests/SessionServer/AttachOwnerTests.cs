@@ -8,7 +8,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// The window an attach leaves holding a terminal is the one that hears of its end, whatever happens while the attach is
-/// under way. The tests act at the moment the displaced window is told, which is after the claim and before the reply.
+/// under way. The tests act from inside the attach, after its claim: as the displaced window is told, or as the reply goes out.
 /// </summary>
 [Trait("Category", "Integration")]
 public class AttachOwnerTests
@@ -75,14 +75,19 @@ public class AttachOwnerTests
         }
     }
 
-    /// <summary>The window goes away while its attach is under way, and what it held was released before the claim was there.</summary>
+    /// <summary>
+    /// The window goes away while its attach is under way, and what it held was released before the claim was there. It goes as
+    /// its reply is written: the attach waits for that, and not for the displaced window to be told, which can come after its end.
+    /// </summary>
     [Fact]
     public async Task AWindowThatIsGoneByTheReply_HoldsNothing()
     {
         await using var daemon = Daemon.CreateIsolatedForTests();
-        ServerClient? leaving = null;
-        await using var first = await DaemonWireClient.ConnectAsync(daemon, beforeLine: OnDisplaced(() => leaving!.MarkDisconnectCleanupStarted()));
-        await using var second = await DaemonWireClient.ConnectAsync(daemon, beforeLine: (client, _) => leaving = client);
+        await using var first = await DaemonWireClient.ConnectAsync(daemon);
+        await using var second = await DaemonWireClient.ConnectAsync(daemon, beforeLine: (client, line) =>
+        {
+            if (IsAttachReply(line)) client.MarkDisconnectCleanupStarted();
+        });
         var process = await SpawnAsync(daemon, first);
 
         await AttachAsync(second, process, takeover: process.AttachedClientId);
@@ -98,6 +103,13 @@ public class AttachOwnerTests
         using var message = JsonDocument.Parse(line);
         if (message.RootElement.TryGetProperty("method", out var method) && method.GetString() == "process.displaced") act();
     };
+
+    private static bool IsAttachReply(string line)
+    {
+        using var message = JsonDocument.Parse(line);
+        return message.RootElement.TryGetProperty("result", out var result)
+            && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("processId", out _);
+    }
 
     private static Task<JsonElement> AttachAsync(DaemonWireClient window, ManagedProcess process, string? takeover) =>
         AskAsync(window, "process.attach", new { processId = process.Id, cols = 80, rows = 24, takeover });
