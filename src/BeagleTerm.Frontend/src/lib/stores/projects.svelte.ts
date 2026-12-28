@@ -36,6 +36,7 @@
  * run's path resolves through `launchIdentity` exactly as a tile's does — and shown under their
  * project as info lines.
  */
+import { backlogStore } from './backlog.svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { taskStore } from './tasks.svelte';
@@ -46,13 +47,14 @@ import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { notificationStore } from './notifications.svelte';
+import { isUnconfirmed } from './given-list.svelte';
 import { projectRegistry } from './project-registry.svelte';
 import { runLineSources } from './run-line-sources.svelte';
 // Core's own sources of info lines: the check runs, and finished program-status records (OSC 7501).
 // Others register from their own code.
 import '$lib/utils/check-run-lines';
 import '$lib/utils/program-status-run-lines';
-import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
+import { buildProjects, folderKeyOf, projectKeyOf, windowKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
 import type { RunLine } from '$lib/utils/project-runs';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -332,7 +334,9 @@ function createProjectsStore() {
     return runLineSources.all.flatMap((source) => source.lines(runContext).map((line) => ({ ...line, source: source.id })));
   }
 
-  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now()));
+  const waiting = $derived(new Set(backlogStore.hosts.flatMap((h) => Object.values(h.items)
+    .filter((i) => i.state === 'entered' || i.state === 'ready' || i.state === 'queued').map((i) => windowKeyOf(i.project, h.hostKey)))));
+  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now(), waiting));
 
   /** "Other terminals" unfolded: false until the user opens it; remembered as a UI preference. */
   let otherOpen = $state(false);
@@ -441,7 +445,7 @@ function createProjectsStore() {
       for (const entry of projectRegistry.all)
         if (entry.key === projectKey && entry.pinned)
           void projectRegistry.setPinned(entry, false).then((refused) => {
-            if (refused) notificationStore.showToast('Project not unpinned', refused, 'warning');
+            if (refused) notificationStore.showToast(isUnconfirmed(refused) ? 'Unpin not confirmed' : 'Project not unpinned', refused, 'warning');
           });
       const next = pins.filter((p) => p.projectKey !== projectKey);
       if (next.length === pins.length) return;

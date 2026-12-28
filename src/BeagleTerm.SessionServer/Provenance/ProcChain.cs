@@ -143,6 +143,7 @@ internal static class ProcChain
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardInputEncoding = BeagleTerm.Utilities.ProcessRunner.StdinEncoding,
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);

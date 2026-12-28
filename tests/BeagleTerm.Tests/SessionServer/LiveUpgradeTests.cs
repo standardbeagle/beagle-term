@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities.UiActions;
 using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.StatusItems;
 using BeagleTerm.Tests.Helpers;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -327,6 +331,149 @@ public sealed class LiveUpgradeTests
         }
     }
 
+    /// <summary>
+    /// The status-bar items and UI actions a program set are there on the successor before the program says them again, with
+    /// the age the item had. They used to be gone until then: about five minutes for the AI usage display. What an owner
+    /// that is no terminal of the donor left behind does not come over, and the rest still ends with its terminal.
+    /// </summary>
+    [SkippableFact]
+    public async Task Upgrade_KeepsTheStatusItemsAndActionsOfTheTerminalsThatMove()
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        const string gone = "ended-terminal";
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(donor);
+            var token = ProcessTokens.TokenOf(processId);
+            JsonElement set;
+            await using (var program = await DaemonWireClient.ConnectAsync(donor))
+            {
+                Result(await program.RequestAsync("status.set", new
+                {
+                    callerToken = token, key = "usage", text = "42%", title = "this week", tone = "warn", click = "ai-usage",
+                    segments = new[] { new { text = "a 42%", tone = "ok", click = "ai-usage a" } },
+                    tooltip = new[] { new { heading = "Accounts", rows = new[] { new { label = "a", value = "42%" } } } },
+                }), "status.set");
+                Result(await program.RequestAsync("action.register", new
+                {
+                    callerToken = token, id = "upgrade-count", title = "Count", targets = new[] { "folder" }, command = new[] { "wc", "-l" },
+                }), "action.register");
+                set = ItemOf(Result(await program.RequestAsync("status.list", new { }), "status.list on the donor"), processId)!.Value;
+            }
+            Assert.Null(donor.HandlerForTests<StatusRpcHandler>().Store.SetPushed(gone, "left", "behind", null, null, null, out _));
+            Assert.Null(donor.HandlerForTests<UiActionRpcHandler>().Store.Register(
+                new UiActionSpec("upgrade-left", "Left", null, ["folder"], UiActionRules.WhenAny, ["true"]), gone, null, false, out _));
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            await using var client = await DaemonWireClient.ConnectAsync(successor);
+            var items = Result(await client.RequestAsync("status.list", new { }), "status.list on the successor");
+            var moved = ItemOf(items, processId);
+            Assert.True(moved is not null, $"the item came over: {items}");
+            // Everything a window is told about it, updatedAt included.
+            Assert.Equal(set.GetRawText(), moved.Value.GetRawText());
+            Assert.Null(ItemOf(items, gone));
+            var actions = Result(await client.RequestAsync("action.list", new { }), "action.list on the successor").GetProperty("actions")
+                .EnumerateArray().Where(a => a.GetProperty("source").GetString() == UiActionRules.SourceTerminal).ToList();
+            var action = Assert.Single(actions);
+            Assert.Equal(("upgrade-count", processId), (action.GetProperty("id").GetString(), action.GetProperty("ownerProcessId").GetString()));
+
+            // The item and the action end with their terminal on the successor too.
+            Result(await client.RequestAsync("process.kill", new { processId }), "process.kill");
+            using var hang = TestTimeouts.HangToken();
+            while (successor.HandlerForTests<StatusRpcHandler>().Store.List().Any(i => i.OwnerProcessId == processId)
+                   || successor.HandlerForTests<UiActionRpcHandler>().Store.Get("upgrade-count") is not null)
+            {
+                await Task.Delay(50, hang.Token);
+            }
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+
+        static JsonElement? ItemOf(JsonElement list, string owner) => list.GetProperty("items").EnumerateArray()
+            .Where(i => i.GetProperty("ownerProcessId").GetString() == owner).Select(i => (JsonElement?)i.Clone()).SingleOrDefault();
+    }
+
+    /// <summary>A donor from before these lists says nothing of them, and nothing is written when there is nothing to hand over.</summary>
+    [Fact]
+    public void AManifestWithoutStatusItemsOrActions_ReadsAsNone()
+    {
+        var json = JsonSerializer.Serialize(new HandoverManifest(), HandoverManifest.Json);
+        Assert.DoesNotContain("statusItems", json);
+        Assert.DoesNotContain("uiActions", json);
+        var read = JsonSerializer.Deserialize<HandoverManifest>(json, HandoverManifest.Json)!;
+        Assert.Equal(HandoverManifest.Format, read.FormatVersion);
+        Assert.Null(read.StatusItems);
+        Assert.Null(read.UiActions);
+    }
+
+    [Fact]
+    public void HandedStatusItems_KeepTheirPlaceAndAge_AndStayWithinTheLimits()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero));
+        var donor = new StatusItemStore(time);
+        donor.SetPushed("b", "k", "first", null, null, null, out _);
+        donor.SetPushed("a", "k", "second", null, null, null, out _);
+        donor.SetPushed("ended", "k", "x", null, null, null, out _);
+        var setAt = time.GetUtcNow();
+        time.Advance(TimeSpan.FromMinutes(5));
+        var moving = new HashSet<string>(["a", "b"], StringComparer.Ordinal);
+        var handed = donor.ExportPushed(moving);
+        Assert.Equal(["first", "second"], handed.Select(h => h.Text));
+
+        var successor = new StatusItemStore(time);
+        successor.ImportPushed(handed.Append(handed[0] with { OwnerProcessId = "ended" }), moving);
+        successor.SetPushed("a", "new", "third", null, null, null, out _);
+        Assert.Equal(["first", "second", "third"], successor.List().Select(i => i.Text));
+        Assert.Equal(setAt, successor.List()[0].UpdatedAt);
+
+        // A program that has set it here already said something newer.
+        successor.ImportPushed([handed[0] with { Text = "stale" }], moving);
+        Assert.Equal("first", successor.List()[0].Text);
+
+        successor.ImportPushed(Enumerable.Range(0, 20).Select(i => handed[0] with { Key = $"k{i}", Order = 100 + i }), moving);
+        Assert.Equal(StatusItemStore.MaxPerProcess, successor.List().Count(i => i.OwnerProcessId == "b"));
+        var many = Enumerable.Range(0, 100).Select(i => handed[0] with { OwnerProcessId = $"o{i}", Order = 200 + i }).ToList();
+        successor.ImportPushed(many, many.Select(h => h.OwnerProcessId).ToHashSet(StringComparer.Ordinal));
+        Assert.Equal(StatusItemStore.MaxPushed, successor.List().Count);
+    }
+
+    [Fact]
+    public void HandedActions_GiveWayToWhatTheSuccessorShips_AndStayWithinTheLimits()
+    {
+        static UiActionSpec Spec(string id) => new(id, id, "says " + id, ["folder"], UiActionRules.WhenAny, ["run", id]);
+        var donor = new UiActionStore(null);
+        Assert.Null(donor.Register(Spec("mine"), "a", "Agent", false, out _));
+        Assert.Null(donor.Register(Spec("shipped"), "a", "Agent", false, out _));
+        Assert.Null(donor.Register(Spec("theirs"), "ended", null, false, out _));
+        var moving = new HashSet<string>(["a"], StringComparer.Ordinal);
+        var handed = donor.ExportTerminal(moving);
+        Assert.Equal(["mine", "shipped"], handed.Select(h => h.Spec.Id).Order());
+
+        var shipped = new UiAction("shipped", "Shipped", null, ["folder"], UiActionRules.WhenAny, ["bctl"], UiActionRules.SourceBundled);
+        var successor = new UiActionStore(null, [shipped]);
+        successor.ImportTerminal(handed.Append(new HandedUiAction("ended", null, Spec("theirs"))), moving);
+        Assert.Equal(UiActionRules.SourceBundled, successor.Get("shipped")!.Source);
+        Assert.Null(successor.Get("theirs"));
+        var mine = successor.Get("mine")!;
+        Assert.Equal((UiActionRules.SourceTerminal, "a", "Agent", "says mine"), (mine.Source, mine.OwnerProcessId, mine.OwnerName, mine.Description));
+        Assert.Equal(["run", "mine"], mine.Command);
+
+        successor.ImportTerminal(Enumerable.Range(0, 50).Select(i => new HandedUiAction("a", null, Spec($"n{i}"))), moving);
+        Assert.Equal(UiActionRules.MaxPerTerminal, successor.List().Count(a => a.OwnerProcessId == "a"));
+    }
+
     /// <summary>Unread mail moves with the terminal it was sent to: in order, once, and still there if the hand-over fails.</summary>
     [SkippableTheory]
     [InlineData(null)]
@@ -548,6 +695,8 @@ public sealed class LiveUpgradeTests
         Assert.Equal(handed[0], managers[0]);
         Assert.Equal(new HandedManager("b", null, "Local", null, "/b"), managers[1]);
         Assert.Empty(Daemon.ManagersToRebuild([], new Dictionary<string, IReadOnlyList<string?>>()));
+        // Its terminals run on another computer: a local session under its id would run that computer's commands here.
+        Assert.Equal(handed, Daemon.ManagersToRebuild(handed, cwds, new HashSet<string> { "b" }));
     }
 
     /// <summary>
@@ -763,21 +912,79 @@ public sealed class LiveUpgradeTests
         }
     }
 
+    /// <summary>
+    /// The path is free while the successor starts, and a window that connects then starts a session server of its own there. The
+    /// successor finds the path taken and gives up. The donor took the held path for its successor's, let go of every terminal,
+    /// and their programs ended with it.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherServerOnThePath_IsNotTheSuccessor_TheDonorKeepsItsTerminals(bool successorSaysSo)
+    {
+        SkipUnlessLinux();
+        Daemon.ForgetLineageForTests();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        var other = Daemon.CreateSuccessorForTests(donor);
+        other.KeepStateRootOnDisposeForTests = true;
+        donor.AdopterLives = _ => successorSaysSo; // a successor that ends without a word has ended
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    await other.StartAsync();
+                    await Assert.ThrowsAsync<SocketInUseException>(() => successor.StartAsync());
+                    await successor.AbandonEndpointAsync();
+                    if (successorSaysSo) await launch!.AbortAsync("SocketInUseException");
+                });
+                return 0;
+            }, CancellationToken.None);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+
+            Assert.False(outcome.Upgraded, "nobody took the terminals over");
+            Assert.False(donor.HandedOver);
+            Assert.True(donor.Displaced, "the path is the other server's: this one no longer claims it, nor deletes its files");
+            Assert.True(donor.HandlerForTests<BeagleTerm.SessionServer.Fleet.FleetRpcHandler>().IsDisplaced, "nor does it write the leases both have read");
+            Assert.True(IsAlive(pid), $"child {pid} is still there");
+            Assert.True(File.Exists(other.SocketPath), "the other server still serves the path");
+            Result(await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24, takeover = (string?)null }), "process.attach on the donor");
+            var first = MaxTick(await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 0, "a tick"));
+            await WaitForOutputAsync(client, processId, s => MaxTick(s) > first + 3, "ticks continuing on the donor");
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await other.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>.</summary>
-    internal static Task AdoptAsync(Daemon successor, string socketPath) => Task.Run(async () =>
+    /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>. <paramref name="bound"/> runs once it has the path and no terminal yet.</summary>
+    internal static Task AdoptAsync(Daemon successor, string socketPath, Func<Task>? bound = null) => Task.Run(async () =>
     {
         var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", socketPath]);
+        launch!.Expect(successor);
         try
         {
             await successor.StartAsync();
-            await launch!.CompleteAsync(successor);
+            if (bound is not null) await bound();
+            await launch.CompleteAsync(successor);
         }
         catch (Exception ex)
         {
             await successor.AbandonEndpointAsync();
-            await launch!.AbortAsync(ex.GetType().Name);
+            await launch.AbortAsync(ex.GetType().Name);
             launch.Dispose();
             throw;
         }

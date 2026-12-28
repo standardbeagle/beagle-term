@@ -73,6 +73,17 @@ describe('chat queue state — one store for both adapters', () => {
       expect(takeReadyThreads(st).map((i) => i.id)).toEqual(['new']);
     });
 
+    it('opens one that moves by itself once, and only while it holds the chat', () => {
+      const st = createChatQueueState();
+      const queue = { items: [{ ...moving('a', 'x', true), auto: 'Release changelog' }], judge: { mode: 'auto', restsUntil: null } };
+      applyQueueNotification(st, { queue });
+      expect(st.queue.judge).toEqual({ mode: 'auto', restsUntil: null });
+      expect(takeReadyThreads(st)).toEqual([]);
+      expect(takeReadyThreads(st, true).map((i) => i.auto)).toEqual(['Release changelog']);
+      applyQueueNotification(st, { queue });
+      expect(takeReadyThreads(st, true)).toEqual([]);
+    });
+
     it('never opens a thread another window asked for, or one that was refused', async () => {
       const st = createChatQueueState();
       replies.push({ ok: false, error: { message: 'This folder is not in git.' } });

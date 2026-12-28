@@ -1,0 +1,181 @@
+// Whose a cookie at the pages' address is (BeagleTerm.Web/PageCookies.cs). Cookies ignore ports, so those of every other program on this
+// computer's name come with the page's requests, and a request does not say who set one.
+//
+// This is one cookie, and what the relay holds it for. Safety:
+//  - `others-stay-others`: another program's is never held for the page's. What is held for the page's goes to its dev server, and is
+//    expired when the next page opens.
+//  - `next-gets-nothing`: once page B is there, what page A left is gone or held for another's.
+//  - `one-page-only`: with B open beside A, at an address of its own, a cookie is held for one of the two at most. That stays so when
+//    another server's page takes A's address, though what was known of A's cookies goes then.
+//
+// So the relay looks at what came along with a ticket before it answers: `openA` and `swapB` wait for `look` and `lookAgain`, as the
+// code does them in one step. Unprotected the first look is missing, and statewalk check finds another
+// program's cookie held for the page's; without the second (variant `next-page`) B gets what a script of A left.
+//
+// With B beside, whoever had the name first keeps it: `seen` and `seenOfB` each look at what the other page holds. Unprotected (variant
+// `page-beside`) B does not look, and gets what A's server set. A cookie of A's script may first come with a request of B, and is B's then.
+// What A held is told to B before A's address is another's (`keepForB`; the code does both in one step), as such a cookie is not expired
+// when B has the name too. Unprotected (variant `forgotten`) B gets it once nobody knows it as A's.
+//
+// `arriveB` waits for `expire` because a browser does what an answer says before it follows it. That is no protection of ours.
+//
+// One cookie: which paths and values it has is PageCookies' own matter, and in its tests.
+//
+// An answer that never arrives (`lost`) changes nothing: what A stored is still known to be A's.
+//
+// Not here, and named in docs/design/web-client/DESIGN.md: another program that sets its cookie while the page is open, or for one path
+// only, which nothing tells from the page's own; and a cookie of A's scripts for a path that no request asked for.
+//
+// Check and TLC only: WebPagesTests goes these ways through the relay, with a dev server that says what it was sent.
+model "page-cookies"
+
+actor "relay" role="relay"
+actor "other" role="other"
+
+machine "Page" {
+    state "NoneYet" initial=#true terminal=#true observe="no page was opened"
+    state "A" terminal=#true observe="page A is open"
+    state "Opening" observe="page B's ticket was swapped, and the browser has not come back"
+    state "B" terminal=#true observe="page B is open at A's address"
+    state "Both" terminal=#true observe="page A is open, and page B at an address of its own"
+    state "Taken" terminal=#true observe="another server's page has A's address, and page B is still open"
+    instance "page"
+
+    action "openA" description="A's ticket is swapped" {
+        move from="NoneYet" to="A"
+        roles "relay"
+        requires "not (cookie is Others and held is Unknown)" bound=#true
+    }
+    action "openBeside" description="B's ticket is swapped at an address of its own" {
+        move from="A" to="Both"
+        roles "relay"
+        requires "not (heldOfB is Unknown and held in (Unknown, ForOthers) and not (cookie is Absent))" bound=#true
+    }
+    action "takeA" description="the page of a third server is shown at A's address" {
+        move from="Both" to="Taken"
+        roles "relay"
+        requires "not (held is Pages and heldOfB is Unknown)" bound=#true
+    }
+    action "swapB" description="B's ticket is swapped at A's address" {
+        move from="A" to="Opening"
+        roles "relay"
+        requires "not (held is Unknown and (cookie is Others or cookie is OfA))" bound=#true
+    }
+    action "lost" environment=#true description="the answer never arrives, and A is opened again" {
+        move from="Opening" to="A"
+        roles "other"
+    }
+    action "arriveB" description="the browser did what the answer said, and asks for B" {
+        move from="Opening" to="B"
+        roles "relay"
+        requires "not (cookie is OfA and held is Pages)" bound=#true
+    }
+}
+
+machine "Cookie" {
+    state "Absent" initial=#true terminal=#true observe="the browser has none"
+    state "Others" terminal=#true observe="another program on this computer's name set it"
+    state "OfA" terminal=#true observe="page A set it: its server, or a script"
+    instance "cookie"
+
+    action "setByOther" environment=#true description="another program sets it before a page is opened" {
+        move from="Absent" to="Others"
+        roles "other"
+        requires "page is NoneYet" bound=#true
+        requires "held is Unknown" bound=#true
+    }
+    action "setByA" environment=#true description="page A sets it" {
+        move from="Absent" to="OfA"
+        roles "other"
+        requires "page in (A, Both)" bound=#true
+    }
+    action "expire" description="B's answer expires what is held for A's" {
+        move from="OfA" to="Absent"
+        roles "relay"
+        requires "page is Opening" bound=#true
+        requires "held is Pages" bound=#true
+    }
+}
+
+machine "Held" {
+    state "Unknown" initial=#true terminal=#true observe="the relay has not seen it"
+    state "ForOthers" terminal=#true observe="not passed on, and not expired"
+    state "Pages" terminal=#true observe="passed on to the page's server, and expired at the end"
+    instance "held"
+
+    action "look" description="it came along when the first page was opened" {
+        move from="Unknown" to="ForOthers"
+        roles "relay"
+        requires "page is NoneYet" bound=#true
+        requires "cookie is Others" bound=#true
+    }
+    action "lookAgain" description="it came along with B's ticket, or when A was opened again, and is not known to be A's" {
+        move from="Unknown" to="ForOthers"
+        roles "relay"
+        requires "page is A" bound=#true
+        requires "not (cookie is Absent)" bound=#true
+    }
+    action "seen" description="A's server sets it, or one of A's requests carries a cookie that is not known" {
+        move from="Unknown" to="Pages"
+        roles "relay"
+        requires "page in (A, Both)" bound=#true
+        requires "not (cookie is Absent)" bound=#true
+        requires "not (heldOfB is Pages)" bound=#true
+    }
+}
+
+machine "HeldOfB" {
+    state "Unknown" initial=#true terminal=#true observe="page B has not seen it, or knows it as A's"
+    state "ForOthers" terminal=#true observe="not passed on to B's server"
+    state "Pages" terminal=#true observe="passed on to B's server"
+    instance "heldOfB"
+
+    action "lookOfB" description="it came along when B was opened, and is not known to be A's" {
+        move from="Unknown" to="ForOthers"
+        roles "relay"
+        requires "page is A" bound=#true
+        requires "not (cookie is Absent)" bound=#true
+        requires "held in (Unknown, ForOthers)" bound=#true
+    }
+    action "seenOfB" description="one of B's requests carries it, and it is not known" {
+        move from="Unknown" to="Pages"
+        roles "relay"
+        requires "page is Both" bound=#true
+        requires "not (cookie is Absent)" bound=#true
+        requires "not (held is Pages)" bound=#true
+    }
+    action "keepForB" description="A's address is about to be another's, and B is told what A had" {
+        move from="Unknown" to="ForOthers"
+        roles "relay"
+        requires "page is Both" bound=#true
+        requires "held is Pages" bound=#true
+    }
+    action "seenLater" description="the same as seenOfB, when nobody knows A's cookies any more" {
+        move from="Unknown" to="Pages"
+        roles "relay"
+        requires "page is Taken" bound=#true
+        requires "not (cookie is Absent)" bound=#true
+    }
+}
+
+invariant "others-stay-others" "not (cookie is Others and (held is Pages or heldOfB is Pages))"
+invariant "next-gets-nothing" "not (page is B and cookie is OfA and (held is Pages or held is Unknown))"
+invariant "one-page-only" "not (held is Pages and heldOfB is Pages)"
+
+variant "unprotected" expect="others-stay-others" description="the relay does not look at the cookies that are there when a page opens" {
+    remove "Page.openA" "requires" from="not (cookie is Others and held is Unknown)"
+    remove "Held.look"
+}
+
+variant "next-page" expect="next-gets-nothing" description="the relay does not look at the cookies that come with the next page's ticket" {
+    remove "Page.swapB" "requires" from="not (held is Unknown and (cookie is Others or cookie is OfA))"
+}
+
+variant "page-beside" expect="one-page-only" description="page B does not ask what the page beside it holds" {
+    remove "HeldOfB.seenOfB" "requires" from="not (held is Pages)"
+}
+
+variant "forgotten" expect="one-page-only" description="A's address is another's, and B was not told what A had" {
+    remove "Page.takeA" "requires" from="not (held is Pages and heldOfB is Unknown)"
+    remove "HeldOfB.keepForB"
+}

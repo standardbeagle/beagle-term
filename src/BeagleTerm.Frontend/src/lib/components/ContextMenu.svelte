@@ -167,8 +167,8 @@
     background: transparent;
     border: none;
     color: var(--fg-primary);
-    font-family: var(--font-mono);
-    font-size: calc(var(--font-size) * 0.85);
+    font-family: var(--font-ui);
+    font-size: var(--fs-title);
     text-align: left;
     cursor: pointer;
     overflow-wrap: anywhere;

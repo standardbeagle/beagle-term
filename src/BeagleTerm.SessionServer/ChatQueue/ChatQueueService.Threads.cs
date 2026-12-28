@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Backlog;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -21,6 +23,9 @@ internal sealed partial class ChatQueueService
 
     public ChatThreadStore? ThreadStore { get; init; }
 
+    /// <summary>Who decides how many threads run at once; null: no limit.</summary>
+    public IThreadSlots? Slots { get; set; }
+
     /// <summary>How long a folder waits for a window to start the thread's agent before the message returns.</summary>
     public TimeSpan ThreadStartTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
@@ -41,10 +46,12 @@ internal sealed partial class ChatQueueService
             if (item.State != ChatQueueStates.Queued || st.InterruptItemId == item.Id)
                 throw new ChatQueueRefusedException("Only a prompt still waiting in the queue can start a thread.");
             item.State = ChatQueueStates.Moving;
+            CountMove(item);
         }
         if (!await PersistAsync(st))
         {
             item.State = ChatQueueStates.Queued;
+            st.SendWhenSaved = false; // asked for in a thread: never sent here by itself
             PauseIfAny(st, ChatQueuePauses.NotSaved);
             return;
         }
@@ -56,6 +63,7 @@ internal sealed partial class ChatQueueService
     /// <summary>Outside the gate: making a worktree of a large repository takes seconds, and the chat must not wait for it.</summary>
     private async Task MakePlaceAsync(string chatId, string itemId, object move)
     {
+        if (!await TakeSlotAsync(chatId, itemId, move).ConfigureAwait(false)) return;
         ChatThreadPlace? place = null;
         string? failure = null;
         try { place = await ThreadHost!.CreateAsync(chatId).ConfigureAwait(false); }
@@ -77,13 +85,47 @@ internal sealed partial class ChatQueueService
             else
             {
                 used = true;
-                item.Place = place;
+                // The timer first: a snapshot is read without the gate, and whoever sees the folder may count on the timeout.
                 item.MoveTimer = _time.CreateTimer(_ => Fire(() => ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted)),
                     null, ThreadStartTimeout, Timeout.InfiniteTimeSpan);
+                item.Place = place;
             }
             Publish(st);
         });
         if (place is not null && !used) await ThreadHost!.DiscardAsync(place).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether the move may go on now. With no room the message keeps its place, says why, and is asked for again by
+    /// <see cref="RetryWaitingThreads"/>; Undo sends it here meanwhile. No folder is made for it before it has a slot.
+    /// </summary>
+    private async Task<bool> TakeSlotAsync(string chatId, string itemId, object move)
+    {
+        if (Slots is not { } slots) return true;
+        var goes = false;
+        await WithChat(chatId, create: false, st =>
+        {
+            if (Find(st, itemId) is not { HasSlot: false } item || !ReferenceEquals(item.Move, move)) return Task.CompletedTask;
+            var was = item.SlotWait;
+            item.SlotWait = slots.TryTake(item.Id);
+            // Nobody asked for this move, so nothing waits for it: the message keeps its place here, with a mark.
+            if (item is { SlotWait: not null, AutoTitle: { } title }) return ReturnAutoAsync(st, item, title);
+            goes = item.HasSlot = item.SlotWait is null;
+            if (item.SlotWait != was) Publish(st);
+            return Task.CompletedTask;
+        });
+        return goes;
+    }
+
+    /// <summary>There may be room now: every message that waits for a slot asks again. Whose turn it is, the slots know.</summary>
+    public void RetryWaitingThreads()
+    {
+        foreach (var st in _chats.Values)
+        {
+            List<(string Id, object Move)> waiting;
+            lock (st.Items) waiting = st.Items.Where(i => i is { SlotWait: not null, Move: not null }).Select(i => (i.Id, i.Move!)).ToList();
+            foreach (var (id, move) in waiting) Fire(() => MakePlaceAsync(st.ChatId, id, move));
+        }
     }
 
     /// <summary>
@@ -157,6 +199,7 @@ internal sealed partial class ChatQueueService
                 }
                 // The chat has let go of it, on disk: from here it is the thread's, and may be sent.
                 moved = true;
+                if (item.HasSlot) Slots?.HandOver(item.Id, threadChatId);
                 lock (st.Items)
                     st.Threads.Add(new ChatThread(item.Id, item.Text, threadChatId, place.Cwd, place.Branch, place.Uncommitted,
                         item.CreatedAt.ToUnixTimeMilliseconds()) { Root = place.Root, BaseSha = place.BaseSha });
@@ -180,7 +223,12 @@ internal sealed partial class ChatQueueService
         ChatThread? thread;
         lock (st.Items) thread = st.Threads.FirstOrDefault(t => t.Id == threadId);
         if (thread is null || ThreadHost is null) throw new ChatQueueRefusedException("That thread is no longer listed here.");
-        if (_chats.TryGetValue(thread.ChatId, out var running))
+        await RefuseWithWorkAsync(thread);
+        // Its file may list this very message, and others.
+        var known = _chats.TryGetValue(thread.ChatId, out var running);
+        if (_store is not null && (_store.IsUnread(thread.ChatId) || (known && running!.OldQueueIds.Any(_store.IsUnread))))
+            throw new ChatQueueRefusedException("The file with that thread's prompts can't be read yet; another program may be holding it. Try again in a minute.");
+        if (running is not null)
             lock (running.Items)
                 if (running.Items.Any(i => i.Id != thread.Id))
                     throw new ChatQueueRefusedException("That thread has other prompts waiting. Send or remove them first.");
@@ -197,7 +245,8 @@ internal sealed partial class ChatQueueService
         {
             int removed;
             lock (own.Items) removed = own.Items.RemoveAll(i => i.Id == thread.Id);
-            if (removed == 0) return;
+            // Asked again after the first removal was not saved: the file still lists it.
+            if (removed == 0 && !own.Unsaved) return;
             ResetPauseIfEmpty(own);
             gone = await PersistAsync(own);
             Publish(own);
@@ -242,9 +291,30 @@ internal sealed partial class ChatQueueService
     /// <summary>A thread's agent was started again under the same id: its turns count from one again.</summary>
     private void RestartedThread(string chatId) => FollowThread(chatId, chatId);
 
+    /// <summary>The folders of the threads that are listed: each can be written to again, also while its agent is stopped.</summary>
+    public IReadOnlyList<string> ThreadFolders()
+    {
+        var folders = new List<string>();
+        foreach (var st in _chats.Values)
+            lock (st.Items) folders.AddRange(st.Threads.Where(t => !t.Hidden).Select(t => t.Root).OfType<string>());
+        return folders;
+    }
+
+    /// <summary>What a thread's branch holds that is not on main, in words for the user; null: nothing.</summary>
+    public Func<ChatThread, Task<string?>>? WorkLeft { get; set; }
+
+    /// <summary>The row is what names the thread's branch in the chat: it stays until the work is merged or dropped.</summary>
+    private async Task RefuseWithWorkAsync(ChatThread thread)
+    {
+        if (WorkLeft is { } ask && await ask(thread).ConfigureAwait(false) is { } left) throw new ChatQueueRefusedException(left);
+    }
+
     /// <summary>Takes a thread off the chat's list. Its agent, folder and conversation are not touched.</summary>
     private async Task HideThreadAsync(ChatState st, string? threadId)
     {
+        ChatThread? thread;
+        lock (st.Items) thread = st.Threads.FirstOrDefault(t => t.Id == threadId);
+        if (thread is not null) await RefuseWithWorkAsync(thread);
         lock (st.Items)
         {
             // Claude is still to be told of it: the row goes once that is done.
@@ -260,6 +330,7 @@ internal sealed partial class ChatQueueService
     {
         var item = Require(st, itemId);
         if (item.State != ChatQueueStates.Moving) throw new ChatQueueRefusedException("That prompt is not starting a thread.");
+        if (item.MovedOnMark) JudgeCounts?.Add(ThreadJudgeCounts.Undone);
         await ReturnAsync(st, item, reason: null);
         await TryDrainAsync(st);
     }
@@ -267,19 +338,34 @@ internal sealed partial class ChatQueueService
     /// <summary>Back to waiting in its place, which it never left. A reason pauses the queue: the user asked for a thread, not for it to be sent here.</summary>
     private async Task ReturnAsync(ChatState st, ChatQueueItem item, string? reason)
     {
+        if (reason is not null && item.AutoTitle is { } title)
+        {
+            await ReturnAutoAsync(st, item, title);
+            return;
+        }
+        item.AutoTitle = null;
         EndMove(item);
         item.State = ChatQueueStates.Queued;
-        if (reason is not null) PauseIfAny(st, reason);
+        SettleJudging(item);
+        item.MovedOnMark = false;
+        if (reason is not null)
+        {
+            st.SendWhenSaved = false;
+            PauseIfAny(st, reason);
+        }
         await PersistAsync(st);
     }
 
-    /// <summary>Ends what a move holds: its timer, and a folder no thread will use.</summary>
+    /// <summary>Ends what a move holds: its timer, its slot or its turn for one, and a folder no thread will use.</summary>
     private void EndMove(ChatQueueItem item)
     {
         item.MoveTimer?.Dispose();
         item.MoveTimer = null;
         item.Move = null;
         item.Claimed = false;
+        if (item.HasSlot || item.SlotWait is not null) Slots?.Free(item.Id);
+        item.HasSlot = false;
+        item.SlotWait = null;
         if (item.Place is not { } place) return;
         item.Place = null;
         Fire(() => ThreadHost!.DiscardAsync(place));
@@ -310,6 +396,7 @@ internal sealed partial class ChatQueueService
                 item.State = ChatQueueStates.Queued;
                 item.Recovered = true;
             }
+        foreach (var id in moving) _movingAtStart.TryAdd(id, 0);
         if (moving.Count > 0)
             foreach (var (chatId, st) in _chats)
             {
@@ -319,15 +406,5 @@ internal sealed partial class ChatQueueService
         if (ThreadStore is null) return;
         foreach (var (chatId, threads) in ThreadStore.LoadAll())
             _chats.GetOrAdd(chatId, id => new ChatState(id)).Threads.AddRange(threads);
-    }
-
-    /// <summary>The list is what the user sees, never what decides a send: one that cannot be saved is logged.</summary>
-    private async Task PersistThreadsAsync(ChatState st)
-    {
-        if (ThreadStore is null) return;
-        List<ChatThread> threads;
-        lock (st.Items) threads = [.. st.Threads];
-        try { await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false); }
-        catch (Exception ex) { _log?.Invoke($"[queue] threads not saved for {st.ChatId}: {ex.GetType().Name}"); }
     }
 }

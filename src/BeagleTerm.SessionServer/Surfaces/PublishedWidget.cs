@@ -145,6 +145,19 @@ internal static class PublishedWidget
                 }
             }
             row["cells"] = outCells;
+            if (r.TryGetProperty("sort", out var sort) && sort.ValueKind != JsonValueKind.Null)
+            {
+                if (sort.ValueKind != JsonValueKind.Object) return $"row {n}: 'sort' must be {{<column key>: number}}";
+                var outSort = new JsonObject();
+                foreach (var p in sort.EnumerateObject())
+                {
+                    if (!keys.Contains(p.Name)) continue;
+                    if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetDouble(out var by) || !double.IsFinite(by))
+                        return $"row {n}: sort '{p.Name}' must be a finite number";
+                    outSort[p.Name] = JsonValue.Create(by);
+                }
+                if (outSort.Count > 0) row["sort"] = outSort;
+            }
             outRows.Add(row);
         }
         data["columns"] = columns;

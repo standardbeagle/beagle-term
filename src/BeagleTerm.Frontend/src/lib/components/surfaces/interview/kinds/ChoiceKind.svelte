@@ -130,4 +130,18 @@
   .other {
     margin-top: 6px;
   }
+  /* The button's 44 px is the card's height on a touch screen, not 44 px inside the card's own padding. */
+  @media (pointer: coarse) {
+    .opt {
+      padding: 0;
+    }
+    .opt .pick {
+      box-sizing: border-box;
+      justify-content: center;
+      padding: 8px 10px;
+    }
+    .opt :global(> :not(.pick)) {
+      margin: 0 10px 8px;
+    }
+  }
 </style>

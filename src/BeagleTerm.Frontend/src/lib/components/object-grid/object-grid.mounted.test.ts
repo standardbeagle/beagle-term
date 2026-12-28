@@ -29,6 +29,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
     executeOn, setInputOf, execute: vi.fn(), setInput: vi.fn()
   }
 }));
+vi.mock('$lib/stores/console.svelte', () => ({ consoleStore: { machineShellsOf: () => [], machinesOf: () => [], targetOf: () => null } }));
 vi.mock('$lib/stores/center-focus.svelte', () => ({ centerFocus: { request: vi.fn() } }));
 vi.mock('$lib/stores/transfer.svelte', () => ({
   transferStore: { get: () => undefined, run: vi.fn() },
@@ -117,8 +118,7 @@ describe('two-way grid', () => {
 
     const pipe = [...host!.querySelectorAll('button')].find(b => b.textContent?.includes('Pipe to'))!;
     pipe.click();
-    await settle();
-    expect(setInputOf).toHaveBeenCalledWith('p1', '$sel | ');
+    await vi.waitFor(() => expect(setInputOf).toHaveBeenCalledWith('p1', '$sel | '), { timeout: 5_000, interval: 10 });
   });
 
   // Run sends through `runOnProducer`, which reaches the desktop store by a dynamic import: how many ticks that takes

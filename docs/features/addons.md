@@ -75,13 +75,18 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
 - **Marked on the status bar.** One that crashed, was stopped for crashing or is not installed is marked on every
   window's status bar until it runs again, is turned off or is removed; a click opens the page at it. The Inbox names a
-  stopped or missing one once.
+  stopped or missing one once. That notice stays when it is read, until you put it away, and is taken back when the add-on
+  is started again, changed, turned off or removed, also when that happened in the file while no server ran
+  ([its states](../states/addon-fault-notice.md)).
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
+- **May be running.** When the process that runs terminals does not say whether it started an add-on, it is not started
+  again by itself, which could make it two (`unsure`). Settings and one Inbox notice say so; Restart, Enable, or a change
+  to its entry starts it.
 
 States as `addon list` shows them: `pending`, `running`, `backoff` (with the time of the next start), `crash-loop`,
-`missing`, `waiting` (the server is draining for a stop and starts nothing new), `stopping`, `disabled`, `other-host` (declared for
-another machine). The last error, its time and the notices already raised are kept in `addons-state.json` beside the
+`missing`, `unsure`, `waiting` (the server is draining for a stop and starts nothing new, or the add-on waits for a secret
+this host does not hold yet, retried every 30 s), `stopping`, `disabled`, `other-host` (declared for another machine). The last error, its time and the notices already raised are kept in `addons-state.json` beside the
 file, so a restart keeps them.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/addon-lifecycle.kdl` ([docs/states/addon-lifecycle.md](../states/addon-lifecycle.md)):
@@ -95,7 +100,7 @@ An add-on runs as you, with every server from now on, so the list is yours to ch
 | Who | May |
 |---|---|
 | The BeagleTerm window on your computer | everything |
-| A terminal, or an agent in one (`bctl addon add/remove/enable/disable`) | ask: a card on that terminal shows every word that would run (and, for a replacement, what runs now). Allow does it. Deny, dismissing it or 60 s of silence refuses with `user-declined`. It may restart what is on without asking: that runs what you already chose |
+| A terminal, or an agent in one (`bctl addon add/remove/enable/disable`) | ask: a dialog in the window, wherever you are in it, and a card on that terminal show every word that would run (and, for a replacement, what runs now). Allow does it. Deny or dismissing the card refuses with `user-declined`, 10 minutes of silence with `user-no-answer`; with no window open it is refused at once with `user-no-window`, and with `user-not-asked` when too many questions are open (4 on one terminal, 16 in all). A command that ends takes its question back. The command says on stderr that it waits. It may restart what is on without asking: that runs what you already chose |
 | A paired phone | turn on and off, and restart, what is already there, with its "Start agents" or "Full terminal" permission; never add, change or remove, or edit an agent's own settings |
 | A client that proves no terminal | list (`no-identity` for the rest) |
 
@@ -119,6 +124,7 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
 | Window plugin | the plugins folder | yes | no | no |
+| The [`tbl`](tbl.md) command in PowerShell terminals | BeagleTerm's own | yes | no | no |
 
 Each row says how it is doing, what it does and where it shows up. Details adds the command, who added it, its secrets by
 name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not
@@ -147,5 +153,5 @@ service?, cores?, mem?, secrets?, about?, replace?, takeOver?}`, `addon.enable|d
 `addon.remove {name}`; `addon.hooked` → `{items, problems, path, host}`, the page's list; `addon.switch {id, on | restart}`
 for anything on it; `addon.offers` → `{offers, secrets}`. A refusal
 carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `too-large`, `not-found`, `disabled`, `unreadable`, `unsupported`,
-`user-declined`, `no-identity`, `not-here` (a phone), `literal-secret`, `bad-secrets`, `changed`. The window relays them as
+`user-declined`, `user-no-answer`, `user-no-window`, `user-not-asked`, `no-identity`, `not-here` (a phone), `literal-secret`, `bad-secrets`, `changed`. The window relays them as
 `addon:*`.

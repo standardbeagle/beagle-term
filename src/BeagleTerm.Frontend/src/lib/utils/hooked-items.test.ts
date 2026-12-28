@@ -16,9 +16,17 @@ describe('hooked items', () => {
     expect(groupOf(list[4])).toBe('Needs attention');
   });
 
+  it('keeps the PowerShell command, under its own heading and with only its switch', () => {
+    const [tbl] = parseHooked([{ id: 'prompt:tbl', kind: 'prompt', name: 'tbl', on: true, state: 'set-up', can: { switch: true } }]);
+    expect(groupOf(tbl)).toBe('PowerShell terminals');
+    expect(tbl.can).toMatchObject({ switch: true, restart: false, remove: false, edit: false });
+  });
+
   it('says how one is doing in words, and its dot never says "working" for one that is not', () => {
     expect(stateWords({ state: 'crash-loop' })).toBe('Stopped: keeps crashing');
+    expect(stateWords({ state: 'unsure' })).toBe('May be running');
     expect(stateWords({ state: 'something-new' })).toBe('something new');
+    expect(toneOf({ state: 'unsure', trouble: true })).toBe('bad');
     expect(toneOf({ state: 'missing', trouble: true })).toBe('bad');
     expect(toneOf({ state: 'backoff', trouble: true })).toBe('warn');
     expect(toneOf({ state: 'disabled', trouble: false })).toBe('none');
@@ -35,6 +43,7 @@ describe('hooked items', () => {
   it('never tells the phone to press what it does not have', () => {
     expect(nextStep(item({ state: 'missing' }), true)).toBe('Install it, or edit the command. Turn it off to stop trying and clear the mark.');
     expect(nextStep(item({ state: 'crash-loop' }), false)).toContain('on your computer');
+    expect(nextStep(item({ state: 'unsure' }), true)).toContain('Check that it is not running already');
     expect(nextStep(item({}), true)).toBeNull();
   });
 

@@ -55,7 +55,7 @@
   import { connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
-  import {
+  import { asksFirst,
     hostLabelOf,
     hostNote,
     hostReconnect,
@@ -69,6 +69,7 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { desktopProjectLead, type ProjectLead } from '$lib/utils/desktop-project-lead';
   import { desktopBadges } from '$lib/terminal/activity-badges';
+  import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
@@ -544,8 +545,9 @@
     onMenu?.(x, y, hostMenuItems(row.desktopId, row.hostKey, row.note));
   }
 
-  /** Enter on a host note: its first act, unless that act is already running. */
+  /** Enter on a host note: its first act, unless that act is already running; its menu when the user has to choose. */
   function runPrimary(row: Extract<Row, { kind: 'host' }>) {
+    if (asksFirst(row.note)) { openHostMenu(row); return; }
     const primary = row.note.acts[0];
     if (primary && !primary.disabled) hostAct(row.desktopId, row.hostKey, primary.act);
   }
@@ -924,7 +926,7 @@
       {ownLines}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
-        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key), early: connectionStore.getEarlyBuild(connInfo.key) }
         : undefined}
       home={hasRemote ? undefined : connInfo.home}
       localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
@@ -1006,7 +1008,7 @@
             onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
             dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
             settling={settlingKey === node.key}
-            actions={pid && proc?.type === 'pty' && proc.state === 'exited' ? endedActions : undefined}
+            actions={pid && ((proc?.type === 'pty' && proc.state === 'exited') || (proc?.type === 'agent' && agentProcesses.isChatDead(desktop.id, pid))) ? endedActions : undefined}
           />
           {#snippet endedActions()}
             <EndedTileActions desktopId={desktop.id} processId={pid!} compact />

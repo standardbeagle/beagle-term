@@ -1,3 +1,4 @@
+using System.Management.Automation.Language;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
@@ -18,7 +19,10 @@ internal static class ScriptRunner
             return 2;
         }
 
-        var scriptContent = await File.ReadAllTextAsync(scriptPath);
+        // PowerShell opens a .ps1 itself: $PSScriptRoot and line numbers are the script's, and a script policy judges the file.
+        var command = Path.GetExtension(scriptPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase)
+            ? $"& '{CodeGeneration.EscapeSingleQuotedStringContent(Path.GetFullPath(scriptPath))}'"
+            : await File.ReadAllTextAsync(scriptPath);
         var hadError = false;
 
         using var host = new PowerShellHost("script-runner");
@@ -28,41 +32,43 @@ internal static class ScriptRunner
         if (!string.IsNullOrEmpty(scriptDir))
         {
             await host.ExecuteAsync(
-                $"Set-Location -LiteralPath '{scriptDir.Replace("'", "''")}'",
+                $"Set-Location -LiteralPath '{CodeGeneration.EscapeSingleQuotedStringContent(scriptDir)}'",
                 _ => { }, _ => { }, _ => { });
         }
 
         try
         {
-            await host.ExecuteAsync(
-                scriptContent,
-                output =>
+            void OnOutput(OutputBlock output)
+            {
+                if (jsonOutput)
                 {
-                    if (jsonOutput)
+                    var streamName = output.Stream switch
                     {
-                        var streamName = output.Stream switch
-                        {
-                            OutputStream.Stdout => "output",
-                            OutputStream.Warning => "warning",
-                            OutputStream.Verbose => "verbose",
-                            OutputStream.Debug => "debug",
-                            OutputStream.Information => "information",
-                            _ => "output"
-                        };
-                        WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
-                    }
-                    else
+                        OutputStream.Stdout => "output",
+                        OutputStream.Warning => "warning",
+                        OutputStream.Verbose => "verbose",
+                        OutputStream.Debug => "debug",
+                        OutputStream.Information => "information",
+                        _ => "output"
+                    };
+                    WriteJsonLine(new { type = "output", content = output.Content, stream = streamName });
+                }
+                else
+                {
+                    var prefix = output.Stream switch
                     {
-                        var prefix = output.Stream switch
-                        {
-                            OutputStream.Warning => "WARNING: ",
-                            OutputStream.Verbose => "VERBOSE: ",
-                            OutputStream.Debug => "DEBUG: ",
-                            _ => ""
-                        };
-                        Console.WriteLine($"{prefix}{output.Content}");
-                    }
-                },
+                        OutputStream.Warning => "WARNING: ",
+                        OutputStream.Verbose => "VERBOSE: ",
+                        OutputStream.Debug => "DEBUG: ",
+                        _ => ""
+                    };
+                    Console.WriteLine($"{prefix}{output.Content}");
+                }
+            }
+            host.SayLimitOnce(OnOutput);
+            await host.ExecuteAsync(
+                command,
+                OnOutput,
                 obj =>
                 {
                     if (jsonOutput)

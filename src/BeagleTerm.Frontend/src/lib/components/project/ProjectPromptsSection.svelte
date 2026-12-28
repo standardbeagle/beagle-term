@@ -3,16 +3,17 @@
    * The project's prompt timeline, newest first: each prompt an agent was given (reported by the agent
    * plugin's turn hooks), how its turn ended, and — expanded — its output summary: the files the turn wrote,
    * the checks and operations that started while it ran (linked by the daemon), and a button that brings the
-   * agent's terminal forward. A prompt's text reaches only the user's window; elsewhere it reads "not shown".
+   * agent's terminal forward. Where a host sends no text of a prompt, it reads "not shown" and the host is named.
    */
   import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
-  import { hostLabelOf } from '$lib/utils/host-name';
+  import { hostInText, hostLabelOf } from '$lib/utils/host-name';
+  import { joined } from '$lib/utils/plan-words';
   import ShowTerminalButton from './ShowTerminalButton.svelte';
   import { agoText, durationText, promptHeadline, runText, TURN_OUTCOME_WORD } from '$lib/utils/project-summary';
 
   interface Props {
-    project: Pick<ProjectView, 'turns' | 'checks' | 'promptsShown'>;
+    project: Pick<ProjectView, 'turns' | 'checks' | 'promptsHeldBy'>;
     now: number;
     onFocusTerminal?: (processId: string, hostKey: string) => boolean;
   }
@@ -21,6 +22,9 @@
 
   let open = $state<Record<string, boolean>>({});
   const runsById = $derived(new Map(project.checks.recent.map((r) => [r.id, r])));
+
+  /** Only hosts with a turn in the list: one without has nothing whose text could be missing. */
+  const heldBy = $derived(project.promptsHeldBy.filter((h) => project.turns.some((t) => t.hostKey === h.hostKey)).map((h) => hostLabelOf(h.hostKey, h.hostLabel)));
 
   function toggle(id: string) {
     open = { ...open, [id]: !open[id] };
@@ -34,8 +38,8 @@
       (<code>bctl turn hook</code>); turns are kept in memory for a week.
     </p>
   {:else}
-    {#if !project.promptsShown}
-      <p class="empty">Prompt text is shown only in the BeagleTerm window.</p>
+    {#if heldBy.length > 0}
+      <p class="empty" data-testid="project-prompts-held">{joined([heldBy[0], ...heldBy.slice(1).map(hostInText)])} did not send the text of {heldBy.length === 1 ? 'its' : 'their'} prompts.</p>
     {/if}
     <ol class="turns">
       {#each project.turns as t (t.hostKey + '/' + t.id)}

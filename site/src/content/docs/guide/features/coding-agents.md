@@ -15,7 +15,7 @@ Type any of these slash commands in the command bar. Text after `/claude` become
 | Command | Agent | How BeagleTerm runs it |
 | --- | --- | --- |
 | `/claude [prompt]` | Claude Code | Runs the `claude` CLI over its streaming JSON protocol. |
-| `/acp [agent [args]]` | Any ACP agent | Starts an ACP CLI. For the built-in agents below it adds the flags that put it into ACP mode. Flags you type pass through unchanged. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
+| `/acp [agent [args]]` | Any ACP agent | Starts an ACP CLI. For the built-in agents below it adds the flags that put it into ACP mode. Explicit arguments pass through unchanged except for recognized permission-bypass flags, which BeagleTerm removes and interprets as a request for the chat's **Allow all** permission level. Bare `/acp` runs `BEAGLE_ACP_COMMAND` if set; otherwise it opens an agent picker with the project's last agent preselected (else `opencode`), and starts nothing until you choose. |
 
 `/acp` knows five agents by name:
 
@@ -23,7 +23,7 @@ Type any of these slash commands in the command bar. Text after `/claude` become
 | --- | --- |
 | `/acp copilot` | GitHub Copilot CLI: `copilot --acp --stdio` |
 | `/acp agy` | Google Antigravity CLI: `agy acp` |
-| `/acp opencode` | opencode: `opencode acp` (the default) |
+| `/acp opencode` | opencode: `opencode acp` (preselected in the `/acp` picker when this project has no last agent) |
 | `/acp codex` | Codex, through the official adapter: `codex-acp` |
 | `/acp cursor` | Cursor CLI: `agent acp` |
 
@@ -31,7 +31,7 @@ Anything else after `/acp` runs as written, so any ACP agent works: `/acp my-age
 
 Where the CLI must be installed, and what to do when it is not found:
 
-- **Install it where the session runs.** In a `/wsl` tab or an SSH workspace opened with `/workspace user@host`, the chat runs the CLI on that Linux x64 host, not on your desktop machine. Raw `/ssh` connections have no session server and cannot hold a chat.
+- **Install it where the session runs.** In a `/wsl` tab or an SSH workspace opened with `/workspace user@host`, the chat runs the CLI on that Linux x64 host, not on your desktop machine. Raw `/ssh` connections put no session server on the remote host and cannot hold a chat.
 - **`PATH`.** On Linux and WSL hosts, the session server asks your interactive shell for `PATH` once and applies it to everything it starts, so entries added in `~/.bashrc` count. On Windows it reads the current User and Machine `PATH`.
 - **Not found?** For a built-in `/acp` agent, the chat says how to install it and sign in (for Copilot CLI: `npm install -g @github/copilot`, or `winget install GitHub.Copilot` / `brew install --cask copilot-cli`, then run `copilot` and `/login`). Otherwise run `claude --version` (or your agent's binary) in a BeagleTerm tab on the same host.
 

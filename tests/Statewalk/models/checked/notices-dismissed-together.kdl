@@ -1,0 +1,89 @@
+// "Dismiss all": every listed notice that only wants to be read goes with one press, in the window (dismiss-all.svelte.ts) and on the
+// phone (mobile-inbox.svelte.ts, dismissAll). A host deletes such a notice for good, so it is off the lists at once and sent a
+// moment later: until then the press can be undone and nothing has left the page. Meanwhile the notice can be posted again or redrawn
+// under its id, and says something the user never saw.
+//
+// The protection: the page keeps the version it took, and sends only what still is that version and still asks nothing. The
+// changed one is back on the list at once.
+// Safety: nothing is dismissed that the user did not see, and once a press is settled nothing is kept off the lists.
+//
+// Check and TLC only: this is the page's own state, which the daemon's driver does not host. The cases are driven by
+// dismiss-all.test.ts and mobile-inbox.test.ts.
+// Not modelled: a notice that changes while the dismissal is on its way. One posted again is left by its host (`post-clear-race`); one
+// redrawn in place keeps its version and goes with it, as with any single dismissal.
+model "notices-dismissed-together"
+
+actor "user" role="user"
+
+machine "Notice" {
+    state "Listed" initial=#true terminal=#true observe="on the lists, as the user saw it"
+    state "Away" observe="off the lists, still on its host"
+    state "Changed" terminal=#true observe="on its host with other words, or asking something"
+    state "Gone" terminal=#true observe="deleted on its host, as the user asked"
+    state "GoneUnseen" terminal=#true observe="deleted on its host, and the user never saw what it said"
+    instance "n"
+
+    action "changes" environment=#true description="it is posted again or redrawn under its id while the press can be undone" {
+        move from="Away" to="Changed"
+        roles "user"
+        requires "p is Held" bound=#true
+    }
+}
+
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="nobody pressed Dismiss all"
+    state "Held" observe="the page says how many went and offers Undo; nothing is sent"
+    state "Sent" observe="the dismissal is on its way, and there is no Undo"
+    state "Settled" terminal=#true observe="undone, or answered by the host"
+    instance "p"
+
+    action "dismissesAll" description="the user presses Dismiss all" {
+        move from="None" to="Held"
+        roles "user"
+        requires "n is Listed" bound=#true
+        effect instance="n" from="Listed" to="Away"
+    }
+    action "undoes" description="the user presses Undo" {
+        move from="Held" to="Settled"
+        roles "user"
+        requires "n is Away" bound=#true
+        effect instance="n" from="Away" to="Listed"
+    }
+    action "undoesChanged" description="the user presses Undo, and the notice has changed: it stays as it is now" {
+        move from="Held" to="Settled"
+        roles "user"
+        requires "n is Changed" bound=#true
+    }
+    action "timePasses" environment=#true description="the time to undo is over, and the dismissal is sent" {
+        move from="Held" to="Sent"
+        roles "user"
+        requires "n is Away" bound=#true
+    }
+    action "timePassesChanged" environment=#true description="the time to undo is over, and the notice has changed: it is not sent" {
+        move from="Held" to="Settled"
+        roles "user"
+        requires "n is Changed" bound=#true
+    }
+    action "taken" environment=#true description="the host dismissed it" {
+        move from="Sent" to="Settled"
+        roles "user"
+        effect instance="n" from="Away" to="Gone"
+    }
+    action "refused" environment=#true description="the host refused, or did not answer: the notice is listed again, and the page says why" {
+        move from="Sent" to="Settled"
+        roles "user"
+        effect instance="n" from="Away" to="Listed"
+    }
+}
+
+invariant "unseen-is-never-dismissed" "not (n is GoneUnseen)"
+invariant "nothing-stays-hidden" "not ((p is Settled) and (n is Away))"
+
+variant "unprotected" expect="unseen-is-never-dismissed" description="the notices are sent by their ids alone" {
+    change "Press.timePassesChanged" {
+        description "it is sent all the same"
+    }
+    add "Press.timePassesChanged" {
+        effect instance="n" from="Changed" to="GoneUnseen"
+    }
+}

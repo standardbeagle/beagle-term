@@ -28,7 +28,7 @@
  */
 
 import { flushSync } from 'svelte';
-import { openPage, type OpenTarget, type UrlRequestedPayload } from './browser-open';
+import { openInSystemApp, openPage, type OpenTarget, type UrlRequestedPayload } from './browser-open';
 import type { LinkActionId, LinkSurface, MenuLink } from '$lib/utils/link-actions';
 
 /** What a link knows of where it came from: lets a host's localhost address be forwarded first. */
@@ -158,11 +158,41 @@ export function originOf(el: Element): LinkOrigin {
   };
 }
 
-function webAnchorOf(target: EventTarget | null): HTMLAnchorElement | null {
-  if (!(target instanceof Element)) return null;
-  const a = target.closest<HTMLAnchorElement>('a[href]');
-  if (!a || a.hasAttribute('data-link-native')) return null;
-  return isWebLink(a.getAttribute('href')) ? a : null;
+const SYSTEM_APP = /^(mailto|tel):$/;
+const XLINK = 'http://www.w3.org/1999/xlink';
+
+/** What a followed link would do. `app` is the system's mail or phone app; `stay` is left to the engine; `none` is nothing this window may do. */
+type Followed = { kind: 'open'; url: string } | { kind: 'app'; url: string } | { kind: 'stay' } | { kind: 'none' };
+
+/**
+ * The link an event is on, and what following it means. Read from the event's path, so a link in a shadow root counts.
+ * Every link is judged, whatever its markup says: rendered content can write any attribute.
+ */
+function linkOf(e: Event): { el: Element; follows: Followed } | null {
+  const from = e.composedPath()[0] ?? e.target;
+  if (!(from instanceof Element)) return null;
+  const el = from.closest('a, area');
+  const href = el?.getAttribute('href') ?? el?.getAttributeNS(XLINK, 'href') ?? null;
+  return el && href !== null ? { el, follows: followed(href, el.hasAttribute('download')) } : null;
+}
+
+function followed(href: string, download: boolean): Followed {
+  const here = new URL(document.baseURI);
+  let url: URL;
+  try {
+    // `//host/path` is a web page to whoever wrote it, also where this page's own scheme is not a web one.
+    url = new URL(href, here.protocol === 'beagle:' && /^\s*\/\//.test(href) ? 'https://app.invalid/' : here);
+  } catch {
+    return { kind: 'none' };
+  }
+  if (download && url.protocol === 'blob:') return { kind: 'stay' }; // a file this page made
+  if (isWebLink(href)) return { kind: 'open', url: url.href };
+  // The system's mail or phone app. Other engines hand it over themselves; WebKit in our window (beagle:) would show an
+  // error page instead, so there the backend does.
+  if (SYSTEM_APP.test(url.protocol)) return here.protocol === 'beagle:' ? { kind: 'app', url: url.href } : { kind: 'stay' };
+  if (url.hash && url.href.split('#')[0] === here.href.split('#')[0]) return { kind: 'stay' };
+  // Another page of this origin is not a page to show: the window has one, and it is up.
+  return isWebLink(url.href) && url.origin !== here.origin ? { kind: 'open', url: url.href } : { kind: 'none' };
 }
 
 /** A context-menu event from the keyboard has no pointer position; the menu then opens under the element. */
@@ -173,48 +203,80 @@ export function menuPoint(e: MouseEvent, el: Element): { x: number; y: number } 
 }
 
 /**
- * One listener for every HTML link in `root`. Enter on a focused link reaches here as a click with
- * the keyboard's modifiers; the Menu key and Shift+F10 reach here as a `contextmenu` event.
- * Returns the uninstaller.
+ * One listener for every HTML link in `root`, and the rule that nothing in it takes the window to another page: a web
+ * link opens where links open, a place in this page is gone to, and any other link, a form, or a file or address
+ * dropped where nothing takes it does nothing. (The backend does not listen to another page either: WindowPageKey.cs.)
+ * Enter on a focused link reaches here as a click with the keyboard's modifiers; the Menu key and Shift+F10 reach here
+ * as a `contextmenu` event. Returns the uninstaller.
  */
 export function installLinkHandling(root: Document | HTMLElement = document): () => void {
+  const follow = (e: MouseEvent, target: OpenTarget | undefined) => {
+    const link = linkOf(e);
+    if (!link || link.follows.kind === 'stay') return;
+    e.preventDefault();
+    if (link.follows.kind === 'open') void openLink(link.follows.url, originOf(link.el), target);
+    if (link.follows.kind === 'app') void openInSystemApp(link.follows.url);
+  };
   const onClick = (event: Event) => {
     const e = event as MouseEvent;
-    if (e.defaultPrevented || e.button !== 0) return;
-    const a = webAnchorOf(e.target);
-    if (!a) return;
-    e.preventDefault();
-    void openLink(a.href, originOf(a), targetFromModifiers(e));
+    if (!e.defaultPrevented && e.button === 0) follow(e, targetFromModifiers(e));
   };
   const onAuxClick = (event: Event) => {
     const e = event as MouseEvent;
-    if (e.defaultPrevented || e.button !== 1) return;
-    const a = webAnchorOf(e.target);
-    if (!a) return;
-    e.preventDefault();
-    void openLink(a.href, originOf(a), 'panel');
+    if (!e.defaultPrevented && e.button === 1) follow(e, 'panel');
   };
   // Middle-button down would start the WebView's autoscroll over a link.
   const onMouseDown = (event: Event) => {
     const e = event as MouseEvent;
-    if (e.button === 1 && webAnchorOf(e.target)) e.preventDefault();
+    if (e.button === 1 && linkOf(e)) e.preventDefault();
   };
   const onContextMenu = (event: Event) => {
     const e = event as MouseEvent;
     if (e.defaultPrevented) return;
-    const a = webAnchorOf(e.target);
-    if (!a) return;
+    const link = linkOf(e);
+    if (link?.follows.kind !== 'open') return;
     e.preventDefault();
-    linkMenu.show(a.href, originOf(a), menuPoint(e, a), a);
+    linkMenu.show(link.follows.url, originOf(link.el), menuPoint(e, link.el), link.el as HTMLElement);
   };
-  root.addEventListener('click', onClick);
-  root.addEventListener('auxclick', onAuxClick);
-  root.addEventListener('mousedown', onMouseDown);
-  root.addEventListener('contextmenu', onContextMenu);
+  // The app's own forms act in their handlers; the engine's submit is only ever a navigation.
+  const onSubmit = (event: Event) => event.preventDefault();
+  // A submit does not leave a shadow root, but the click or key that causes it does, and comes first.
+  const shadows = new AbortController();
+  const onBeforeSubmit = (event: Event) => {
+    // Adding the same listener again does nothing, so nothing here has to remember the roots it has seen.
+    for (const at of event.composedPath()) if (at instanceof ShadowRoot) at.addEventListener('submit', onSubmit, { signal: shadows.signal });
+  };
+  // A drop nobody took would open the file or address in the window. Text into a field is the field's.
+  const onDrag = (event: Event) => {
+    const e = event as DragEvent;
+    if (e.defaultPrevented) return;
+    const over = e.composedPath()[0];
+    const field = over instanceof Element ? over.closest('input, textarea, [contenteditable]') : null;
+    if (field && (field.matches('input[type="file"]') || !e.dataTransfer?.types.includes('Files'))) return;
+    e.preventDefault();
+    // A field still gets its drop event: an editor may read the file itself.
+    if (!field && e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  };
+  // Where the engine has the Navigation API, what the listeners above did not see (a handler that stopped the event).
+  const navigation = (globalThis as { navigation?: EventTarget }).navigation;
+  const onNavigate = (event: Event) => {
+    const e = event as Event & { hashChange?: boolean; downloadRequest?: string | null; navigationType?: string;
+      destination?: { sameDocument?: boolean; url?: string } };
+    const to = e.destination?.url ?? '';
+    if (e.hashChange || e.destination?.sameDocument || e.navigationType === 'reload' || typeof e.downloadRequest === 'string'
+      || SYSTEM_APP.test(/^[a-z]+:/i.exec(to)?.[0] ?? '') || to.split('#')[0] === location.href.split('#')[0]) return;
+    if (e.cancelable) e.preventDefault();
+  };
+  const listeners: [EventTarget, string, (e: Event) => void][] = [
+    [root, 'click', onClick], [root, 'auxclick', onAuxClick], [root, 'mousedown', onMouseDown],
+    [root, 'contextmenu', onContextMenu], [root, 'submit', onSubmit], [root, 'dragover', onDrag], [root, 'drop', onDrag],
+    ...(navigation ? [[navigation, 'navigate', onNavigate] as [EventTarget, string, (e: Event) => void]] : [])
+  ];
+  for (const [on, type, listener] of listeners) on.addEventListener(type, listener);
+  for (const type of ['click', 'keydown']) root.addEventListener(type, onBeforeSubmit, true);
   return () => {
-    root.removeEventListener('click', onClick);
-    root.removeEventListener('auxclick', onAuxClick);
-    root.removeEventListener('mousedown', onMouseDown);
-    root.removeEventListener('contextmenu', onContextMenu);
+    for (const [on, type, listener] of listeners) on.removeEventListener(type, listener);
+    for (const type of ['click', 'keydown']) root.removeEventListener(type, onBeforeSubmit, true);
+    shadows.abort();
   };
 }

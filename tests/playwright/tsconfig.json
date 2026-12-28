@@ -8,7 +8,8 @@
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "$lib/*": ["../../src/BeagleTerm.Frontend/src/lib/*"] }
   },
   "include": ["tests/**/*.ts", "fixtures/**/*.ts", "global-setup.ts"]
 }

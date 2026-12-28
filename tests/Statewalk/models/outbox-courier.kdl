@@ -115,3 +115,8 @@ machine "Second" {
 
 invariant "arrives-once" "count(First, Twice) == 0 and count(Second, Twice) == 0"
 invariant "in-order" "m2 in (Arrived, Delivered) => m1 in (Arrived, Delivered, Twice)"
+
+variant "unprotected" expect="arrives-once" description="the receiving daemon does not remember what it was handed" {
+    change "First.hand" "move" from="Arrived" to="Twice"
+    change "First.hand" "move" from="Delivered" to="Twice"
+}

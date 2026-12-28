@@ -70,8 +70,52 @@ public sealed class HttpClientMessageHandlerTests
         Assert.Equal("A URL is required", _transport.Single("http:format:error").GetProperty("error").GetString());
     }
 
+    private static readonly JsonRpcResponse NoSuchMethod = new(1, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found"));
+
+    private static JsonRpcResponse Answered(string json) => new(1, JsonDocument.Parse(json).RootElement.Clone(), null);
+
+    [Fact]
+    public async Task SavingARequest_OnAHostFromBeforeTheMethod_PutsItIntoTheHostsOwnCollection()
+    {
+        var old = _hosts["sm"] = new FakeBridge(null)
+        {
+            Answers = method => method switch
+            {
+                HttpCapabilityMethods.CollectionsList => Answered(
+                    """{ "items": [{ "name": "api", "items": [{ "id": "1", "name": "a", "folder": "f", "request": { "url": "https://x.test/a" } }, { "id": "2", "name": "b", "request": { "url": "https://x.test/b" }, "later": 7 }] }] }"""),
+                HttpCapabilityMethods.CollectionsSave => Answered("""{ "saved": true }"""),
+                _ => NoSuchMethod,
+            },
+        };
+
+        await Send("http:saveRequest",
+            """{ "correlationId": "c4", "sessionManagerId": "sm", "collection": "api", "item": { "id": "", "name": "a", "folder": "", "request": { "url": "https://x.test/new" } } }""");
+
+        Assert.True(_transport.Single("http:saveRequest:result").GetProperty("saved").GetBoolean());
+        var (_, saved) = Assert.Single(old.Requests, r => r.Method == HttpCapabilityMethods.CollectionsSave);
+        Assert.Equal(
+            """{"collection":{"name":"api","items":[{"id":"1","name":"a","folder":"f","request":{"url":"https://x.test/new"}},{"id":"2","name":"b","request":{"url":"https://x.test/b"},"later":7}]}}""",
+            saved);
+    }
+
+    [Fact]
+    public async Task SavingARequest_OnAHostFromBeforeTheMethod_SavesNothingOverAListItCouldNotRead()
+    {
+        var old = _hosts["sm"] = new FakeBridge(null)
+        {
+            Answers = method => method == HttpCapabilityMethods.CollectionsList
+                ? Answered("""{ "items": [], "problem": "collections.json could not be read" }""")
+                : NoSuchMethod,
+        };
+        await Send("http:saveRequest",
+            """{ "correlationId": "c5", "sessionManagerId": "sm", "collection": "api", "item": { "name": "a", "request": { "url": "https://x.test" } } }""");
+        Assert.Contains("could not be read", _transport.Single("http:saveRequest:error").GetProperty("error").GetString());
+        Assert.DoesNotContain(old.Requests, r => r.Method == HttpCapabilityMethods.CollectionsSave);
+    }
+
     private sealed class FakeBridge(string? result) : ISessionBridge
     {
+        public Func<string, JsonRpcResponse>? Answers { get; init; }
         private readonly ConcurrentQueue<(string, string)> _requests = new();
         public (string Method, string Params)[] Requests => [.. _requests];
         public JsonRpcError? Error { get; init; }
@@ -82,6 +126,7 @@ public sealed class HttpClientMessageHandlerTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             _requests.Enqueue((method, JsonSerializer.Serialize(@params)));
+            if (Answers is not null) return Task.FromResult(Answers(method));
             return Task.FromResult(Error is not null
                 ? new JsonRpcResponse(1, null, Error)
                 : new JsonRpcResponse(1, JsonDocument.Parse(result!).RootElement.Clone(), null));

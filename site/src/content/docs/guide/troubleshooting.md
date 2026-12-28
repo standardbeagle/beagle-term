@@ -39,11 +39,11 @@ macOS preview builds are neither signed with an Apple Developer ID nor notarized
 xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm
 ```
 
-The current beta ships no macOS archive. [Build from source](../install/#build-from-source), or wait for a release that lists `BeagleTerm-osx-arm64.tar.gz`.
+v1.2.0-beta.2 introduced macOS archives for Apple silicon and Intel. The [one-line installer](../install/#install-with-one-line) clears the flag for you.
 
 ## `dotnet` is not on `PATH` (Linux and macOS)
 
-Linux and macOS archives start the local session server with `dotnet`. If `dotnet` is absent from the `PATH` of the shell that starts BeagleTerm, local sessions fail with a message that begins:
+This applies only to v1.2.0-beta.1 and to builds without the runtime. From v1.2.0-beta.2, the release archives carry the runtime, so the first fix is to upgrade. On builds that start the local session server with `dotnet`, if `dotnet` is absent from the `PATH` of the shell that starts BeagleTerm, local sessions fail with a message that begins:
 
 - `The local session server didn't start — ...`
 - `Local session server failed to start: ...`
@@ -64,7 +64,7 @@ Fix:
 ## Window or phone web host fails to start (Linux)
 
 - **Window fails to open:** install WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Ubuntu 24.04/Debian 13; `sudo dnf install webkit2gtk4.1 libnotify` on Fedora).
-- **Phone web host fails:** `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.` Install the ASP.NET Core 10 runtime: `curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime aspnetcore --channel 10.0`.
+- **Phone web host fails:** `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.` Try upgrading to v1.2.0-beta.2, which includes the ASP.NET Core runtime. On an older release, install the ASP.NET Core 10 runtime: `curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime aspnetcore --channel 10.0`.
 
 ## Agent CLI not found
 

@@ -12,9 +12,9 @@
 // seconds a session server waits for a window are far longer than it takes to pass on another terminal's output, so they never pass
 // first here: they must not be what lets that through.
 // Not modelled: another terminal's output while the session server hangs, which waits for the next session server.
-// Unprotected variants: unprotected/host-output-ack-early.kdl acknowledges output when it arrives;
-// unprotected/host-output-ack-none.kdl has no acknowledgement, so what was sent counts as taken;
-// unprotected/host-output-ack-no-limit.kdl waits for one without a limit; unprotected/host-output-ack-shared.kdl has the session
+// Unprotected variants: variant `early` acknowledges output when it arrives;
+// variant `none` has no acknowledgement, so what was sent counts as taken;
+// variant `no-limit` waits for one without a limit; variant `shared` has the session
 // server stop reading the connection for one terminal.
 //
 // Checked only: the driver has no session server it can hold still.
@@ -146,3 +146,19 @@ machine "Other" {
 }
 
 invariant "only-stored-output-is-given-up" "o is Lost => k is GaveUp"
+
+variant "early" expect="only-stored-output-is-given-up" description="output is acknowledged when it arrives, before it is stored" {
+    change "Place.isAcknowledged" "requires" from="(d is Runs or d is Replaced) and o is Stored" to="(d is Runs and o is Queued) or ((d is Runs or d is Replaced) and o is Stored)"
+}
+
+variant "no-limit" expect="deadlock" description="the host waits for an acknowledgement without a limit" {
+    remove "Place.isGivenUp"
+}
+
+variant "none" expect="only-stored-output-is-given-up" description="there is no acknowledgement, so what was sent counts as taken" {
+    change "Place.isAcknowledged" "requires" from="(d is Runs or d is Replaced) and o is Stored" to="(d is Runs and o is Queued) or o is Stored"
+}
+
+variant "shared" expect="deadlock" description="the session server stops reading the shared connection for one terminal" {
+    change "Other.isShown" "requires" from="d is Runs or d is Replaced" to="(d is Runs or d is Replaced) and w is Follows"
+}

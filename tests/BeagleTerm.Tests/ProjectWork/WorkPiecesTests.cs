@@ -49,6 +49,94 @@ public sealed class WorkPiecesTests
         Assert.Equal(["/w/login", "/w/web"], piece.Folders);
     }
 
+    private static WorkCorrection Said(string part, string piece, bool belongs = true, int at = 1) => new("p", part, piece, belongs, at, "v" + at);
+
+    private static IReadOnlyList<WorkPiece> Corrected(GitHubWork github, IReadOnlyList<PlacedTerminal> terminals, IReadOnlyList<BacklogItem> items, params WorkCorrection[] corrections) =>
+        WorkPieces.Build(github, new TrackedTasks("ok") { Tasks = [new TrackedTask("t1", "web", "Passkeys", "doing", null, null, null, 1, 1, null, [])] }, terminals, items, corrections: corrections);
+
+    [Fact]
+    public void WhatTheUserPutsInAPiece_IsThere_AndSaysThatItIsTheirWord()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic"), Pr(2, "other")), [At("%1", "main")], [Item("a", BacklogStates.Queued)],
+            Said("terminal:%1", "branch:topic"), Said("item:a", "pr:1", at: 2), Said("pr:2", "branch:topic", at: 3), Said("task:t1", "branch:topic", at: 4));
+
+        var piece = Assert.Single(pieces);
+        Assert.Equal("branch:topic", piece.Id);
+        Assert.Equal([(1, "branch"), (2, "user")], piece.PullRequests.Select(p => (p.Number, p.By)));
+        Assert.Equal([("%1", "user")], piece.Terminals.Select(t => (t.ProcessId, t.By)));
+        Assert.Equal([("a", "user")], piece.Backlog.Select(b => (b.Id, b.By)));
+        Assert.Equal([new WorkTask("t1", "Passkeys", "doing", "user")], piece.Tasks);
+        Assert.Equal(["v1", "v2", "v3", "v4"], piece.Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
+    public void WhatTheUserTookAway_IsAPieceOfItsOwn_WhateverProvesTheLink()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic")), [At("%1", "topic"), At("%2", "topic")], [Item("a", BacklogStates.Running, processId: "%1", task: "t1")],
+            Said("item:a", "branch:topic", false), Said("task:t1", "item:a", false, 2));
+
+        Assert.Equal(["terminal:%1", "branch:topic"], pieces.Select(p => p.Id).OrderByDescending(id => id));
+        var own = pieces.Single(p => p.Id == "terminal:%1");
+        Assert.Equal(("a", "user", "%1"), (own.Backlog.Single().Id, own.Backlog.Single().By, own.Terminals.Single().ProcessId));
+        Assert.Empty(own.Tasks);
+        Assert.Equal(["v1", "v2"], own.Corrections.Select(c => c.Version));
+        var left = pieces.Single(p => p.Id == "branch:topic");
+        Assert.Equal("%2", left.Terminals.Single().ProcessId);
+        Assert.Equal(["v1"], left.Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
+    public void TakenOutOfOnePiece_ItStillJoinsTheNextOneThatIsProven()
+    {
+        var pieces = Corrected(GitHub("main"), [At("%1", "next")], [], Said("terminal:%1", "branch:topic", false));
+        Assert.Equal(("branch:next", "branch"), (pieces.Single().Id, pieces.Single().Terminals.Single().By));
+    }
+
+    [Fact]
+    public void AMergedRequestIsNotNamed_WhereTheOpenOneOfTheBranchWasPutElsewhere()
+    {
+        var github = GitHub("main", Pr(1, "topic"), Pr(2, "other")) with { Merged = [new GitHubMergedPullRequest(99, "Earlier", "topic", 0, 0, 1, false)] };
+        var pieces = Corrected(github, [At("%1", "topic")], [], Said("pr:1", "branch:other"));
+        Assert.Null(pieces.Single(p => p.Id == "branch:topic").MergedBefore);
+        Assert.Equal([2, 1], pieces.Single(p => p.Id == "branch:other").PullRequests.Select(p => p.Number));
+    }
+
+    [Fact]
+    public void ShellsAlone_DoNotKeepAPieceWhoseWorkWasPutElsewhere()
+    {
+        var pieces = Corrected(GitHub("main", Pr(2, "other")), [At("%1", "topic"), At("%2", "topic", agent: null)], [], Said("terminal:%1", "branch:other"));
+        Assert.Equal(["branch:other"], pieces.Select(p => p.Id));
+    }
+
+    [Fact]
+    public void WhatWasSaidOfAnItem_StaysWithItsBranch_AfterItEnded()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic"), Pr(2, "other")), [], [Item("a", BacklogStates.Finished, branch: "topic", task: "t1")],
+            Said("task:t1", "item:a", false), Said("pr:2", "item:a", at: 2));
+        var piece = Assert.Single(pieces);
+        Assert.Equal(("branch:topic", 0), (piece.Id, piece.Tasks.Count));
+        Assert.Equal([(1, "branch"), (2, "user")], piece.PullRequests.Select(p => (p.Number, p.By)));
+        Assert.Equal(["v1", "v2"], piece.Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
+    public void ACorrectionThatCannotHold_IsShownWithItsPart()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic")), [At("%1", "main")], [], Said("pr:1", "terminal:gone"), Said("terminal:%1", "branch:main", at: 2));
+        Assert.Equal(["v1"], pieces.Single(p => p.Id == "branch:topic").Corrections.Select(c => c.Version));
+        Assert.Equal(["v2"], pieces.Single(p => p.Id == "terminal:%1").Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
+    public void ACorrectionThatCannotHold_LeavesWhatIsProven()
+    {
+        var terminals = new[] { At("%1", "main"), At("%2", "main") };
+        // In a circle, with work that has ended, and on the branch that everybody shares.
+        Assert.Equal(["terminal:%1", "terminal:%2"], Corrected(GitHub("main"), terminals, [], Said("terminal:%1", "terminal:%2"), Said("terminal:%2", "terminal:%1", at: 2)).Select(p => p.Id));
+        var pieces = Corrected(GitHub("main"), terminals, [], Said("terminal:%1", "pr:9"), Said("terminal:%2", "branch:main", at: 2));
+        Assert.Equal([("terminal:%1", "itself"), ("terminal:%2", "itself")], pieces.Select(p => (p.Id, p.Terminals.Single().By)));
+    }
+
     [Fact]
     public void AnAgentThatLeftABranch_IsStillNamedWithIt_AndMakesNoPieceOfItsOwn()
     {

@@ -88,7 +88,9 @@ alias "build" {
 alias "build-e2e" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/build-e2e.ps1"
-    max-time "12m"
+    // Everything from nothing, bundle included: 7.3 and 7.9 min on two Windows boxes and over 12 on the third, whose
+    // bundle alone took 1.7 times as long (2026-12-26: that box then tested nothing).
+    max-time "20m"
     cores 4         // floor: the backend's share of the measured solution build; see "build"
     mem "2530m"
 }
@@ -223,7 +225,7 @@ alias "state-docs" {
 // The daemon's state models (testwalk.kdl, tests/Statewalk/README.md). Linux or WSL only; CI runs them in models.yml.
 alias "models" {
     command "testwalk"
-    args "--tier" "models,models-tlc"
+    args "--tier" "models,models-domain,models-tlc"
     max-time "60m"
 }
 
@@ -345,7 +347,7 @@ alias "demo" {
 //   Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend' -WindowStyle Hidden
 //
 // The dev backend runs as INSTANCE `dev` (start-backend.ps1 defaults BEAGLETERM_INSTANCE): its
-// own local daemon, sessions.db, debug logs (%APPDATA%\BeagleTerm\instances\dev) and, on every
+// own local daemon, sessions.db, debug logs (%LOCALAPPDATA%\beagle-term\logs\instances\dev) and, on every
 // WSL/SSH host, its own ~/.beagle-term-dev, socket directory and deploy lock — never the installed
 // app's (`default`). The first start copies the default sessions.db in once. To share the
 // installed app's daemon and desktops on purpose, start it with BEAGLETERM_INSTANCE=default.
@@ -479,6 +481,7 @@ alias "install-win" {
 // From a Linux box: build the Windows app here, then install and restart it on a Windows
 // machine's desktop over its WSL distro's ssh. The host is required: an argument, or BEAGLE_PUSH_HOST.
 //   tman push-win <host>          tman push-win --no-build <host>      tman push-win --build-only
+// It refuses to put an older build, or one that is not on main, over the installed one: tman push-win --allow-older <host>
 // On a fleet runner give it one --name every time (fleet-run --name tablet-deploy): the worktree it
 // reuses keeps bin/obj warm. `cores`/`mem` are floors: the frontend, both session server payloads and
 // the app build side by side, which on the 2 cores a deploy used to be booked at took 120 s cold and at 8

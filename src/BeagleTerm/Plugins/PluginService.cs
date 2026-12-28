@@ -111,12 +111,12 @@ public sealed class PluginService
     }
 
     /// <summary>
-    /// Resolve and read a plugin asset file. Returns null if the plugin
-    /// or asset does not exist, or if the path attempts directory traversal.
+    /// Resolve and read a plugin asset file. Returns null if the plugin is disabled
+    /// (its files run on the page's own origin), if it or the asset does not exist, or if the path attempts directory traversal.
     /// </summary>
     public (byte[] content, string contentType)? GetPluginAsset(string pluginName, string assetPath)
     {
-        if (!_plugins.TryGetValue(pluginName, out var manifest))
+        if (!_plugins.TryGetValue(pluginName, out var manifest) || !manifest.Enabled)
             return null;
 
         // Normalize and validate the path to prevent directory traversal

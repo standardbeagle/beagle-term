@@ -19,6 +19,8 @@
    * reporter supplies its own, on the entry.
    */
   import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
+  import { describeGone, reopenedNote } from '$lib/utils/gone-work';
+  import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { RESTART_CHOOSE_CWD, lostSessionAction, resumeLabel, type RestartChoice } from '$lib/utils/process-resume';
@@ -70,6 +72,18 @@
     desktopStore.dismissLostSession(sessionId);
   }
 
+  /** The press runs a command a second time, rather than opening a shell or going on with a conversation. */
+  const runsAgain = $derived(entry?.runsAgain?.(sessionId) ?? false);
+
+  /** It ended with the computer: said in those words, and a shell is reopened rather than restarted. */
+  const gone = $derived(reason === 'daemon-restarted' ? entry?.gone?.(sessionId) : undefined);
+  const hostKey = $derived(hostKeyOfSessionManager(entry?.sessionManagerId ?? sessionManagerId));
+  const text = $derived(!reason ? '' : gone
+    ? [describeGone(gone, hostKey), entry?.detail].filter(Boolean).join(' ')
+    : describeLostSession(reason, entry?.detail, entry?.lostWith, runsAgain));
+  /** The shell's folder is not there to open: the user names one, starting from the one it was in. */
+  const folderMissing = $derived(gone?.shell === true && gone.folder !== undefined && gone.folder !== 'there');
+
   /** Why the last Restart or Take over did not happen, shown under the description until the next try. */
   let actionFailure = $state<string | null>(null);
   let busy = $state(false);
@@ -108,6 +122,11 @@
   /** Whether Restart will have to ask: said on the button, so it never promises a plain restart. */
   const needsCwd = $derived(entry?.restartNeedsCwd?.(sessionId) ?? false);
 
+  const restartLabel = $derived(gone?.shell
+    ? (busy ? 'Reopening…' : needsCwd || folderMissing ? 'Reopen in…' : 'Reopen')
+    : gone ? (busy ? 'Starting…' : needsCwd ? 'Run again in…' : 'Run again')
+      : busy ? 'Restarting…' : needsCwd ? 'Restart in…' : runsAgain ? 'Run again' : 'Restart');
+
   /**
    * Runs the lost command again in this pane. The reporter's own act (it knows the command and
    * the host). Only once it says it started is the tombstone dismissed, exactly as if the user had —
@@ -118,13 +137,20 @@
   async function restart(choice?: RestartChoice) {
     const run = entry?.restart;
     if (!run || busy) return;
+    if (folderMissing && !choice) {
+      choosing = { value: gone?.cwd ?? '' };
+      return;
+    }
     busy = true;
     actionFailure = null;
+    // Read now: the entry is gone once the tombstone is dismissed.
+    const reopened = gone?.shell ? reopenedNote(gone, hostKey) : undefined;
     try {
       const result = await (choice ? run(sessionId, choice) : run(sessionId));
       if (result.ok) {
         choosing = null;
         desktopStore.dismissLostSession(sessionId);
+        if (reopened && result.executionId) desktopStore.noteReopened(result.executionId, reopened);
       } else if (result.chooseCwd && !choice) {
         choosing = { value: result.chooseCwd.suggested ?? '' };
       } else {
@@ -146,12 +172,12 @@
 
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
-    <span class="text">{describeLostSession(reason, entry?.detail, entry?.lostWith)}</span>
+    <span class="text">{text}</span>
     {#if choosing}
       <div class="choose-cwd" data-testid="restart-cwd">
-        <span class="choose-note">{RESTART_CHOOSE_CWD}</span>
+        <span class="choose-note">{gone ? 'Choose the folder to open it in.' : RESTART_CHOOSE_CWD}</span>
         <label class="choose-row">
-          <span>Run in</span>
+          <span>{gone?.shell ? 'Open in' : 'Run in'}</span>
           <!-- svelte-ignore a11y_autofocus -->
           <input
             type="text"
@@ -167,7 +193,7 @@
         </label>
         <span class="choose-actions">
           <button type="button" class="marker-btn" data-testid="restart-cwd-confirm" onclick={restartHere} disabled={busy || !choosing.value.trim()}>
-            {busy ? 'Restarting…' : 'Restart here'}
+            {gone?.shell ? (busy ? 'Reopening…' : 'Reopen here') : busy ? 'Restarting…' : 'Restart here'}
           </button>
           <button type="button" class="marker-btn" data-testid="restart-cwd-cancel" onclick={() => (choosing = null)} disabled={busy}>
             Cancel
@@ -185,7 +211,7 @@
         </button>
       {:else if lostAction === 'restart' && !choosing}
         <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={() => restart()} disabled={busy}>
-          {busy ? 'Restarting…' : needsCwd ? 'Restart in…' : 'Restart'}
+          {restartLabel}
         </button>
       {/if}
       {#if reason === 'held-elsewhere' || reason === 'unverified'}

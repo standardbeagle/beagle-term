@@ -18,7 +18,12 @@ type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promi
 function fakeTransport(handlers: Record<string, Handler>) {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
-  const transport: Pick<MobileTransport, 'request' | 'on'> = {
+  let link: Parameters<MobileTransport['onLink']>[0] = () => {};
+  const transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'> = {
+    onLink: (h) => {
+      link = h;
+      return () => (link = () => {});
+    },
     request: async <T,>(method: string, payload: Record<string, unknown> = {}) => {
       sent.push({ method, payload });
       const h = handlers[method];
@@ -35,6 +40,7 @@ function fakeTransport(handlers: Record<string, Handler>) {
   return {
     transport,
     sent,
+    link: ((status, reconnected) => link(status, reconnected)) as typeof link,
     emit: (type: string, payload: unknown) => subs.get(type)?.forEach((h) => h(payload)),
     subscribers: (type: string) => subs.get(type)?.size ?? 0
   };
@@ -131,6 +137,82 @@ describe('project agents (Start agent on the phone)', () => {
 
     agents.stop();
     expect(t.subscribers('backlog:changed')).toBe(0);
+  });
+
+  it('lists again when the link is back: what was started, removed and added meanwhile was announced to nobody', async () => {
+    let queue = [raw(), raw({ id: 'bl_2' })];
+    const t = fakeTransport({ 'backlog:list': () => ok({ items: queue }) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    await settle();
+    expect(agents.items.map((i) => i.id).sort()).toEqual(['bl_1', 'bl_2']);
+
+    t.link('disconnected', false);
+    queue = [raw({ state: 'running', processId: 'p-9' }), raw({ id: 'bl_3' })];
+    t.link('connected', true);
+    await settle();
+
+    expect(agents.item('bl_1')?.state).toBe('running');
+    expect(agents.items.map((i) => i.id).sort()).toEqual(['bl_1', 'bl_3']);
+    agents.stop();
+    t.link('connected', true);
+    expect(t.sent).toHaveLength(2);
+  });
+
+  it('keeps what the host announced while its list was on the way, and the newest list asked for', async () => {
+    const answers: Array<(v: RpcOutcome<unknown>) => void> = [];
+    const t = fakeTransport({ 'backlog:list': () => new Promise<RpcOutcome<unknown>>((r) => answers.push(r)) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    t.emit('backlog:changed', { sessionId: 'host:me@box:22', item: raw({ state: 'running', processId: 'p-1' }) });
+    t.emit('backlog:removed', { sessionId: 'host:me@box:22', id: 'bl_2' });
+    answers[0](ok({ items: [raw(), raw({ id: 'bl_2' }), raw({ id: 'bl_3' })] }));
+    await settle();
+    expect(agents.item('bl_1')?.state).toBe('running');
+    expect(agents.items.map((i) => i.id).sort()).toEqual(['bl_1', 'bl_3']);
+
+    t.link('connected', true);
+    t.link('connected', true);
+    answers[2](ok({ items: [raw({ id: 'bl_5' })] }));
+    await settle();
+    answers[1](ok({ items: [raw()] }));
+    await settle();
+    expect(agents.items.map((i) => i.id)).toEqual(['bl_5']);
+    agents.stop();
+  });
+
+  it('lists again when the project’s own host is back, though this page never lost its link', async () => {
+    let items = [raw()];
+    const t = fakeTransport({ 'backlog:list': () => ok({ items }) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    await settle();
+    const hosts = (state: string) => t.emit('hosts:changed', { hosts: [{ sessionManagerId: 'host:me@box:22', state }] });
+    hosts('online');
+    hosts('offline');
+    items = [raw({ state: 'running' })];
+    hosts('connecting');
+    hosts('online');
+    await settle();
+    expect(t.sent.filter((s) => s.method === 'backlog:list')).toHaveLength(2);
+    expect(agents.items[0].state).toBe('running');
+    agents.stop();
+  });
+
+  it('shows a list that arrives after a newer question failed', async () => {
+    const give: Array<(r: RpcOutcome<unknown>) => void> = [];
+    const t = fakeTransport({ 'backlog:list': () => new Promise<RpcOutcome<unknown>>((r) => give.push(r)) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    t.link('connected', true);
+    give[1](refused('backlog:list', 'no answer', 'timeout'));
+    await settle();
+    expect(agents.listError).toBe('no answer');
+    give[0](ok({ items: [raw()] }));
+    await settle();
+    expect(agents.listError).toBeNull();
+    expect(agents.items.map((i) => i.id)).toEqual(['bl_1']);
+    agents.stop();
   });
 
   it('keeps a start the host already reported as running when the add’s own reply lands later', async () => {

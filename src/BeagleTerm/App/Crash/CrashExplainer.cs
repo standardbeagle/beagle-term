@@ -65,6 +65,13 @@ internal static class CrashExplainer
                 "Update BeagleTerm to the newest build, or start the newer build you used last.");
         }
 
+        if (cause is StoreUnavailableException store)
+        {
+            if (store.InnerException is SessionStoreSchemaTooNewException newer) return Explain(newer, running);
+            return new CrashExplanation("BeagleTerm can't open your saved connections and settings", store.Message,
+                "Then start BeagleTerm again.");
+        }
+
         // Before IsWebView2Missing: the runtime may be installed and still refuse to start this window's web view.
         if (cause is WebViewDidNotStartException)
         {

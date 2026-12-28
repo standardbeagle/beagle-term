@@ -21,23 +21,40 @@ internal static class FleetQueueControl
     internal const int MaxPriority = 9;
     internal const int MaxReasonChars = 200;
 
-    /// <summary>What a start-now says to tman (and its measured.jsonl) when its asker gave no reason.</summary>
-    internal static string DefaultReason(bool byWindow) =>
-        byWindow ? "started now from BeagleTerm by the user" : "started now from BeagleTerm by its agent";
+    /// <summary>What a start-now says to tman (and its measured.jsonl) when the user gave no reason.</summary>
+    internal const string DefaultReason = "started now from BeagleTerm by the user";
 
     /// <summary>
     /// Why the asker may not do this, or null when it may.
     /// <list type="bullet">
     /// <item>The user's window may do anything; on a run that is not its own it must say <c>force: "user"</c> — the panel
     /// asked first — exactly as a cancel.</item>
-    /// <item>An agent may start, raise or lower its OWN run (the terminal that started it, or its agent session), never
-    /// another agent's.</item>
+    /// <item>An agent may only lower the priority of its OWN run (the terminal that started it, or its agent session), never
+    /// another agent's (<see cref="PrioRefusal"/>). It starts none past the line (<see cref="StartRefusal"/>).</item>
     /// </list>
     /// A whole project is <see cref="ProjectRefusal"/>.
     /// </summary>
     internal static string? Refusal(bool byWindow, bool force, bool mine) =>
         byWindow ? mine || force ? null : "force-required"
         : mine ? null : "not-yours";
+
+    /// <summary>
+    /// Why the asker may not start a waiting run now, or null when it may. Only the user may: a start-now passes the whole line,
+    /// more than any priority does, and an agent sees its own run waiting and not whose place it takes.
+    /// </summary>
+    internal static string? StartRefusal(bool byWindow, bool force, bool mine) =>
+        Refusal(byWindow, force, mine) ?? (byWindow ? null : "start-is-the-users");
+
+    /// <summary>
+    /// Why the asker may not give one run this priority, or null when it may. Raising is the user's: an agent sees its own run
+    /// waiting and not whose place it takes. It may set its own run to at most what it has <paramref name="now"/>; null, what
+    /// it has could not be read, is a refusal, as for a project.
+    /// </summary>
+    internal static string? PrioRefusal(bool byWindow, bool force, bool mine, int priority, int? now) =>
+        Refusal(byWindow, force, mine) is { } refusal ? refusal
+        : byWindow ? null
+        : now is not { } has ? "priority-unknown"
+        : priority <= has ? null : "not-lower";
 
     /// <summary>
     /// Why the asker may not give a whole project this priority, or null when it may. The window may, with
@@ -89,14 +106,24 @@ internal static class FleetQueueControl
     internal static bool ValidPriority(int n) => n is >= MinPriority and <= MaxPriority;
 
     /// <summary>A reason tman can be given on every shell (TmanExec's quoting rules), bounded; null when it cannot.</summary>
-    internal static string? CleanReason(string? reason, bool byWindow)
+    internal static string? CleanReason(string? reason)
     {
-        var r = string.IsNullOrWhiteSpace(reason) ? DefaultReason(byWindow) : reason.Trim();
+        var r = string.IsNullOrWhiteSpace(reason) ? DefaultReason : reason.Trim();
         if (r.Length > MaxReasonChars) r = r[..MaxReasonChars];
         return TmanExec.IsPlainWord(r) || TmanExec.IsQuotableText(r) ? r : null;
     }
 
     internal static IReadOnlyList<string> StartNowArgs(string id, string reason) => ["start-now", id, "--reason", reason, "--json"];
+
+    /// <summary><see cref="StartNowArgs(string, string)"/> for a request that carries the window's grant: tman reads it from stdin.</summary>
+    internal static IReadOnlyList<string> GrantedStartNowArgs(string id, string reason) => [.. StartNowArgs(id, reason), "--grant", "-"];
+
+    /// <summary>Longer than any grant a window signs; tman's own bound.</summary>
+    internal const int MaxGrantChars = 2048;
+
+    /// <summary>Whether <paramref name="grant"/> has a grant's form: two base64url parts and a dot. Only tman can say whether it proves anything.</summary>
+    internal static bool ValidGrant(string? grant) => grant is { Length: > 2 and <= MaxGrantChars } && grant.Count(c => c == '.') == 1
+        && grant.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     internal static IReadOnlyList<string> PrioArgs(string id, int priority) => ["prio", id, Num(priority), "--json"];
 
@@ -118,6 +145,7 @@ internal static class FleetQueueControl
         {
             0 => null,
             TmanExec.KillNotLive => "not-found",
+            TmanExec.StartNowRefused => "would-delay",
             _ => "failed",
         };
     }
@@ -148,6 +176,57 @@ internal static class FleetQueueControl
         }
         catch (JsonException) { }
         return list;
+    }
+
+    /// <summary>
+    /// Whether tman's answer says it took the request without the window's proof (<c>startNowGranted: false</c>): the queue may
+    /// still hold the run back later. An answer that does not say is not read as a rejection.
+    /// </summary>
+    internal static bool GrantRejected(string stdout, string id)
+    {
+        var start = stdout.IndexOf('{');
+        if (start < 0) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout[start..], new JsonDocumentOptions { MaxDepth = 16 });
+            return doc.RootElement.TryGetProperty("changed", out var changed) && changed.ValueKind == JsonValueKind.Array
+                && changed.EnumerateArray().Any(c => c.ValueKind == JsonValueKind.Object && Str(c, "id") == id
+                    && c.TryGetProperty("startNowGranted", out var g) && g.ValueKind == JsonValueKind.False);
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>
+    /// Why tman refused a start-now, from its <c>refused</c> list: the run it would delay, how long that has waited, and when each is
+    /// expected to start, all as durations (no clock of another machine or time zone). Null when the answer does not say.
+    /// </summary>
+    internal static string? DelayText(string stdout)
+    {
+        var start = stdout.IndexOf('{');
+        if (start < 0) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout[start..], new JsonDocumentOptions { MaxDepth = 16 });
+            if (!doc.RootElement.TryGetProperty("refused", out var refused) || refused.ValueKind != JsonValueKind.Array || refused.GetArrayLength() == 0
+                || refused[0] is not { ValueKind: JsonValueKind.Object } first
+                || !first.TryGetProperty("delays", out var delays) || delays.ValueKind != JsonValueKind.Object
+                || TmanJson.Bound(Str(delays, "name") ?? Str(delays, "id"), 128) is not { Length: > 0 } name) return null;
+            var text = $"Not started now: it would delay {name}";
+            if (Seconds(delays, "waitedSeconds") is { } waited) text += $", which has waited {About(waited)}";
+            if (Seconds(delays, "startsInSeconds") is { } starts) text += $" and is expected to start in {About(starts)}";
+            text += ". This run keeps its place in line";
+            return Seconds(first, "fitsInSeconds") is { } fits ? $"{text} and should have room in {About(fits)}." : text + ".";
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static double? Seconds(JsonElement o, string n) =>
+        o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) && double.IsFinite(d) && Math.Abs(d) < 1e8 ? d : null;
+
+    private static string About(double seconds)
+    {
+        var minutes = (int)Math.Round(seconds / 60);
+        return minutes < 1 ? "less than a minute" : minutes < 90 ? $"about {Num(minutes)} min" : $"about {Num((int)Math.Round(minutes / 60.0))} h";
     }
 
     private static string Num(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);

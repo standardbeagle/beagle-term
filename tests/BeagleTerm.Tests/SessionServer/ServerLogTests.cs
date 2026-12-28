@@ -17,12 +17,12 @@ public class ServerLogTests
     private static readonly string Home = Path.GetFullPath("/work/beagle-home"); // only a name: never created
 
     /// <summary>
-    /// The daemon's rule on a machine that configures nothing. This test host points BEAGLE_LOG_DIR at its
+    /// The daemon's rule on a host that configures nothing: not Windows, whose rule is in DiagnosticLogLocationTests. This test host points BEAGLE_LOG_DIR at its
     /// own root, so the default rule is asked of unconfigured settings; <see cref="ServerLog.ResolveLogPath"/>
     /// asks the same rule of the process's own (<c>TheDaemonAsksTheRuleOfItsOwnSettings</c>).
     /// </summary>
     private static string Resolve(string? overridePath, string? instance, string home) =>
-        BeagleTermPaths.ServerLogPathFor(overridePath, instance, home, TestPathSettingsIsolation.Unconfigured(home));
+        BeagleTermPaths.ServerLogPathFor(overridePath, instance, home, TestPathSettingsIsolation.Unconfigured(home), windowsLogRoot: null);
 
     [Fact]
     public void TheDaemonAsksTheRuleOfItsOwnSettings()

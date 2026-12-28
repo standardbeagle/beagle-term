@@ -22,13 +22,18 @@ import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { loadPostPage, type PageProgress, type PageResult } from './pages';
+import { askedAs, ownActs } from '$lib/utils/question-hold.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
 import { noticeColumn } from './notice-column.svelte';
 import { followGiven, given } from './given.svelte';
-import { answerToGive, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from './given-list.svelte';
-import { surfaces } from './surfaces.svelte';
+import { answerToGive, gotNoReply, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notConfirmed, notSentAway, withGiven } from './given-list.svelte';
+import { surfaces, type Surface } from './surfaces.svelte';
+import { questionFiles } from './question-files';
+import { createDismissAll } from './dismiss-all.svelte';
+import { fileQuestionOf, postQuestion, type Given } from '$lib/utils/question-files';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
 
@@ -36,8 +41,9 @@ export type {
   NoticeKind, NoticeSeverity, NoticeAction, PostOption, PostQuestion, PostAnswer, PostSurface, PostState, Post, Notice,
   PostAnswerInput
 } from './post-model';
-export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
-import { noticeHeadline, parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+export { parsePost, inQueue, asks, isCurrent, needsUser, needsYou, putsQuestion } from './post-model';
+import { resetPostDrafts } from './post-drafts';
+import { noticeHeadline, parseOver, parsePost, asRead, asSnoozed, errandWaits, snoozedOf, asks, inQueue, isCurrent, objOf, putsQuestion, versionsOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -80,6 +86,9 @@ const refusalCode = (e: { payload?: unknown }): string | null => {
   const code = objOf(e.payload)?.code ?? objOf(objOf(e.payload)?.payload)?.code;
   return typeof code === 'string' ? code : null;
 };
+
+/** The most ids a host takes in one request (`ProjectMessageHandler.MaxNoticeIds`). */
+const MAX_IDS = 500;
 
 /** Exported for tests that need a second window's copy; the app uses `posts`. */
 export function createPostsStore() {
@@ -151,12 +160,15 @@ export function createPostsStore() {
     const prior = byHost[n.hostKey] ?? {};
     if (!(n.id in prior) && Object.keys(prior).length >= MAX_NOTICES_PER_HOST) return;
     byHost = { ...byHost, [n.hostKey]: { ...prior, [n.id]: n } };
+    questionFiles.changed(prior[n.id], n);
   }
 
   function drop(host: string, ids: readonly string[], reason: NoticeGoneReason) {
     const prior = byHost[host];
     if (!prior || !ids.some((id) => id in prior)) return;
-    rememberGone(ids.flatMap((id) => (prior[id] ? [prior[id]] : [])), reason);
+    const left = ids.flatMap((id) => (prior[id] ? [prior[id]] : []));
+    rememberGone(left, reason);
+    for (const n of left) questionFiles.over(postQuestion(n));
     const next = { ...prior };
     for (const id of ids) delete next[id];
     byHost = { ...byHost, [host]: next };
@@ -211,7 +223,7 @@ export function createPostsStore() {
   function changed(p: Stamped & Revisioned & { notice?: unknown; post?: unknown }) {
     const s = stampOf(p);
     if (!s || !inOrder(s.host, s.sm, p)) return;
-    const n = parsePost(p.post ?? p.notice, s.host, s.sm);
+    const n = parseOver(p.post ?? p.notice, s.host, s.sm, (id) => byHost[s.host]?.[id]);
     if (!n) return;
     put(n);
     unforget(n.hostKey, [n.id]);
@@ -261,11 +273,15 @@ export function createPostsStore() {
     else feed.delete(host);
     const next: Record<string, Notice> = {};
     for (const raw of outcome.value.posts ?? outcome.value.notices ?? []) {
-      const n = parsePost(raw, host, sessionManagerId);
+      const n = parseOver(raw, host, sessionManagerId, (id) => byHost[host]?.[id]);
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
     // What left while this window was not listening: gone, for a reason nobody told us.
-    rememberGone(Object.values(byHost[host] ?? {}).filter((n) => !(n.id in next)), 'removed');
+    const before = byHost[host] ?? {};
+    const left = Object.values(before).filter((n) => !(n.id in next));
+    rememberGone(left, 'removed');
+    for (const n of left) questionFiles.over(postQuestion(n));
+    for (const n of Object.values(next)) questionFiles.changed(before[n.id], n);
     unforget(host, Object.keys(next));
     byHost = { ...byHost, [host]: next };
     if (!listedHosts[host]) listedHosts = { ...listedHosts, [host]: true };
@@ -273,6 +289,45 @@ export function createPostsStore() {
     flushSync();
     done(how);
     return true;
+  }
+
+  async function read(todo: readonly Notice[], clear: boolean): Promise<string | null> {
+    if (todo.length === 0) return null;
+    // Read at once here; the host's notice.changed confirms it.
+    const now = new Date().toISOString();
+    for (const n of todo) put(asRead(n, now, clear));
+    syncAttention();
+    let refused: string | null = null;
+    for (const [sessionManagerId, group] of byManager(todo)) {
+      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id), ...(clear ? { clear, ...versionsOf(group) } : {}) });
+      if (outcome.ok) continue;
+      refused ??= outcome.error.message;
+      // Refused: what asks is still to be dealt with, so it is listed again.
+      for (const n of clear ? group : []) {
+        const held = byHost[n.hostKey]?.[n.id];
+        if (held && held.updatedAt === n.updatedAt && !n.cleared) put({ ...held, cleared: false });
+      }
+    }
+    return refused;
+  }
+
+  async function snooze(todo: readonly Notice[], until: string | null): Promise<string | null> {
+    if (todo.length === 0) return null;
+    const now = new Date().toISOString();
+    const held = (n: Notice) => byHost[n.hostKey]?.[n.id];
+    for (const n of todo) put(asSnoozed(n, until, now));
+    const shown = new Map(todo.map((n) => [n, held(n)]));
+    syncAttention();
+    let refused: string | null = null;
+    for (const [sessionManagerId, group] of byManager(todo)) {
+      const outcome = await tryRequest('post:snooze', { sessionManagerId, ids: group.map((n) => n.id), until });
+      if (outcome.ok) continue;
+      refused ??= outcome.error.message;
+      // Refused: it stands where it did, unless its host has said more meanwhile (a reply can be lost after the change was made).
+      for (const n of group) if (held(n) !== undefined && held(n) === shown.get(n)) put(n);
+      syncAttention();
+    }
+    return refused;
   }
 
   /** Groups notices by the route to address each host's daemon through. */
@@ -292,18 +347,29 @@ export function createPostsStore() {
     return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
   }
 
-  /** Whether the window has no connection to a host now; a tab there is not needed. This computer's own daemon keeps what is given, so it is never away. */
-  const isAway = (host: string): boolean => host !== 'local' && !hostLinks.get(host);
-
   /**
    * An answer, given to its host, or kept on this computer while that host is away. Both under one id, so one that arrived although
    * its reply was lost is not given twice. `settled`: the question ended before it.
    */
-  async function give(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
+  async function give(n: Post, input: PostAnswerInput): Promise<Given> {
+    return questionFiles.send(postQuestion(n), (uploads) => giveWith(n, input, uploads));
+  }
+
+  /** {@link give}, with the files its caller has looked up. */
+  async function giveWith(n: Post, input: PostAnswerInput, uploads: readonly string[]): Promise<Given> {
+    ownActs.mark(askedAs(n));
+    const done = await deliver(n, input, uploads);
+    if (done.refused) ownActs.undo(askedAs(n));
+    return done;
+  }
+
+  async function deliver(n: Post, input: PostAnswerInput, uploads: readonly string[]): Promise<Given> {
     const waits = given.find('answer', n.hostKey, n.id);
     if (waits && isUnderway(waits)) return { refused: 'You answered this already. Take that answer back to give another' };
     const answerId = mintGivenId();
-    if (!isAway(n.hostKey)) {
+    const on = fileQuestionOf(n);
+    const tried = !hostLinks.isAway(n.hostKey);
+    if (tried) {
       const [sessionManagerId] = [...byManager([n]).keys()];
       const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:answer' : 'notice:answer', {
         sessionManagerId, id: n.id,
@@ -313,8 +379,10 @@ export function createPostsStore() {
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
         ...(input.edit ? { edit: input.edit } : {}),
+        ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId, ...(on ? { question: on } : {}) })) } : {}),
         // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
-        ...(!n.round && n.updatedAt ? { seen: n.updatedAt, answerId } : {})
+        ...(n.updatedAt && (!n.round || input.answers) ? { seen: n.updatedAt } : {}),
+        ...(n.updatedAt && !n.round ? { answerId } : {})
       });
       if (outcome.ok) {
         const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
@@ -337,15 +405,47 @@ export function createPostsStore() {
         if (SETTLED_ELSEWHERE.has(code)) return { refused: null, settled: true };
       }
       // Not its host's word: the host did not answer, or it went meanwhile and another daemon spoke for it.
-      if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && isAway(n.hostKey)))) return { refused: outcome.error.message };
+      if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && hostLinks.isAway(n.hostKey))))
+        return { refused: gotNoReply(outcome.error) ? notConfirmed(hostLabelOf(n.hostKey)) : outcome.error.message };
     }
-    if (!keepsAnswerTo(n)) return { refused: notSentAway(hostLabelOf(n.hostKey)) };
-    return { refused: await given.give(answerToGive(n, input, answerId, noticeHeadline(n))) };
+    // The files are on that host, and an answer kept here would arrive without them: it stays a draft.
+    if (!keepsAnswerTo(n) || uploads.length) return { refused: (tried ? notConfirmed : notSentAway)(hostLabelOf(n.hostKey)) };
+    const notKept = await given.give(answerToGive(n, input, answerId, noticeHeadline(n)));
+    // Not kept, but tried before: that try may have arrived.
+    return { refused: notKept && tried ? notConfirmed(hostLabelOf(n.hostKey)) : notKept };
+  }
+
+  /** Dismisses notices: gone from the host. One that waits to be done elsewhere stays. */
+  async function dismiss(all: readonly Notice[]): Promise<string | null> {
+    const list = all.filter((n) => !errandWaits(n));
+    let refused: string | null = null;
+    for (const n of list) ownActs.mark(askedAs(n));
+    const batches = [...byManager(list)].flatMap(([route, group]) =>
+      Array.from({ length: Math.ceil(group.length / MAX_IDS) }, (_, i) => [route, group.slice(i * MAX_IDS, (i + 1) * MAX_IDS)] as const));
+    for (const [sessionManagerId, group] of batches) {
+      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id), ...versionsOf(group) });
+      if (!outcome.ok) {
+        for (const n of group) ownActs.undo(askedAs(n));
+        refused ??= outcome.error.message;
+        continue;
+      }
+      // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
+      const now = new Date().toISOString();
+      // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
+      // Not over one posted again meanwhile: that is a new question, and it waits.
+      const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
+      for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, cleared: true, state: n.state === 'open' ? 'dismissed' : n.state });
+      drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
+    }
+    syncAttention();
+    flushSync();
+    return refused;
   }
 
   const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).map((p) => withGiven(p, given)).sort(newestFirst);
+  const together = createDismissAll({ held: (n) => byHost[n.hostKey]?.[n.id], dismiss });
   /** The queue: what is posted and not dismissed or withdrawn. */
-  const allNotices = (): Notice[] => everyPost().filter(inQueue);
+  const allNotices = (): Notice[] => everyPost().filter((n) => inQueue(n) && !together.isAway(n));
 
   return {
     /** The queue — every post not dismissed or withdrawn — newest first. */
@@ -358,7 +458,7 @@ export function createPostsStore() {
     },
     /** Every post asking the user something it can still answer, newest first (the question views). */
     get questions(): Post[] {
-      return allNotices().filter((p) => p.answerable);
+      return allNotices().filter(putsQuestion);
     },
     /** Whether a host's daemon keeps posts (its closed questions are here, not in the old review archive). */
     keepsPosts(hostKey: string): boolean {
@@ -371,17 +471,20 @@ export function createPostsStore() {
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
     },
+    /** What the Inbox lists: what informs until it is read, what asks until it is dealt with (the daemon's `cleared`). */
+    get inInbox(): Notice[] {
+      return allNotices().filter((n) => !n.cleared && !n.answerWaits);
+    },
     /**
      * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
-     * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
-     * it or move on, so it never goes from under them.
+     * `earlier` (read). The one the panel shows stays current until the user closes it or moves on, so it never goes from under them.
      */
-    listsFor(windowKey: string, desktopId: string | null = desktopStore.activeDesktopId): { current: Notice[]; earlier: Notice[] } {
+    listsFor(windowKey: string): { current: Notice[]; earlier: Notice[] } {
       const current: Notice[] = [];
       const earlier: Notice[] = [];
       for (const n of allNotices()) {
         if (n.windowKey !== windowKey) continue;
-        (isCurrent(n) || noticeColumn.isShown(desktopId, n) ? current : earlier).push(n);
+        (isCurrent(n) || noticeColumn.isShown(n) ? current : earlier).push(n);
       }
       return { current, earlier };
     },
@@ -398,6 +501,10 @@ export function createPostsStore() {
     listed(hostKey: string): boolean {
       return listedHosts[hostKey] === true;
     },
+    /** The hosts heard so far. */
+    get listedHosts(): string[] {
+      return Object.keys(listedHosts);
+    },
     /** The last copy of a notice that left, and why; undefined while it is live or never seen. */
     gone(hostKey: string, id: string): GoneNotice | undefined {
       return goneNotices[goneKey(hostKey, id)];
@@ -408,47 +515,55 @@ export function createPostsStore() {
      */
     unreadCount(windowKey: string): number {
       let count = 0;
-      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
+      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n) && !together.isAway(n)) count++;
       return count;
     },
-    /** Marks notices read. Resolves to the first refusal text, or null. */
-    async markRead(list: readonly Notice[]): Promise<string | null> {
-      const todo = list.filter((n) => !n.readAt);
-      if (todo.length === 0) return null;
-      // Read at once here; the host's notice.changed confirms it.
-      const now = new Date().toISOString();
-      for (const n of todo) put({ ...n, readAt: now });
-      syncAttention();
-      let refused: string | null = null;
-      for (const [sessionManagerId, group] of byManager(todo)) {
-        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id) });
-        if (!outcome.ok) refused ??= outcome.error.message;
-      }
-      return refused;
+    /** Marks notices read: they were opened. One that asks something stays listed. Resolves to the first refusal text, or null. */
+    markRead(list: readonly Notice[]): Promise<string | null> {
+      return read(list.filter((n) => !n.readAt), false);
     },
-    /** Dismisses notices: gone from the host. */
-    async dismiss(list: readonly Notice[]): Promise<string | null> {
-      let refused: string | null = null;
-      for (const [sessionManagerId, group] of byManager(list)) {
-        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
-        if (!outcome.ok) {
-          refused ??= outcome.error.message;
-          continue;
-        }
-        // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
-        const now = new Date().toISOString();
-        // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
-        drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
-      }
+    /** The user's own "Mark read" or "Clear": off their lists, unanswered. Resolves to the first refusal text, or null. */
+    clear(list: readonly Notice[]): Promise<string | null> {
+      return read(list.filter((n) => !errandWaits(n) && (!n.cleared || n.snoozedUntil !== null)), true);
+    },
+    /** Puts notices off until a moment, or brings them back now (null). Resolves to the first refusal text, or null. */
+    snooze(list: readonly Notice[], until: number | null): Promise<string | null> {
+      return snooze(list.filter((n) => (until === null ? n.snoozedUntil !== null : n.snoozable)), until === null ? null : new Date(until).toISOString());
+    },
+    /** What the user put off, the one that comes back first on top. */
+    get snoozed(): Notice[] {
+      return snoozedOf(allNotices());
+    },
+    /** The user did what only they could, at a place that does not say so itself. */
+    async errandDone(n: Notice): Promise<string | null> {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<{ ids?: unknown }>('post:dismiss', { sessionManagerId, ids: [n.id], done: true, postedAt: n.postedAt });
+      if (!outcome.ok) return outcome.error.message;
+      // Not taken: it ended, or its place says how it stands. The host's frame brings which.
+      if (!Array.isArray(outcome.value.ids) || !outcome.value.ids.includes(n.id)) return null;
+      drop(n.hostKey, [n.id], 'dismissed');
       syncAttention();
       flushSync();
-      return refused;
+      return null;
     },
+    dismiss,
+    /** Dismisses what of the list only wants to be read; it can be undone for a moment (`dismiss-all.svelte.ts`). */
+    dismissAll: together.dismissAll,
+    /** Dismissed with others a moment ago: off the lists, still to be undone or on its way. */
+    isAway: together.isAway,
+    /** What the last `dismissAll` did, with its Undo while there is one. */
+    get dismissedAll() {
+      return together.said;
+    },
+    closeDismissedAll: together.closeSaid,
     /** The user pressed one of a notice's actions: recorded on the host and reported to the poster. */
     async press(n: Notice, actionId: string): Promise<string | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest(postHosts.has(n.hostKey) ? 'post:action' : 'notice:action', { sessionManagerId, id: n.id, actionId });
+      const outcome = await tryRequest(postHosts.has(n.hostKey) ? 'post:action' : 'notice:action', {
+        sessionManagerId, id: n.id, actionId,
+        // Which version was pressed: one posted again since is refused, not answered unread.
+        ...(n.updatedAt ? { seen: n.updatedAt } : {})
+      });
       return outcome.ok ? null : outcome.error.message;
     },
     /**
@@ -460,8 +575,8 @@ export function createPostsStore() {
     async answer(n: Post, input: PostAnswerInput): Promise<string | null> {
       return (await give(n, input)).refused;
     },
-    /** {@link answer}, for a caller that shows the question itself and must know that it ended first. */
-    give,
+    /** {@link answer}, for a caller that shows the question itself, has its files, and must know that it ended first. */
+    giveWith,
     /**
      * Both sides of a Program Edit diff offer, read by its host's daemon now (the user opened it): the other side
      * (`left`: the `against` path, or the file at the revision — `content: null` when the file is not there) and the
@@ -474,11 +589,10 @@ export function createPostsStore() {
       const diff = parseRoundDiff(outcome.value);
       return diff ? { ok: true, diff } : { ok: false, error: 'The diff could not be read.' };
     },
-    /** The full notice, with its HTML page. */
-    async get(n: Notice): Promise<{ html: string | null } | null> {
+    /** A post's page: a notice's own, or the one its surface showed. */
+    async page(n: Notice, onProgress?: PageProgress): Promise<PageResult> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest<{ notice?: { html?: unknown } }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
-      return outcome.ok ? { html: str(outcome.value.notice?.html) } : null;
+      return loadPostPage(n, sessionManagerId ?? null, postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', tryRequest, onProgress);
     },
     /** The whole post — a closed one's surface data included — or null. */
     full: fetchPost,
@@ -526,6 +640,9 @@ export function createPostsStore() {
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;
+      together.reset();
+      questionFiles.reset();
+      resetPostDrafts();
     }
   };
 }
@@ -545,12 +662,19 @@ editRounds.useAnswerer(async (link, input) => {
 });
 
 // A question drawn as a surface (a form, an interview round) is answered as its post, so that its answer is given once and may wait too.
-surfaces.useAnswerer((s, actionId, values) => {
+const openPostOf = (s: Surface): Notice | undefined => {
   const host = hostKeyOfRoute(s.sessionManagerId);
-  const post = posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
+  return posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
     && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
-  if (!post || !posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) return null;
-  return posts.give(post, { actionId, ...(values ? { values } : {}) });
+};
+surfaces.useAsked((s) => openPostOf(s) !== undefined);
+surfaces.useAnswerer((s, actionId, values, uploads) => {
+  const post = openPostOf(s);
+  if (!post) return null;
+  if (!posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) {
+    return { shownAs: askedAs(post) };
+  }
+  return posts.giveWith(post, { actionId, ...(values ? { values } : {}) }, uploads);
 });
 
 /** The store's name in the queue's views (one store: the notices are its posts). */

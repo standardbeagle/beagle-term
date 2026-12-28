@@ -19,6 +19,8 @@ export interface ProjectQueue {
   /** The project (`repo`), or NO_PROJECT. */
   repo: string;
   label: string;
+  /** Whether its runs carry the project's name, which is how its priority finds them; a folder's name moves nothing. */
+  named: boolean;
   /** Its waiters, highest priority first, then longest waiting. */
   runs: FleetAllocation[];
   falseBottlenecks: number;
@@ -28,6 +30,9 @@ export interface ProjectQueue {
   /** When its longest waiter joined the line. */
   oldestQueuedAt?: number;
 }
+
+/** A run that names no project: the folder it started in, called one. */
+export const folderText = (name: string): string => `folder ${name}`;
 
 /** A waiting tman run: what the queue view lists. */
 export function isQueuedRun(a: FleetAllocation): boolean {
@@ -51,7 +56,7 @@ export function projectQueues(snapshot: Pick<FleetSnapshot, 'allocations'> | nul
   const groups = new Map<string, FleetAllocation[]>();
   for (const a of snapshot?.allocations ?? []) {
     if (!isQueuedRun(a)) continue;
-    const repo = a.repo ?? a.labels?.repo ?? NO_PROJECT;
+    const repo = a.repo ? (a.repoIsFolder ? folderText(a.repo) : a.repo) : a.labels?.repo ?? NO_PROJECT;
     groups.set(repo, [...(groups.get(repo) ?? []), a]);
   }
   const out: ProjectQueue[] = [];
@@ -62,6 +67,7 @@ export function projectQueues(snapshot: Pick<FleetSnapshot, 'allocations'> | nul
     out.push({
       repo,
       label: repo === NO_PROJECT ? 'No project' : repo,
+      named: repo !== NO_PROJECT && !runs[0].repoIsFolder,
       runs,
       falseBottlenecks: runs.filter((r) => r.bottleneck === 'false').length,
       shortages: runs.filter((r) => r.bottleneck === 'shortage').length,
@@ -178,6 +184,14 @@ export function canReprioritize(a: FleetAllocation): boolean {
   return allocationActions(a).includes('prio');
 }
 
+/** What to say after a start-now that was taken: what the run still waits on, and that it may be held back when the request went unproven. */
+export function startNowOutcome(name: string, waitingOn: string | null, unproven: string | null): string | null {
+  const parts: string[] = [];
+  if (waitingOn) parts.push(`still waits on ${waitingOn}`);
+  if (unproven) parts.push('may go back in line behind a protected run');
+  return parts.length ? `${name} ${parts.join(' and ')}.${unproven ? ` ${unproven}` : ''}` : null;
+}
+
 /** What the user is told before a start-now, so they confirm knowing what it does and does not override. */
 export function startNowQuestion(runs: readonly FleetAllocation[]): string {
   const what = runs.length === 1 ? `"${allocationTitle(runs[0])}" on ${runs[0].machine}` : `${runs.length} waiting runs`;
@@ -246,7 +260,7 @@ export function noticeProjects(snapshot: Pick<FleetSnapshot, 'machines' | 'alloc
   const counts = new Map<string, number>();
   for (const a of snapshot.allocations)
     if (isQueuedRun(a) && onHost(snapshot, a.machine, host)) {
-      const repo = a.repo ?? a.labels?.repo;
+      const repo = a.repoIsFolder ? undefined : a.repo ?? a.labels?.repo;
       if (repo) counts.set(repo, (counts.get(repo) ?? 0) + 1);
     }
   return [...counts.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([r]) => r);

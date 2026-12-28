@@ -187,9 +187,10 @@ internal static class StagedDeploy
     /// <param name="localHash">The payload's hash, the marker's content.</param>
     /// <param name="requiredKb">Free KiB needed (<see cref="RequiredKb"/>).</param>
     /// <param name="dotnetWord">FD only: the <c>dotnet</c> to run the staged DLL with (a shell word); null skips the run check.</param>
+    /// <param name="changedOnly">The archive holds only what the install lacks (<see cref="ChangedFilesUpload"/>): the rest is copied from it, and the whole set is proven.</param>
     internal sealed record PrepareSpec(
         RemoteHostLayout Layout, string Token, string TarSetup, bool RemoveTar, bool UseFd,
-        string? LocalHash, long RequiredKb, string? DotnetWord);
+        string? LocalHash, long RequiredKb, string? DotnetWord, bool ChangedOnly = false);
 
     /// <summary>
     /// Sweep, space preflight, stage and verify — nothing that touches the running install or its
@@ -220,6 +221,8 @@ internal static class StagedDeploy
             "if [ -z \"$_F\" ]; then " +
             "if ! _E=$(rm -rf \"$_ST\" && mkdir -p \"$_ST\" && tar xzf \"$_TAR\" -C \"$_ST\" 2>&1); then " +
             "_F=\"extract $(printf '%s' \"$_E\" | tr '\\n' ' ' | cut -c1-300)\"; fi; fi; " +
+            // Before the server file gets its installed name: the proof is over the payload's own names.
+            (spec.ChangedOnly ? $"if [ -z \"$_F\" ]; then {ChangedFilesUpload.AssembleScript(spec.LocalHash!)}; fi; " : string.Empty) +
             Step($"{{ if [ -f \"$_ST/BeagleTerm.SessionServer\" ]; then mv \"$_ST/BeagleTerm.SessionServer\" \"$_ST/{ServerBinaryName}\"; fi; }} && " +
                  $"{{ [ ! -f \"$_ST/{ServerBinaryName}\" ] || chmod +x \"$_ST/{ServerBinaryName}\"; }} && " +
                  "rm -f \"$_ST\"/*.pdb",

@@ -4,7 +4,7 @@
 //
 // Safety: a window that left does not speak (`a-window-that-left-does-not-speak`): a report is refused once its connection's
 // clean-up has begun, asked under the lock that forgets it. Before the clean-up it is kept, and forgotten with the window.
-// The unprotected variant (unprotected/viewer-formats.kdl) keeps every report it reads: statewalk check finds leave then
+// The unprotected variant keeps every report it reads: statewalk check finds leave then
 // arrive, and the host writes in the zone of a window that is gone, over the one in use, until it restarts.
 //
 // Not covered: which of several connected windows counts (viewer-formats-return.kdl), and the stale value when none is
@@ -48,3 +48,8 @@ machine "Report" {
 }
 
 invariant "a-window-that-left-does-not-speak" "not (w is Left and r is Kept)"
+
+variant "unprotected" expect="deadlock a-window-that-left-does-not-speak" description="a report is kept whether or not its window is still there" {
+    remove "Report.arrive" "requires" from="w is Connected"
+    remove "Report.arrive-late"
+}

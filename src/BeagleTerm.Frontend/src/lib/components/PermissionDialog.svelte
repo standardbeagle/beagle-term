@@ -11,9 +11,12 @@
     /** Allow, and the same again for the rest of this session (shown only when the CLI suggests a rule). */
     onAlwaysAllow?: () => void;
     onDeny: () => void;
+    /** Why the last answer to it was not sent; then it can also be closed without one ({@link onDismiss}). */
+    failure?: string | null;
+    onDismiss?: () => void;
   }
 
-  let { request, onApprove, onAlwaysAllow, onDeny }: Props = $props();
+  let { request, onApprove, onAlwaysAllow, onDeny, failure = null, onDismiss }: Props = $props();
   const grants = $derived(request.sessionGrants ? describeGrants(request.sessionGrants) : '');
 
   let approveRef: HTMLButtonElement;
@@ -23,7 +26,8 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      onDeny();
+      if (failure && onDismiss) onDismiss();
+      else onDeny();
     } else if (event.key === 'Enter') {
       onApprove();
     }
@@ -62,7 +66,11 @@
         <p class="description">{request.description}</p>
       {/if}
     </div>
+    {#if failure}<p class="not-sent" role="alert" data-testid="permission-failure">{failure}</p>{/if}
     <div class="actions">
+      {#if failure && onDismiss}
+        <button data-panel-close type="button" class="deny-btn" data-testid="permission-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
+      {/if}
       <button type="button" class="deny-btn" onclick={onDeny}>Deny</button>
       {#if onAlwaysAllow && grants}
         <button type="button" class="always-btn" data-testid="permission-always"
@@ -163,6 +171,13 @@
     font-size: 0.9em;
     color: var(--text-primary);
     line-height: 1.4;
+  }
+
+  .not-sent {
+    flex-shrink: 0;
+    margin: 12px 0 0;
+    font-size: 0.9em;
+    color: var(--intent-warning);
   }
 
   .actions {

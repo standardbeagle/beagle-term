@@ -57,8 +57,8 @@ export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
  * alarm until it is answered; a failure or a lost terminal says so and then rests, its mark staying.
  * Nothing else throbs: working, quiet and finished are business as usual.
  */
-export function dockRingAlert(f: { asks: number; status?: DockStatusMark['key'] }): 'hold' | 'brief' | undefined {
-  if (f.asks > 0 && f.status !== 'exited') return 'hold';
+export function dockRingAlert(f: { asks: number; fresh: boolean; status?: DockStatusMark['key'] }): 'hold' | 'seen' | 'brief' | undefined {
+  if (f.asks > 0 && f.status !== 'exited') return f.fresh ? 'hold' : 'seen';
   return f.status === 'error' || f.status === 'interrupted' ? 'brief' : undefined;
 }
 

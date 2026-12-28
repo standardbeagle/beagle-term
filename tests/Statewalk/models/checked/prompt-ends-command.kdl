@@ -151,3 +151,37 @@ invariant "ended-at-the-prompt-is-cancelled" "not (p is Ended and c is Failed)"
 invariant "the-reason-is-the-prompts" "p is Ended => c in (Running, CancelledWithReason, GivenUpWithReason)"
 invariant "a-failure-stays-a-failure" "p is Answered => not (c in (Cancelled, CancelledWithReason, GivenUp, GivenUpWithReason))"
 invariant "an-accepted-answer-is-the-ending" "a is Accepted => p is Answered"
+
+variant "unprotected" expect="ended-at-the-prompt-is-cancelled the-reason-is-the-prompts" description="the report asks whether the stop was seen" {
+    change "Command.reportPromptEnding" {
+        description "the pipeline is over and the engine has seen the stop: cancelled"
+    }
+    change "Command.reportPromptEnding" "requires" from="p is Ended and k is Ends" to="p is Ended and k is Ends and s is Seen" {
+        bound #null
+    }
+    add "Command" {
+        action "reportTooEarly" environment=#true description="the pipeline is over before the engine has seen the stop: failed, without the reason" {
+            move from="Running" to="Failed"
+            roles "daemon"
+            requires "p is Ended and k is Ends and s is OnItsWay"
+        }
+    }
+}
+
+variant "late-answer" expect="an-accepted-answer-is-the-ending" description="an answer is accepted after the prompt ended otherwise, until that is recorded" {
+    change "Answer.answerTooLate" "move" from="NotGiven" to="Accepted"
+}
+
+variant "no-bound" expect="deadlock" description="a command its prompt ended is never given up" {
+    remove "Command.giveUpPromptEnding"
+}
+
+variant "reason-lost" expect="the-reason-is-the-prompts" description="a later stop gives the command up without the prompt's reason" {
+    add "Command" {
+        action "giveUpWithoutReason" environment=#true description="a later stop's bound is over: given up as if that stop had ended it" {
+            move from="Running" to="GivenUp"
+            roles "daemon"
+            requires "p is Ended and l is Sent and k is Hangs"
+        }
+    }
+}

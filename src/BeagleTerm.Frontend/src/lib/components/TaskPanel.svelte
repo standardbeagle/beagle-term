@@ -9,6 +9,7 @@
    */
   import { tick } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import {
     taskStore, hostDisplayName, workerDaemonProcessId, type Task, type TaskRefusal
   } from '$lib/stores/tasks.svelte';
@@ -54,6 +55,7 @@
   async function openWorker(task: Task) {
     const pane = workerPane(task);
     if (!pane) return;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     if (!pane.executionId) return;

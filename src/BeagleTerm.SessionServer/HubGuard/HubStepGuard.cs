@@ -308,7 +308,7 @@ internal static class HubStepGuard
                     File.WriteAllText(tmp, text);
                     File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
                         | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-                    File.Move(tmp, path, overwrite: true);
+                    SharedFile.Replace(tmp, path);
                 }
                 return dir;
             }

@@ -1,9 +1,12 @@
 <script lang="ts">
   import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
+  import StartPage from './StartPage.svelte';
+  import { restoreResults } from '$lib/stores/restore-results.svelte';
+  import { lineFor } from '$lib/utils/start-found';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
-  import { grewNote } from '$lib/utils/transfer-note';
+  import { transferEnd } from '$lib/utils/transfer-end';
   import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
@@ -49,7 +52,7 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { endProcess, closeActFor, type CloseAct } from '$lib/stores/process-close';
-  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
   import { paneHeaderFacts, type PaneHeaderFacts } from '$lib/stores/pane-header';
@@ -73,7 +76,7 @@
   import ViewerHost from './ViewerHost.svelte';
   import PaneTabs from './PaneTabs.svelte';
   import PanelHost from './PanelHost.svelte';
-  import { peelTab, closeCliTab, cliCanLeave } from '$lib/stores/pane-tab-peel';
+  import { peelTab, closeCliTab, cliCanLeave, SIDE_PANEL, takeOutShown } from '$lib/stores/pane-tab-peel';
   import { panelsOfPane } from '$lib/stores/panel-views.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
@@ -84,13 +87,20 @@
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
-  import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
+  import { transferStore, type TransferOutcome } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
-  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { getDropEligibilityError, uploadDropped, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { droppedItems } from '$lib/utils/dropped-tree';
+  import { attachToChat } from '$lib/stores/chat-attachments.svelte';
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
-  import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
+  import { processStore } from '$lib/stores/process.svelte';
+  import { terminalFiles } from '$lib/stores/terminal-files.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
+  import { appendToInput } from '$lib/utils/append-to-input';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
+  import { classifyUnknownSlashCommand, runsAtPrompt, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { parseAcpCommand, readAcpAgentMenu, type AcpAgentMenu } from '$lib/utils/acp-command';
   import { tryRequest } from '$lib/stores/rpc';
@@ -109,11 +119,15 @@ import type { Execution } from '$lib/types';
   import PaneCorner from './PaneCorner.svelte';
   import { wayTo, type ConsoleLive, type MovedItem } from '$lib/stores/console-live-items';
   import HostSetupCard from './HostSetupCard.svelte';
+  import FirstInstallCard from './FirstInstallCard.svelte';
+  import { plainInstead, sendHelper } from '$lib/utils/first-install';
+  import { isFirstInstall } from '$lib/utils/first-install-text';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { addToActiveConsole } from '$lib/stores/console-add';
+  import { placeNotReady, promptPlace, type PromptPlace } from '$lib/stores/prompt-place';
+  import { addToActiveConsole, foldShell } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -121,6 +135,7 @@ import type { Execution } from '$lib/types';
   import { cardSizes, focusCeilingPx } from '$lib/utils/console-cards';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import PostMarker from './posts/PostMarker.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
@@ -243,7 +258,7 @@ import type { Execution } from '$lib/types';
    * The confirmation lands in the tab the command was typed into, before the switch.
    */
   function bringTileForward(command: string, ref: TileRef) {
-    desktopStore.addSystemInfo(command, `Foregrounded "${ref.tile.name}"`);
+    desktopStore.addCommandInfo(command, `Foregrounded "${ref.tile.name}"`);
     desktopStore.setActiveDesktop(ref.desktopId);
     desktopStore.foregroundProcess(ref.desktopId, ref.tile.id);
   }
@@ -259,7 +274,7 @@ import type { Execution } from '$lib/types';
    * Parse and execute session management slash commands.
    * Returns true if the command was handled, false otherwise.
    */
-  function executeSessionCommand(command: string): boolean {
+  function executeSessionCommand(command: string, target: ExecutionTarget | null): boolean {
     const trimmed = command.trim();
     const parts = trimmed.split(/\s+/);
     const cmd = parts[0]?.toLowerCase();
@@ -268,7 +283,7 @@ import type { Execution } from '$lib/types';
     switch (cmd) {
       case '/help': {
         const helpText = slashHelpText();
-        desktopStore.addSystemInfo(command, helpText);
+        desktopStore.addCommandInfo(command, helpText);
         return true;
       }
 
@@ -276,14 +291,14 @@ import type { Execution } from '$lib/types';
       case '/ls': {
         const all = desktopStore.ptyProcesses;
         if (all.length === 0) {
-          desktopStore.addSystemInfo(command, 'No sessions');
+          desktopStore.addCommandInfo(command, 'No sessions');
         } else {
           const lines = all.map((p, i) => {
             const active = p.id === desktopStore.activePtyProcess?.id ? ' *' : '';
             const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
             return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
           });
-          desktopStore.addSystemInfo(command, lines.join('\n'));
+          desktopStore.addCommandInfo(command, lines.join('\n'));
         }
         return true;
       }
@@ -295,25 +310,25 @@ import type { Execution } from '$lib/types';
       case '/detach': {
         const ref = activeTile();
         if (!ref) {
-          desktopStore.addSystemError(command, 'No active PTY session to detach');
+          desktopStore.addCommandError(command, 'No active PTY session to detach');
           return true;
         }
         // Detaching keeps the process running and takes it off screen. A legacy pty:* session
         // is detached in its own id-space; a tile is backgrounded, which is the same act.
         if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
         else desktopStore.dockProcess(ref.desktopId, ref.tile.id);
-        desktopStore.addSystemInfo(command, `Detached "${ref.tile.name}"`);
+        desktopStore.addCommandInfo(command, `Detached "${ref.tile.name}"`);
         return true;
       }
 
       case '/attach': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /attach <name|id>');
+          desktopStore.addCommandInfo(command, 'Usage: /attach <name|id>');
           return true;
         }
         const resolved = resolveTileTarget(desktopStore.desktops, rest);
         if (!resolved.ok) {
-          desktopStore.addSystemError(command, resolved.error);
+          desktopStore.addCommandError(command, resolved.error);
           return true;
         }
         bringTileForward(command, resolved.ref);
@@ -322,34 +337,34 @@ import type { Execution } from '$lib/types';
 
       case '/kill': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /kill <name|id>');
+          desktopStore.addCommandInfo(command, 'Usage: /kill <name|id>');
           return true;
         }
         const resolved = resolveTileTarget(desktopStore.desktops, rest);
         if (!resolved.ok) {
-          desktopStore.addSystemError(command, resolved.error);
+          desktopStore.addCommandError(command, resolved.error);
           return true;
         }
         // killProcess ends the tile's daemon process (by its session manager), releases its
         // session, and removes the tile.
         desktopStore.killProcess(resolved.ref.desktopId, resolved.ref.tile.id);
-        desktopStore.addSystemInfo(command, `Killed session "${resolved.ref.tile.name}"`);
+        desktopStore.addCommandInfo(command, `Killed session "${resolved.ref.tile.name}"`);
         return true;
       }
 
       case '/rename': {
         if (!rest) {
-          desktopStore.addSystemInfo(command, 'Usage: /rename <new-name>');
+          desktopStore.addCommandInfo(command, 'Usage: /rename <new-name>');
           return true;
         }
         const ref = activeTile();
         if (!ref) {
-          desktopStore.addSystemError(command, 'No active PTY session to rename');
+          desktopStore.addCommandError(command, 'No active PTY session to rename');
           return true;
         }
         if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
         else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
-        desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
+        desktopStore.addCommandInfo(command, `Renamed session to "${rest}"`);
         return true;
       }
 
@@ -357,12 +372,12 @@ import type { Execution } from '$lib/types';
         const desktopId = desktopStore.activeDesktopId;
         const url = normalizeBrowserAddress(rest);
         if (!desktopId || !url) {
-          desktopStore.addSystemInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
+          desktopStore.addCommandInfo(command, 'Usage: /browser <url>   e.g. /browser localhost:5173');
           return true;
         }
         browserPanelStore.open(desktopId, url).then(
-          (panel) => desktopStore.addSystemInfo(command, `Opened ${panel.url}`),
-          (e) => desktopStore.addSystemError(command, e instanceof Error ? e.message : 'Could not open the page')
+          (panel) => desktopStore.addCommandInfo(command, `Opened ${panel.url}`),
+          (e) => desktopStore.addCommandError(command, e instanceof Error ? e.message : 'Could not open the page')
         );
         return true;
       }
@@ -388,14 +403,14 @@ import type { Execution } from '$lib/types';
           // /workspace with no args: show connected workspaces
           const connections = ptyStore.workspaceConnections;
           if (connections.size === 0) {
-            desktopStore.addSystemInfo(command, 'No workspace connections. Usage: /workspace user@host');
+            desktopStore.addCommandInfo(command, 'No workspace connections. Usage: /workspace user@host');
           } else {
             const lines: string[] = [];
             connections.forEach((conn, host) => {
               const sessionCount = conn.sessions.length;
               lines.push(`  ${host} (${conn.status}) - ${sessionCount} session${sessionCount !== 1 ? 's' : ''}`);
             });
-            desktopStore.addSystemInfo(command, lines.join('\n'));
+            desktopStore.addCommandInfo(command, lines.join('\n'));
           }
           return true;
         }
@@ -413,21 +428,16 @@ import type { Execution } from '$lib/types';
       }
 
       case '/bg': {
-        desktopStore.addSystemInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
+        desktopStore.addCommandInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
         return true;
       }
 
       case '/doctor': {
         if (!rest) {
-          // Auto-detect host from active process
-          const activeDesktop = desktopStore.activeDesktop;
-          const activeProc = activeDesktop?.foregroundProcessId
-            ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
-            : undefined;
-          const autoSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
-          const autoHost = autoSm?.connectionKind === 'wsl' ? autoSm.connectionUri ?? undefined : undefined;
+          // Auto-detect the host the prompt is on
+          const autoHost = promptPlace(target).host;
           if (!autoHost) {
-            desktopStore.addSystemInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
+            desktopStore.addCommandInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
             return true;
           }
           doctorHost = autoHost;
@@ -439,7 +449,7 @@ import type { Execution } from '$lib/types';
           }
           doctorHost = host;
         }
-        desktopStore.addSystemInfo(command, `Running diagnostics for ${doctorHost}...`);
+        desktopStore.addCommandInfo(command, `Running diagnostics for ${doctorHost}...`);
         return true;
       }
 
@@ -457,14 +467,16 @@ import type { Execution } from '$lib/types';
         // The text as typed, not `rest`: that is re-joined from a whitespace split.
         const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /view <filepath>');
         if (!arg.ok) {
-          desktopStore.addSystemInfo(command, arg.error);
+          desktopStore.addCommandInfo(command, arg.error);
           return true;
         }
         // The console the command was typed in, held across the wait for the host's answer.
-        const target = desktopStore.captureExecutionTarget();
-        void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
-          if (missing) desktopStore.addSystemError(command, missing, target ?? undefined);
-          else onViewRequest?.(arg.path, target?.processId);
+        const place = promptPlace(target);
+        // Another machine's shell is no tab the viewer could ask for its folder later: the path is made whole now.
+        const path = target?.shell ? resolveHostPath(arg.path, place.cwd) ?? arg.path : arg.path;
+        void missingFileLine(arg.path, place.sessionManagerId).then((missing) => {
+          if (missing) desktopStore.addCommandError(command, missing, target ?? undefined);
+          else onViewRequest?.(path, place.ownerProcessId);
           flushSync();
         });
         return true;
@@ -473,16 +485,16 @@ import type { Execution } from '$lib/types';
       case '/db': {
         const arg = parseSinglePathArgument(trimmed.slice(cmd.length), 'Usage: /db <path-to-sqlite-file>');
         if (!arg.ok) {
-          desktopStore.addSystemInfo(command, arg.error);
+          desktopStore.addCommandInfo(command, arg.error);
           return true;
         }
         // Routed to the foreground session — the one this prompt runs commands on — so a WSL/SSH
         // tab browses a database on ITS host. The path is made absolute here because db:connect
         // requires one (the file:* verbs behind /edit resolve on the daemon instead).
-        const ctx = getActiveContext();
-        const path = resolveHostPath(arg.path, sessionManagerStore.getCwd(ctx.sessionManagerId));
+        const ctx = promptPlace(target);
+        const path = resolveHostPath(arg.path, ctx.cwd);
         if (!path) {
-          desktopStore.addSystemError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
+          desktopStore.addCommandError(command, `Cannot resolve "${arg.path}": the session's working directory is not known yet. Use an absolute path.`);
           return true;
         }
         onDatabaseRequest?.(path, ctx.sessionManagerId ?? null, ctx.process?.id ?? null);
@@ -493,7 +505,7 @@ import type { Execution } from '$lib/types';
         if (rest) {
           const resolved = resolveTileTarget(desktopStore.desktops, rest);
           if (!resolved.ok) {
-            desktopStore.addSystemError(command, resolved.error);
+            desktopStore.addCommandError(command, resolved.error);
             return true;
           }
           bringTileForward(command, resolved.ref);
@@ -503,7 +515,7 @@ import type { Execution } from '$lib/types';
         // tile with no legacy session id, which is every current one.
         const first = ptyTiles(desktopStore.desktops).find((r) => r.tile.state === 'backgrounded');
         if (!first) {
-          desktopStore.addSystemInfo(command, 'No backgrounded sessions');
+          desktopStore.addCommandInfo(command, 'No backgrounded sessions');
           return true;
         }
         bringTileForward(command, first);
@@ -515,26 +527,24 @@ import type { Execution } from '$lib/types';
       case '/sync': {
         // No path given: the native picker, uploading into the session's working directory.
         if ((cmd === '/upload' && !rest) || (cmd === '/sync' && /^up$/i.test(rest))) {
-          void pickAndUpload(command, cmd === '/sync' ? 'folders' : 'files');
+          void pickAndUpload(command, cmd === '/sync' ? 'folders' : 'files', target ?? undefined);
           return true;
         }
         // Captured at the keypress: the transfer finishes later, and its result belongs under the
         // command that started it, not in whichever tab is in front by then.
-        const target = desktopStore.captureExecutionTarget();
-        const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-        const sessionId = activeProc?.sessionId ?? undefined;
-        const result = parseTransferCommand(trimmed, sessionId, {
-          sessionManagerId: activeProc?.sessionManagerId,
-          cwd: sessionManagerStore.getCwd(activeProc?.sessionManagerId)
+        const place = promptPlace(target);
+        const result = parseTransferCommand(trimmed, place.sessionId ?? place.sessionManagerId, {
+          sessionManagerId: place.sessionManagerId,
+          cwd: place.cwd
         });
         if (!result) return false;
         if (!result.ok) {
-          desktopStore.addSystemError(command, result.error, target ?? undefined);
+          desktopStore.addCommandError(command, result.error, target ?? undefined);
           return true;
         }
         const { type: msgType, ...payload } = result.payload;
         const verb = cmd === '/download' ? 'Download' : cmd === '/upload' ? 'Upload' : 'Sync';
-        desktopStore.addSystemInfo(command, `${verb}ing...`, target ?? undefined);
+        desktopStore.addCommandInfo(command, `${verb}ing...`, target ?? undefined);
         followTransfer(command, verb, msgType, payload, target ?? undefined);
         return true;
       }
@@ -545,31 +555,28 @@ import type { Execution } from '$lib/types';
   }
 
   /** `/upload` and `/sync up` with no path: choose in the native dialog, send to the session's cwd. */
-  async function pickAndUpload(command: string, kind: PickKind) {
-    const target = desktopStore.captureExecutionTarget() ?? undefined;
-    const proc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-    const smId = proc?.sessionManagerId;
+  async function pickAndUpload(command: string, kind: PickKind, target: ExecutionTarget | undefined) {
+    const { sessionManagerId: smId, cwd } = promptPlace(target);
     const eligibilityError = getDropEligibilityError(smId);
     if (eligibilityError) {
-      desktopStore.addSystemInfo(command, eligibilityError, target);
+      desktopStore.addCommandInfo(command, eligibilityError, target);
       return;
     }
-    const cwd = sessionManagerStore.getCwd(smId);
     if (!cwd) {
-      desktopStore.addSystemError(command,
+      desktopStore.addCommandError(command,
         "The session's working directory is not known yet. Use /upload <local-path> <remote-path>.", target);
       return;
     }
     const picked = await pickLocalPaths(kind);
     if (!picked.ok) {
-      desktopStore.addSystemError(command, picked.error, target);
+      desktopStore.addCommandError(command, picked.error, target);
       return;
     }
     if (picked.paths.length === 0) {
-      desktopStore.addSystemInfo(command, 'Nothing chosen', target);
+      desktopStore.addCommandInfo(command, 'Nothing chosen', target);
       return;
     }
-    desktopStore.addSystemInfo(command, `Uploading ${picked.paths.length} item${picked.paths.length > 1 ? 's' : ''} to ${cwd}...`, target);
+    desktopStore.addCommandInfo(command, `Uploading ${picked.paths.length} item${picked.paths.length > 1 ? 's' : ''} to ${cwd}...`, target);
     followTransfer(command, 'Upload', 'transfer:uploadTree',
       { localPaths: picked.paths, targetDir: cwd, sessionManagerId: smId }, target);
   }
@@ -583,27 +590,15 @@ import type { Execution } from '$lib/types';
     command: string, verb: string, type: string, payload: Record<string, unknown>,
     target: ExecutionTarget | undefined
   ) {
-    void transferStore.run(type, payload).then((outcome) => {
-      if (!outcome.ok && outcome.error === 'Cancelled') {
-        desktopStore.addSystemInfo(command, `${verb} cancelled`, target);
-        return;
-      }
-      if (!outcome.ok) {
-        desktopStore.addSystemError(command, `${verb} failed: ${outcome.error}`, target);
-        return;
-      }
-      const name = outcome.entry.filename || 'transfer';
-      const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
-      desktopStore.addSystemInfo(
-        command,
-        `${verb} complete: ${name}${outcome.entry.folder ? '/' : ''} (${
-          outcome.entry.folder && typeof outcome.filesTransferred === 'number'
-            ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
-        }${formatBytes(outcome.entry.bytesTransferred)})${where}${
-          outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
-        }${outcome.entry.asOf ? ` — ${grewNote(outcome.entry.asOf)}` : ''}`,
-        target
-      );
+    reportTransfer(command, verb, transferStore.run(type, payload), target);
+  }
+
+  /** Says how a transfer ended where it was started. `to` as for `transferEnd`. */
+  function reportTransfer(command: string, verb: string, running: Promise<TransferOutcome>, target: ExecutionTarget | undefined, to?: string) {
+    void running.then((outcome) => {
+      const end = transferEnd(verb, outcome, to);
+      if (end.failed) desktopStore.addSystemError(command, end.text, target);
+      else desktopStore.addSystemInfo(command, end.text, target);
     });
   }
 
@@ -619,16 +614,22 @@ import type { Execution } from '$lib/types';
     initialPrompt?: string;
     host?: string;
   }, target: ExecutionTarget | null = desktopStore.captureExecutionTarget()): void {
-    const ctx = getContextFor(target);
+    const notReady = placeNotReady(target);
+    if (notReady) {
+      desktopStore.addCommandError(params.label ?? params.type, notReady, target ?? undefined);
+      return;
+    }
+    const place = promptPlace(target);
     dispatchPtyRequest({
       type: params.type,
       command: params.command,
       args: params.args,
       label: params.label,
       initialPrompt: params.initialPrompt,
-      host: params.host ?? ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
-      sessionManagerId: ctx.sessionManagerId
+      host: params.host ?? place.host,
+      psSessionId: place.sessionId,
+      sessionManagerId: place.sessionManagerId,
+      ...ownerOf(params.type, place)
     });
   }
 
@@ -636,14 +637,13 @@ import type { Execution } from '$lib/types';
    * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
-    const ctx = getContextFor(target);
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string, target: ExecutionTarget | null): Promise<void> {
+    const ctx = promptPlace(target);
     const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
       // user is looking (a blocking alert took the keyboard from the bar).
-      desktopStore.addSystemError(line, dir.error, target ?? undefined);
+      desktopStore.addCommandError(line, dir.error, target ?? undefined);
       return;
     }
     // The line named the folder, so nothing is asked; it is still the session's latest launch.
@@ -654,34 +654,17 @@ import type { Execution } from '$lib/types';
       label: params.label,
       initialPrompt: params.initialPrompt,
       host: params.host ?? ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
+      psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
+      ...ownerOf(params.type, ctx),
       cwd: dir.cwd
     }), { confirmed: true });
   }
 
-  /**
-   * Get the active foreground process and its remote host URI (if any).
-   * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
-   */
-  function getActiveContext(): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
-    return getContextFor(desktopStore.captureExecutionTarget());
-  }
-
-  /**
-   * {@link getActiveContext} for a captured target. Anything that runs AFTER an await must use
-   * this with the target taken at the keypress: by then "active" may be another tab, on another
-   * host, and a command resolved against it would run there.
-   */
-  function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
-    const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
-
-    const smId = target?.shell?.sessionManagerId ?? activeProc?.sessionManagerId;
-    const ctxSm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
-
-    // A CLI command for another machine (target.shell) spawns its terminal there too.
-    return { process: activeProc, host, sessionManagerId: smId };
+  /** Whose it is: an edited file belongs to the shell whose machine it is on, a chat to the tab it was asked for in. */
+  function ownerOf(type: PtyCommandType, place: PromptPlace): { ownerProcessId?: string } {
+    const id = type === 'edit' ? place.ownerProcessId : place.process?.id;
+    return id ? { ownerProcessId: id } : {};
   }
 
   /**
@@ -700,10 +683,10 @@ import type { Execution } from '$lib/types';
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
   ): string | null {
     if (!target) return null;
-    const ctx = getContextFor(target);
+    const ctx = promptPlace(target);
     return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
-      psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
+      psSessionId: params.psSessionId ?? ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId
     });
   }
@@ -734,6 +717,18 @@ import type { Execution } from '$lib/types';
   }
 
   /**
+   * What `line`, typed in `target`'s tab, starts on that tab's host (launch.ts). The tab connects again when its
+   * session has ended; a command for another machine (`target.shell`) has no tab of its own to connect.
+   */
+  function launchFrom(target: ExecutionTarget | null, line: string, cwd?: string) {
+    return launchArgv(line, {
+      sessionManagerId: promptPlace(target).sessionManagerId,
+      ...(cwd ? { cwd } : {}),
+      ...(target && !target.shell ? { reconnect: () => desktopStore.rebindProcess(target.processId) } : {})
+    });
+  }
+
+  /**
    * `/tile <command> [args...]`: opens the command as a desktop-level PTY tile — its own process
    * tab on this desktop, which survives a reload and is ended by shutting the desktop down.
    *
@@ -743,18 +738,22 @@ import type { Execution } from '$lib/types';
   async function openPtyTile(command: string, tile: TileArgv, target: ExecutionTarget | null): Promise<void> {
     const desktopId = target?.desktopId ?? desktopStore.activeDesktopId;
     if (!desktopId) {
-      desktopStore.addSystemError(command, 'No desktop to open the tile on');
+      desktopStore.addCommandError(command, 'No desktop to open the tile on');
       return;
     }
-    const { sessionManagerId } = getContextFor(target);
+    const { sessionManagerId } = promptPlace(target);
     const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
       : undefined;
     // The host this tile runs on expands the line (launch.ts); a bare `/tile` is its shell.
     const run = tile.command
-      ? await launchArgv(command.trim().slice('/tile'.length).trim(), { sessionManagerId })
+      ? await launchFrom(target, command.trim().slice('/tile'.length).trim())
       : tile;
+    if ('error' in run) {
+      desktopStore.addCommandError(command, run.error, target ?? undefined);
+      return;
+    }
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
       byUser: true,
       ...(source ? { source } : {}),
@@ -769,25 +768,30 @@ import type { Execution } from '$lib/types';
    */
   async function startTaskFromCommand(command: string, task: TaskCommand | string, target: ExecutionTarget | null): Promise<void> {
     if (typeof task === 'string') {
-      desktopStore.addSystemError(command, task);
+      desktopStore.addCommandError(command, task);
       return;
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
     const desktopId = desktopStore.activeDesktopId;
-    const { sessionManagerId } = getContextFor(target);
-    const cwd = sessionManagerStore.getCwd(sessionManagerId);
+    const { sessionManagerId, cwd } = promptPlace(target);
     if (!target || !desktopId || !sessionManagerId || !cwd) {
-      desktopStore.addSystemError(command, 'No session to start a task in');
+      desktopStore.addCommandError(command, 'No session to start a task in');
       return;
     }
     // The process it was typed in owns the task: its durable binding to the host (tasks.svelte.ts).
     const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base, target.processId);
     if ('error' in started) {
-      desktopStore.addSystemError(command, started.error, target);
+      desktopStore.addCommandError(command, started.error, target);
       return;
     }
     // Expanded where it will run: the worktree is the directory a glob in it means.
-    const run = await launchArgv(task.line, { sessionManagerId, cwd: started.task.worktreePath });
+    const run = await launchFrom(target, task.line, started.task.worktreePath);
+    if ('error' in run) {
+      // The worktree exists by now: running /task again would cut a second one.
+      desktopStore.addCommandError(command,
+        `The task's worktree is ready at ${started.task.worktreePath}, but its command was not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs.`, target);
+      return;
+    }
     const executionId = createInlinePtyExecution(
       command,
       { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.task.worktreePath },
@@ -813,7 +817,7 @@ import type { Execution } from '$lib/types';
 
     // `target` is the tab the line was typed in: the daemon may be asked first (launchAsking), and the launch must land
     // there even when another tab is in front by then.
-    const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
+    const ask = (program: string, start: () => void) => void launchAsking(promptPlace(target).sessionManagerId, program, start);
 
     const tile = parseTileCommand(command);
     if (tile) {
@@ -832,7 +836,7 @@ import type { Execution } from '$lib/types';
     // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
     const remote = remoteTerminalCommand(command);
     if (remote) {
-      if ('error' in remote) desktopStore.addSystemError(command, remote.error);
+      if ('error' in remote) desktopStore.addCommandError(command, remote.error);
       else createInlinePtyExecution(command, { command: remote.command, args: remote.args }, target);
       return true;
     }
@@ -854,10 +858,10 @@ import type { Execution } from '$lib/types';
         return true;
       }
       if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd, command);
+        void launchPtyAt(parsed, parsed.cwd, command, target);
         return true;
       }
-      if (parsed.type === 'edit') launchPty(parsed);
+      if (parsed.type === 'edit') launchPty(parsed, target);
       else ask(programNamed(parsed.command, 'an agent'), () => launchPty(parsed, target));
       return true;
     }
@@ -886,7 +890,7 @@ import type { Execution } from '$lib/types';
    * which it resolves the same way (env, else last agent, else its default).
    */
   async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string): Promise<void> {
-    const { sessionManagerId } = getContextFor(target);
+    const { sessionManagerId } = promptPlace(target);
     // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
     // agent the picker preselects.
     let cwd: string | undefined;
@@ -912,15 +916,16 @@ import type { Execution } from '$lib/types';
    * `cwd` when `--cwd` named one (already resolved by the host).
    */
   function launchAcpAt(target: ExecutionTarget | null, agentId: string | undefined, cwd?: string): void {
-    const ctx = getContextFor(target);
+    const ctx = promptPlace(target);
     dispatchPtyRequest({
       type: 'acp',
       command: agentId,
       args: [],
       label: agentId ? `ACP: ${agentId}` : 'ACP Agent',
       host: ctx.host,
-      psSessionId: ctx.process?.sessionId ?? undefined,
+      psSessionId: ctx.sessionId,
       sessionManagerId: ctx.sessionManagerId,
+      ...ownerOf('acp', ctx),
       ...(cwd ? { cwd } : {})
     });
   }
@@ -948,8 +953,11 @@ import type { Execution } from '$lib/types';
    * before asking, so the answer lands where the command was typed.
    */
   async function startShellCommand(command: string, parsed: ParsedPtyCommand, target: ExecutionTarget | null): Promise<void> {
-    const { sessionManagerId } = getContextFor(target);
-    const run = await launchArgv(stripShellPrefix(command), { sessionManagerId });
+    const run = await launchFrom(target, stripShellPrefix(command));
+    if ('error' in run) {
+      desktopStore.addCommandError(command, run.error, target ?? undefined);
+      return;
+    }
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
   }
 
@@ -967,9 +975,15 @@ import type { Execution } from '$lib/types';
     command: string,
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
+    const notReady = runsAtPrompt(command) ? placeNotReady(target) : null;
+    if (notReady) {
+      desktopStore.addCommandError(command, notReady, target ?? undefined);
+      return true;
+    }
+
     if (handlePtySlashCommand(command, target)) return true;
 
-    if (executeSessionCommand(command)) return true;
+    if (executeSessionCommand(command, target)) return true;
 
     // A slash-shaped token (/ai) that no dispatcher claimed is a mistyped
     // command, not a shell command. Report it clearly instead of forwarding
@@ -979,7 +993,7 @@ import type { Execution } from '$lib/types';
       const hint = unknown.suggestions.length
         ? `Did you mean ${unknown.suggestions.join(', ')}?`
         : 'Type / to see available commands.';
-      desktopStore.addSystemError(command, `Unknown command: ${unknown.name}. ${hint}`);
+      desktopStore.addCommandError(command, `Unknown command: ${unknown.name}. ${hint}`);
       return true;
     }
 
@@ -996,6 +1010,7 @@ import type { Execution } from '$lib/types';
     host?: string;
     psSessionId?: string;
     sessionManagerId?: string;
+    ownerProcessId?: string;
     /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
     cwd?: string;
   }
@@ -1033,6 +1048,21 @@ import type { Execution } from '$lib/types';
     desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
   );
 
+  /**
+   * The start page (docs/features/start-page.md): this desktop's terminal on this computer is ready and nothing has been
+   * run in it. Not after a `clear`, which asks for an empty screen, and not for another computer's: what is found is here.
+   */
+  let startPageRef = $state<{ enter: () => boolean }>();
+  const startPageShown = $derived.by(() => {
+    if (!desktopId || desktopStore.clearedCommandsForDesktop(desktopId).length > 0) return false;
+    const front = desktopStore.desktops.find((d) => d.id === desktopId);
+    const process = front?.processes.find((p) => p.id === front.foregroundProcessId);
+    if (process && restoreResults.isReading(process.id)) return false;
+    const smId = process && cliOf(front)?.id === process.id ? consoleStore.sessionManagerOf(consoleStore.targetOf(process), process) : process?.sessionManagerId;
+    const session = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    return session?.state === 'connected' && session.connectionKind === 'local';
+  });
+
   // What is mounted: the foreground process's blocks, plus the LIVE terminals of the desktop's other
   // processes, parked (display:none). A tab switch then toggles CSS instead of tearing a running
   // TUI down and repainting it from a snapshot. See desktop-executions.ts.
@@ -1063,6 +1093,32 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  /** The console in front, whose command input takes files. A terminal tile takes its own (InlinePtyTerminal). */
+  const consoleFiles = $derived(foregroundId && desktopStore.commandBoxOf(foregroundId) ? foregroundId : null);
+  $effect(() => {
+    const id = consoleFiles;
+    if (!id) return;
+    return untrack(() => terminalFiles.shown(id, (text) => desktopStore.setInputOf(id, appendToInput(desktopStore.inputOf(id), text))));
+  });
+  /**
+   * The way to a process's host, wherever the process is by then. For the desktop's console: the machine its prompt runs on now
+   * (console-target.ts), also when the prompt is put on another one while the files are on their way.
+   */
+  function managerOf(id: string | null): () => string | undefined {
+    const cli = id ? processById.get(id) : undefined;
+    const hostKey = cli && cliRow?.id === cli.id ? consoleStore.targetOf(cli)?.hostKey : undefined;
+    if (!hostKey) return () => (id ? desktopStore.sessionManagerOfSource(id) : undefined);
+    return () => {
+      const now = processById.get(cli!.id);
+      return consoleStore.sessionManagerOf(consoleStore.machinesOf(now).find((m) => m.hostKey === hostKey), now);
+    };
+  }
+  const consoleIntake = createFileIntake({
+    takes: () => consoleFiles !== null,
+    attach: (files, folders) => terminalFiles.attach(consoleFiles, managerOf(consoleFiles), files, folders),
+    offer: (files) => terminalFiles.offer(consoleFiles, managerOf(consoleFiles), files)
+  });
 
   // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
   // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
@@ -1150,9 +1206,8 @@ import type { Execution } from '$lib/types';
   let foldError = $state<string | null>(null);
   async function foldExtraShell() {
     if (!extraShell || !cliRow || !desktopId) return;
-    const refused = await consoleStore.foldIntoCli(cliRow, extraShell);
-    if (refused) { foldError = refused.message; return; }
-    desktopStore.foldShellIntoCli(desktopId, extraShell.id, cliRow.id, processConnectionKey(extraShell));
+    const refused = await foldShell(desktopId, cliRow, extraShell);
+    if (refused) foldError = refused;
   }
 
   // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
@@ -1553,6 +1608,13 @@ import type { Execution } from '$lib/types';
   /** The front process's failed connect when its host needs setup first (HostSetupCard): shown in the output area. */
   const setupFailure = $derived(foregroundId ? restoreStatus.connectFailure(foregroundId) : undefined);
 
+  /** The front process's host, while the helper the user agreed to is on its way there (FirstInstallCard). */
+  const sendingTo = $derived.by(() => {
+    const p = foregroundId ? processById.get(foregroundId) : undefined;
+    const key = p ? processConnectionKey(p) : undefined;
+    return p && key && connectionStore.isInstalling(key) ? { key, label: hostLabelOf(key) } : undefined;
+  });
+
   /** The front process when it is already gone, with its Close (process-clear.ts). */
   const endedForeground = $derived.by(() => {
     const desktop = desktopId
@@ -1743,7 +1805,7 @@ import type { Execution } from '$lib/types';
   let commandInputRef: { focus: () => void; runLine: (line: string, enhance: EnhanceKey | null) => void } | undefined;
 
   /**
-   * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
+   * A finished (or cut-off) block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
    * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
    * It runs what the block ran: its enhanced view again, or the standard command, whatever Enter does by now.
    */
@@ -1957,8 +2019,8 @@ import type { Execution } from '$lib/types';
     const added = addToActiveConsole(other);
     if (!added) return false;
     void added.then((r) => {
-      if ('message' in r) desktopStore.addSystemError(command, r.message);
-      else desktopStore.addSystemInfo(command, `Connecting to ${other.label} in the background. A command you run now waits for it.`);
+      if ('message' in r) desktopStore.addCommandError(command, r.message);
+      else desktopStore.addCommandInfo(command, `Connecting to ${other.label} in the background. A command you run now waits for it.`);
     });
     return true;
   }
@@ -2089,8 +2151,10 @@ import type { Execution } from '$lib/types';
   }
   const barApplies = (d: { desktopId: string; processId: string }) => !!cliRow && d.processId !== cliRow.id
     && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
-  function dropOnBar(target: BarTarget, processId: string): boolean {
-    if (!desktopId) return false;
+  function dropOnBar(target: BarTarget, carried: string): boolean {
+    // The window's side panel is a process only once it is let go somewhere.
+    const processId = carried === SIDE_PANEL ? takeOutShown() : carried;
+    if (!desktopId || !processId) return false;
     // A pane's tab carried out (PaneTabs): the panel becomes a panel process at the target.
     if (processId.startsWith('tab:')) {
       const [host, key] = processId.slice('tab:'.length).split('\u001f');
@@ -2639,11 +2703,34 @@ import type { Execution } from '$lib/types';
   let dragOverCount = $state(0);
   let showDropZone = $derived(dragOverCount > 0);
 
+  /** The pane files are dragged over, by its process. */
+  let dragPane = $state<string | null>(null);
+  /** Whose files they are: in a split each pane takes what is let go on it, also one that is not in front. */
+  function paneUnder(event: DragEvent): string | null {
+    return (event.target as Element | null)?.closest?.<HTMLElement>('[data-testid="layout-pane"]')?.dataset.processId ?? null;
+  }
+  /** The program shown in place of its console, whose prompt is then not on screen: in a small pane, or full screen. */
+  function programShown(proc: { id: string; type: string }): string | undefined {
+    if (proc.type === 'pty') return undefined;
+    const shown = fullscreenExecutionId !== null && proc.id === foregroundId ? fullscreenExecutionId
+      : modeOf(proc.id) !== 'live' ? newestLivePty(proc.id)?.id : undefined;
+    return shown && liveSessionOf(shown);
+  }
+  /** A console's program can run on another machine than the console. */
+  const managerOfProgram = (program: string) => {
+    const ranOn = renderedExecutions.find((r) => liveSessionOf(r.execution.id) === program)?.execution.sessionManagerId;
+    return () => processStore.getProcess(program)?.sessionManagerId ?? ranOn ?? desktopStore.sessionManagerOfSource(program);
+  };
+  const processOfDrag = (pane: string | null) => (pane ? processById.get(pane) : undefined) ?? desktopStore.activeForegroundProcess;
+
   const dropZoneLabel = $derived.by(() => {
-    const proc = desktopStore.activeForegroundProcess;
+    const proc = processOfDrag(dragPane);
     const env = environmentStore.getInfo(proc?.sessionId);
-    const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
-    const cwd = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    const program = proc && programShown(proc);
+    const manager = proc ? (program ? managerOfProgram(program) : managerOf(proc.id))() : undefined;
+    const hostname = getHostname(manager) ?? env?.hostname;
+    // Only a console takes a folder.
+    const cwd = proc?.type === 'pty' || program ? undefined : sessionManagerStore.getCwd(manager);
     return getDropZoneLabel(hostname, cwd);
   });
 
@@ -2664,6 +2751,7 @@ import type { Execution } from '$lib/types';
     if (!event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
+    dragPane = paneUnder(event);
   }
 
   function handleDragLeave(event: DragEvent) {
@@ -2676,54 +2764,64 @@ import type { Execution } from '$lib/types';
     event.preventDefault();
     dragOverCount = 0;
     // A terminal block under the pointer took it: its program gets the path (pty-setup.ts).
-    if (isClaimedDrop(event)) return;
+    const pane = paneUnder(event);
+    if (isClaimedDrop(event)) {
+      // The keyboard goes with the file, as it does for one let go beside the block.
+      if (splitActive && pane && pane !== foregroundId && (event.target as Element).closest('.inline-pty')) focusGlance(pane);
+      return;
+    }
 
     if (!event.dataTransfer) return;
 
-    const proc = desktopStore.activeForegroundProcess;
-    const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
-    if (eligibilityError) {
-      desktopStore.addSystemInfo('(file drop)', eligibilityError);
-      return;
+    const proc = processOfDrag(pane);
+    const nothingTakesIt = () =>
+      notificationStore.showToast('Nothing here takes files', 'Drop them on a terminal, a chat or a command input.', 'error');
+    const toFront = (id: string) => { if (splitActive && id !== foregroundId) focusGlance(id); };
+    // A chat's small pane shows its last line only, so its own drop is not under the pointer.
+    if (isViewProcess(proc)) {
+      const chat = proc?.type === 'agent' ? overlay?.chatForProcess(proc.id)?.session : undefined;
+      if (!chat) return nothingTakesIt();
+      const { files, folders } = droppedFiles(event.dataTransfer);
+      attachToChat(chat, files, folders);
+      return toFront(proc!.id);
     }
-
     // Files (no folder among them) are ATTACHED, as a paste is: put on the session's host, and their paths go at the
-    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). A folder cannot
-    // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
+    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). On a console, a drop
+    // that holds a folder is copied whole into the session's directory; a terminal's program takes no folder, and the user is told.
     const dropped = droppedFiles(event.dataTransfer);
-    if (dropped.files.length && !dropped.folders && proc) {
-      const processId = proc.id;
-      void attachFilesText(dropped.files, proc.sessionManagerId).then((text) => {
-        if (text) desktopStore.setInputOf(processId, appendToInput(desktopStore.inputOf(processId), text));
-        commandInputRef?.focus();
-      });
+    const shown = proc && programShown(proc);
+    const manager = proc ? (shown ? managerOfProgram(shown) : managerOf(proc.id)) : () => undefined;
+    if (proc && (proc.type === 'pty' || shown || (dropped.files.length && !dropped.folders))) {
+      // Beside a terminal tile, on its pane: the tile's program gets them, under the id its terminal draws them by.
+      const tileOver = proc.state === 'exited' || (!!proc.daemonProcessId && interruptions.reasonFor(proc.daemonProcessId) === 'daemon-restarted');
+      const taker = proc.type === 'pty' ? (tileOver ? null : proc.daemonProcessId) : shown ?? (desktopStore.commandBoxOf(proc.id) ? proc.id : null);
+      if (taker === null) return nothingTakesIt();
+      terminalFiles.attach(taker, manager, dropped.files, dropped.folders);
+      if (splitActive && proc.id !== foregroundId) focusGlance(proc.id);
+      else if (proc.type !== 'pty' && !shown) commandInputRef?.focus();
       return;
     }
 
-    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
-    if (!result.ok) {
-      desktopStore.addSystemInfo('(file drop)', result.error);
+    // In front first: the copy is reported where it was let go.
+    if (splitActive && proc) focusPane(proc.id);
+    const smId = manager();
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError || !smId) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError ?? 'No active session');
       return;
     }
 
-    // One tree upload for the whole drop, into the session's current directory. Files and
-    // folders alike: the host's transport walks a folder, so nothing is enumerated here.
-    const targetDir = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    // Files and folders alike go into the session's current directory, as one upload.
+    const targetDir = sessionManagerStore.getCwd(smId);
     if (!targetDir) {
       desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
       return;
     }
-    followTransfer('(file drop)', 'Upload', 'transfer:uploadTree', {
-      localPaths: result.files.map((f) => f.path),
-      targetDir,
-      sessionManagerId: proc?.sessionManagerId,
-      sessionId: proc?.sessionId ?? undefined
-    }, desktopStore.captureExecutionTarget() ?? undefined);
-
-    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
+    const items = droppedItems(event.dataTransfer);
+    reportTransfer('(file drop)', 'Upload', uploadDropped(items, targetDir, manager), desktopStore.captureExecutionTarget() ?? undefined, targetDir);
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${targetDir}: ${names}`
+      `Uploading ${items.names.length} item${items.names.length > 1 ? 's' : ''} to ${targetDir}: ${items.labels.join(', ')}`
     );
   }
 
@@ -2742,11 +2840,13 @@ import type { Execution } from '$lib/types';
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
          carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
          its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
-    <!-- Messages the pane's agents have not read, at the end of its title (every view's mark: CountMark). -->
+    <!-- At the end of a pane's title: what its programs ask (opens it in the window's panel), and the messages its agents
+         have not read (every view's mark: CountMark). -->
     {#snippet mailMark(processId: string)}
       {@const process = processById.get(processId)}
       {@const owners = process ? terminalIdsOf(process) : []}
       {@const unread = processMessages.unread(owners)}
+      <PostMarker {owners} inTitle />
       <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
         onopen={(el) => openMessages(owners, process?.name ?? 'this terminal', el)} />
     {/snippet}
@@ -2860,7 +2960,16 @@ import type { Execution } from '$lib/types';
       cli={consoleLive} />
     <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
     {#snippet paneNotices()}
-      {#if setupFailure?.setup}
+      {#if sendingTo}
+        <FirstInstallCard host={sendingTo.label} progress={connectionStore.getConnectionState(sendingTo.key)?.stageMessage}
+          onPlain={connectionStore.canStopInstall(sendingTo.key) ? () => void plainInstead(sendingTo.key, sendingTo.label) : undefined} />
+      {:else if setupFailure?.setup && isFirstInstall(setupFailure.setup)}
+        {@const p = processById.get(setupFailure.processId)}
+        {@const key = p ? processConnectionKey(p) : undefined}
+        <FirstInstallCard host={key ? hostLabelOf(key) : (setupFailure.host ?? 'The host')} setup={setupFailure.setup}
+          onSend={() => key && void sendHelper(key, hostLabelOf(key), () => restoreStatus.retryConnect(setupFailure.processId, true))}
+          onPlain={() => key && void plainInstead(key, hostLabelOf(key))} />
+      {:else if setupFailure?.setup}
         <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->
         <HostSetupCard
           setup={setupFailure.setup}
@@ -2913,7 +3022,7 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
-        onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onRerun={!tile && (execution.endTime || execution.cutOff) && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
         onRunStandard={!tile && execution.enhanced && execution.endTime ? () => rerunBlock(execution, null) : undefined}
         onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}
@@ -3061,13 +3170,18 @@ import type { Execution } from '$lib/types';
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
-      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlierCommands)}{/if}
       <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked,
         !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
-      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlierCommands)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0}
+        {#if startPageShown}
+          <StartPage bind:this={startPageRef} onTake={(entry) => commandInputRef?.runLine(lineFor(entry), null)} onLeave={() => commandInputRef?.focus()} />
+        {/if}
+        {#if assistOn(assistTips)}<EmptyStateTip />{/if}
+      {/if}
     {/if}
 
 
@@ -3114,8 +3228,10 @@ import type { Execution } from '$lib/types';
     <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
   {/if}
 
-  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId}
+  <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}
+    onpaste={consoleIntake.on.onpaste}>
+    {#if consoleFiles}<ChatAttachmentList attachments={terminalFiles.of(consoleFiles)} />{/if}
+    <CommandInput bind:this={commandInputRef} {desktopId} onEmptyTab={() => startPageRef?.enter() ?? false}
       busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>

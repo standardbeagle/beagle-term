@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { resolveLaunch, launchArgv, spawnedLaunch } from './launch';
+import { resolveLaunch, launchArgv, spawnedLaunch, LAUNCH_NOT_CHECKED } from './launch';
 
 beforeEach(() => mockTryRequest.mockReset());
 
@@ -51,6 +51,35 @@ describe('launchArgv', () => {
 
   it('is the shell for an empty line', async () => {
     expect(await launchArgv('')).toEqual({ command: undefined, args: [] });
+  });
+});
+
+// The host no longer knows the session (its server restarted under this page). The typed words are not the line's
+// meaning there: `cdsp` is an alias, `*.md` a glob. So the tab is connected again and its session asked, or it is said.
+describe('a line whose session has ended', () => {
+  const ENDED = { ok: false, error: { code: 'backend', message: 'This session has ended', payload: { code: 'session-manager-gone' } } };
+  const asked = () => mockTryRequest.mock.calls.map((c) => c[1].sessionManagerId);
+
+  it('is expanded by the session the tab reconnects to', async () => {
+    mockTryRequest.mockResolvedValueOnce(ENDED).mockResolvedValueOnce({ ok: true, value: { argv: ['claude', '-c'] } });
+    const reconnect = vi.fn(async () => 'sm-new');
+    expect(await launchArgv('cdsp', { sessionManagerId: 'sm-old', cwd: '/w', reconnect })).toEqual({ command: 'claude', args: ['-c'] });
+    expect(mockTryRequest.mock.calls[1][1]).toEqual({ command: 'cdsp', sessionManagerId: 'sm-new', cwd: '/w' });
+  });
+
+  it('is not started when the tab cannot connect, has ended again, or has no way to reconnect', async () => {
+    for (const reconnect of [async () => null, async () => { throw new Error('down'); }, async () => 'sm-new', undefined]) {
+      mockTryRequest.mockReset().mockResolvedValue(ENDED);
+      expect(await launchArgv('cdsp', { sessionManagerId: 'sm-old', reconnect })).toEqual({ error: LAUNCH_NOT_CHECKED });
+      expect(asked().length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('is not reconnected for any other failure', async () => {
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'no reply' } });
+    const reconnect = vi.fn(async () => 'sm-new');
+    expect(await launchArgv('htop', { sessionManagerId: 'sm-1', reconnect })).toEqual({ command: 'htop', args: [] });
+    expect(reconnect).not.toHaveBeenCalled();
   });
 });
 

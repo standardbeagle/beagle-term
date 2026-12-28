@@ -10,7 +10,7 @@ import { askText } from '$lib/utils/ask-text';
 import { compareNames } from '$lib/utils/formats.svelte';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
-import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
+import { inBackground, isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
 
 /** A project a host's daemon knows (`project:list`), as the phone holds it. */
 export interface HostProject {
@@ -22,6 +22,8 @@ export interface HostProject {
   /** Epoch ms it was last active, 0 when unknown. */
   lastActive: number;
   pinned: boolean;
+  /** Whether its daemon says it is worth offering in a list; a daemon from before the rule offers all. */
+  offered: boolean;
 }
 
 export interface TerminalCard {
@@ -50,6 +52,15 @@ export interface ProjectGroup {
   cards: TerminalCard[];
   /** How many of its terminals wait on the user. */
   waiting: number;
+}
+
+/** One project on one host, as that host keys it. */
+export interface ProjectAt { hostKey: string; key: string; name: string }
+
+/** Its group as the lists have it, else one with nothing running in it, so that its sheet can be opened all the same. */
+export function groupAt(hosts: readonly HostGroup[], at: ProjectAt, via: string | null): ProjectGroup {
+  const id = `${at.hostKey}|${at.key}`;
+  return hosts.find((h) => h.hostKey === at.hostKey)?.projects.find((g) => g.id === id) ?? { ...at, id, via, cards: [], waiting: 0 };
 }
 
 export interface HostGroup {
@@ -112,13 +123,20 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
 }
 
 /**
- * The time a daemon gave for how a terminal stands, or null. `since` is no such time: it is when this page first saw the
- * state. Nor is an agent's last output, or anyone's while it works: the daemon sends no frame for output alone, and it prints on.
+ * The time a daemon gave for how a terminal stands, or null. `since` alone is no such time: without `stateSince` it is when
+ * this page first saw the state. Nor is an agent's last output, or anyone's while it works: the daemon sends no frame for
+ * output alone, and it prints on.
  */
 export function knownTime(a: TerminalActivity): { said: string; at: number } | null {
-  if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : null;
+  const since = (said: string) => (a.stateSince ? { said, at: a.stateSince } : null);
+  if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : since('Working since');
   if (a.outcome) return { said: a.outcome.kind === 'asked' ? 'Asked' : 'Finished', at: a.outcome.at };
-  return !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
+  if (a.state === 'needs-input' || a.waitPutAway) return since('Waiting since');
+  const output = !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
+  // Nothing read its state: an agent has "No status" on its card too (`noStatusWord`), and a plain shell may have been busy
+  // all along, so it is not "idle since" it started.
+  if (a.state === 'unknown') return a.agent ? since('No status since') : output;
+  return since('Idle since') ?? output;
 }
 
 /** Waiting first, then stalled, working and idle; the longest in its state first. */
@@ -141,6 +159,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
   const groups = new Map<string, ProjectGroup>();
 
   for (const a of input.activity) {
+    if (inBackground(a)) continue;
     const host = hostOf(a.hostKey, a.via);
     const id = `${a.hostKey}|${a.project?.key ?? ''}`;
     let g = groups.get(id);
@@ -158,6 +177,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
   const idleByHost = new Map<string, HostProject[]>();
   for (const p of input.projects) {
     if (groups.has(`${p.hostKey}|${p.key}`)) continue;
+    if (!p.offered) continue;
     if (!p.pinned && now - p.lastActive > IDLE_PROJECT_WINDOW_MS) continue;
     idleByHost.set(p.hostKey, [...(idleByHost.get(p.hostKey) ?? []), p]);
   }
@@ -215,6 +235,7 @@ export function parseProject(raw: unknown, hostKey: string, via: string | null):
     hostKey,
     via,
     lastActive: Number.isFinite(t) ? t : 0,
-    pinned: r.pinned === true
+    pinned: r.pinned === true,
+    offered: r.offered !== false
   };
 }

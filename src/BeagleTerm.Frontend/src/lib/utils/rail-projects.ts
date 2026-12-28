@@ -186,7 +186,9 @@ export function buildProjects(
   pins: readonly ProjectPin[] = [],
   registry: readonly RegistryProject[] = [],
   runs: readonly RunLine[] = [],
-  now = Date.now()
+  now = Date.now(),
+  /** Projects with work that waits in a backlog, by window key: a folder that has some is listed though nothing is pinned. */
+  waiting: ReadonlySet<string> = new Set()
 ): ProjectsView {
   const projects = new Map<string, ProjectGroup>();
   const checkouts = new Map<string, CheckoutGroup>();
@@ -290,7 +292,7 @@ export function buildProjects(
 
   // The registry: an open project learns it is recorded (and pinned); a pinned one with nothing
   // open is an empty pinned project; anything else is Recent — except an unpinned folder, which is
-  // where a raw terminal once was, not a project (§6.6).
+  // where a raw terminal once was, not a project (§6.6) unless work waits for it, and what its daemon does not offer.
   const recent = new Map<string, RecentProject>();
   for (const entry of registry) {
     const open = projects.get(entry.key);
@@ -309,7 +311,7 @@ export function buildProjects(
       });
       continue;
     }
-    if (entry.kind === 'folder') continue;
+    if (!entry.offered || (entry.kind === 'folder' && !waiting.has(entry.key))) continue;
     const r = recent.get(entry.key);
     if (r) {
       r.registry.push(entry);

@@ -40,6 +40,34 @@ public sealed class SessionReconcileTests
         Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
     }
 
+    /// <summary>
+    /// A program that holds terminals of another computer does not answer. That makes nothing unsure about this computer's; a
+    /// PowerShell session on another computer, and one whose connection is not known, waits. One that is named still runs, whoever asks.
+    /// </summary>
+    [Theory]
+    [InlineData("local", false)]
+    [InlineData("psremote", true)]
+    [InlineData(null, true)]
+    public void ASilentHolderOfRemoteTerminals_LeavesOnlyRemoteOnesUnsure(string? connection, bool unsure)
+    {
+        TransportConfig? config = connection switch
+        {
+            "local" => new LocalTransportConfig(),
+            "psremote" => TransportConfig.Parse("psremote://user@host.example?transport=wsman"),
+            _ => null,
+        };
+        const string reply = """{"known":false,"daemonInstanceId":"d2","stillRunning":{"ids":["p1"],"unnamed":false,"remoteIds":["p1"],"unnamedRemote":true}}""";
+        var reconciled = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2"], recordedDaemonInstanceId: "d1", config: config);
+        var listed = SessionReconciler.FromProcessList(Json(reply), [new RecordedSession("p1", "d1"), new RecordedSession("p2", "d1")], null, config);
+        foreach (var verdicts in new[] { reconciled, listed })
+        {
+            Assert.IsType<ReconcileVerdict.Unverified>(verdicts["p1"]);
+            Assert.Equal(unsure, verdicts["p2"] is ReconcileVerdict.Unverified);
+            Assert.Equal(!unsure, verdicts["p2"] is ReconcileVerdict.DaemonRestarted);
+        }
+        Assert.Equal(unsure, LeftRunning.Read(Json(reply), config).Any);
+    }
+
     [Fact]
     public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
     {
@@ -78,6 +106,23 @@ public sealed class SessionReconcileTests
         Assert.Equal("d2", Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p3"]).DaemonInstanceId);
         // The daemon it was recorded under, still answering: it ended.
         Assert.IsType<ReconcileVerdict.Exited>(SessionReconciler.FromSmReconcile(Ok(reply), ["p3"], recordedDaemonInstanceId: "d2")["p3"]);
+    }
+
+    /// <summary>A live upgrade came between the terminal and its end: not listed is a loss, but the host saw this one end.</summary>
+    [Theory]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"ended":{"p1":{"exitCode":0},"p2":{}}}""", "d1")]
+    [InlineData("""{"known":false,"daemonInstanceId":"d2","ended":{"p1":{"exitCode":0},"p2":{"exitCode":null}}}""", "d1")]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"ended":{"p1":{"exitCode":0},"p2":{}}}""", null)]
+    public void WhatTheHostSawEnd_IsAnExit_WhicheverDaemonItWasRecordedUnder(string reply, string? recorded)
+    {
+        var reconciled = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2", "p3"], recordedDaemonInstanceId: recorded);
+        var listed = SessionReconciler.FromProcessList(Json(reply), [new("p1", recorded), new("p2", recorded), new("p3", recorded)], null);
+        foreach (var verdicts in new[] { reconciled, listed })
+        {
+            Assert.Equal(0, Assert.IsType<ReconcileVerdict.Exited>(verdicts["p1"]).ExitCode);
+            Assert.Null(Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]).ExitCode);
+        }
+        Assert.IsNotType<ReconcileVerdict.Exited>(listed["p3"]);
     }
 
     [Fact]
@@ -184,7 +229,7 @@ public sealed class SessionReconcileTests
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer, lastScreen)));
+        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer, lastScreen)), new SessionTransportRegistry());
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 

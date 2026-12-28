@@ -41,6 +41,10 @@ type mcpServer struct {
 	outMu sync.Mutex
 	out   io.Writer
 	wg    sync.WaitGroup
+
+	// calls: what to close when the agent gives up a call, by request id (mcpTool.waits).
+	callsMu sync.Mutex
+	calls   map[string]chan struct{}
 }
 
 type mcpTool struct {
@@ -55,6 +59,9 @@ type mcpTool struct {
 	// handed, when set, answers instead of handler and also returns what to do once the answer was written
 	// to the agent (message_read's ack); nil for nothing.
 	handed func(s *mcpServer, args map[string]any) (string, func(), error)
+	// waits, when set, answers instead of handler, for a call that holds a question to the user open: gone is closed
+	// when the agent cancels the call or leaves, and the question must go then.
+	waits func(s *mcpServer, args map[string]any, gone <-chan struct{}) (string, error)
 }
 
 func cmdMCP(args []string) {
@@ -101,7 +108,40 @@ func (s *mcpServer) serve(in io.Reader) {
 			break
 		}
 	}
+	s.callsMu.Lock()
+	for id, gone := range s.calls {
+		close(gone)
+		delete(s.calls, id)
+	}
+	s.callsMu.Unlock()
 	s.wg.Wait()
+}
+
+// begin returns what is closed when the agent gives this call up, and what to call at its end.
+func (s *mcpServer) begin(id string) (<-chan struct{}, func()) {
+	gone := make(chan struct{})
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if s.calls == nil {
+		s.calls = map[string]chan struct{}{}
+	}
+	s.calls[id] = gone
+	return gone, func() {
+		s.callsMu.Lock()
+		defer s.callsMu.Unlock()
+		if s.calls[id] == gone {
+			delete(s.calls, id)
+		}
+	}
+}
+
+func (s *mcpServer) cancel(id string) {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if gone, ok := s.calls[id]; ok {
+		close(gone)
+		delete(s.calls, id)
+	}
 }
 
 type rpcRequest struct {
@@ -117,7 +157,9 @@ const mcpInstructions = "You run inside BeagleTerm; the user often is not watchi
 	"never a question left in your reply, whether \"shall I?\", \"which one?\" or a list of open questions (a card has buttons, is counted and reaches the phone; " +
 	"prefer it to AskUserQuestion, which only this terminal shows); finished, blocked or needs-you -> notice_post (shows in the Inbox, on the phone, as attention); " +
 	"a report, plan, table, test results, chart or progress -> surface_post / surface_update, note_pin, surface_ask to get it approved; " +
-	"a dev server, page or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a file or diff to look at -> ui {domain:\"editor\"} " +
+	"a report or design page you wrote as HTML -> html_file on notice_post, surface_post or interview_ask (shown in the panel with its " +
+	"pictures and questions, on the phone too), never the viewer, a browser or a server of your own; " +
+	"a running web app or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a source file or diff to look at -> ui {domain:\"editor\"} " +
 	"(ui {domain:\"help\"} lists editors, viewers, panels, chats, dock); long work -> run_command, then events_watch (pass back lastId as " +
 	"since_id) or operation_wait, checks_get for failures; another agent -> process_list, message_send (mailbox; never type into its " +
 	"prompt), message_read with wait_seconds; a credential -> secret_list, run_command secrets; helpers -> terminal_split or tmux panes. " +
@@ -154,12 +196,21 @@ func (s *mcpServer) handleLine(line []byte) {
 		s.writeResult(req.ID, map[string]any{"tools": s.tools})
 	case "tools/call":
 		s.wg.Add(1)
+		gone, end := s.begin(string(req.ID))
 		go func() {
 			defer s.wg.Done()
-			result, written := s.callToolThen(req.Params)
+			defer end()
+			result, written := s.callToolThen(req.Params, gone)
 			s.writeResult(req.ID, result)
 			written()
 		}()
+	case "notifications/cancelled":
+		var p struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			s.cancel(string(p.RequestID))
+		}
 	default:
 		if !isNotification {
 			s.writeError(req.ID, -32601, "method not found: "+req.Method)
@@ -172,19 +223,19 @@ func version0() string { return version }
 // callTool runs one tool and shapes the MCP result. A failing tool is a result with isError, not a
 // JSON-RPC error: the protocol reserves those for malformed requests, and the model needs the message.
 func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
-	result, written := s.callToolThen(params)
+	result, written := s.callToolThen(params, nil)
 	written()
 	return result
 }
 
 // callToolThen is callTool with what is to happen once the result was written (mcpTool.handed); never nil.
-func (s *mcpServer) callToolThen(params json.RawMessage) (map[string]any, func()) {
+func (s *mcpServer) callToolThen(params json.RawMessage, gone <-chan struct{}) (map[string]any, func()) {
 	then := func() {}
-	result := s.runTool(params, &then)
+	result := s.runTool(params, &then, gone)
 	return result, then
 }
 
-func (s *mcpServer) runTool(params json.RawMessage, then *func()) map[string]any {
+func (s *mcpServer) runTool(params json.RawMessage, then *func(), gone <-chan struct{}) map[string]any {
 	var p struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -211,7 +262,9 @@ func (s *mcpServer) runTool(params json.RawMessage, then *func()) map[string]any
 	}
 	var text string
 	var err error
-	if t.handed != nil {
+	if t.waits != nil {
+		text, err = t.waits(s, p.Arguments, gone)
+	} else if t.handed != nil {
 		var written func()
 		if text, written, err = t.handed(s, p.Arguments); written != nil {
 			*then = written
@@ -343,7 +396,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), append(provenanceMCPTools(), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(actionMCPTools(), append(projectMCPTools(), machinesMCPTools()...)...)...), capabilitiesMCPTool())...)
+	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), append(backlogMCPTools(), branchesMCPTools()...)...), shutdownMCPTools()...), procsMCPTools()...), append(append(provenanceMCPTools(), serviceMCPTools()...), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(append(actionMCPTools(), historyMCPTools()...), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
 }
 
 func baseMCPTools() []mcpTool {
@@ -592,7 +645,8 @@ func terminalMCPTools() []mcpTool {
 			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
 				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail. " +
 				"Give command, or template (an agent template from templates_list) plus task to start a specialist agent. " +
-				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends.",
+				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends. " +
+				"If the session server stops while it runs, it stays ended (state cut-off) and is not run again unless you set rerun.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"host":            schema(nil)["properties"].(map[string]any)["host"],
 				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line. On a WSL host, [\"windows:pwsh\"] is a Windows shell there (shells_list)."},
@@ -611,7 +665,9 @@ func terminalMCPTools() []mcpTool {
 				"end_with_parent": flag("End the command when its parent terminal (report_to, else yours) exits, is killed or is swept. " +
 					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
 				"long_lived": flag("It never ends (a watcher, a feed, a local server): booked as a tman service at a floor of nearly " +
-					"nothing instead of holding a core of the queue. Leave it off for builds and tests."),
+					"nothing instead of holding a core of the queue. Leave it off for builds and tests. To have it started again after a crash or a reboot: service_add."),
+				"rerun": flag("Run it again by itself, from the start, if the session server stops while it runs. Set it only for something meant to " +
+					"keep running (a watcher, a local server) or safe to run twice. Never for a push, publish, deploy or merge: the session server refuses to repeat those."),
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -632,8 +688,9 @@ func terminalMCPTools() []mcpTool {
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
-						task: strArg(a, "task"), title: strArg(a, "name"), env: reportEnv(strArg(a, "report_to")),
-						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
+						task: strArg(a, "task"), title: strArg(a, "name"), env: byAgent(reportEnv(strArg(a, "report_to")), true),
+						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"),
+						rerun: boolArg(a, "rerun"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
 					if err != nil {
 						return "", templateErrorOrNil(err)
 					}
@@ -691,7 +748,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "operation_get",
-			Description: "Read an operation started by run_command: state, exit code, output tail.",
+			Description: "Read an operation started by run_command: state, exit code, output tail. " + cutOffHelp,
 			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command")}, "id"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -700,7 +757,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "operation_wait",
-			Description: "Block until an operation ends (or timeout_seconds passes, default 120, at most 600). The reply says done:false when it is still running.",
+			Description: "Block until an operation ends (or timeout_seconds passes, default 120, at most 600). The reply says done:false when it is still running. " + cutOffHelp,
 			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command"), "timeout_seconds": num("Give up after this long.")}, "id"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -726,6 +783,10 @@ func terminalMCPTools() []mcpTool {
 		},
 	}
 }
+
+// cutOffHelp tells an agent what the cut-off state means, so it neither reports a failure nor waits for a re-run.
+const cutOffHelp = "State cut-off: the session server stopped while it ran and it was not run again. That is not a failure of the command, " +
+	"and its result is not known; note says how to start it again. Check what it already did first if running it twice could do harm."
 
 func opCall(s *mcpServer, a map[string]any, method string, extra map[string]any) (string, error) {
 	id, err := requireStr(a, "id")

@@ -130,7 +130,7 @@ internal sealed partial class ProcessRpcHandler
                     GiveUpResume(managed, held, "The shell ended before the command could be typed.");
                     return false;
                 }
-                Ledger?.Hold(managed.Id, held);
+                Ledger?.Hold(managed.Id, held, IsPlainShell(managed));
                 var keys = managed.Draft.LineSeq; // before the look at the shell: a key after it is seen by the write
                 var state = managed.ShellPrompt();
                 string? refused = null;
@@ -219,6 +219,8 @@ internal sealed partial class ProcessRpcHandler
         return outcome;
     }
 
+    private static bool IsPlainShell(ManagedProcess managed) => PlainShell.Is(managed.Model.Command, managed.Model.Args);
+
     private void EndTyped(ManagedProcess managed, HeldShellResume held)
     {
         held.End();
@@ -230,7 +232,7 @@ internal sealed partial class ProcessRpcHandler
         if (next is null) Ledger?.Release(managed.Id);
         else
         {
-            Ledger?.Hold(managed.Id, next, replace: true);
+            Ledger?.Hold(managed.Id, next, IsPlainShell(managed), replace: true);
             _ = ResumeAgentInShellAsync(managed, next);
         }
     }

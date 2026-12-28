@@ -23,7 +23,8 @@ cannot answer your question for the user, or post, update or close your surfaces
 | "Step 3/5 done..." every few minutes | `note_pin {markdown: "**3/5** suites green"}`, called again to update |
 | timings or sizes over several runs | `surface_post {id: "timings", kind: "chart", data: {type: "line", series: [...]}}` |
 | "Here's the plan - OK to go ahead?" | `surface_ask {title: "Ship the migration?", markdown: plan}` (Approve / Request changes) |
-| a long HTML-worthy report or dashboard | `surface_post {id: "report", kind: "frame", data: {html}}`, or `notice_post` with `html` (beagleterm-notices) |
+| a report or design page you wrote as HTML | `notice_post {title, html_file, question?}` (beagleterm-notices): it stays in the Inbox |
+| a dashboard page you keep updating | `surface_post {id: "dash", html_file: "dash.html"}`, then `surface_update {id, data}` |
 | a written report or findings (sections, tables, lists) | `surface_post {id: "report", kind: "markdown", data: {markdown}}`; see "Write a report" below |
 
 A one-off "done" or a single decision is a notice (beagleterm-notices); several decisions are an
@@ -43,7 +44,11 @@ Call it again to update it. Use a different `id` for a second note.
 The title is the question itself (under ~80 characters), the recommended choice first.
 
 `surface_ask` posts the question, waits up to `wait_seconds` (default and max 600), and returns
-`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`.
+`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`. A markdown body or a form ends with
+a field for the user's own words: read `values.comment` with every answer, and `own-words` as the answer means they wrote
+and pressed none of your actions. A form whose last field is a textarea already keeps that one; a table, chart, list or
+frame has no fields, so put the question in a markdown body or a form when their words matter. Pass `comment: false`
+only when you cannot use them.
 
     surface_ask {id: "plan", title: "Ship the migration?", markdown: "## Plan\n1. ..."}
     -> {"answer": "approve"}       # Approve / Request changes when you give no actions
@@ -56,7 +61,12 @@ For a choice inside a review, give one action per option (a standalone choice is
       actions: [{id: "ok", label: "Use it", style: "primary"}]}
 
 On `timeout` the question stays up, and `surface_wait_event {surface_id: "plan", wait_seconds: 600}`
-keeps waiting. Close it with `surface_close` once it is answered and no longer useful.
+keeps waiting.
+
+An answered page closes itself after two minutes (an interview after an hour), also when your agent has ended;
+the answer stays in the history. So don't close it, and post again rather than update it later. Posting
+it again asks anew, and it stays; a wait on a closed one is refused (`answered-closed`). Only if the user still needs the page itself, or its buttons are controls,
+pass `keep: "<why>"` (`--keep`); they see the reason. A page nobody answered stays.
 
 A surface you wait on asks, so it is a post (beagleterm-notices): it is listed in its project's
 queue and in the user's inbox until answered, and the user can answer it from the queue's card as
@@ -69,11 +79,11 @@ never wait on - a pinned note, progress, a widget, a plain table - are displays,
 ## Show results
 
 `surface_post {id, kind, data, title?, placement?, actions?}`. `placement` is `panel` (the default,
-above your output), `pinned`, `overlay` or `inline`. Placement applies to displays only: a surface
+above your output; `overlay` is the same), `pinned` or `inline`. Placement applies to displays only: a surface
 you wait on is a question, and a question is never drawn among the terminals, whatever placement it
-asks for. It opens in the window's post column, with your terminal and project named on it; your
-terminal shows only a small "Asks you something" marker that opens it there. The call is the same and
-the answer reaches you the same way. The `data` shape depends on the kind:
+asks for. It is listed in the window's one panel, which opens for it without taking the keyboard, with
+your terminal and project named on it; a small "Asks you something" marker on your terminal opens it
+too. The call is the same and the answer reaches you the same way. The `data` shape depends on the kind:
 
 | kind | data |
 |---|---|
@@ -140,7 +150,8 @@ when the data changed.
 
 Each action is `{id, label, key?, style?: primary or danger, effect?}`. The effect decides what a press does:
 
-- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`.
+- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`,
+  once. The button stays marked; if the user changes their answer you get a second event, and the last one counts. Post a new page to ask again.
 - `{type: "open", target: "https://..."}`: opens the page for the user, in their browser or a browser
   panel as their setting says. The host's localhost ports are forwarded.
 - `{type: "open", target: "/path/on/your/host.png"}`: a path on YOUR host (WSL or SSH included; absolute,
@@ -160,7 +171,15 @@ fonts) and no access to the window. Inline `<script>` and `<style>` work, as do 
     window.beagle.data                                 // the latest data now
 
 Everything in `data` except `html` reaches the page. To change the page without reloading it, update
-the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every other kind at 64 KiB.
+the other fields; a new page reloads it and keeps the reader's place.
+
+The page is drawn as high as its content, and the user can drag its panel to any width. So no fixed widths, no scroll
+boxes of your own, no `100vh`, no `position: fixed`: let columns wrap, and let the panel scroll.
+
+Give a page you have as a file by path: `html_file` on `surface_post`, `surface_update` and `surface_ask`
+(`--html-file` in the CLI), up to 16 MB with its pictures. `data: {html}` in the call itself is capped at
+512 KiB, and every other kind at 64 KiB. `surface_ask {title, html_file}` shows the page with your choices
+and a box for the user's own words under it.
 
 ## From a shell, or an agent without MCP
 
@@ -169,7 +188,7 @@ the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every
     bctl surface pin "**3/5** suites green"
     bctl surface post results --kind table --data - < rows.json
     bctl surface ask plan - --choice ship=Ship --choice wait=Wait --comment < plan.md
-    # prints the choice id, then the comment; exit 0 answered, 2 dismissed, 124 timed out
+    # prints the choice id, then the user's words (without --comment they go to stderr); exit 0 answered, 2 dismissed, 124 timed out
 
 ## Ready-made apps
 

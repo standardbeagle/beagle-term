@@ -35,8 +35,10 @@ function createHostTreeStore() {
         for (const [k, v] of Object.entries(stored)) if (typeof v === 'boolean' && !(k in chosen)) merged[k] = v;
         chosen = { ...merged, ...chosen };
       } catch { /* an unreadable stored map is the same as none */ }
-    }, { signal: controller.signal, label: 'host-tree' }).then(() => {
-      loaded = true;
+    }, { signal: controller.signal, label: 'host-tree' }).then((complete) => {
+      // Not answered: nothing is written over a map nobody read, and the next look asks again.
+      loaded = complete;
+      if (!complete) loading = null;
       flushSync();
     });
   }

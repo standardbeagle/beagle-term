@@ -124,6 +124,7 @@ public class CircularList<T> where T : class
             return;
 
         count = Math.Min(count, _length);
+        for (int i = 0; i < count; i++) _array[GetCyclicIndex(i)] = null;
         _startIndex = (_startIndex + count) % MaxLength;
         _length -= count;
     }

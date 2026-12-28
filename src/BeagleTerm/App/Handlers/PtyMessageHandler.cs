@@ -192,7 +192,9 @@ internal sealed class PtyMessageHandler : IMessageHandler
     /// the argv a terminal opened by <c>/x</c>, <c>/tile</c>, <c>/task</c> or a restart starts, expanded
     /// by the host that will run it. <c>argv</c> null means the host could not say (a line that needs
     /// a shell, an older daemon): the caller keeps the typed words. A failure to reach the host is an
-    /// error, not a null — it is the same host the spawn would then fail to reach.
+    /// error, not a null — it is the same host the spawn would then fail to reach. So is a session that has
+    /// ended, on its host or for this backend: <c>session-manager-gone</c>, which the page answers by
+    /// connecting the tab again and asking again. No other session is asked in its place.
     /// </summary>
     private async Task HandlePtyResolveLaunchAsync(JsonElement payload)
     {
@@ -207,6 +209,11 @@ internal sealed class PtyMessageHandler : IMessageHandler
             var context = _sessionContextManager.GetContextForSession(ids.RoutingSessionId);
             var argv = await context.ResolveLaunchAsync(command, ids.SessionManagerId, string.IsNullOrEmpty(cwd) ? null : cwd);
             _sender.Reply("pty:resolveLaunch", ids, new Dictionary<string, object?> { ["argv"] = argv });
+        }
+        catch (Exception ex) when (ex is SessionEndedException or UnknownSessionException)
+        {
+            DiagnosticLog.Log($"[PtyMessageHandler] pty:resolveLaunch: {ex.Message}");
+            _sender.ReplyError("pty:resolveLaunch", ids, SessionEndedException.Text, BridgeRefusals.SessionManagerGoneCode);
         }
         catch (Exception ex)
         {

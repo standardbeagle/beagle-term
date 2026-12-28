@@ -399,6 +399,98 @@ public sealed class AutoLiveUpgradeTests
         Assert.Empty(run.Waits);
     }
 
+    // ---- something that could not be saved ----------------------------------------------------------------------------
+
+    private static JsonElement Free() => Preview(new { total = 0, liveUpgrade = true, noImpact = true });
+    private static JsonElement NotSaved(string why = "the disk is full") => Preview(new { total = 0, liveUpgrade = true, noImpact = true, notSaved = why });
+
+    /// <summary>A disk that is full for a day: said all along, never a question, and the upgrade runs by itself once it can.</summary>
+    [Fact]
+    public async Task WhatIsNotSaved_IsSaidUntilItIs_ThenTheUpgradeRuns()
+    {
+        const int looks = 24 * 60;
+        var run = new Run([.. Enumerable.Repeat(NotSaved(), looks + 1), Free()]);
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(looks, run.Statuses.Count(s => s == LiveUpgradePhase.WaitingForSave));
+        Assert.All(run.Details.Take(looks), d => Assert.Equal("the disk is full", d));
+        Assert.All(run.Delays, d => Assert.Equal(AutoLiveUpgrade.SavePoll, d));
+        Assert.Equal([LiveUpgradePhase.Upgrading, LiveUpgradePhase.Upgraded], run.Statuses[^2..]);
+        Assert.Equal(1, run.Upgrades);
+        Assert.Empty(run.Confirmer.Asked);
+    }
+
+    /// <summary>Refused at the swap: tried again, not turned into a question about a restart that would lose what is not saved.</summary>
+    [Fact]
+    public async Task ARefusalOverASave_IsTriedAgain_AndAsksNothing()
+    {
+        var run = new Run(Free(), NotSaved(), NotSaved(), Free())
+        { Attempts = new([new(LiveUpgradeAttemptOutcome.Refused, "refused"), new(LiveUpgradeAttemptOutcome.Upgraded)]) };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal([LiveUpgradePhase.Upgrading, LiveUpgradePhase.WaitingForSave, LiveUpgradePhase.Upgrading, LiveUpgradePhase.Upgraded], run.Statuses);
+        Assert.Equal(2, run.Upgrades);
+        Assert.Empty(run.Confirmer.Asked);
+        Assert.Equal(0, run.Laters);
+    }
+
+    /// <summary>The plan that waited for the chats is taken back, or it would hold their queues for as long as the disk is full.</summary>
+    [Fact]
+    public async Task AfterTheWaitForChats_ASaveThatFails_TakesThePlanBack()
+    {
+        var run = new Run(Defer(1), NotSaved(), NotSaved(), Free()) { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Replace };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(1, run.Cancels);
+        Assert.Equal([LiveUpgradePhase.Pending, LiveUpgradePhase.WaitingForSave, LiveUpgradePhase.Upgrading, LiveUpgradePhase.Upgraded], run.Statuses);
+    }
+
+    /// <summary>Disconnected or upgraded by someone else meanwhile: the wait ends, and the next connection's check goes on.</summary>
+    [Fact]
+    public async Task TheWaitForASave_EndsWithTheConnection()
+    {
+        var run = new Run(NotSaved()) { StillOlderFor = 3 };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(3, run.Delays.Count);
+        Assert.Equal(LiveUpgradePhase.Failed, run.Statuses[^1]);
+        Assert.Equal(0, run.Upgrades);
+        Assert.Empty(run.Confirmer.Asked);
+    }
+
+    /// <summary>An upgrade the user agreed to, refused: only one over a save goes on by itself.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterTheUsersUpgradeWasRefused_ItIsTriedAgain_OnlyWhenASaveWasWhy(bool overASave)
+    {
+        var run = overASave ? new Run(NotSaved(), NotSaved(), NotSaved(), Free()) : new Run(Free());
+
+        await AutoLiveUpgrade.RetryAfterRefusalAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(overASave ? 1 : 0, run.Upgrades);
+        Assert.Equal(overASave ? 0 : 1, run.Laters); // else offered, as any older server
+        Assert.Equal(1, run.Cancels);
+        Assert.Empty(run.Confirmer.Asked);
+    }
+
+    /// <summary>A plan this window made before a restart is ended before the question, or it would hold the queues after a "Later".</summary>
+    [Fact]
+    public async Task AQuestion_FirstTakesBackAPlanLeftFromBefore()
+    {
+        var run = new Run(Preview(new { total = 1, liveUpgrade = true, noImpact = false, chats = 1, chatClasses = new { defers = 0, resumes = 0, asks = 1 } }));
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Single(run.Confirmer.Asked);
+        Assert.Equal(1, run.Cancels);
+        Assert.Equal(1, run.Laters);
+    }
+
     private static readonly TimeSpan LiveUpgradeAutoAskAfter = LiveUpgradePolicy.DeferAskAfter;
 
     private static JsonElement Defer(int chats) => Preview(new
@@ -452,6 +544,10 @@ public sealed class AutoLiveUpgradeTests
         public readonly Confirmer Confirmer = new();
         public ServerReplacementAnswer Answer { set => Confirmer.Answer = value; }
         public LiveUpgradeAttempt Attempt = new(LiveUpgradeAttemptOutcome.Upgraded);
+        /// <summary>How each attempt ends, in turn, before <see cref="Attempt"/>.</summary>
+        public Queue<LiveUpgradeAttempt> Attempts = new();
+        public int StillOlderFor = int.MaxValue;
+        public readonly List<TimeSpan> Delays = [];
         public bool AlwaysAsk;
         public int Upgrades;
         public int Laters;
@@ -461,7 +557,7 @@ public sealed class AutoLiveUpgradeTests
         public AutoLiveUpgradeSteps Steps() => new(
             "user@devbox:22", "devbox", "1.0.0", "1.1.0",
             Preview: (live, _) => Task.FromResult(preview(live)),
-            UpgradeLiveOnly: _ => { Upgrades++; return Task.FromResult(Attempt); },
+            UpgradeLiveOnly: _ => { Upgrades++; return Task.FromResult(Attempts.TryDequeue(out var next) ? next : Attempt); },
             Replace: (mode, liveOnly) => { Replaces.Add((mode, liveOnly)); return true; },
             Later: () => Laters++,
             Confirmer: Confirmer,
@@ -471,6 +567,8 @@ public sealed class AutoLiveUpgradeTests
         {
             WaitForChats = CanWait ? (after, _) => { Waits.Add(after); return Task.FromResult(WaitOutcome); } : null,
             CancelPlan = _ => { Cancels++; return Task.CompletedTask; },
+            StillOlder = () => Delays.Count < StillOlderFor,
+            Delay = (time, _) => { Delays.Add(time); return Task.CompletedTask; },
         };
     }
 }

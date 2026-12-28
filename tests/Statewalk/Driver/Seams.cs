@@ -14,7 +14,8 @@ namespace BeagleTerm.Statewalk;
 /// happens exactly, with no load and no sleeps.
 ///
 /// <para>
-/// One wait is on time: <see cref="SettleAsync"/> gives an actor that neither parks nor ends
+/// One wait is on time, for an actor the model lets be blocked (<see cref="ParkedOrEndedAsync"/> is for every other
+/// one): <see cref="SettleAsync"/> gives an actor that neither parks nor ends
 /// <see cref="Settle"/> to do either before calling it blocked (on a lock, a gate, a long poll). In
 /// the daemon as the model says, a blocked actor stays blocked however long one looks, so the result never
 /// depends on the machine's speed; in a daemon that lacks the protection, the actor parks or answers well
@@ -166,6 +167,21 @@ sealed class SeamControl : IDisposable
         Actor = actor;
         await work().ConfigureAwait(false);
     });
+
+    /// <summary>
+    /// Waits until <paramref name="actor"/>, whom nothing blocks in the model, parks or <paramref name="work"/> ends,
+    /// however slow the machine is: a driver's first request on a busy one takes longer than <see cref="Settle"/>.
+    /// Past <see cref="Bound"/> it throws, which the program answers as the driver's fault, never as a state.
+    /// </summary>
+    public async Task ParkedOrEndedAsync(string actor, Task work)
+    {
+        var until = DateTime.UtcNow + Bound;
+        while (ParkedAt(actor) is null && !work.IsCompleted)
+        {
+            if (DateTime.UtcNow > until) throw new TimeoutException($"{actor} neither parked nor ended");
+            await Task.Delay(1).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>
     /// Waits until <paramref name="actor"/> parks or <paramref name="work"/> ends; past <see cref="Settle"/>

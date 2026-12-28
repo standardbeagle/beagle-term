@@ -358,7 +358,6 @@ internal static partial class QuestionRound
                 case Choice:
                     if (chosen.Count > 1) { error = "Choose one option"; return null; }
                     if (text is not null && !q.FreeText) { error = "This question takes one of its options"; return null; }
-                    if (text is not null && chosen.Count > 0) { error = "Choose an option or write your own answer, not both"; return null; }
                     break;
                 case Multi:
                     if (text is not null && !q.FreeText) { error = "This question takes its options, not text"; return null; }

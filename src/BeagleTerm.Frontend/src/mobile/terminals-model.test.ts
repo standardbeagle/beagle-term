@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { TerminalActivity } from './inbox-model';
-import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostProject } from './terminals-model';
+import { buildTerminalGroups, cardState, groupAt, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostGroup, type HostProject, type ProjectGroup } from './terminals-model';
 import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -26,9 +26,19 @@ function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
 }
 
 const proj = (over: Partial<HostProject> = {}): HostProject => ({
-  key: 'repo:/w/demo', name: 'demo', hostKey: 'local', via: null, lastActive: NOW - 1000, pinned: false, ...over
+  key: 'repo:/w/demo', name: 'demo', hostKey: 'local', via: null, lastActive: NOW - 1000, pinned: false, offered: true, ...over
 });
 const demo = { key: 'repo:/w/demo', name: 'demo' };
+
+describe('services', () => {
+  it('are no cards until one waits for the user', () => {
+    const cards = (over: Partial<TerminalActivity>) => buildTerminalGroups({ activity: [act({ service: true, ...over })], projects: [], now: NOW })
+      .flatMap((h) => h.projects.flatMap((p) => p.cards));
+    expect(cards({ state: 'working' })).toEqual([]);
+    expect(cards({ state: 'unknown' as TerminalActivity['state'] })).toEqual([]);
+    expect(cards({ state: 'needs-input' })).toHaveLength(1);
+  });
+});
 
 describe('terminal cards speak the shared activity vocabulary', () => {
   it('maps the daemon’s states onto needs-input / stalled / working / ready / disconnected', () => {
@@ -71,6 +81,24 @@ describe('the time a daemon gave', () => {
     expect(knownTime(act({ state: 'working', lastOutputAt }))).toBeNull();
     expect(knownTime(act())).toBeNull();
   });
+
+  it('says since when a terminal stands as it does, when its daemon knows', () => {
+    const stateSince = NOW - 3 * 3600_000;
+    const at = (over: Partial<TerminalActivity>) => knownTime(act({ stateSince, ...over }));
+    expect(at({ agent: 'claude' })).toEqual({ said: 'Idle since', at: stateSince });
+    expect(at({ lastOutputAt: NOW - 60_000 })).toEqual({ said: 'Idle since', at: stateSince });
+    expect(at({ state: 'needs-input' })).toEqual({ said: 'Waiting since', at: stateSince });
+    expect(at({ state: 'working' })).toEqual({ said: 'Working since', at: stateSince });
+    expect(at({ state: 'unknown', agent: 'claude' })).toEqual({ said: 'No status since', at: stateSince });
+    // Nothing reads a plain shell's state, so "unknown since" is when it started, whatever it ran since.
+    expect(at({ state: 'unknown', lastOutputAt: NOW - 60_000 })).toEqual({ said: 'Last output', at: NOW - 60_000 });
+    expect(at({ state: 'unknown' })).toBeNull();
+    // Drawn idle because the user put its question away; it has been waiting all the same.
+    expect(at({ agent: 'claude', waitPutAway: true })).toEqual({ said: 'Waiting since', at: stateSince });
+    // What says more than the state stays first: the turn that runs, and how the last one ended.
+    expect(at({ state: 'working', turnStartedAt: NOW - 5000 })!.at).toBe(NOW - 5000);
+    expect(at({ outcome: { at: NOW - 9000, said: null, kind: 'finished' } })).toEqual({ said: 'Finished', at: NOW - 9000 });
+  });
 });
 
 describe('every terminal, grouped by host and project', () => {
@@ -84,7 +112,7 @@ describe('every terminal, grouped by host and project', () => {
         act({ processId: 'p-remote', hostKey: 'buildhost3', via: 'sm-r', state: 'idle' })
       ],
       projects: [proj(), proj({ key: 'repo:/w/web', name: 'web' }), proj({ key: 'repo:/w/old', name: 'old', lastActive: NOW - IDLE_PROJECT_WINDOW_MS - 1 }),
-        proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true })]
+        proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true }), proj({ key: 'repo:/w/scratch', name: 'scratch', offered: false })]
     });
     expect(groups.map((h) => h.hostKey)).toEqual(['local', 'buildhost3']);
     const local = groups[0].projects;
@@ -102,8 +130,9 @@ describe('every terminal, grouped by host and project', () => {
   });
 
   it('reads project:list, skipping rows without a key', () => {
-    const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { name: 'x' }] }, 'local', null);
-    expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true }]);
+    const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { key: 'repo:/t', name: 't', offered: false }, { name: 'x' }] }, 'local', null);
+    expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true, offered: true },
+      { key: 'repo:/t', name: 't', hostKey: 'local', via: null, lastActive: 0, pinned: false, offered: false }]);
   });
 
   it('orders project names as the reader\u2019s language does', () => {
@@ -118,5 +147,15 @@ describe('every terminal, grouped by host and project', () => {
     } finally {
       useFormats(resolveFormats());
     }
+  });
+});
+
+describe('one project on one host', () => {
+  it('is the group in the lists, else one with nothing running', () => {
+    const group: ProjectGroup = { id: 'local|repo:/w/web', key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null, cards: [], waiting: 1 };
+    const hosts: HostGroup[] = [{ hostKey: 'local', via: null, reachable: true, projects: [group] }];
+    expect(groupAt(hosts, { hostKey: 'local', key: 'repo:/w/web', name: 'web' }, null)).toBe(group);
+    expect(groupAt(hosts, { hostKey: 'dev@cellar:22', key: 'repo:/w/web', name: 'web' }, 'host:dev@cellar:22'))
+      .toEqual({ id: 'dev@cellar:22|repo:/w/web', key: 'repo:/w/web', name: 'web', hostKey: 'dev@cellar:22', via: 'host:dev@cellar:22', cards: [], waiting: 0 });
   });
 });

@@ -30,6 +30,8 @@ internal sealed class SecretLeaseCache
     private IReadOnlyList<SecretVariableConflict> _conflicts = [];
     private long _version;
 
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public SecretLeaseCache(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>The patterns output is redacted with; a new instance whenever the held values change.</summary>
@@ -59,6 +61,28 @@ internal sealed class SecretLeaseCache
             foreach (var lease in leases) next[lease.Name] = lease;
             _leases = next;
             PruneLocked(force: true);
+            _changed.TrySetResult();
+            _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary>
+    /// Completes once raw output that may hold the secrets <paramref name="names"/> can be read: each is held here again.
+    /// A daemon that starts anew holds nothing, and could not replace their values. That one was refused or removed does not
+    /// make its value safe to show: the program has it still.
+    /// </summary>
+    internal async Task CanReplaceAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                PruneLocked();
+                if (names.All(_leases.ContainsKey)) return;
+                changed = _changed.Task;
+            }
+            await changed.WaitAsync(ct).ConfigureAwait(false);
         }
     }
 
@@ -85,18 +109,19 @@ internal sealed class SecretLeaseCache
     }
 
     /// <summary>
-    /// What a new terminal on this host starts with: every unexpired <c>auto</c> secret, under its name
+    /// What a new terminal on this host starts with (<paramref name="agent"/>: one started as an agent,
+    /// <see cref="AgentStart"/>): every unexpired <c>auto</c> secret it may have, under its name
     /// and each of its aliases. A variable two held secrets set is in it under neither — never a pick —
     /// and is in <see cref="Conflicts"/> (and the daemon log) instead.
     /// </summary>
-    public IReadOnlyDictionary<string, string> AutoEnvironment()
+    public IReadOnlyDictionary<string, string> AutoEnvironment(bool agent = false)
     {
         lock (_gate)
         {
             PruneLocked();
             var env = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (variable, lease) in _byVariable)
-                if (lease.Delivery == SecretDelivery.Auto) env[variable] = lease.Value;
+                if (SecretDelivery.InTerminal(lease.Delivery, agent)) env[variable] = lease.Value;
             return env;
         }
     }

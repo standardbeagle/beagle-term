@@ -26,9 +26,7 @@ internal enum TurnAtCut
 /// recognise is <see cref="TurnAtCut.Unknown"/>, which means "don't send".
 ///
 /// <para>
-/// Containment is <see cref="ClaudeSessionDirectory"/>'s: a session id is held to a UUID before it becomes
-/// part of a path, no reparse point is followed (project directory or file), the file must be a direct child
-/// of a direct child of the projects root, and the read is bounded (<see cref="MaxTailBytes"/>, the END of
+/// Containment is <see cref="ClaudeSessionDirectory"/>'s, and the read is bounded (<see cref="MaxTailBytes"/>, the END of
 /// the file). The conversation's text is never logged.
 /// </para>
 /// </summary>
@@ -88,33 +86,15 @@ internal static class ClaudeTurnTail
         {
             var root = new DirectoryInfo(Path.GetFullPath(projectsRoot));
             if (!root.Exists) return TurnAtCut.Unknown;
-            var file = session.SessionId is { } id ? FindById(root, id) : FindNewest(root, cwd, notAfterUtc);
+            var file = session.SessionId is { } id ? ClaudeSessionDirectory.Find(projectsRoot, id) : FindNewest(root, cwd, notAfterUtc);
             if (file is null) return TurnAtCut.Unknown;
             sessionId = Path.GetFileNameWithoutExtension(file.Name);
             return Classify(ReadTail(file.FullName, out var fromStart), fromStart);
         }
-        catch (Exception ex) when (IsFilesystemError(ex))
+        catch (Exception ex) when (ClaudeSessionDirectory.IsFilesystemError(ex))
         {
             return TurnAtCut.Unknown;
         }
-    }
-
-    private static FileInfo? FindById(DirectoryInfo root, string sessionId)
-    {
-        if (!IsUuid(sessionId)) return null;
-        // Claude Code names its files by the lowercase id; an argv may spell it in either case, and
-        // a case-sensitive filesystem would miss the file.
-        string[] names = sessionId == sessionId.ToLowerInvariant() ? [sessionId] : [sessionId, sessionId.ToLowerInvariant()];
-        foreach (var project in root.EnumerateDirectories())
-        {
-            if ((project.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-            foreach (var name in names)
-            {
-                var file = new FileInfo(Path.Combine(project.FullName, name + ".jsonl"));
-                if (Contained(root, project, file)) return file;
-            }
-        }
-        return null;
     }
 
     private static FileInfo? FindNewest(DirectoryInfo root, string? cwd, DateTime notAfterUtc)
@@ -127,22 +107,11 @@ internal static class ClaudeTurnTail
         foreach (var file in project.EnumerateFiles("*.jsonl"))
         {
             if (++seen > MaxFilesConsidered) break;
-            if (!IsUuid(Path.GetFileNameWithoutExtension(file.Name)) || !Contained(root, project, file)) continue;
+            if (!IsUuid(Path.GetFileNameWithoutExtension(file.Name)) || !ClaudeSessionDirectory.Contained(root, project, file)) continue;
             if (file.LastWriteTimeUtc > notAfterUtc) continue;
             if (newest is null || file.LastWriteTimeUtc > newest.LastWriteTimeUtc) newest = file;
         }
         return newest;
-    }
-
-    /// <summary>The file exists, is no link, and is a direct child of a direct child of the root.</summary>
-    private static bool Contained(DirectoryInfo root, DirectoryInfo project, FileInfo file)
-    {
-        if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-        var rootPath = Path.TrimEndingDirectorySeparator(root.FullName);
-        var projectPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.FullName));
-        var full = Path.GetFullPath(file.FullName);
-        return string.Equals(Path.GetDirectoryName(full), projectPath, PathComparison)
-               && string.Equals(Path.GetDirectoryName(projectPath), rootPath, PathComparison);
     }
 
     private static byte[] ReadTail(string path, out bool fromStart)
@@ -278,11 +247,4 @@ internal static class ClaudeTurnTail
 
     private static bool IsTrue(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
-
-    private static StringComparison PathComparison =>
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    private static bool IsFilesystemError(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException
-            or NotSupportedException;
 }

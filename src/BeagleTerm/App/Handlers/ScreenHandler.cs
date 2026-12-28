@@ -57,12 +57,15 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
     private readonly BridgeRequestPipeline _pipeline;
     private readonly BridgeNotificationRouter _notifications;
     private readonly Func<string?> _defaultSessionManagerId;
-    /// <summary>Routes whose daemon declared <c>input.device</c>, and until when that answer is trusted.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _deviceInputUntil = new(StringComparer.Ordinal);
+    /// <summary>Routes whose daemon declared <c>input.device</c>, until when that answer is trusted, and whether it checks for a prompt.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Until, bool AtPrompt)> _deviceInput = new(StringComparer.Ordinal);
     private static readonly TimeSpan CapabilityTrust = TimeSpan.FromMinutes(1);
 
     /// <summary>The daemon feature that says it applies the device input rules (<c>ProcessRpcHandler.DeviceInputFeature</c>).</summary>
     internal const string DeviceInputFeature = "input.device";
+
+    /// <summary>The daemon feature that says it types a line only at a shell's prompt when asked to (<c>ProcessRpcHandler.AtPromptInputFeature</c>).</summary>
+    internal const string AtPromptInputFeature = "input.atPrompt";
 
     /// <summary>
     /// The web host's mark on a device's typing request: this device session already allowed typing into this
@@ -358,9 +361,14 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["device"] = true,
         });
         if (fullTerminal) args["fullTerminal"] = true;
+        var atPrompt = fullTerminal && payload.TryGetProperty("atPrompt", out var ap) && ap.ValueKind == JsonValueKind.True;
+        if (atPrompt) args["atPrompt"] = true;
         if (Id(payload, "force") is { } force) args["force"] = force;
+        // The key's number, so the phone may send it again when no answer came (TypedKeys).
+        var numbered = Id(payload, "typist") is { } && payload.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object;
+        if (numbered) (args["typist"], args["typed"]) = (Id(payload, "typist"), payload.GetProperty("typed"));
 
-        if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
+        if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope, atPrompt)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
         var whileHeld = false;
         if (!args.ContainsKey("force") && TypeWhileHeld(payload) && HeldBy(reply) is { } holder)
@@ -369,10 +377,12 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
             whileHeld = true;
         }
-        if (Refused(reply, scope, "process.input", processId)) return;
+        if (Refused(reply, scope, "process.input", processId, numbered)) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["processId"] = processId, ["written"] = true, ["typedWhileHeld"] = whileHeld,
+            ["typed"] = reply.TryGetResult(out var result) && result.TryGetProperty("typed", out var taken)
+                && taken.ValueKind == JsonValueKind.Object ? (object)taken : null,
         });
     }
 
@@ -443,35 +453,42 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
     /// <summary>
     /// Whether the daemon this request routes to applies the device input rules; when not, the request is answered
     /// (refused <c>too-old</c>, or the pipeline's own failure) and false returned. A yes is trusted for a minute.
+    /// One that would ignore <paramref name="atPrompt"/> and type into whatever is there is refused <c>cannot-check</c>.
     /// </summary>
-    private async Task<bool> DaemonAppliesDeviceRulesAsync(string? sessionManagerId, ReplyScope scope)
+    private async Task<bool> DaemonAppliesDeviceRulesAsync(string? sessionManagerId, ReplyScope scope, bool atPrompt = false)
     {
         var key = sessionManagerId ?? "";
-        if (_deviceInputUntil.TryGetValue(key, out var until) && until > DateTime.UtcNow) return true;
+        if (_deviceInput.TryGetValue(key, out var known) && known.Until > DateTime.UtcNow && (known.AtPrompt || !atPrompt)) return true;
         var reply = await _pipeline.SendAsync(sessionManagerId, "server.capabilities", null, scope);
         if (reply.Answered) return false;
         if (reply.TryGetResult(out var result) && result.TryGetProperty("features", out var features)
             && features.ValueKind == JsonValueKind.Array
             && features.EnumerateArray().Any(f => f.ValueKind == JsonValueKind.String && f.GetString() == DeviceInputFeature))
         {
-            _deviceInputUntil[key] = DateTime.UtcNow + CapabilityTrust;
-            return true;
+            var checks = features.EnumerateArray().Any(f => f.ValueKind == JsonValueKind.String && f.GetString() == AtPromptInputFeature);
+            _deviceInput[key] = (DateTime.UtcNow + CapabilityTrust, checks);
+            if (checks || !atPrompt) return true;
+            scope.Error("That computer's BeagleTerm is too old to tell a shell's prompt. Nothing was typed.", "cannot-check");
+            return false;
         }
         scope.Error("That computer's BeagleTerm is too old to take typing from a phone. Update it, then try again.", "too-old");
         return false;
     }
 
     /// <summary>A daemon refusal answered with its words and reason (and the holder a takeover names); true when refused.</summary>
-    private static bool Refused(BridgeReply reply, ReplyScope scope, string rpcMethod, string? processId = null)
+    private static bool Refused(BridgeReply reply, ReplyScope scope, string rpcMethod, string? processId = null, bool numbered = false)
     {
         if (reply.Answered) return true;
         if (!reply.IsRefused) return false;
         var refusal = reply.Refusal!;
-        var reason = BridgeRefusals.DataString(refusal, "reason") ?? BridgeRefusals.DataString(refusal, "code");
+        var reason = BridgeRefusals.DataString(refusal, "reason") ?? BridgeRefusals.DataString(refusal, "code")
+            // Without a code the phone takes it for a lost link and sends the key again.
+            ?? (numbered ? BridgeRefusals.RefusedCode : null);
         var data = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (processId is not null) data["processId"] = processId;
         if (BridgeRefusals.HolderClientId(refusal) is { } holder) data["holderClientId"] = holder;
         if (BridgeRefusals.DataString(refusal, "heldBy") is { } heldBy) data["heldBy"] = heldBy;
+        if (BridgeRefusals.TypedThrough(refusal) is { } through) data["typedThrough"] = through;
         if (BridgeRefusals.DataString(refusal, "state") is { } state) data["state"] = state;
         scope.Error(refusal.Message ?? $"{rpcMethod} failed", reason, data);
         return true;

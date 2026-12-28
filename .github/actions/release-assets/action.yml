@@ -2,14 +2,18 @@ name: Release assets
 description: >-
   Fetch release assets for the installer smoke test into one directory: from a published release
   (downloaded from the public releases repository, as a user would), or from a Release workflow
-  run's `release-unix` artifact (a dry run).
+  run's artifact (before it is published, or a dry run).
 inputs:
   tag:
     description: Release tag on standardbeagle/beagle-term-releases
     required: false
   run_id:
-    description: Release workflow run id whose release-unix artifact to use
+    description: Release workflow run id whose artifact to use
     required: false
+  artifact:
+    description: With run_id, the artifact - release-unix (Linux, macOS, bctl) or release-all (Windows too)
+    required: false
+    default: release-unix
   version:
     description: Version every binary must report; defaults to the tag without its leading v
     required: false
@@ -47,7 +51,7 @@ runs:
       if: inputs.run_id != ''
       uses: actions/download-artifact@v4
       with:
-        name: release-unix
+        name: ${{ inputs.artifact }}
         run-id: ${{ inputs.run_id }}
         github-token: ${{ github.token }}
         path: ${{ steps.where.outputs.dir }}

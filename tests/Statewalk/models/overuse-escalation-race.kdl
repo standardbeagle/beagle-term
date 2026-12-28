@@ -86,3 +86,30 @@ machine "Question" {
 
 invariant "handled-is-not-escalated" "not (a1 is Replied and q in (Answerable, Killed))"
 invariant "posted-is-answerable" "count(Question, Refused) == 0"
+
+variant "unprotected" expect="handled-is-not-escalated posted-is-answerable" description="the decision reads the reply outside the lock and marks it later; the question's id is recorded after the broadcast" {
+    change "Tick.post" "effect" instance="q" from="None" to="Visible"
+    add "Tick.finish" {
+        requires "not (q is Visible)" bound=#true
+    }
+    add "Tick" {
+        action "record" environment=#true description="the question's id is recorded on the incident, after the broadcast" {
+            move from="Posted" to="Posted"
+            roles "daemon"
+            requires "q is Visible" bound=#true
+            effect instance="q" from="Visible" to="Answerable"
+        }
+    }
+    change "Reply.Late" {
+        observe "fleet.overuseReply finishing answered stage asked: the user is being asked"
+    }
+    change "Reply.replyFirst" "requires" from="tick is Before" to="tick in (Before, Marked)"
+    change "Reply.replyLate" "requires" from="tick in (Marked, Posted, Done)" to="tick in (Posted, Done)"
+    add "Question" {
+        state "Visible" observe="the question is up; its id is not on the incident yet"
+        action "userKillsTooSoon" environment=#true {
+            move from="Visible" to="Refused"
+            roles "daemon"
+        }
+    }
+}

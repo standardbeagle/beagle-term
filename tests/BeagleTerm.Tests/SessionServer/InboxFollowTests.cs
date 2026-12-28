@@ -90,6 +90,140 @@ public sealed class InboxFollowTests : IDisposable
         Assert.Null(Get(decide).Resolved);
     }
 
+    private Post Asking(string kind = "update", string title = "Shall I merge it?", string? demand = null, string? html = null, string from = Agent) =>
+        _store.Add(new Post("", "folder:/w/app", "app", kind, "info", null, null, title, null, html, [],
+            new PostFrom(from, "claude", "claude"), default, default, null, null, Demand: demand)).Post;
+
+    [Theory]
+    [InlineData("update", "Shall I merge it?", null)]
+    [InlineData("answer", "Shall I merge it?", null)]
+    [InlineData("update", "The plan", "decide")]
+    public void An_update_that_asks_in_words_stays_when_it_is_seen_and_typing_closes_it(string kind, string title, string? demand)
+    {
+        var asked = Asking(kind, title, demand);
+        _follow.Look("window-1", "page", 1, [Agent]);
+        Advance(InboxFollow.LookDwell.TotalSeconds + 1);
+        _follow.Evaluate();
+        Assert.Null(Get(asked).ReadAt);
+        _store.MarkRead([asked.Id], null);
+        Assert.True(InboxRule.IsOpen(Get(asked)));
+        Assert.True(_store.NeedsYou(Get(asked)));
+
+        Assert.True(_follow.HasOpenItems(Agent));
+        _follow.Acted(Agent);
+        Assert.Equal(InboxRule.Answered, Get(asked).Resolved?.Reason);
+        Assert.False(_store.NeedsYou(Get(asked)));
+    }
+
+    [Fact]
+    public void An_update_that_asks_in_words_is_put_away_only_by_the_user()
+    {
+        var asked = Asking();
+        var script = Asking(from: null!);
+        _store.MarkRead([asked.Id, script.Id], null);
+        Assert.All([asked, script], n => Assert.True(_store.NeedsYou(Get(n))));
+        _store.MarkRead([asked.Id, script.Id], null, clear: true);
+        Assert.All([asked, script], n => Assert.False(_store.NeedsYou(Get(n))));
+    }
+
+    [Fact]
+    public void Answering_another_question_of_the_terminal_leaves_a_question_in_words()
+    {
+        var asked = Asking();
+        var update = Post("update");
+        var action = Post("action", actions: Approve);
+        var decision = _store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "Ship it now?", null, null, Approve,
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null)).Post;
+        Advance(1);
+        _follow.Answered(Agent);
+        Assert.True(_store.NeedsYou(Get(decision)));
+        Assert.Null(Get(asked).ReadAt);
+        Assert.True(_store.NeedsYou(Get(asked)));
+        Assert.NotNull(Get(update).ReadAt);
+        Assert.Equal(InboxRule.Answered, Get(action).Resolved?.Reason);
+    }
+
+    [Fact]
+    public void Whoever_resumes_the_agent_is_told_of_a_question_in_words_until_it_is_put_away()
+    {
+        var asked = Asking();
+        _store.MarkRead([asked.Id], null);
+        Assert.Equal([asked.Id], _store.WaitingOf(Agent)!.Open.Select(p => p.Id));
+        _store.MarkRead([asked.Id], null, clear: true);
+        Assert.Empty(_store.WaitingOf(Agent)!.Open);
+    }
+
+    [Fact]
+    public void A_question_in_words_with_a_page_is_answered_by_typing_only_once_it_was_opened()
+    {
+        var asked = Asking(html: "<p>The plan</p>");
+        Advance(1);
+        _follow.Acted(Agent);
+        Assert.Null(Get(asked).Resolved);
+        _store.MarkRead([asked.Id], null);
+        _follow.Acted(Agent);
+        Assert.Equal(InboxRule.Answered, Get(asked).Resolved?.Reason);
+    }
+
+    [Fact]
+    public void A_question_in_words_whose_terminal_ended_stays_until_it_was_read()
+    {
+        var asked = Asking();
+        _store.IsLive = _ => false;
+        _follow.ProcessGone(Agent);
+        Assert.True(_store.NeedsYou(Get(asked)));
+        _store.MarkRead([asked.Id], null);
+        Assert.Equal(InboxRule.PosterGoneReason, Get(asked).Resolved?.Reason);
+    }
+
+    [Fact]
+    public void Questions_in_words_read_by_an_older_daemon_do_not_come_back_and_later_ones_stay()
+    {
+        using var temp = TestTempDir.Create("inbox-words");
+        var path = Path.Combine(temp.File("d"), "posts.db");
+        Post Ask(PostStore store) => store.Add(new Post("", "folder:/w/app", "app", "update", "info", null, null, "Shall I merge it?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null)).Post;
+        var first = new PostStore(path, _time);
+        var old = Ask(first);
+        var unread = Ask(first);
+        first.MarkRead([old.Id], null);
+        Advance(1);
+
+        // The file is as an older daemon leaves it: no mark in it yet.
+        var next = new PostStore(path, _time);
+        // Opened before this daemon had every terminal: read under the new rule.
+        var early = Ask(next);
+        next.MarkRead([early.Id], null);
+        next.PutAwayReadQuestions();
+        Assert.True(next.NeedsYou(next.Get(early.Id)!));
+        Assert.False(next.NeedsYou(next.Get(old.Id)!));
+        Assert.True(next.NeedsYou(next.Get(unread.Id)!));
+        next.MarkRead([unread.Id], null);
+
+        var last = new PostStore(path, _time);
+        last.PutAwayReadQuestions();
+        Assert.False(last.NeedsYou(last.Get(old.Id)!));
+        Assert.True(last.NeedsYou(last.Get(unread.Id)!));
+    }
+
+    [Fact]
+    public void A_page_is_not_read_by_its_terminal()
+    {
+        var page = _store.Add(new Post("", "folder:/w/app", "app", "update", "info", null, null, "The report", null, "<p>All of it</p>", [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null)).Post;
+        var update = Post("update");
+        Advance(1);
+
+        _follow.Acted(Agent);
+        Assert.NotNull(Get(update).ReadAt);
+        Assert.Null(Get(page).ReadAt);
+        Assert.Equal(InboxRule.Verdict.None, InboxRule.ForPost(Get(page), InboxRule.Fact.Looked));
+
+        // Opening it does.
+        _store.MarkRead([page.Id], null);
+        Assert.NotNull(Get(page).ReadAt);
+    }
+
     [Fact]
     public void A_notice_posted_after_the_key_is_untouched()
     {

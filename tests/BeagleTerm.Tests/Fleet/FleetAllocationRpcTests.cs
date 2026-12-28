@@ -60,10 +60,10 @@ public sealed class FleetAllocationRpcTests : IDisposable
     }
 
     internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0, bool aggregates = true,
-        string help = "")
+        string help = "", TimeProvider? time = null)
     {
         var alloc = new FleetAllocations(aggregates: aggregates, inventoryPath: null, launcher,
-            transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox");
+            transportOf: s => new FakeTransport(s.Name), time: time, startPolling: false, localName: "testbox");
         var poller = alloc.Poller(alloc.LocalMachine)!;
         poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
         {
@@ -218,6 +218,13 @@ public sealed class FleetAllocationRpcTests : IDisposable
     [InlineData("sh", new[] { "-c", "cd /w && rc=0; FOO=1 fleet-run --host b -- 'tman push-win t'; rc=$?; fleet-run done --name t; exit $rc" }, true)]
     [InlineData("/bin/bash", new[] { "-lc", "bt-e2e abc123 --where linux" }, true)]
     [InlineData("bash", new[] { "-c", "exec tman gate" }, true)]
+    // env only sets names for the client (2026-12-25: wrapped, it was ended by the folder's max-time while it waited).
+    [InlineData("/usr/bin/env", new[] { "BY=agent", "/home/u/bin/fleet-run", "--name", "t", "--", "tman gate" }, true)]
+    [InlineData("env", new[] { "A=1", "bash", "-c", "env B=2 fleet-run -- 'tman gate'" }, true)]
+    [InlineData("env", new[] { "A=1", "make" }, false)]
+    [InlineData("env", new[] { "-S", "make all", "fleet-run" }, false)]
+    [InlineData("env", new[] { "A=1" }, false)]
+    [InlineData("bash", new[] { "-c", "env A=1 make; fleet-run -- 'tman gate'" }, false)]
     // Anything that does its own work here is still booked: a build beside the client, a command substitution (it runs
     // here before fleet-run sees it), a script file, an interactive shell, a script with no client at all.
     [InlineData("bash", new[] { "-c", "make && fleet-run -- 'tman gate'" }, false)]
@@ -310,11 +317,113 @@ public sealed class FleetAllocationRpcTests : IDisposable
         var flags = w.Args.TakeWhile(a => a != "--").ToArray();
         Assert.Equal(["--service", "--cores", "0.1", "--mem", "256", "--name",
             $"beagleterm-{BeagleTerm.Utilities.BeagleTermPaths.InstanceName}-addon-ai-usage", "--replace"], flags.SkipWhile(f => f != "--service"));
+        // tman's own limits (30 quiet minutes, or what the folder's .tman.kdl sets for builds) are not a service's.
+        Assert.Equal(["--max-time", "3650d", "--stall", "3650d"], flags.SkipWhile(f => f != "--max-time").Take(4));
 
         // A name that could reach outside its own runs, or a floor out of bounds, is not taken.
         Assert.Null(LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "../x" })));
         var unbounded = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "a", cores = 64, mem = 1 }))!;
         Assert.Equal((null, null), (unbounded.Cores, unbounded.MemoryMb));
+    }
+
+    /// <summary>tman is told the restart rule only when it says that it knows it, and then keeps the run it has.</summary>
+    [Theory]
+    [InlineData("""["stop-grace","restart"]""", true)]
+    [InlineData("""["stop-grace"]""", false)]
+    [InlineData("null", false)]
+    public async Task AServicesRestartRule_GoesToATmanThatHasThePart(string features, bool told)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: Queue.TrimEnd()[..^1] + ",\"features\":" + features + "}",
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "service-lane", restart = "on-failure" }));
+        var flags = alloc.WrapForQueue("/bin/lane", ["run"], null, null, "tok1", longLived: true, service)!.Value.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(told ? ["--restart", "on-failure", "--stop-grace", "10s"] : ["--replace"], flags.SkipWhile(f => f != "--name").Skip(2));
+        Assert.Equal(told, new FleetServiceRuns(alloc).Restarts);
+    }
+
+    /// <summary>And the recycle rules only when it says that it knows those too.</summary>
+    [Theory]
+    [InlineData("""["stop-grace","restart","recycle"]""", true)]
+    [InlineData("""["stop-grace","restart"]""", false)]
+    public async Task AServicesRecycleRules_GoToATmanThatHasThePart(string features, bool told)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: Queue.TrimEnd()[..^1] + ",\"features\":" + features + "}",
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(
+            new { name = "service-lane", restart = "always", recycle = new { after = "24h", health = "curl -fs localhost/up", healthFails = 5 } }));
+        var flags = alloc.WrapForQueue("/bin/lane", ["run"], null, null, "tok1", longLived: true, service)!.Value.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(told ? ["--recycle-after", "24h", "--health", "curl -fs localhost/up", "--health-fails", "5"] : [], flags.SkipWhile(f => f != "--stop-grace").Skip(2));
+        Assert.Equal(told, new FleetServiceRuns(alloc).Recycles);
+    }
+
+    /// <summary>Before the first look at tman's queue says so, a listing already tells that a tman that restarts is here.</summary>
+    [Fact]
+    public async Task WhatTmanCanDo_IsKeptWhileItIsSilent_AndNotWhenItIsGone()
+    {
+        var queue = Queue.TrimEnd()[..^1] + ",\"features\":[\"stop-grace\",\"restart\"]}";
+        using var alloc = await NewAllocations(new FakeLauncher(), queueJson: "", queueExit: 1, help: "tman run ... --service  a run that never ends");
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var runs = new FleetServiceRuns(alloc, time);
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        var (exit, answer) = (0, queue);
+        poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
+        {
+            "queue" => new TmanResult(exit, answer, exit == 127 ? "sh: tman: not found" : "", false, false),
+            "list" => new TmanResult(exit, "{\"features\":[\"restart\"],\"runs\":[]}", "", false, false),
+            "help" => new TmanResult(0, "tman run ... --service  a run that never ends", "", false, false),
+            _ => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
+        });
+        Assert.Equal((false, false, false), (runs.Restarts, runs.RestartsSoon, runs.Missing));
+        Assert.NotNull(await runs.ListAsync(CancellationToken.None));
+        Assert.True(runs.RestartsSoon);
+        time.Advance(FleetServiceRuns.PollWithin);
+        Assert.False(runs.RestartsSoon); // it does not wait for ever
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((true, false), (runs.Restarts, runs.RestartsSoon));
+        (exit, answer) = (1, "");
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((true, false), (runs.Restarts, runs.Missing));
+        (exit, answer) = (127, "");
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal((false, true), (runs.Restarts, runs.Missing));
+        Assert.False(runs.Takes("/usr/bin/claude", ["-p", "x"])); // a slot, not a run
+        Assert.False(runs.Takes("fleet-run", ["--", "x"]));
+        Assert.True(runs.Takes("/bin/lane", ["run"]));
+    }
+
+    [Fact]
+    public async Task TheRunsOfTheServices_AreReadFromTmansOwnRecord()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        var runs = new FleetServiceRuns(alloc);
+        var asked = new List<string>();
+        var answer = new TmanResult(0, """
+            {"schema":1,"features":["restart"],"runs":[
+              {"id":"r1","name":"beagleterm-x-service-lane","state":"running","startedAt":"2026-12-26T10:00:00Z","supervised":
+                {"state":"waiting-to-restart","restartAt":"2026-12-26T10:05:00Z","crashes":2,"lastExit":{"at":"2026-12-26T10:04:55Z","exitCode":3,"output":"boom"}}},
+              {"id":"r0","name":"beagleterm-x-service-lane","state":"exited","startedAt":"2026-12-26T09:00:00Z","endedAt":"2026-12-26T09:10:00Z","endReason":"crash-loop","exitCode":1,"supervised":{"state":"crash-looping"}},
+              {"id":"r2","name":"old","state":"exited","startedAt":"2026-12-26T09:00:00Z","killReason":"SIGHUP"},
+              {"id":"no-name","state":"running"}, 7]}
+            """, "", false, false);
+        alloc.Poller(alloc.LocalMachine)!.Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(answer); };
+
+        var list = (await runs.ListAsync(CancellationToken.None))!;
+        Assert.Equal(["r1", "r0", "r2"], list.Select(r => r.Id));
+        Assert.Equal((true, "waiting-to-restart", 2, 3, "boom"), (list[0].Live, list[0].Supervised!.State, list[0].Supervised!.Crashes, list[0].Supervised!.LastExitCode, list[0].Supervised!.LastOutput));
+        Assert.Equal((false, true), (list[1].Live, list[1].CrashLoop));
+        Assert.Equal((true, null), (list[2].Cut, list[2].Supervised));
+        await runs.StopAsync("r1", CancellationToken.None);
+        Assert.Equal(["list --all --json --label owner=beagleterm", "kill r1 --reason stopped in BeagleTerm"], asked);
+
+        // Whatever is not a listing is no answer: read as "nothing runs", it would start a second copy.
+        foreach (var bad in new[] { new TmanResult(1, answer.Stdout, "", false, false), new TmanResult(0, "", "", true, false), new TmanResult(0, "{}", "", false, false), new TmanResult(0, "{\"runs\":[", "", false, false),
+            // Live, and not to be told apart or dated; and text that is no Unicode.
+            new TmanResult(0, """{"runs":[{"id":"r9","name":"beagleterm-x-service-lane","state":"running"}]}""", "", false, false),
+            new TmanResult(0, """{"runs":[{"id":"\ud800","name":"beagleterm-x-service-lane","state":"running"}]}""", "", false, false) })
+        {
+            answer = bad;
+            Assert.Null(await runs.ListAsync(CancellationToken.None));
+        }
     }
 
     [Fact]
@@ -447,6 +556,56 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.NotNull(alloc.Holds.Get(wid));
         h.CleanupClient(window.Client.Id);
         Assert.Null(alloc.Holds.Get(wid));
+    }
+
+    /// <summary>Runs <see cref="OnStart"/> while a hold's tman is being started: the hold is listed, and has no process yet.</summary>
+    private sealed class LauncherThatIsInterrupted : IHoldLauncher
+    {
+        public Action? OnStart { get; set; }
+        public FakeHold? Started { get; private set; }
+        public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
+        {
+            OnStart?.Invoke();
+            return Started = new FakeHold { Say = onLine, Args = args };
+        }
+    }
+
+    /// <summary>
+    /// A reservation has no TTL of its own: one made for a terminal whose exit was already handled held the machine's room until
+    /// the daemon ended. The exit lands once the caller was proved live, or while tman is being started.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalThatExitsWhileItReserves_LeavesNoReservation(bool beforeTheHold)
+    {
+        var fake = new FakeLauncher();
+        var interrupted = new LauncherThatIsInterrupted();
+        using var known = await NewAllocations(fake);
+        var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, interrupted, transportOf: s => new FakeTransport(s.Name),
+            startPolling: false, localName: "testbox");
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        poller.Run = known.Poller(known.LocalMachine)!.Run;
+        await poller.PollOnceAsync(CancellationToken.None);
+        FleetRpcHandler? h = null;
+        var token = Terminal();
+        var pid = _issued[^1];
+        void Exit()
+        {
+            if (_live.Remove(pid)) h!.OnProcessGone(pid);
+        }
+        if (!beforeTheHold) interrupted.OnStart = Exit;
+        h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), p =>
+        {
+            var live = _live.Contains(p);
+            if (beforeTheHold) Exit();
+            return live;
+        }, _ => null, allocations: alloc);
+        using var _h = h;
+
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.reserve", new { kind = "build", callerToken = token })));
+        Assert.Empty(alloc.Holds.List());
+        Assert.True(interrupted.Started!.Stopped, "its tman hold was left running");
     }
 
     [Fact]

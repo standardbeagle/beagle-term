@@ -151,6 +151,10 @@ public sealed class PowerShellFirstBuildTests(ITestOutputHelper output)
         Assert.Equal(refused.Message, RpcErrorScrub.PublicMessage(refused));
         Assert.Equal(refused.Message, ErrorSanitizer.ForClient(refused));
         Assert.Equal(RpcErrorScrub.PublicInternalError, RpcErrorScrub.PublicMessage(new InvalidOperationException("/some/path")));
+        // Its text says nothing of what went wrong inside: that is only logged.
+        var unsure = new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new IOException("/some/path"));
+        Assert.Equal(("start-unsure", unsure.Message), (RpcErrorScrub.PublicReason(unsure), RpcErrorScrub.PublicMessage(unsure)));
+        Assert.DoesNotContain("/some/path", unsure.Message);
     }
 
     /// <summary>What the load costs a process, for the record: prints, asserts nothing about time.</summary>

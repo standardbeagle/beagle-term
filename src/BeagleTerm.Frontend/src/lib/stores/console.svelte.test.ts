@@ -149,14 +149,38 @@ describe('a command while the link to the backend drops', () => {
     expect(tryRequest).toHaveBeenCalledTimes(2);
   });
 
-  it('claims to run: mine, another window\'s, or not known', async () => {
+  it('claims to run: mine, another window\'s, nobody\'s, or not known', async () => {
     tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: true } });
     expect(await consoleStore.claimToRun(cli, 'a')).toBe('mine');
-    tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: false } });
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: false, entry: { state: 'started' } } });
     expect(await consoleStore.claimToRun(cli, 'b')).toBe('taken');
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: false, entry: { state: 'cancelled' } } });
+    expect(await consoleStore.claimToRun(cli, 'b2')).toBe('gone');
     linkStatus = 'disconnected';
     tryRequest.mockResolvedValueOnce(noAnswer);
     expect(await consoleStore.claimToRun(cli, 'c')).toMatchObject({ reason: NO_ANSWER });
+  });
+
+  it('a line taken back is cancelled with its owner, again when the link is back if it was down', async () => {
+    const cancelled = { consoleId: 'cli', acceptId: 'a', from: 'waiting', to: 'cancelled', reason: 'ctrl-c' };
+    linkStatus = 'disconnected';
+    consoleStore.withdraw(cli, 'a');
+    expect(tryRequest).not.toHaveBeenCalled();
+    tryRequest.mockResolvedValue({ ok: true, value: { moved: true } });
+    linkListener!({ status: 'connected', reconnected: true });
+    expect(tryRequest).toHaveBeenCalledWith('desktop:consoleClaim', cancelled);
+    linkStatus = 'connected';
+    consoleStore.withdraw(cli, 'b');
+    expect(tryRequest).toHaveBeenLastCalledWith('desktop:consoleClaim', { ...cancelled, acceptId: 'b' });
+    const taken = vi.fn();
+    tryRequest.mockResolvedValue({ ok: true, value: { moved: false, entry: { state: 'cancelled' } } });
+    consoleStore.withdraw(cli, 'c', taken);
+    await flush();
+    expect(taken).not.toHaveBeenCalled();
+    tryRequest.mockResolvedValue({ ok: true, value: { moved: false, entry: { state: 'dispatching' } } });
+    consoleStore.withdraw(cli, 'd', taken);
+    await flush();
+    expect(taken).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -177,6 +201,18 @@ describe('a machine added to the console (the Connection picker, /wsl, /workspac
     await flush();
     expect(consoleStore.statusOf(machine(), cli)).toBe('ready');
     expect(consoleStore.sessionManagerOf(machine(), cli)).toBe('sm-2');
+  });
+
+  it('closing a machine tells what still waits for it', async () => {
+    pendingConnect();
+    answerAdd('beagle@box:22');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://box', label: 'box', detail: 'SSH', hostKey: 'beagle@box:22' });
+    const settled = vi.fn();
+    consoleStore.onShellSettled(settled);
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { removed: { id: 'm2' } } });
+    await consoleStore.closeMachine(cli, 'beagle@box:22');
+    expect(settled).toHaveBeenCalledWith('m2');
+    expect(consoleStore.shellInfo('m2')).toBeUndefined();
   });
 
   it('a failed connect is said once (toast, onFailed), keeps the machine as failed, and Retry connects it again', async () => {

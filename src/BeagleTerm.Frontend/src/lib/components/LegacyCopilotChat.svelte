@@ -32,9 +32,8 @@
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot (legacy)',
-    icon: '♦',
+    agent: 'copilot',
     assistantLabel: 'Copilot',
-    accentColor: 'accent-cyan',
     emptyStateText: 'Reading the saved Copilot transcript...'
   };
 

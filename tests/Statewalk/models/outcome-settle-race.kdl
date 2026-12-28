@@ -12,7 +12,7 @@
 // outcome: none, the first turn's, or the second's.
 //
 // Safety: an outcome nobody saw is never cleared (`unseen-is-never-cleared`).
-// The unprotected variant (unprotected/outcome-settle-race.kdl) clears whatever outcome is there: statewalk check
+// The unprotected variant clears whatever outcome is there: statewalk check
 // finds firstEnds, read, secondEnds, settleLands.
 model "outcome-settle-race"
 fixture "agent-turns"
@@ -57,3 +57,9 @@ machine "Read" {
 }
 
 invariant "unseen-is-never-cleared" "not (o is ClearedB)"
+
+variant "unprotected" expect="unseen-is-never-cleared" description="the settle names the terminal, not the outcome, and clears whatever is there" {
+    add "Read.settleLands" {
+        effect instance="o" from="B" to="ClearedB"
+    }
+}

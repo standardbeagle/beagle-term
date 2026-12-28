@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using BeagleTerm.Networking;
 
 namespace BeagleTerm.App.Updates;
 
@@ -25,7 +26,7 @@ internal sealed class ReleaseListUpdateEngine : IUpdateEngine
 
     public ReleaseListUpdateEngine(bool isInstalled, string currentVersion, string? assetName, string? apiUrl = null, HttpMessageHandler? handler = null)
     {
-        _http = handler is null ? new HttpClient() : new HttpClient(handler);
+        _http = new HttpClient(handler ?? new SystemProxyHandler());
         _http.Timeout = TimeSpan.FromSeconds(30);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("BeagleTerm-update-check");
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");

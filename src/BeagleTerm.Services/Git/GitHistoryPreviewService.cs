@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -14,8 +16,17 @@ public static class HistoryRowOutcome
     public const string AlreadyThere = "already-there";
     /// <summary>Stops here with a conflict.</summary>
     public const string Conflict = "conflict";
-    /// <summary>Comes after a conflict, so its result depends on the answer.</summary>
+    /// <summary>Comes after a conflict, and its result depends on the answer.</summary>
     public const string Unknown = "unknown";
+    /// <summary>
+    /// Its files are the ones the branch had at this point: the same commits, all of them, are on the same base again,
+    /// so nothing is asked.
+    /// </summary>
+    public const string Known = "known";
+    /// <summary>The user took it out.</summary>
+    public const string Dropped = "dropped";
+    /// <summary>The user's edits left nothing of it to change, so there is no commit.</summary>
+    public const string Empty = "empty";
 }
 
 /// <summary>Why there is no preview. The view owns the words.</summary>
@@ -28,18 +39,65 @@ public static class HistoryPreviewRefusal
     public const string InProgress = "in-progress";
     public const string MergeCommits = "merge-commits";
     public const string TooLong = "too-long";
+    /// <summary>The draft splits a commit in a way that the commit does not allow, or one that is too large to be read.</summary>
+    public const string CannotSplit = "cannot-split";
     public const string Failed = "failed";
 }
 
+/// <summary><c>Message</c>: the whole message, title included, without the empty lines at its end.</summary>
 public sealed record HistoryPreviewRow(
-    string Hash, string Subject, string Author, string Outcome,
-    IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote);
+    string Hash, string Subject, string Message, string Author, string Outcome,
+    IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote)
+{
+    /// <summary>What is open in this commit, for the first <see cref="GitHistoryPreviewService.MaxQuestions"/> files.</summary>
+    public IReadOnlyList<HistoryQuestion> Questions { get; init; } = [];
+    /// <summary>The user's answers that are used in this commit, without their texts.</summary>
+    public IReadOnlyList<HistoryAnswer> Answered { get; init; } = [];
+}
 
 public sealed record HistoryPreviewFile(string Status, string Path);
 
 /// <summary>
+/// A file that is not as the branch has it. <c>Status</c> is git's letter, <c>?</c> for a new file. <c>Into</c>: the commit
+/// the draft puts it in. <c>Problem</c> (<see cref="HistoryOpenProblem"/>): why it cannot go into one.
+/// </summary>
+public sealed record HistoryOpenFile(string Status, string Path, string? Into = null, string? Problem = null)
+{
+    /// <summary>"&lt;mode&gt; &lt;hash&gt;" of a file that is staged as it is on disk. Its executable bit can be only there.</summary>
+    internal string? Staged { get; init; }
+    /// <summary>Only these of its changes go into the commit (<see cref="HistoryChosen"/>); null for the whole file.</summary>
+    public IReadOnlyList<int>? Parts { get; init; }
+    public string? Diff { get; init; }
+    /// <summary><see cref="Parts"/> are all the changes it has, so nothing of it stays uncommitted.</summary>
+    public bool All { get; init; }
+}
+
+public static class HistoryOpenProblem
+{
+    /// <summary>The staged version is in no commit and not on disk, so it would be lost.</summary>
+    public const string StagedInPart = "staged-in-part";
+    public const string Conflict = "conflict";
+    public const string Submodule = "submodule";
+    /// <summary>A file is where a folder was, or the reverse. git's index has room for one of them.</summary>
+    public const string FileAndFolder = "file-and-folder";
+    /// <summary>Outside a sparse checkout, git takes the file off the disk in its next checkout.</summary>
+    public const string OutsideSparse = "outside-sparse";
+    /// <summary>git could not read the file, or a filter of the repository failed on it.</summary>
+    public const string Unreadable = "unreadable";
+    /// <summary>
+    /// Some of its changes were chosen for <see cref="HistoryOpenFile.Into"/>, and since then the file or the commit below it has another
+    /// text. None of it goes in until the user has chosen again.
+    /// </summary>
+    public const string SavedAgain = "saved-again";
+}
+
+/// <summary>The files of a commit of the result, by git's name for them, and the commits it is made of.</summary>
+public sealed record HistoryResultFiles(string Tree, IReadOnlyList<string> From);
+
+/// <summary>
 /// The branch before and after a rebase onto <see cref="Onto"/>. <see cref="Files"/> is the difference between
-/// the files now and the files after, and null while a conflict leaves that open.
+/// the files now and the files after, and null while a conflict leaves that open. It can be there with a conflict in
+/// <see cref="Rows"/>: that one does not change how the branch ends.
 /// </summary>
 public sealed record HistoryPreview
 {
@@ -48,16 +106,72 @@ public sealed record HistoryPreview
     public string? Head { get; init; }
     public string? Onto { get; init; }
     public string? OntoHash { get; init; }
+    /// <summary>Where the branch leaves <see cref="Onto"/>: replaying onto it keeps the branch where it is.</summary>
+    public string? MergeBase { get; init; }
     /// <summary>Commits on the new base that the branch does not have yet.</summary>
     public int NewOnBase { get; init; }
     public int CommitCount { get; init; }
     public int MergeCount { get; init; }
-    /// <summary>Oldest first.</summary>
+    /// <summary>The commits as they are now, oldest first.</summary>
     public IReadOnlyList<HistoryPreviewRow> Rows { get; init; } = [];
+    /// <summary>The commits as they would be, oldest first, each as the hashes of <see cref="Rows"/> it is made of.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> Steps { get; init; } = [];
+    /// <summary>The messages the user wrote for some of <see cref="Rows"/>.</summary>
+    public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
+    /// <summary>All answers of the draft, also those that fit nothing now.</summary>
+    public IReadOnlyList<HistoryAnswer> Answers { get; init; } = [];
+    /// <summary>The commits taken apart. <see cref="Rows"/> has their pieces.</summary>
+    public IReadOnlyList<HistorySplit> Splits { get; init; } = [];
+    /// <summary>This host can split commits.</summary>
+    public bool CanSplit => true;
+    /// <summary>This host can put some of the changes of a file into a commit. One that cannot would take the whole file.</summary>
+    public bool CanPutParts => true;
+    /// <summary>Names the remembered answers this result uses, for Apply to use the same ones; null without any.</summary>
+    public string? Remembered { get; init; }
+    /// <summary>This host remembers answers.</summary>
+    public bool CanRemember { get; init; }
+    public HistoryDraftState? Draft { get; init; }
+    public HistoryProposalOffer? Proposal { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
     public int ChangedFiles { get; init; }
     public int UntrackedFiles { get; init; }
+    /// <summary>The changed files, those in the draft first; not more than <see cref="GitHistoryPreviewService.MaxFiles"/>.</summary>
+    public IReadOnlyList<HistoryOpenFile> OpenFiles { get; init; } = [];
+    /// <summary>Names the texts of the changed files this result uses, for Apply to use the same ones; null without any.</summary>
+    public string? Uncommitted { get; init; }
+    /// <summary>The commits the branch would have, oldest first, also those that stay as they are; null while a conflict leaves them open.</summary>
+    public IReadOnlyList<HistoryResultFiles>? ResultCommits { get; init; }
+    /// <summary>This host can run a command on each of <see cref="ResultCommits"/>.</summary>
+    public bool CanTest { get; init; }
+    /// <summary>This host can apply a result (<see cref="GitHistoryApplyService"/>).</summary>
+    public bool CanApply { get; init; }
+    public HistoryUnfinished? Unfinished { get; init; }
+    /// <summary>The other branches on commits that change; null while a conflict leaves that open.</summary>
+    public IReadOnlyList<HistoryStackBranch>? Stack { get; init; }
+    /// <summary>The copy on a remote, for as long as the draft has no edits: a push takes the branch as it is.</summary>
+    public HistoryRemoteCopy? RemoteCopy { get; init; }
+}
+
+/// <summary>A commit that does not exist yet. <c>Date</c> is git's raw form; <c>From</c> are the commits it replaces.</summary>
+internal sealed record HistoryNewCommit(
+    string Tree, string Message, bool Reworded, string Author, string Email, string Date, IReadOnlyList<string> From);
+
+/// <summary>
+/// What the branch would become: <see cref="Commits"/>, oldest first, on top of <see cref="Parent"/>. Their trees are
+/// in <see cref="Objects"/>, a private folder that goes with the request. <see cref="Uncommitted"/> is the tree the branch has
+/// now with the changed files that go into one of the commits, or null when none does.
+/// </summary>
+internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits, string? Uncommitted = null)
+{
+    /// <summary>The commits below <see cref="Commits"/> that stay as they are, oldest first. Nothing is made of them.</summary>
+    public IReadOnlyList<HistoryTestCommit> Kept { get; init; } = [];
+
+    /// <summary>
+    /// The same for the same commits. The same plan can give others: git's settings, attributes and replace refs have a
+    /// say in a merge too.
+    /// </summary>
+    public string Name { get; } = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Parent, Commits, Uncommitted })));
 }
 
 /// <summary>
@@ -68,15 +182,29 @@ public sealed record HistoryPreview
 public sealed partial class GitHistoryPreviewService : GitServiceBase
 {
     /// <summary>A bound on how long one request can keep a host busy.</summary>
-    internal const int MaxCommits = 200;
+    public const int MaxCommits = 200;
     internal const int MaxFiles = 500;
+    /// <summary>In bytes: the diff of a commit that is split is read whole.</summary>
+    internal const int MaxSplitDiff = 16 * 1024 * 1024;
+    /// <summary>All files a commit changes, before and after: git would write their whole difference before it can be measured.</summary>
+    internal const long MaxSplitFiles = 256L * 1024 * 1024;
+    /// <summary>All pieces of a draft but the last ones: each takes git a few calls.</summary>
+    public const int MaxPieces = 50;
+    /// <summary>The changes a draft can choose. Bounded because every version of it keeps its own copy.</summary>
+    public const int MaxChoices = 10_000;
+    private const int MaxShownChanges = 1024 * 1024;
+    internal const int MaxQuestions = 20;
+    /// <summary>Longer than this, a file in conflict can only be taken whole from one side.</summary>
+    internal const int MaxQuestionText = 256 * 1024;
+    /// <summary>For all texts together: they travel with every preview.</summary>
+    internal const int MaxQuestionTexts = 1024 * 1024;
 
-    private static readonly Version MinimumGit = new(2, 38);
+    internal static readonly Version MinimumGit = new(2, 38);
     /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
     private static readonly Version MergesTreesGit = new(2, 45);
 
-    /// <summary>Test seam: replay the way this version would, whichever git is installed.</summary>
-    internal Version? ReplayAs { get; init; }
+    /// <summary>Test seam: answer the way this version would, whichever git is installed.</summary>
+    internal Version? AnswerAs { get; init; }
 
     /// <summary>
     /// <c>GIT_OPTIONAL_LOCKS=0</c> because <c>git status</c> otherwise rewrites the index. The identity is for the
@@ -89,20 +217,74 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         ["GIT_COMMITTER_NAME"] = "preview", ["GIT_COMMITTER_EMAIL"] = "preview@localhost",
     };
 
-    public async Task<HistoryPreview> PreviewAsync(string cwd, string? onto, CancellationToken ct = default)
+    /// <param name="draftOf">The user's edits to a branch, by its name; null for a detached HEAD.</param>
+    public Task<HistoryPreview> PreviewAsync(
+        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null,
+        HistoryRemembered? remembered = null) =>
+        PreviewAsync(cwd, onto, draftOf, then: null, ct, remembered);
+
+    /// <summary>
+    /// Whether the preview shows what this <c>git rebase</c> would do, and has commits to show: the checks a preview makes
+    /// before it works anything out, and the two cases in which git picks or folds the commits in another way.
+    /// </summary>
+    /// <param name="onto">Null for a rebase without a base, which means the upstream.</param>
+    public async Task<bool> StandsForRebaseAsync(string cwd, string? onto, bool interactive, CancellationToken ct = default)
     {
-        var version = ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        if (version is null || version < MinimumGit) return false;
+        if (await BranchHere(cwd, ct).ConfigureAwait(false) is null
+            || await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head
+            || await Resolve(cwd, onto ?? Upstream, ct).ConfigureAwait(false) is not { } ontoHash
+            || await OperationInProgress(cwd, ct).ConfigureAwait(false)
+            || await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase) return false;
+        // Without a base git leaves out what the upstream had once and dropped since.
+        if (onto is null && await Line(cwd, ct, "config", "--type=bool", "rebase.forkPoint").ConfigureAwait(false) != "false"
+            && await Line(cwd, ct, "merge-base", "--fork-point", Upstream, "HEAD").ConfigureAwait(false) is { } fork && fork != mergeBase)
+            return false;
+        var range = $"{ontoHash}..{head}";
+        if (await Count(cwd, ct, range).ConfigureAwait(false) is not (> 0 and <= MaxCommits)
+            || await Count(cwd, ct, "--merges", range).ConfigureAwait(false) != 0) return false;
+        // With this setting git folds the fixups in by itself; the view only suggests it.
+        return !interactive || await Line(cwd, ct, "config", "--type=bool", "rebase.autoSquash").ConfigureAwait(false) != "true"
+            || !(await Git(cwd, ct, "log", "--format=%s", range).ConfigureAwait(false)).Stdout.Split('\n')
+                .Any(s => s.StartsWith("fixup! ", StringComparison.Ordinal) || s.StartsWith("squash! ", StringComparison.Ordinal) || s.StartsWith("amend! ", StringComparison.Ordinal));
+    }
+
+    public const string Upstream = "@{upstream}";
+
+    /// <summary>
+    /// A base as a panel can keep it: a branch or tag by its name, anything else (<c>HEAD~5</c>) as the commit it is now,
+    /// because it would name another one once the branch has changed. Null when there is no such commit.
+    /// </summary>
+    public async Task<string?> LastingNameAsync(string cwd, string onto, CancellationToken ct = default)
+    {
+        if (onto.StartsWith('-') || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } hash) return null;
+        var full = await Line(cwd, ct, "rev-parse", "--symbolic-full-name", onto).ConfigureAwait(false);
+        return full?.StartsWith("refs/", StringComparison.Ordinal) == true
+            ? await Line(cwd, ct, "rev-parse", "--abbrev-ref", onto).ConfigureAwait(false) ?? hash : hash;
+    }
+
+    /// <summary>What answers are remembered under: the git directory that all worktrees of a repository share.</summary>
+    public Task<string?> RepositoryOf(string cwd, CancellationToken ct = default) =>
+        Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-common-dir");
+
+    /// <param name="then">Gets a result without conflicts while the objects it is made of still exist.</param>
+    internal async Task<HistoryPreview> PreviewAsync(
+        string cwd, string? onto, Func<string?, HistoryDraft>? draftOf, Func<HistoryPreview, HistoryResult, Task>? then, CancellationToken ct,
+        HistoryRemembered? remembered = null)
+    {
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
         if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
 
         if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head)
             return Refused(HistoryPreviewRefusal.NoCommits);
-        var branch = await Line(cwd, ct, "symbolic-ref", "--quiet", "--short", "HEAD").ConfigureAwait(false);
+        var branch = await BranchHere(cwd, ct).ConfigureAwait(false);
 
         onto = string.IsNullOrWhiteSpace(onto) ? await DefaultBase(cwd, branch, ct).ConfigureAwait(false) : onto;
         if (onto is null || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } ontoHash)
             return Refused(HistoryPreviewRefusal.UnknownBase) with { Branch = branch, Head = head, Onto = onto };
 
-        var preview = new HistoryPreview { Branch = branch, Head = head, Onto = onto, OntoHash = ontoHash };
+        var preview = new HistoryPreview { Branch = branch, Head = head, Onto = onto, OntoHash = ontoHash, CanRemember = remembered is not null };
         if (await OperationInProgress(cwd, ct).ConfigureAwait(false))
             return preview with { Refusal = HistoryPreviewRefusal.InProgress };
         if (await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase)
@@ -111,6 +293,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var range = $"{ontoHash}..{head}";
         preview = preview with
         {
+            MergeBase = mergeBase,
             NewOnBase = await Count(cwd, ct, $"{head}..{ontoHash}").ConfigureAwait(false),
             CommitCount = await Count(cwd, ct, range).ConfigureAwait(false),
             MergeCount = await Count(cwd, ct, "--merges", range).ConfigureAwait(false),
@@ -119,12 +302,14 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (preview.MergeCount > 0) return preview with { Refusal = HistoryPreviewRefusal.MergeCommits };
         if (preview.CommitCount > MaxCommits) return preview with { Refusal = HistoryPreviewRefusal.TooLong };
 
-        var (changed, untracked) = await Uncommitted(cwd, ct).ConfigureAwait(false);
-        preview = preview with { ChangedFiles = changed, UntrackedFiles = untracked };
+        if (await Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+        preview = preview with { ChangedFiles = open.Files.Count(f => f.Status != "?"), UntrackedFiles = open.Untracked };
 
         var commits = await Commits(cwd, range, ct).ConfigureAwait(false);
         if (commits.Count != preview.CommitCount) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-        var branches = await BranchesByCommit(cwd, branch, ct).ConfigureAwait(false);
+        var all = await OtherBranches(cwd, branch, ct).ConfigureAwait(false);
+        var branches = all.GroupBy(b => b.Hash, b => b.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g], StringComparer.Ordinal);
         var unpushed = (await Git(cwd, ct, "rev-list", range, "--not", "--remotes").ConfigureAwait(false))
             .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 
@@ -135,76 +320,248 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var toReplay = kept.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 
         HistoryPreviewRow Row(Commit c, string outcome, IReadOnlyList<string>? conflicts = null) => new(
-            c.Hash, c.Subject, c.Author, outcome, conflicts ?? [],
-            branches.TryGetValue(c.Hash, out var names) ? names : [], !unpushed.Contains(c.Hash));
+            c.Id, Subject(c.Message), c.Message, c.Author, outcome, conflicts ?? [],
+            branches.TryGetValue(c.Id, out var names) ? names : [], !unpushed.Contains(HistorySplit.CommitOf(c.Id)));
 
-        if (mergeBase == ontoHash)
-            return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
+        List<string> hashes = [.. commits.Select(c => c.Hash)];
+        var draft = draftOf?.Invoke(branch) ?? HistoryDraft.None;
+        var plan = draft.Plan?.For(hashes) ?? HistoryPlan.Unedited(hashes);
+        // A branch on a commit that is split points at its last piece.
+        foreach (var split in plan.Splits) if (branches.Remove(split.Hash, out var there)) branches[split.Names[^1]] = there;
+        preview = preview with
+        {
+            Steps = plan.Steps,
+            Messages = plan.Messages,
+            Splits = plan.Splits,
+            Answers = plan.Answers,
+            OpenFiles = [.. open.Files.Select(f => f.Problem is not null ? f
+                    : plan.Chosen.LastOrDefault(u => u.Path == f.Path) is { } some ? f with { Into = some.Into, Parts = some.Parts, Diff = some.Diff }
+                    : f with { Into = plan.Uncommitted.LastOrDefault(u => u.Path == f.Path)?.Into })
+                .OrderBy(f => f.Into is null).Take(MaxFiles)],
+            Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
+        };
+        var edited = !plan.ChangesNothing(hashes);
+        // Whoever wants the commits themselves, to test them, gets them from the long way.
+        if (mergeBase == ontoHash && !edited && then is null)
+            return preview with
+            {
+                Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [], Stack = [],
+                ResultCommits = [.. commits.Select(StaysAsItIs)],
+            };
 
-        return await Replay(cwd, preview, commits, toReplay, Row, ReplayAs ?? version, ct)
+        return await Replay(cwd, preview, commits, plan, edited, toReplay, all, Row, version, then, remembered, ct)
             .ConfigureAwait(false);
     }
 
-    private async Task<HistoryPreview> Replay(
-        string cwd, HistoryPreview preview, List<Commit> commits, HashSet<string> toReplay,
-        Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git, CancellationToken ct)
+    private static HistoryResultFiles StaysAsItIs(Commit c) => new(c.Tree, [c.Id]);
+
+    /// <summary>
+    /// How many commits of the plan the branch no longer has. One that is in the base by now is not gone, it arrived.
+    /// </summary>
+    private async Task<int> Gone(string cwd, HistoryPlan? plan, List<string> range, string head, CancellationToken ct)
     {
-        var objects = await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false);
-        if (objects is null) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+        string[] others = [.. (plan?.Commits ?? []).Except(range, StringComparer.Ordinal)];
+        if (others.Length == 0) return 0;
+        async Task<IEnumerable<string>> Listed(params string[] not) =>
+            (await Git(cwd, ct, ["rev-list", "--no-walk", "--ignore-missing", .. others, .. not]).ConfigureAwait(false))
+                .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Intersect(others, StringComparer.Ordinal);
+        var existing = (await Listed().ConfigureAwait(false)).Count();
+        var elsewhere = (await Listed("--not", head).ConfigureAwait(false)).Count();
+        return others.Length - (existing - elsewhere);
+    }
+
+    private async Task<HistoryPreview> Replay(
+        string cwd, HistoryPreview preview, List<Commit> commits, HistoryPlan plan, bool edited, HashSet<string> toReplay,
+        List<HistoryBranchAt> branches,
+        Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git,
+        Func<HistoryPreview, HistoryResult, Task>? then, HistoryRemembered? remembered, CancellationToken ct)
+    {
+        if (await ObjectsOf(cwd, ct).ConfigureAwait(false) is not { } objects) return preview with { Refusal = HistoryPreviewRefusal.Failed };
 
         // Owner-only by construction: what git writes here is the user's source.
         var folder = Directory.CreateTempSubdirectory("beagle-history-");
         try
         {
-            // The alternates FILE, not the environment variable: that one splits a path at ':'.
-            Directory.CreateDirectory(Path.Combine(folder.FullName, "info"));
-            await File.WriteAllTextAsync(
-                Path.Combine(folder.FullName, "info", "alternates"), objects.Replace('\\', '/') + "\n", ct).ConfigureAwait(false);
-            var env = new Dictionary<string, string>(ReadOnlyEnvironment, StringComparer.Ordinal)
+            var env = await OwnObjects(folder, objects, ct).ConfigureAwait(false);
+
+            if (await SplitUp(cwd, folder.FullName, commits, plan.Splits, env, ct).ConfigureAwait(false) is not { } units)
+                return preview with { Refusal = HistoryPreviewRefusal.CannotSplit };
+            commits = units;
+            var byHash = commits.ToDictionary(c => c.Id, StringComparer.Ordinal);
+            var outcomes = plan.Dropped.ToDictionary(
+                h => h, _ => (Outcome: HistoryRowOutcome.Dropped, Conflicts: (IReadOnlyList<string>?)null), StringComparer.Ordinal);
+            var questions = new Dictionary<string, IReadOnlyList<HistoryQuestion>>(StringComparer.Ordinal);
+            var answered = new Dictionary<string, IReadOnlyList<HistoryAnswer>>(StringComparer.Ordinal);
+            string? repository = null;
+            var used = new List<HistoryAnswer>();
+            async Task<HistoryAnswer?> Remembered(HistoryConflict c)
             {
-                ["GIT_OBJECT_DIRECTORY"] = folder.FullName,
+                if (remembered is null || !c.CanAnswer) return null;
+                repository ??= await RepositoryOf(cwd, ct).ConfigureAwait(false);
+                return repository is not null && remembered(repository, HistoryAnswer.AskFor(c)) is { } earlier && earlier.Fits(c) ? earlier : null;
+            }
+            HistoryPreview Done() => preview with
+            {
+                Remembered = used.Count == 0 ? null : NameOf(used),
+                Rows = [.. commits.Select(c => row(c, outcomes[c.Id].Outcome, outcomes[c.Id].Conflicts) with
+                {
+                    Questions = outcomes[c.Id].Outcome == HistoryRowOutcome.Conflict ? questions[c.Id] : [],
+                    Answered = outcomes[c.Id].Outcome is HistoryRowOutcome.Conflict or HistoryRowOutcome.Replayed
+                            or HistoryRowOutcome.Empty or HistoryRowOutcome.AlreadyThere
+                        && answered.TryGetValue(c.Id, out var files) ? files : [],
+                })],
             };
 
-            var rows = new List<HistoryPreviewRow>(commits.Count);
             if (await Line(cwd, ct, "rev-parse", preview.OntoHash + "^{tree}").ConfigureAwait(false) is not { } tip)
                 return preview with { Refusal = HistoryPreviewRefusal.Failed };
-            using var stream = git >= GitMergeStream.MinimumGit
-                ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
-            foreach (var commit in commits)
+            if (await PutIn(cwd, folder.FullName, preview, plan, env, ct).ConfigureAwait(false) is not { } putIn)
+                return preview with { Refusal = HistoryPreviewRefusal.Failed };
+            preview = preview with
             {
-                if (!toReplay.Contains(commit.Hash))
+                Uncommitted = putIn.Tree,
+                OpenFiles = [.. preview.OpenFiles.Select(f => putIn.Unreadable.Contains(f.Path) ? f with { Into = null, Problem = HistoryOpenProblem.Unreadable }
+                    : putIn.SavedAgain.Contains(f.Path) ? f with { Problem = HistoryOpenProblem.SavedAgain }
+                    : f with { All = putIn.All.Contains(f.Path) })],
+            };
+            // On its own base the branch keeps every commit below the first edit, as git does.
+            // A new message makes a new commit, and so new commits of all above it.
+            var kept = 0;
+            var ownBase = preview.MergeBase == preview.OntoHash;
+            var reworded = plan.Messages.Select(m => m.Hash).ToHashSet(StringComparer.Ordinal);
+            if (ownBase)
+            {
+                while (kept < plan.Steps.Count && plan.Steps[kept] is [var only] && only == commits[kept].Hash && !reworded.Contains(only)
+                    && !putIn.Changes.ContainsKey(only))
                 {
-                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
-                    continue;
+                    outcomes[only] = (HistoryRowOutcome.Same, null);
+                    tip = commits[kept++].Tree;
                 }
-                // One cherry-pick: base = the commit's parent, ours = the files so far, theirs = the commit.
-                var answer = stream is not null
-                    ? await stream.MergeAsync(commit.Parent, tip, commit.Hash, ct).ConfigureAwait(false)
-                    : await MergeOne(cwd, tip, commit, git < MergesTreesGit, env, ct).ConfigureAwait(false);
-                if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-                if (merged.Conflicts.Count > 0)
-                {
-                    rows.Add(row(commit, HistoryRowOutcome.Conflict, merged.Conflicts));
-                    rows.AddRange(commits.Skip(rows.Count).Select(c => row(
-                        c, toReplay.Contains(c.Hash) ? HistoryRowOutcome.Unknown : HistoryRowOutcome.AlreadyThere, null)));
-                    return preview with { Rows = rows };
-                }
-                // A commit that was empty to begin with is kept by git; one that became empty is dropped.
-                if (merged.Tree == tip && !commit.WasEmpty)
-                {
-                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
-                    continue;
-                }
-                tip = merged.Tree;
-                rows.Add(row(commit, HistoryRowOutcome.Replayed, null));
             }
 
+            using var stream = git >= GitMergeStream.MinimumGit
+                ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
+            // stopped: a conflict leaves the files open from here on. asked: there is one, wherever the branch ends.
+            // steered: an answer went into the files, so from the next known point on they are the known ones again,
+            // also where git has no question. Otherwise an answer in the middle could change how the branch ends.
+            var (stopped, asked, steered, added) = (false, false, false, false);
+            var room = MaxQuestionTexts;
+            var place = commits.Select((c, i) => (c.Id, i)).ToDictionary(c => c.Id, c => c.i, StringComparer.Ordinal);
+            var (placed, last) = (kept, kept - 1);
+            var written = plan.Messages.ToDictionary(m => m.Hash, m => m.Text, StringComparer.Ordinal);
+            var made = new List<HistoryNewCommit>();
+            foreach (var step in plan.Steps.Skip(kept))
+            {
+                var (before, wasOpen) = (tip, stopped);
+                var replayed = new List<Commit>();
+                placed += step.Count;
+                last = Math.Max(last, step.Max(h => place[h]));
+                // In the order they have on the branch, whichever leads the step: a commit played before one it was made on would
+                // undo its own change to the same line, or ask about it.
+                List<string> inOrder = [.. step.OrderBy(h => place[h])];
+                // Last in the step, because a changed file was changed on top of all the commits.
+                List<(string Row, Commit Commit)> parts = [.. inOrder.Select(h => (h, byHash[h])),
+                    .. inOrder.Where(putIn.Changes.ContainsKey).Select(h => (h, putIn.Changes[h]))];
+                added |= parts.Count > step.Count;
+                foreach (var (hash, commit) in parts)
+                {
+                    var uncommitted = commit.Id != hash;
+                    var replay = toReplay.Contains(HistorySplit.CommitOf(hash));
+                    if (uncommitted && stopped) continue;
+                    if (!uncommitted && !replay || !uncommitted && stopped)
+                    {
+                        outcomes[hash] = (replay ? HistoryRowOutcome.Unknown : HistoryRowOutcome.AlreadyThere, null);
+                        continue;
+                    }
+                    // One cherry-pick: base = the commit's parent, ours = the files so far, theirs = the commit.
+                    var answer = stream is not null
+                        ? await stream.MergeAsync(commit.Parent, tip, commit.Hash, ct).ConfigureAwait(false)
+                        : await MergeOne(cwd, tip, commit, git < MergesTreesGit, env, ct).ConfigureAwait(false);
+                    if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+                    if (merged.Conflicts.Count > 0)
+                    {
+                        var conflicts = await Checked(cwd, tip, commit.Hash, merged.Conflicts, env, ct).ConfigureAwait(false);
+                        var answers = new List<(HistoryConflict Conflict, HistoryAnswer? Answer)>();
+                        var askedAnyway = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var c in conflicts)
+                        {
+                            var given = plan.Answers.LastOrDefault(a => a.Fits(c));
+                            if (given is null && await Remembered(c).ConfigureAwait(false) is { } earlier)
+                            {
+                                if (plan.Answers.Any(a => a.Take == HistoryAnswer.Ask && a.IsFor(c))) askedAnyway.Add(c.Path);
+                                else used.Add(given = earlier);
+                            }
+                            answers.Add((c, given));
+                        }
+                        var open = answers.Where(a => a.Answer is null).Select(a => a.Conflict).ToList();
+                        answered[hash] = [.. uncommitted && answered.TryGetValue(hash, out var its) ? its : [], .. answers.Select(a => a.Answer).OfType<HistoryAnswer>().Select(a => a with { Text = null })];
+                        if (open.Count > 0)
+                        {
+                            outcomes[hash] = (HistoryRowOutcome.Conflict, [.. open.Select(c => c.Path)]);
+                            questions[hash] = [.. (await Questions(cwd, merged.Tree, open, room, env, ct).ConfigureAwait(false))
+                                .Select(q => q with { Remembered = askedAnyway.Contains(q.Path) })];
+                            room -= questions[hash].Sum(q => q.Merged?.Length ?? 0);
+                            stopped = true;
+                            continue;
+                        }
+                        if (await Answer(cwd, folder.FullName, merged.Tree, answers!, env, ct).ConfigureAwait(false) is not { } tree)
+                            return preview with { Refusal = HistoryPreviewRefusal.Failed };
+                        (merged, steered) = ((tree, []), true);
+                    }
+                    tip = merged.Tree;
+                    replayed.Add(commit);
+                    if (!uncommitted) outcomes[hash] = (HistoryRowOutcome.Replayed, null);
+                }
+                // The branch's oldest commits, whole and on their own base, whatever their order: their files are known.
+                // Only used where git had a question. Where it had none, the result stays the one a rebase gives.
+                // With a changed file among them they are not.
+                if ((stopped || steered) && !added && ownBase && last == placed - 1)
+                {
+                    (stopped, steered, tip) = (false, false, commits[last].Tree);
+                    replayed = [.. step.Select(h => byHash[h])];
+                    foreach (var hash in step) outcomes[hash] = (HistoryRowOutcome.Known, null);
+                }
+                asked |= wasOpen || stopped;
+                // A commit that was empty to begin with is kept by git; one that became empty is left out.
+                if (!stopped && !wasOpen && tip == before && replayed.Exists(c => !c.WasEmpty))
+                {
+                    foreach (var commit in replayed)
+                        outcomes[commit.Id] = (edited ? HistoryRowOutcome.Empty : HistoryRowOutcome.AlreadyThere, null);
+                }
+                else if (replayed.Count > 0)
+                {
+                    var first = byHash[step[0]];
+                    var message = written.GetValueOrDefault(first.Id);
+                    made.Add(new HistoryNewCommit(tip, message ?? first.Message, message is not null,
+                        first.Author, first.Email, first.Date, [.. step.Where(h => parts.Exists(p => p.Row == h && replayed.Contains(p.Commit)))]));
+                }
+            }
+            if (stopped) return Done();
+
             var diff = await RunGitAsync(
-                ["diff-tree", "-r", "-z", "--name-status", "--no-renames", preview.Head!, tip], cwd, env, ct).ConfigureAwait(false);
+                ["diff-tree", "-r", "-z", "--name-status", "--no-renames", putIn.Tree ?? preview.Head!, tip], cwd, env, ct).ConfigureAwait(false);
             if (diff.ExitCode != 0 || diff.StdoutTruncated) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-            var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-            var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
-            return preview with { Rows = rows, FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            var names = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            var files = names.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
+            var done = Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            // Behind a conflict that changes nothing in the end, the commits are not known yet.
+            if (!asked)
+            {
+                var lastPiece = plan.Splits.ToDictionary(s => s.Hash, s => s.Names[^1], StringComparer.Ordinal);
+                done = done with
+                {
+                    ResultCommits = [.. commits.Take(kept).Select(StaysAsItIs), .. made.Select(m => new HistoryResultFiles(m.Tree, m.From))],
+                    Stack = [.. HistoryStack.Place([.. commits.Select(c => c.Id)], kept, [.. made.Select(m => m.From)],
+                            branches.Select(b => b with { Hash = lastPiece.GetValueOrDefault(b.Hash, b.Hash) }))
+                        .Select(b => b with { From = HistorySplit.CommitOf(b.From) })],
+                };
+            }
+            if (then is not null && !asked)
+                await then(done, new HistoryResult(
+                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made, putIn.Tree)
+                {
+                    Kept = [.. commits.Take(kept).Select(c => new HistoryTestCommit(c.Hash, c.Tree, c.Message.Split('\n')[0], [c.Id]))],
+                }).ConfigureAwait(false);
+            return done;
         }
         finally
         {
@@ -212,11 +569,241 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         }
     }
 
+    /// <summary>What the commit changes. A choice is a place in this list, so a split and the list to choose from both come from here.</summary>
+    private async Task<IReadOnlyList<HistoryFileChange>?> ReadChanges(
+        string top, string file, string parent, string commit, IReadOnlyDictionary<string, string> env, CancellationToken ct)
+    {
+        var raw = await RunGitAsync(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", parent, commit], top, env, ct).ConfigureAwait(false);
+        if (raw.ExitCode != 0 || raw.StdoutTruncated) return null;
+        // For each file ":<mode> <mode> <hash> <hash> <letter>" and its path.
+        var fields = raw.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        string[] paths = [.. fields.Where((_, i) => i % 2 == 1)];
+        var blobs = fields.Where((_, i) => i % 2 == 0).Select(f => f.Split(' ')).Where(f => f.Length > 3)
+            .SelectMany(f => new (string Mode, string Hash)[] { (f[0][1..], f[2]), (f[1], f[3]) })
+            .Where(b => b.Mode is not ("000000" or "160000")).Select(b => b.Hash + "\n");
+        // In a partial clone this would fetch file by file what the diff then gets at once: those that are not here do not count.
+        // git 2.43 stops with an error at the first of them, so that is no reason to refuse: what cannot be read fails in the diff.
+        var here = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_NO_LAZY_FETCH"] = "1" };
+        var sizes = await RunGitAsync(["cat-file", "--batch-check=%(objectsize)"], top, string.Concat(blobs), here, ct).ConfigureAwait(false);
+        if (sizes.StdoutTruncated
+            || sizes.Stdout.Split('\n').Sum(s => long.TryParse(s, out var size) ? size : 0) > MaxSplitFiles) return null;
+        var diff = await RunGitAsync([.. HistoryChanges.DiffArguments, "--output=" + file, parent, commit], top, env, ct).ConfigureAwait(false);
+        if (diff.ExitCode != 0 || new FileInfo(file).Length > MaxSplitDiff) return null;
+        return HistoryChanges.Read(await File.ReadAllTextAsync(file, System.Text.Encoding.Latin1, ct).ConfigureAwait(false), paths) is not { } files ? null
+            : [.. files.Select((f, i) => fields[2 * i].Split(' ') is { Length: > 3 } of ? f with { Diff = $"{of[2]}..{of[3]}" } : f)];
+    }
+
+    private Task<string?> ObjectsOf(string cwd, CancellationToken ct) =>
+        Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects");
+
+    /// <summary>What makes git write its objects to <paramref name="folder"/>, and read those of the repository too.</summary>
+    private static async Task<Dictionary<string, string>> OwnObjects(DirectoryInfo folder, string objects, CancellationToken ct)
+    {
+        // The alternates FILE, not the environment variable: that one splits a path at ':'.
+        Directory.CreateDirectory(Path.Combine(folder.FullName, "info"));
+        await File.WriteAllTextAsync(
+            Path.Combine(folder.FullName, "info", "alternates"), objects.Replace('\\', '/') + "\n", ct).ConfigureAwait(false);
+        return new(ReadOnlyEnvironment, StringComparer.Ordinal) { ["GIT_OBJECT_DIRECTORY"] = folder.FullName };
+    }
+
+    /// <summary>What a file that is not committed changes, to choose from: the same diff that a choice is looked up in later.</summary>
+    /// <param name="path">As <see cref="HistoryPreview.OpenFiles"/> names it.</param>
+    public async Task<HistoryCommitChanges> OpenChangesAsync(string cwd, string path, CancellationToken ct = default)
+    {
+        var no = new HistoryCommitChanges(HistoryPreviewRefusal.CannotSplit, []);
+        if (await Uncommitted(cwd, ct).ConfigureAwait(false) is not { } open
+            || open.Files.FirstOrDefault(f => f.Path == path) is not { Problem: null, Status: "M" } file
+            || await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head
+            || await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top
+            || await ObjectsOf(cwd, ct).ConfigureAwait(false) is not { } objects) return no;
+        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        try
+        {
+            var env = await OwnObjects(folder, objects, ct).ConfigureAwait(false);
+            return await With(top, folder.FullName, head, [file], [], [], env, ct).ConfigureAwait(false) is { } tree
+                && await ReadChanges(top, Path.Combine(folder.FullName, "open.diff"), head, tree, env, ct).ConfigureAwait(false) is [{ } change]
+                ? new(null, HistoryChanges.Shown([change], MaxShownChanges)) { Diff = change.Diff } : no;
+        }
+        finally { DeleteObjects(folder); }
+    }
+
+    /// <summary>What a commit changes, to choose from. Not for a merge or a first commit, which no plan can split.</summary>
+    public async Task<HistoryCommitChanges> ChangesAsync(string cwd, string commit, CancellationToken ct = default)
+    {
+        var family = (await Line(cwd, ct, "rev-list", "--no-walk", "--parents", commit).ConfigureAwait(false))?.Split(' ');
+        if (family is not { Length: 2 } || await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top)
+            return new(HistoryPreviewRefusal.CannotSplit, []);
+        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        try
+        {
+            return await ReadChanges(top, Path.Combine(folder.FullName, "split.diff"), family[1], family[0], ReadOnlyEnvironment, ct).ConfigureAwait(false) is { } files
+                ? new(null, HistoryChanges.Shown(files, MaxShownChanges)) : new(HistoryPreviewRefusal.CannotSplit, []);
+        }
+        finally { DeleteObjects(folder); }
+    }
+
+    /// <summary>
+    /// The commits with those that are split replaced by their pieces: commits in our own objects, each with the files of the one
+    /// before it and the changes chosen for it. The last one has the files of the commit itself. Null when a choice does not fit.
+    /// </summary>
+    private async Task<List<Commit>?> SplitUp(
+        string cwd, string folder, List<Commit> commits, IReadOnlyList<HistorySplit> splits, Dictionary<string, string> env, CancellationToken ct)
+    {
+        if (splits.Count == 0) return commits;
+        // From a folder below, git apply leaves out every file outside it and says nothing.
+        if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
+        var (diff, patch) = (Path.Combine(folder, "split.diff"), Path.Combine(folder, "split.patch"));
+        var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "split.index") };
+        string[] apart = Apart(folder);
+        async Task<bool> Done(params string[] args) => (await RunGitAsync([.. apart, .. args], top, own, ct).ConfigureAwait(false)).ExitCode == 0;
+
+        var units = new List<Commit>();
+        foreach (var commit in commits)
+        {
+            if (splits.FirstOrDefault(s => s.Hash == commit.Hash) is not { } split)
+            {
+                units.Add(commit);
+                continue;
+            }
+            if (await ReadChanges(top, diff, commit.Parent, commit.Hash, env, ct).ConfigureAwait(false) is not { } files) return null;
+
+            var (chosen, before) = (new List<HistoryChoice>(), commit with { Hash = commit.Parent, Tree = "" });
+            for (var i = 0; i < split.Names.Count; i++)
+            {
+                var tree = commit.Tree;
+                if (i < split.Pieces.Count)
+                {
+                    // Always from the commit's parent, with all that was chosen so far: then every place is one in the same diff.
+                    chosen.AddRange(split.Pieces[i]);
+                    if (HistoryChanges.Patch(files, chosen) is not { } text) return null;
+                    await File.WriteAllTextAsync(patch, text, System.Text.Encoding.Latin1, ct).ConfigureAwait(false);
+                    if (!await Done("read-tree", commit.Parent).ConfigureAwait(false)
+                        || !await Done([.. HistoryChanges.ApplyArguments, patch]).ConfigureAwait(false)) return null;
+                    var written = await RunGitAsync([.. apart, "write-tree"], top, own, ct).ConfigureAwait(false);
+                    if (written.ExitCode != 0) return null;
+                    tree = written.Stdout.Trim();
+                }
+                // Also the last one: a piece without a change is no split.
+                if (tree == before.Tree || await CommitTree(cwd, tree, before.Hash, env, ct).ConfigureAwait(false) is not { } hash) return null;
+                units.Add(before = commit with { Hash = hash, Parent = before.Hash, Tree = tree, WasEmpty = false, Id = split.Names[i] });
+            }
+        }
+        return units;
+    }
+
+    /// <param name="All">Files of which every change was chosen.</param>
+    private sealed record PutInFiles(
+        string? Tree, Dictionary<string, Commit> Changes, HashSet<string> Unreadable, HashSet<string> SavedAgain, HashSet<string> All);
+
+    /// <summary>For an index of ours: nothing of it in the repository, and no hook that hears of it.</summary>
+    private static string[] Apart(string folder) =>
+        ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + Path.Combine(folder, "no-hooks")];
+
+    /// <summary>
+    /// The changed files of the plan as they are on disk, through the repository's filters: for each commit they go into, a
+    /// commit on top of the branch with only those, and the tree with all of them. In an index and objects of our own.
+    /// Of a file with chosen changes only those are in it. Files that git cannot read stay out, and so do those whose changes were
+    /// chosen from another text. Null when git fails in another way.
+    /// </summary>
+    private async Task<PutInFiles?> PutIn(
+        string cwd, string folder, HistoryPreview preview, HistoryPlan plan, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var changes = new Dictionary<string, Commit>(StringComparer.Ordinal);
+        var unreadable = new HashSet<string>(StringComparer.Ordinal);
+        var savedAgain = new HashSet<string>(StringComparer.Ordinal);
+        var every = new HashSet<string>(StringComparer.Ordinal);
+        List<HistoryOpenFile> files = [.. preview.OpenFiles.Where(f => f.Into is not null && !plan.Dropped.Contains(f.Into))];
+        if (files.Count == 0) return new(null, changes, unreadable, savedAgain, every);
+        // update-index takes names from the folder it runs in, and status gives them from the top.
+        if (await Line(cwd, ct, "rev-parse", "--show-toplevel").ConfigureAwait(false) is not { } top) return null;
+        var patches = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in files.Where(f => f.Parts is not null))
+        {
+            if (await With(top, folder, preview.Head!, [file], [], unreadable, env, ct).ConfigureAwait(false) is not { } now) return null;
+            if (unreadable.Contains(file.Path)) continue;
+            if (await ReadChanges(top, Path.Combine(folder, "open.diff"), preview.Head!, now, env, ct).ConfigureAwait(false) is [{ } change]
+                && change.Diff == file.Diff && HistoryChanges.Patch(change, [.. file.Parts!]) is { } patch)
+            {
+                patches[file.Path] = patch;
+                if (file.Parts!.Distinct().Count() == change.Parts.Count) every.Add(file.Path);
+            }
+            else savedAgain.Add(file.Path);
+        }
+        files.RemoveAll(f => savedAgain.Contains(f.Path) || unreadable.Contains(f.Path));
+        foreach (var group in files.GroupBy(f => f.Into!, StringComparer.Ordinal))
+        {
+            if (await With(top, folder, preview.Head!, [.. group], patches, unreadable, env, ct).ConfigureAwait(false) is not { } tree
+                || await CommitTree(cwd, tree, preview.Head, env, ct).ConfigureAwait(false) is not { } commit) return null;
+            if (group.Any(f => !unreadable.Contains(f.Path)))
+                changes[group.Key] = new Commit(commit, preview.Head!, tree, "", "", "", "", WasEmpty: false);
+        }
+        if (changes.Count == 0) return new(null, changes, unreadable, savedAgain, every);
+        string[] apart = Apart(folder);
+        var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index") };
+        // From one reading: a file saved in between must not be old in the commit and new in what Apply compares.
+        string? all = null;
+        if (changes.Count == 1) all = changes.Values.Single().Tree;
+        else
+        {
+            var read = new List<string>();
+            foreach (var change in changes.Values)
+            {
+                var diff = await RunGitAsync(["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", preview.Head!, change.Hash], cwd, env, ct).ConfigureAwait(false);
+                if (diff.ExitCode != 0 || diff.StdoutTruncated) return null;
+                read.AddRange(diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Chunk(2)
+                    .Select(d => d[0].Split(' ') is var f ? $"{f[1]} {f[3]}\t{d[1]}\0" : ""));
+            }
+            if ((await RunGitAsync([.. apart, "read-tree", preview.Head!], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0
+                || (await RunGitAsync([.. apart, "update-index", "-z", "--index-info"], cwd, string.Concat(read), own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            var tree = await RunGitAsync([.. apart, "write-tree"], cwd, own, ct).ConfigureAwait(false);
+            all = tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout) : null;
+            if (all is null) return null;
+        }
+        return new(all, changes, unreadable, savedAgain, every);
+    }
+
+    /// <summary>
+    /// The tree of <paramref name="head"/> with these files as they are on disk, or with only the changes that <paramref name="patches"/>
+    /// has for one. Those that git cannot read stay out and are added to <paramref name="unreadable"/>. Null when git fails.
+    /// </summary>
+    private async Task<string?> With(
+        string top, string folder, string head, IReadOnlyList<HistoryOpenFile> some, Dictionary<string, string> patches,
+        HashSet<string> unreadable, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index") };
+        string[] apart = Apart(folder);
+        // Not `git add`: its pathspec for a file also takes what is in a folder of that name, ignored files too.
+        async Task<bool> Add(IEnumerable<HistoryOpenFile> files) =>
+            (await RunGitAsync([.. apart, "update-index", "-z", "--add", "--stdin"], top, string.Concat(files.Select(f => f.Path + "\0")), own, ct).ConfigureAwait(false)).ExitCode == 0;
+        if ((await RunGitAsync([.. apart, "read-tree", head], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+        var whole = some.Where(f => !patches.ContainsKey(f.Path)).ToLookup(f => f.Status == "D" || f.Staged is not null);
+        // By what git said of it, not by what is on disk now: after `git rm --cached` the file is still there.
+        var known = string.Concat(whole[true].Select(f => $"{(f.Status == "D" ? "0 " + new string('0', head.Length) : f.Staged)}\t{f.Path}\0"));
+        if (known.Length > 0 && (await RunGitAsync([.. apart, "update-index", "-z", "--index-info"], top, known, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+        // It takes all of them or none.
+        if (whole[false].Any() && !await Add(whole[false]).ConfigureAwait(false))
+            foreach (var file in whole[false])
+                if (!await Add([file]).ConfigureAwait(false)) unreadable.Add(file.Path);
+        var patch = string.Concat(some.Select(f => patches.GetValueOrDefault(f.Path)));
+        if (patch.Length > 0)
+        {
+            var at = Path.Combine(folder, "open.patch");
+            await File.WriteAllTextAsync(at, patch, System.Text.Encoding.Latin1, ct).ConfigureAwait(false);
+            if ((await RunGitAsync([.. apart, .. HistoryChanges.ApplyArguments, at], top, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+        }
+        var tree = await RunGitAsync([.. apart, "write-tree"], top, own, ct).ConfigureAwait(false);
+        return tree.ExitCode == 0 ? NullIfEmpty(tree.Stdout.Trim()) : null;
+    }
+
+    /// <summary>The same for the same answers to the same questions, whenever they were remembered.</summary>
+    private static string NameOf(IEnumerable<HistoryAnswer> answers) => Convert.ToHexStringLower(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(answers.Select(a => new[] { a.Path, a.Base, a.BelowHash, a.CommitHash, a.Take, a.Text }))));
+
     /// <summary>One merge in a git process of its own, for a git that <see cref="GitMergeStream"/> cannot use.</summary>
-    private async Task<(string Tree, IReadOnlyList<string> Conflicts)?> MergeOne(
+    private async Task<(string Tree, IReadOnlyList<HistoryConflict> Conflicts)?> MergeOne(
         string cwd, string tip, Commit commit, bool standIns, Dictionary<string, string> env, CancellationToken ct)
     {
-        List<string> args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages"];
+        List<string> args = ["merge-tree", "--write-tree", "-z", "--no-messages"];
         if (standIns)
         {
             // This git wants commits, and before 2.40 finds the base itself, so give it three commits whose base is the right one.
@@ -237,7 +824,107 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (result.ExitCode is not (0 or 1) || result.StdoutTruncated) return null;
         var parts = result.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0 || (result.ExitCode == 1 && parts.Length == 1)) return null;
-        return (parts[0].Trim(), result.ExitCode == 0 ? [] : [.. parts.Skip(1).Distinct(StringComparer.Ordinal)]);
+        return HistoryConflict.Read(result.ExitCode == 0 ? [] : parts.Skip(1)) is { } conflicts ? (parts[0].Trim(), conflicts) : null;
+    }
+
+    /// <summary>The tree git left with the conflicts in it, with the user's answers in their place; null when git failed.</summary>
+    private async Task<string?> Answer(
+        string cwd, string folder, string tree, List<(HistoryConflict Conflict, HistoryAnswer Answer)> answers,
+        Dictionary<string, string> env, CancellationToken ct)
+    {
+        var index = Path.Combine(folder, "answer-index");
+        var own = new Dictionary<string, string>(env, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = index };
+        // A split index would put its other half in the repository, and any change of an index runs a hook.
+        string[] apart = Apart(folder);
+        try
+        {
+            if ((await RunGitAsync([.. apart, "read-tree", tree], cwd, own, ct).ConfigureAwait(false)).ExitCode != 0) return null;
+            var entries = new System.Text.StringBuilder();
+            foreach (var (conflict, answer) in answers)
+            {
+                var side = conflict.Chosen(answer);
+                if (side is { Hash: "" })
+                {
+                    // No path: a filter of the repository would change what the user wrote.
+                    var blob = await RunGitAsync(["hash-object", "-w", "--stdin"], cwd, answer.Text!, own, ct).ConfigureAwait(false);
+                    if (blob.ExitCode != 0) return null;
+                    side = side with { Hash = blob.Stdout.Trim() };
+                }
+                entries.Append(side is null ? "0 " + new string('0', tree.Length) : $"{side.Mode} {side.Hash}")
+                    .Append(" 0\t").Append(conflict.Path).Append('\0');
+            }
+            var written = await RunGitAsync([.. apart, "update-index", "-z", "--index-info"], cwd, entries.ToString(), own, ct).ConfigureAwait(false);
+            if (written.ExitCode != 0) return null;
+            var result = await RunGitAsync([.. apart, "write-tree"], cwd, own, ct).ConfigureAwait(false);
+            return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
+        }
+        finally
+        {
+            File.Delete(index);
+        }
+    }
+
+    /// <param name="room">How many characters the texts may have together.</param>
+    private async Task<IReadOnlyList<HistoryQuestion>> Questions(
+        string cwd, string tree, List<HistoryConflict> open, int room, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var questions = new List<HistoryQuestion>();
+        var asked = open.Take(MaxQuestions).ToList();
+        var merged = await ObjectsAt(cwd, tree, asked.Select(c => c.Path), env, ct).ConfigureAwait(false);
+        foreach (var c in asked)
+        {
+            // Written by hand only where both sides have lines: against a deleted file the choice is to keep it or not.
+            var text = c is { CanAnswer: true, Below.IsFile: true, Commit.IsFile: true } && c.Base is null or { IsFile: true }
+                && merged.GetValueOrDefault(c.Path) is { } hash ? await ExactText(cwd, hash, env, ct).ConfigureAwait(false) : null;
+            if (text?.Length > room) text = null;
+            room -= text?.Length ?? 0;
+            questions.Add(new HistoryQuestion(c.Path, c.Base?.Hash, c.Below?.Hash, c.Commit?.Hash, c.CanAnswer, text));
+        }
+        return questions;
+    }
+
+    /// <summary>
+    /// The text of a file, or null when it is too long or not text that can be given back unchanged. Reading takes a byte
+    /// order mark away, and one of UTF-16 changes how the rest is read, so what was read has to have git's own hash.
+    /// </summary>
+    private async Task<string?> ExactText(string cwd, string hash, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var blob = await RunGitAsync(["cat-file", "blob", hash], cwd, env, ct).ConfigureAwait(false);
+        if (blob.ExitCode != 0 || blob.StdoutTruncated || blob.Stdout.Length > MaxQuestionText || blob.Stdout.Contains('\0')) return null;
+        return new[] { blob.Stdout, "\uFEFF" + blob.Stdout }.FirstOrDefault(t => BlobHash(t, hash.Length) == hash);
+    }
+
+    private static string BlobHash(string text, int length)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        byte[] whole = [.. System.Text.Encoding.ASCII.GetBytes($"blob {bytes.Length}\0"), .. bytes];
+#pragma warning disable CA5350 // Git's own name for the object, not a protection.
+        return Convert.ToHexStringLower(length == 40
+            ? System.Security.Cryptography.SHA1.HashData(whole) : System.Security.Cryptography.SHA256.HashData(whole));
+#pragma warning restore CA5350
+    }
+
+    private async Task<List<HistoryConflict>> Checked(
+        string cwd, string tip, string commit, IReadOnlyList<HistoryConflict> conflicts, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var below = await ObjectsAt(cwd, tip, conflicts.Select(c => c.Path), env, ct).ConfigureAwait(false);
+        var theirs = await ObjectsAt(cwd, commit, conflicts.Select(c => c.Path), env, ct).ConfigureAwait(false);
+        return [.. conflicts.Select(c => c.Checked(below.GetValueOrDefault(c.Path), theirs.GetValueOrDefault(c.Path)))];
+    }
+
+    /// <summary>What the tree has at these paths. One that git cannot tell is missing, so nothing is concluded from it.</summary>
+    private async Task<Dictionary<string, string>> ObjectsAt(
+        string cwd, string tree, IEnumerable<string> paths, Dictionary<string, string> env, CancellationToken ct)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var some in paths.Chunk(100))
+        {
+            var list = await RunGitAsync(["--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--", .. some], cwd, env, ct).ConfigureAwait(false);
+            if (list.ExitCode != 0 || list.StdoutTruncated) continue;
+            foreach (var entry in list.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                if (entry.Split('\t', 2) is [var about, var path] && about.Split(' ') is [_, _, var hash]) found[path] = hash;
+        }
+        return found;
     }
 
     private async Task<string?> CommitTree(
@@ -250,44 +937,104 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
     }
 
-    private sealed record Commit(string Hash, string Parent, string Author, string Subject, bool WasEmpty);
+    private sealed record Commit(
+        string Hash, string Parent, string Tree, string Author, string Email, string Date, string Message, bool WasEmpty)
+    {
+        /// <summary>What a plan calls it. For a piece of a commit, <see cref="Hash"/> is a commit in our own objects.</summary>
+        public string Id { get; init; } = Hash;
+    }
+
+    /// <summary>
+    /// The branch HEAD is on, or null. Not git's own short name, which is <c>heads/x</c> as soon as a tag is called x too.
+    /// </summary>
+    internal async Task<string?> BranchHere(string cwd, CancellationToken ct)
+    {
+        const string heads = "refs/heads/";
+        var name = await Line(cwd, ct, "symbolic-ref", "--quiet", "HEAD").ConfigureAwait(false);
+        return name?.StartsWith(heads, StringComparison.Ordinal) == true ? name[heads.Length..] : null;
+    }
 
     private async Task<List<Commit>> Commits(string cwd, string range, CancellationToken ct)
     {
-        var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature",
-            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%s", range).ConfigureAwait(false);
+        var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature", "--encoding=UTF-8",
+            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%ae{FieldSep}%ad{FieldSep}%B", "--date=raw", range).ConfigureAwait(false);
+        // Cut short, the last message would be half a message that the user could then edit and keep.
+        if (log.StdoutTruncated) return [];
         var commits = new List<Commit>();
         string? previousTree = null;
         foreach (var record in log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
-            var f = record.Trim('\n').Split(FieldSep[0], 5);
-            if (f.Length != 5) continue;
+            var f = record.Trim('\n').Split(FieldSep[0], 7);
+            if (f.Length != 7) continue;
             previousTree ??= await Line(cwd, ct, "rev-parse", f[1] + "^{tree}").ConfigureAwait(false);
-            commits.Add(new Commit(f[0], f[1], f[3], f[4], WasEmpty: f[2] == previousTree));
+            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4], f[5], f[6].TrimEnd(), WasEmpty: f[2] == previousTree));
             previousTree = f[2];
         }
         return commits;
     }
 
-    private async Task<Dictionary<string, IReadOnlyList<string>>> BranchesByCommit(string cwd, string? current, CancellationToken ct)
+    /// <summary>The title as git shows it (<c>%s</c>): the first paragraph on one line.</summary>
+    internal static string Subject(string message) => string.Join(' ', message.Split('\n')
+        .Select(l => l.TrimEnd()).SkipWhile(l => l.Length == 0).TakeWhile(l => l.Length > 0));
+
+    internal async Task<List<HistoryBranchAt>> OtherBranches(string cwd, string? current, CancellationToken ct)
     {
-        var refs = await Git(cwd, ct, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").ConfigureAwait(false);
-        return refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Split(' ', 2))
-            .Where(p => p.Length == 2 && p[1] != current)
-            .GroupBy(p => p[0], p => p[1], StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g], StringComparer.Ordinal);
+        var refs = await Git(cwd, ct, "for-each-ref",
+            $"--format=%(objectname){FieldSep}%(refname:lstrip=2){FieldSep}%(symref){FieldSep}%(worktreepath)", "refs/heads").ConfigureAwait(false);
+        return [.. refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Split(FieldSep))
+            // One that only points to another branch goes where that one goes.
+            .Where(p => p.Length >= 4 && p[1] != current && p[2].Length == 0)
+            .Select(p => new HistoryBranchAt(p[1], p[0], p[3].TrimEnd('\r').Length > 0))];
     }
 
-    private async Task<(int Changed, int Untracked)> Uncommitted(string cwd, CancellationToken ct)
+    /// <summary>
+    /// What is not as the branch has it, each new file by its own name. With more new files than git's answer has room for,
+    /// they are only counted, a folder as one. Null when git cannot say.
+    /// </summary>
+    internal async Task<(List<HistoryOpenFile> Files, int Untracked)?> Uncommitted(string cwd, CancellationToken ct)
     {
-        var status = await Git(cwd, ct, "status", "--porcelain=v1", "-z", "--no-renames").ConfigureAwait(false);
-        var entries = status.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        var untracked = entries.Count(e => e.StartsWith("??", StringComparison.Ordinal));
-        return (entries.Length - untracked, untracked);
+        var status = await Git(cwd, ct, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all").ConfigureAwait(false);
+        var tooMany = status.StdoutTruncated;
+        if (tooMany) status = await Git(cwd, ct, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=normal").ConfigureAwait(false);
+        if (status.ExitCode != 0 || status.StdoutTruncated) return null;
+        var files = new List<HistoryOpenFile>();
+        foreach (var line in status.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // A folder is listed by its name only when it is a repository of its own.
+            if (line[0] == '?') files.Add(new("?", line[2..], Problem: line[^1] == '/' ? HistoryOpenProblem.Submodule : null));
+            // "u XY sub m1 m2 m3 mW h1 h2 h3 path" and "1 XY sub mH mI mW hH hI path".
+            else if (line[0] == 'u') files.Add(new("U", line.Split(' ', 11)[^1], Problem: HistoryOpenProblem.Conflict));
+            else if (line[0] == '1' && line.Split(' ', 9) is [_, [var staged, var changed], var sub, _, var mode, _, _, var hash, var path])
+                files.Add(new((changed == '.' ? staged : changed).ToString(), path, Problem:
+                    sub[0] == 'S' ? HistoryOpenProblem.Submodule : staged != '.' && changed != '.' ? HistoryOpenProblem.StagedInPart : null)
+                    { Staged = staged is not ('.' or 'D') && changed == '.' ? $"{mode} {hash}" : null });
+        }
+        // Staged as deleted, and there again: git names it twice.
+        var twice = files.GroupBy(f => f.Path, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        static IEnumerable<string> Above(string path)
+        {
+            for (var at = path.TrimEnd('/').LastIndexOf('/'); at > 0; at = path.LastIndexOf('/', at - 1)) yield return path[..at];
+        }
+        var names = files.Select(f => f.Path.TrimEnd('/')).ToHashSet(StringComparer.Ordinal);
+        var folders = files.SelectMany(f => Above(f.Path)).ToHashSet(StringComparer.Ordinal);
+        HashSet<string>? inside = null;
+        if (files.Count > 0 && await Line(cwd, ct, "config", "--type=bool", "core.sparseCheckout").ConfigureAwait(false) == "true")
+        {
+            // A git without this command (before 2.41) takes none.
+            var rules = await RunGitAsync(["sparse-checkout", "check-rules", "-z"], cwd, string.Concat(names.Select(n => n + "\0")), ct).ConfigureAwait(false);
+            inside = rules.ExitCode == 0 && !rules.StdoutTruncated ? rules.Stdout.Split('\0').ToHashSet(StringComparer.Ordinal) : [];
+        }
+        string? Why(HistoryOpenFile f) => f.Problem
+            ?? (twice.Contains(f.Path) ? HistoryOpenProblem.StagedInPart
+                : folders.Contains(f.Path) || Above(f.Path).Any(names.Contains) ? HistoryOpenProblem.FileAndFolder
+                : inside?.Contains(f.Path) == false ? HistoryOpenProblem.OutsideSparse
+                // A name that is not UTF-8 cannot be given back to git.
+                : f.Path.Contains('\uFFFD') ? HistoryOpenProblem.Unreadable : null);
+        var untracked = files.Count(f => f.Status == "?");
+        return ([.. files.Where(f => !tooMany || f.Status != "?").Select(f => f with { Problem = Why(f) })], untracked);
     }
 
-    /// <summary>The branch the project starts from, or for that branch itself the copy it follows.</summary>
     private async Task<string?> DefaultBase(string cwd, string? branch, CancellationToken ct)
     {
         var remote = await Line(cwd, ct, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);
@@ -301,13 +1048,26 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return null;
     }
 
-    private async Task<bool> OperationInProgress(string cwd, CancellationToken ct)
+    internal async Task<bool> OperationInProgress(string cwd, CancellationToken ct)
     {
         if (await Line(cwd, ct, "rev-parse", "--absolute-git-dir").ConfigureAwait(false) is not { } gitDir) return false;
         return Directory.Exists(Path.Combine(gitDir, "rebase-merge")) || Directory.Exists(Path.Combine(gitDir, "rebase-apply"))
             || File.Exists(Path.Combine(gitDir, "MERGE_HEAD")) || File.Exists(Path.Combine(gitDir, "CHERRY_PICK_HEAD"))
             || File.Exists(Path.Combine(gitDir, "REVERT_HEAD"));
     }
+
+    /// <summary>False once every commit the proposal is about has been replaced: nothing of it would be left to show.</summary>
+    public async Task<bool> IsAboutAsync(string cwd, HistoryProposal proposal, string head, CancellationToken ct)
+    {
+        if (head == proposal.Head) return true;
+        var commits = await Git(cwd, ct, "rev-list", head, "^" + proposal.OntoHash).ConfigureAwait(false);
+        return commits.ExitCode == 0 && commits.Stdout.Split('\n').Intersect(proposal.Plan.Commits, StringComparer.Ordinal).Any();
+    }
+
+    public async Task<HistoryProposalOffer> OfferAsync(string cwd, HistoryProposal proposal, string? head, bool shown, CancellationToken ct) =>
+        new(proposal.Summary,
+            head == proposal.Head && await Resolve(cwd, proposal.Summary.Onto, ct).ConfigureAwait(false) == proposal.OntoHash,
+            shown, shown ? proposal.Reasons : null);
 
     private Task<string?> Resolve(string cwd, string name, CancellationToken ct) =>
         Line(cwd, ct, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}");

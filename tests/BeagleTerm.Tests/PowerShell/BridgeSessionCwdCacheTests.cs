@@ -60,6 +60,21 @@ public sealed class BridgeSessionCwdCacheTests
     }
 
     [Fact]
+    public async Task WhereATerminalIs_DoesNotMoveTheSession()
+    {
+        // process.activity carries the terminal's folder and names its process and manager, never a sessionId. Taken for
+        // the session's, an agent started next began in that terminal's folder, or not at all once the folder was gone.
+        var (context, bridge) = Build();
+        await AttachBridgeAsync(context);
+        bridge.SimulateNotification("sm.complete", new { sessionId = "sess-1", cwd = "/mine" });
+
+        bridge.SimulateNotification("process.activity", new { processId = "p1", sessionManagerId = "sess-1", cwd = "/terminal" });
+        bridge.SimulateNotification("process.activity", new { processId = "p2", sessionManagerId = "someone-else", cwd = "/far" });
+
+        Assert.Equal("/mine", context.CachedLocation.Cwd);
+    }
+
+    [Fact]
     public async Task NotificationWithoutACwd_LeavesTheCacheAlone()
     {
         var (context, bridge) = Build();

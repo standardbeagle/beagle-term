@@ -65,7 +65,7 @@ public class SessionRobustnessTests : IAsyncLifetime
         // cases finish fast.
         timeout ??= TestTimeouts.Hang;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var collected = new StringBuilder();
+        var collected = new TextCollector();
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
         {

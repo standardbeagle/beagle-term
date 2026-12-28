@@ -168,6 +168,16 @@ public sealed class NotificationService : IDisposable
         _recentNotifications.Clear();
     }
 
+    /// <summary>Something the app itself has to say, to every page.</summary>
+    public void Announce(Notification notification) => EmitNotification(notification);
+
+    private readonly ConcurrentQueue<(Notification What, Action Told)> _forFirstPage = new();
+
+    /// <summary>Something found before any page was there: the first page that asks gets it as news, not as an entry already read.</summary>
+    public void TellFirstPage(Notification notification, Action told) => _forFirstPage.Enqueue((notification, told));
+
+    internal bool TryTakeForFirstPage(out (Notification What, Action Told) news) => _forFirstPage.TryDequeue(out news);
+
     private void OnNotificationProduced(Notification notification)
     {
         EmitNotification(notification);

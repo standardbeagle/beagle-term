@@ -7,7 +7,7 @@
  */
 import { flushSync } from 'svelte';
 import type { MobileTransport } from './transport';
-import { parseChatList, type ChatSummary } from './chat-model';
+import { agentName, parseChatList, type ChatSummary } from './chat-model';
 
 /** The device scope for agent chats (the web host's `DeviceGate.Chats`). */
 export const CHATS_SCOPE = 'chats';
@@ -17,13 +17,7 @@ export const CHATS_OFF =
 /** The agents a chat can be started with (`AgentChatHandler.StartableAgents`). */
 export const CHAT_AGENTS = ['agy', 'opencode', 'codex', 'cursor', 'copilot'] as const;
 export type ChatAgent = (typeof CHAT_AGENTS)[number];
-export const CHAT_AGENT_LABEL: Record<ChatAgent, string> = {
-  agy: 'Antigravity',
-  opencode: 'opencode',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  copilot: 'Copilot'
-};
+export const chatAgentLabel = (agent: ChatAgent): string => agentName(agent);
 
 /** How often the list is asked again while it is on screen. */
 export const CHAT_LIST_INTERVAL_MS = 5000;
@@ -32,6 +26,8 @@ export interface OpenChat {
   chatId: string;
   via: string | null;
   agent: string | null;
+  /** What its box starts with: written while the chat was being started. */
+  draft?: string;
 }
 
 /** The server's refusal code (`chats`, `too-old`, `held`…) from the error reply, else the transport's own word. */
@@ -68,7 +64,9 @@ export function chatRefusal(code: string | null, message: string): string {
 export function createMobileChats(
   transport: Pick<MobileTransport, 'request'>,
   /** The routing ids to list (null: this computer), from the inbox's hosts. */
-  routes: () => readonly (string | null)[]
+  routes: () => readonly (string | null)[],
+  /** What is on the screen now (`MobileInboxOptions.where`). */
+  whereNow?: () => string
 ) {
   let byRoute = $state<Record<string, ChatSummary[]>>({});
   let errors = $state<Record<string, string>>({});
@@ -79,6 +77,7 @@ export function createMobileChats(
   let stopped = false;
 
   const keyOf = (via: string | null) => via ?? '';
+  const where = whereNow ?? (() => opened?.chatId ?? '');
 
   async function listRoute(via: string | null): Promise<void> {
     const outcome = await transport.request<unknown>('chat:list', via ? { sessionManagerId: via } : {});
@@ -149,9 +148,10 @@ export function createMobileChats(
     },
     /**
      * A new chat with `agent` in the project's folder on its host (`chat:start`; Start agents and Agent chats). Opens
-     * it. Resolves to a refusal, or null.
+     * it, with what was written since (`rest`) in its box. Resolves to a refusal, or null.
      */
-    async start(project: { key: string; via: string | null }, agent: ChatAgent, prompt: string): Promise<string | null> {
+    async start(project: { key: string; via: string | null }, agent: ChatAgent, prompt: string, rest?: () => string): Promise<string | null> {
+      const before = where();
       const outcome = await transport.request<{ chatId?: string }>('chat:start', {
         project: project.key,
         agent,
@@ -160,19 +160,21 @@ export function createMobileChats(
       }, { timeoutMs: 60_000 });
       if (!outcome.ok) return chatRefusal(codeOf(outcome.error), outcome.error.message);
       if (!outcome.value.chatId) return 'Your computer did not start the chat.';
-      opened = { chatId: outcome.value.chatId, via: project.via, agent };
+      // Only while the user is where they asked from: whatever they opened meanwhile stays in front.
+      if (where() === before) opened = { chatId: outcome.value.chatId, via: project.via, agent, draft: rest?.() ?? '' };
       void refresh();
       return null;
     },
     /** An ended chat started again over its conversation (`chat:resume`). Opens the new one. */
     async resume(chat: OpenChat): Promise<string | null> {
+      const before = where();
       const outcome = await transport.request<{ chatId?: string }>('chat:resume', {
         chatId: chat.chatId,
         ...(chat.via ? { sessionManagerId: chat.via } : {})
       }, { timeoutMs: 60_000 });
       if (!outcome.ok) return chatRefusal(codeOf(outcome.error), outcome.error.message);
       if (!outcome.value.chatId) return 'Your computer did not start the chat.';
-      opened = { chatId: outcome.value.chatId, via: chat.via, agent: chat.agent };
+      if (where() === before) opened = { chatId: outcome.value.chatId, via: chat.via, agent: chat.agent };
       void refresh();
       return null;
     },

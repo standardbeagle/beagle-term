@@ -6,7 +6,7 @@ namespace BeagleTerm.Tests.Enhanced;
 /// <summary>Reading the user's stored rules: what is wrong is left out and named, and never takes the rest with it.</summary>
 public sealed class EnhancedRulesTests
 {
-    private static readonly string[] BuiltIns = ["git-status", "git-log", "git-blame", "git-conflicts"];
+    private static readonly string[] BuiltIns = ["git-status", "git-log", "git-blame", "git-conflicts", "git-rebase"];
 
     [Theory]
     [InlineData(null)]

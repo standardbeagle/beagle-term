@@ -85,3 +85,10 @@ machine "Refresh" {
 
 invariant "refreshed-from-after-the-ask" "not (refresh is Answered and running is SawBefore and next in (NotStarted, Reading))"
 invariant "one-read-at-a-time" "not (running is Looking and next is Reading)"
+
+variant "unprotected" expect="refreshed-from-after-the-ask" description="a refresh joins the read that is already running" {
+    change "Refresh.answer" {
+        description "the refresh takes the answer of the read that was running"
+    }
+    change "Refresh.answer" "requires" from="next is Read" to="running in (SawBefore, SawAfter) or next is Read"
+}

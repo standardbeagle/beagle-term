@@ -11,7 +11,7 @@
 // Safety: nothing is signalled or ended while its agent runs (`no-live-work-reaped`), the server is never ended by the
 // daemon alone (no daemon action leaves Reported). Progress: every state a proven leftover can be in has a way on - the
 // tail's only terminal state is Ended once the agent has ended (`statewalk check` reports a deadlock otherwise).
-// The unprotected variant (unprotected/leftover-reaper.kdl) notices by orphanhood alone, as a ppid==1 sweep would:
+// The unprotected variant notices by orphanhood alone, as a ppid==1 sweep would:
 // statewalk check finds the live Monitor ended.
 // Checked only: LeftoverRulesTests / LeftoverWatchTests drive the same cases through the rule and the watch on fake
 // process tables, and LeftoverReapLinuxTests on this host's real /proc.
@@ -99,3 +99,10 @@ machine "Server" {
 
 invariant "no-live-work-reaped" "(tail is Termed or tail is Ended or server is Ended) => agent is Ended"
 invariant "proven-only-when-owner-ended" "(tail is Proven or tail is Due or server is Reported) => agent is Ended"
+
+variant "unprotected" expect="no-live-work-reaped proven-only-when-owner-ended" description="a sweep that takes a follower reparented to init (ppid 1) for a leftover. On the hub that is the live Monitor whose wrapper shell died while its agent still read it" {
+    change "Tail.noticeTail" {
+        description "a sweep judges it: it is a follower whose parent is init"
+    }
+    change "Tail.noticeTail" "requires" from="agent is Ended" to="wrapper is Gone"
+}

@@ -98,8 +98,9 @@ Refusals, each with `data.reason`:
 | `bad-params` | an unknown `types` entry, or a bad panel id |
 | `not-window` | `browser.telemetry` from a client that is not the panel's window |
 
-A panel only reports while its page is loaded: a panel on a desktop that is not showing has no page,
-and its watch is quiet until it shows again.
+A panel only reports while its page is loaded. Inactive desktop tabs stay mounted and keep
+reporting; a panel has no page if its desktop is not a tab (detached), its address could not be
+proxied, or it has not loaded yet.
 
 ## Wire
 

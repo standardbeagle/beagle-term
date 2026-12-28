@@ -17,11 +17,11 @@
   import When from '$lib/components/When.svelte';
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
+  import { DISMISS_ALL_HINT, dismissAllLabel, errandWaits, onlyInforms } from '$lib/stores/post-model';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
-  import { KIND_WORD, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
+  import { callsToAct, kindWord, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -37,9 +37,10 @@
   const list = $derived(lists.current);
   /** The read ones, behind one quiet line; closed each time the queue opens. */
   let showEarlier = $state(false);
+  const toDismiss = $derived(list.filter(onlyInforms));
   const unread = $derived(list.filter((n) => !n.readAt));
-  /** The notice the active desktop's column shows, marked on its row. */
-  const shownRef = $derived(desktopStore.activeDesktopId ? noticeColumn.refOf(desktopStore.activeDesktopId) : undefined);
+  /** The notice the panel shows, marked on its row. */
+  const shownRef = $derived(noticeColumn.ref);
   let error = $state<string | null>(null);
   let root: HTMLElement | undefined = $state();
 
@@ -57,11 +58,10 @@
     if (!n) return;
     focused = true;
     untrack(() => {
-      if (!n.readAt) void notices.markRead([n]).then(report);
+      void notices.markRead([n]).then(report);
     });
     void tick().then(() => {
-      const desktopId = desktopStore.activeDesktopId;
-      if (desktopId) noticeColumn.open(desktopId, n);
+      noticeColumn.open(n);
       root?.querySelector(`[data-notice="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
     });
   });
@@ -70,15 +70,15 @@
     error = refused;
   }
 
-  /** Reads the notice in the active desktop's column, at a readable width; opening another switches it. */
+  /** Reads the notice in the panel, at a readable width; opening another switches it. */
   function openBeside(n: Notice) {
-    const desktopId = desktopStore.activeDesktopId;
-    if (!desktopId) {
-      error = 'No desktop is open to show it beside.';
-      return;
-    }
-    noticeColumn.open(desktopId, n);
-    if (!n.readAt) void notices.markRead([n]).then(report);
+    noticeColumn.open(n);
+    void notices.markRead([n]).then(report);
+  }
+
+  function dismissAll() {
+    notices.dismissAll(toDismiss);
+    root?.querySelector<HTMLElement>('[data-panel-close]')?.focus();
   }
 
   function fromOf(n: Notice): string {
@@ -92,11 +92,11 @@
     <span class="name">{name}</span>
     <span class="count">{unread.length ? `${unread.length} unread` : list.length || lists.earlier.length ? 'all read' : 'no notices'}</span>
     <span class="grow"></span>
-    {#if unread.length}
-      <button type="button" class="link" onclick={() => void notices.markRead(list).then(report)}>Mark all read</button>
+    {#if list.some((n) => !n.cleared)}
+      <button type="button" class="link" onclick={() => void notices.clear(list).then(report)}>Mark all read</button>
     {/if}
-    {#if list.length}
-      <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>
+    {#if toDismiss.length}
+      <button type="button" class="link" data-testid="notices-dismiss-all" title={DISMISS_ALL_HINT} onclick={dismissAll}>{dismissAllLabel(toDismiss.length)}</button>
     {/if}
     <button data-panel-close type="button" class="close" aria-label="Close notices" onclick={() => notices.closePanel()}>{'×'}</button>
   </header>
@@ -119,11 +119,11 @@
     {#each items as n (n.id)}
       {@const headline = noticeHeadline(n)}
       {@const tldr = noticeTldr(n)}
-      {@const verb = n.answerable ? 'Answer' : n.kind === 'action' ? 'Act' : 'Read'}
+      {@const verb = n.answerable ? 'Answer' : callsToAct(n) ? 'Act' : 'Read'}
       <li
         class="notice"
         class:unread={!n.readAt}
-        class:action={n.kind === 'action'}
+        class:action={callsToAct(n)}
         class:shown={shownRef?.hostKey === n.hostKey && shownRef?.noticeId === n.id}
         data-notice={n.id}
         data-testid="project-notice"
@@ -132,12 +132,12 @@
           type="button"
           class="head"
           data-testid="notice-row"
-          title={n.kind === 'action' ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
+          title={callsToAct(n) ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
           onclick={() => openBeside(n)}
         >
           <span class="top">
             <span class="dot" aria-hidden="true"></span>
-            <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
+            <span class="kind" class:warn={n.severity !== 'info' && !n.resolved}>{kindWord(n)}</span>
             <span class="grow"></span>
             <span class="when"><When at={n.updatedAt}>{ago(n.updatedAt, railClock.now)}</When></span>
           </span>
@@ -153,14 +153,14 @@
             data-testid="notice-open-beside"
             onclick={() => openBeside(n)}
           >{verb} {'⇥'}</button>
-          <button
+          {#if !errandWaits(n)}<button
             type="button"
             class="dismiss"
             aria-label={`Dismiss ${headline}`}
             title="Dismiss"
             data-testid="notice-dismiss"
             onclick={() => void notices.dismiss([n]).then(report)}
-          >{'×'}</button>
+          >{'×'}</button>{/if}
         </div>
       </li>
     {/each}
@@ -181,6 +181,8 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+    /* The list's filter button lies over its top right corner (DesktopSidebar, .filter-pin): with the card's own edge, 38px clear. */
+    padding-right: 26px;
   }
   .name {
     font-weight: 600;

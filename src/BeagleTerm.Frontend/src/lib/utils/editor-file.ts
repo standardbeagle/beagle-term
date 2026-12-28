@@ -25,6 +25,8 @@ export interface EditorFileIdentity {
   /** Newline convention a save writes with. */
   newline: string | null;
   mixedNewlines?: boolean;
+  /** Saved under another path: `resolvedPath` is the file now, not the one the editor was opened on. */
+  savedAs?: boolean;
 }
 
 /**
@@ -144,6 +146,11 @@ export function readOnlyMessage(reason: string | null | undefined): string {
   return `Read-only: ${reason || 'this file cannot be edited as text'}. Saving is disabled so the file cannot be damaged.`;
 }
 
+const lines = (text: string) => text.replace(/\r\n?/g, '\n');
+
+/** The same text, whatever its line endings: the editor holds LF, the host writes the file's own. */
+export const sameText = (a: string, b: string): boolean => lines(a) === lines(b);
+
 export interface DiffLine {
   /** `same` in both; `disk` only in the file on disk; `draft` only in the unsaved buffer. */
   kind: 'same' | 'disk' | 'draft';
@@ -160,8 +167,8 @@ const MAX_DIFF_CELLS = 1_000_000;
  * Null when the differing middle is too large to diff cheaply.
  */
 export function diffLines(disk: string, draft: string): DiffLine[] | null {
-  const a = disk.replace(/\r\n?/g, '\n').split('\n');
-  const b = draft.replace(/\r\n?/g, '\n').split('\n');
+  const a = lines(disk).split('\n');
+  const b = lines(draft).split('\n');
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let endA = a.length;
@@ -199,6 +206,12 @@ export function diffLines(disk: string, draft: string): DiffLine[] | null {
   return out;
 }
 
+/** The file an open editor saves to: the one it was opened on, or the one it was saved as since. */
+export function editedFile(editor: { editingFilePath: string | null; editorIdentity: EditorFileIdentity | null }): string | null {
+  const { editingFilePath, editorIdentity } = editor;
+  return editingFilePath !== null && editorIdentity?.savedAs ? editorIdentity.resolvedPath : editingFilePath;
+}
+
 /** The identity fields of an editor attachment payload, or undefined when none were recorded. */
 export function identityFromPayload(payload: Record<string, unknown> | null | undefined): EditorFileIdentity | undefined {
   const resolvedPath = payload?.resolvedPath;
@@ -210,7 +223,8 @@ export function identityFromPayload(payload: Record<string, unknown> | null | un
     baseVersion: str(payload!.baseVersion),
     textEncoding: str(payload!.textEncoding),
     newline: str(payload!.newline),
-    mixedNewlines: payload!.mixedNewlines === true
+    mixedNewlines: payload!.mixedNewlines === true,
+    ...(payload!.savedAs === true ? { savedAs: true } : {})
   };
 }
 
@@ -223,5 +237,6 @@ export function identityPayload(identity: EditorFileIdentity | null | undefined)
   if (identity.textEncoding) out.textEncoding = identity.textEncoding;
   if (identity.newline) out.newline = identity.newline;
   if (identity.mixedNewlines) out.mixedNewlines = true;
+  if (identity.savedAs) out.savedAs = true;
   return out;
 }

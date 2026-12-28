@@ -8,7 +8,8 @@ namespace BeagleTerm.App.Handlers;
 /// Settings > Add-ons: <c>addon:hooked|offers|switch|list|add|remove|enable|disable|restart {sessionManagerId?, …}</c> → that host's daemon's
 /// <c>addon.*</c>, routed like every host request (<see cref="BridgeRequestPipeline"/>): the named session manager's
 /// host, else this computer's daemon. Add-ons belong to the host that runs them (docs/features/addons.md); nothing is
-/// decided here, the page lists each connected host's answer.
+/// decided here, the page lists each connected host's answer. <c>service:list|add|remove|start|stop|restart</c> → <c>service.*</c>
+/// goes the same way for its services (docs/features/services.md).
 /// </summary>
 internal sealed class AddonMessageHandler : IMessageHandler
 {
@@ -37,6 +38,12 @@ internal sealed class AddonMessageHandler : IMessageHandler
         register("addon:enable", p => RelayAsync("addon:enable", "addon.enable", p, NameArgs));
         register("addon:disable", p => RelayAsync("addon:disable", "addon.disable", p, NameArgs));
         register("addon:restart", p => RelayAsync("addon:restart", "addon.restart", p, NameArgs));
+        register("service:list", p => RelayAsync("service:list", "service.list", p, _ => new Dictionary<string, object?>()));
+        register("service:add", p => RelayAsync("service:add", "service.add", p, AddArgs));
+        register("service:remove", p => RelayAsync("service:remove", "service.remove", p, NameArgs));
+        register("service:start", p => RelayAsync("service:start", "service.start", p, NameArgs));
+        register("service:stop", p => RelayAsync("service:stop", "service.stop", p, NameArgs));
+        register("service:restart", p => RelayAsync("service:restart", "service.restart", p, NameArgs));
     }
 
     private static Dictionary<string, object?>? NameArgs(JsonElement p) =>
@@ -56,7 +63,7 @@ internal sealed class AddonMessageHandler : IMessageHandler
     {
         if (NameArgs(p) is not { } args || JsonPayload.String(p, "command") is not { Length: > 0 } command) return null;
         args["command"] = command;
-        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace", "secrets", "about", "takeOver" })
+        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace", "secrets", "about", "takeOver", "booking", "cwd", "restart", "supervisedBy", "recycle" })
             if (p.TryGetProperty(key, out var v) && v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
                 args[key] = v.Clone();
         return args;
@@ -80,7 +87,7 @@ internal sealed class AddonMessageHandler : IMessageHandler
             var refusal = reply.Refusal!;
             if (refusal.Code == JsonRpcProtocol.MethodNotFound)
             {
-                scope.Error("This host's session server is older than add-ons; update it to use them", "unsupported");
+                scope.Error($"This host's session server is older than {(rpcMethod.StartsWith("service.", StringComparison.Ordinal) ? "services" : "add-ons")}; update it to use them", "unsupported");
                 return;
             }
             scope.Error(refusal.Message ?? $"{rpcMethod} failed", BridgeRefusals.DataString(refusal, "reason"));

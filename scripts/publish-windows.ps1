@@ -8,7 +8,7 @@
 #
 #   1. clean output      — `dotnet publish` does NOT clean, so a previous build's files
 #                          survive; that is how stale session servers get shipped
-#   2. app publish       — framework-dependent, frontend built into wwwroot
+#   2. app publish       — with the .NET runtime inside, frontend built into wwwroot
 #   3. embed servers     — copy the freshly built linux-x64{,-fd} session servers from the
 #                          build output into the publish dir. The csproj's
 #                          PublishSessionServer target writes them to bin/ only; build.sh
@@ -18,9 +18,9 @@
 #                          tarball's .hash is what stale-binary detection compares, so
 #                          shipping without it silently defeats redeploy-on-change.
 #
-# Framework-dependent on purpose (matches build.sh): the target machine needs the .NET 10
-# runtime. Never add --self-contained — it flows into the nested SessionServer build, which
-# the csproj invokes with an empty RuntimeIdentifier, and fails with NETSDK1191.
+# Self-contained (matches build.sh): the target machine needs no .NET. As -p:SelfContained=true, never
+# --self-contained: the app's nested SessionServer build has no RuntimeIdentifier, and the csproj takes only the
+# property away from it (NETSDK1191 otherwise).
 # Never add PublishSingleFile — PSSnapInReader needs Assembly.Location.
 
 param(
@@ -165,7 +165,29 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
     $commitDate = git -C $repo log -1 --format=%cI 2>$null
     if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
 }
-dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs @(Get-FleetMsBuildArgs)
+# The commit the package names in `build-commit`, as scripts/build.sh writes it (scripts/push-windows-commit.sh reads it).
+# Read before anything is built. Outside a git checkout the package names none.
+$buildCommit = git -C $repo rev-parse --verify --quiet HEAD 2>$null
+if ($LASTEXITCODE -ne 0) { $buildCommit = $null }
+elseif (git -C $repo status --porcelain) { $buildCommit = "$buildCommit changed" }
+# The app and its local server load the same copies of the shared files, so both publishes precompile them
+# (Precompile.targets). The payload publishes the app runs through Exec do not get that property, but one of their
+# own. BEAGLE_PRECOMPILE=off and BEAGLE_PRECOMPILE_PAYLOAD=off build a package without the one or the other.
+$precompiled = $env:BEAGLE_PRECOMPILE -ne 'off'
+$precompile = "-p:BeaglePrecompile=$("$precompiled".ToLowerInvariant())"
+$payloadPrecompiled = if ($env:BEAGLE_PRECOMPILE_PAYLOAD) { $env:BEAGLE_PRECOMPILE_PAYLOAD } else { 'on' }
+if ($payloadPrecompiled -cnotin 'on', 'off') { throw "BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$payloadPrecompiled'." }
+$precompilePayload = "-p:BeaglePrecompilePayload=$(if ($payloadPrecompiled -eq 'on') { 'true' } else { 'false' })"
+$selfContained = '-p:SelfContained=true'
+# What an earlier build without the runtime left: the SDK writes these files again only when a package changed, not when
+# SelfContained did, and would ship the old ones (verify-package: "mixed publish").
+foreach ($name in 'BeagleTerm', 'BeagleTerm.SessionServer', 'BeagleTerm.Web') {
+    foreach ($tree in 'bin', 'obj') {
+        $dir = Join-Path $repo "src\$name\$tree\$Configuration\net10.0\$rid"
+        if (Test-Path $dir) { Get-ChildItem $dir -File | Where-Object Name -match '\.(deps|runtimeconfig)\.json$|\.genruntimeconfig\.cache$' | Remove-Item -Force }
+    }
+}
+dotnet publish $project -c $Configuration -r $rid $selfContained -o $publishDir $precompile $precompilePayload @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -258,7 +280,7 @@ $serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionS
 
 Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
 if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
-dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
+dotnet publish $serverProj -c $Configuration -r $rid $selfContained $precompile -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
 
 $copied = 0
@@ -276,8 +298,23 @@ foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
 Remove-Item -Recurse -Force $serverStage
 Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
 
+# The PTY host, with a runtime of its own: it runs from a copy outside the package and outlives the next install
+# (PtyHostRouting.Install). Its own bin/obj, as the linux-x64-fd payload has: the server's publish has just built the
+# host without a runtime, and the SDK would ship that build's deps.json.
+Write-Host "==> Publishing the PTY host" -ForegroundColor Cyan
+dotnet publish (Join-Path $repo 'src\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj') -c $Configuration -r $rid $selfContained `
+    "-p:OutputPath=bin/$Configuration-sc/$rid/" "-p:IntermediateOutputPath=obj/$Configuration-sc/$rid/" `
+    -p:DebugType=none -o (Join-Path $publishDir 'ptyhost') --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
+if ($LASTEXITCODE -ne 0) { throw "PTY host publish failed ($LASTEXITCODE)" }
+
+# ps-bash's module as files of the package, signed with it. Without them every session unpacks it to %TEMP%, which a
+# company's AppLocker or App Control rules commonly block (docs/design/windows-local-persistence.md 7.1).
+Write-Host "==> Writing the ps-bash module" -ForegroundColor Cyan
+& (Join-Path $publishDir 'BeagleTerm.SessionServer.exe') --write-psbash $publishDir
+if ($LASTEXITCODE -ne 0) { throw "writing the ps-bash module failed ($LASTEXITCODE)" }
+
 # --- the web host add-on (beagle-web), beside the app -------------------------------
-# Its own executable because it alone needs the ASP.NET Core runtime: the app must launch without it.
+# Its own executable because it alone needs ASP.NET Core, which it brings: the app must launch without it.
 # Same copy rule as the local server — its own files always, shared ones only if absent — so the app's
 # BeagleTerm.runtimeconfig.json (which names no ASP.NET Core; verify-package checks) is never replaced.
 if (-not $NoWeb) {
@@ -285,7 +322,7 @@ if (-not $NoWeb) {
     $webProj  = Join-Path $repo 'src\BeagleTerm.Web\BeagleTerm.Web.csproj'
     Write-Host "==> Publishing web host add-on (beagle-web)" -ForegroundColor Cyan
     if (Test-Path $webStage) { Remove-Item -Recurse -Force $webStage }
-    dotnet publish $webProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $webStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
+    dotnet publish $webProj -c $Configuration -r $rid $selfContained -p:SkipSessionServer=true -p:SkipFrontend=true -o $webStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
     if ($LASTEXITCODE -ne 0) { throw "web host add-on publish failed ($LASTEXITCODE); -NoWeb leaves it out" }
     $webCopied = 0
     foreach ($f in Get-ChildItem $webStage -File -Recurse) {
@@ -313,12 +350,13 @@ Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'tmux
 Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'program-ask.exe')
 Copy-AgentPlugin -Destination $publishDir
 Copy-Notice -Destination $publishDir
+if ($buildCommit) { [System.IO.File]::WriteAllText((Join-Path $publishDir 'build-commit'), "$buildCommit`n") }
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one
 # place and can be run (and tested) against any package directory independently.
 Write-Host "==> Verifying package" -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid -ExpectSelfContained -ExpectPrecompiled:$precompiled -PayloadPrecompiled $payloadPrecompiled
 if ($LASTEXITCODE -ne 0) { throw "Package verification failed — refusing to ship a broken build." }
 
 $size = '{0:N0} MB' -f ((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)

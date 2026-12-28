@@ -112,7 +112,7 @@
       <form class="fields" onsubmit={(e) => { e.preventDefault(); void submit(); }}>
         {#each prompt.fields as f (f.name)}
           <label class="field">
-            <span class="label">{f.label || f.name}{#if f.secure}<span class="secure"> (hidden)</span>{/if}</span>
+            <span class="label">{f.label || f.name}{#if f.secure}<span class="secure">{' '}(hidden)</span>{/if}</span>
             {#if f.secure}
               <input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" disabled={busy}
                 bind:value={values[f.name]} data-testid="mobile-console-prompt-secret" />

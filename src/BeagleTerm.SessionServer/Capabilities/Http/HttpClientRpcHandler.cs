@@ -48,6 +48,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
         Register(HttpCapabilityMethods.CollectionsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListCollections()), ct));
         Register(HttpCapabilityMethods.EnvironmentsList, RpcWork.Plumbing, (c, r, ct) => c.ReplyAsync(r, Listed(_store.ListEnvironments()), ct));
         Register(HttpCapabilityMethods.CollectionsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpCollection>(c, r, "collection", _store.SaveCollection, ct));
+        Register(HttpCapabilityMethods.CollectionsSaveRequest, RpcWork.Plumbing, SaveRequestAsync);
         Register(HttpCapabilityMethods.EnvironmentsSave, RpcWork.Plumbing, (c, r, ct) => SaveAsync<HttpEnvironment>(c, r, "environment", _store.SaveEnvironment, ct));
         Register(HttpCapabilityMethods.CollectionsDelete, RpcWork.Plumbing, (c, r, ct) => DeleteAsync(c, r, _store.DeleteCollection, ct));
         Register(HttpCapabilityMethods.EnvironmentsDelete, RpcWork.Plumbing, (c, r, ct) => DeleteAsync(c, r, _store.DeleteEnvironment, ct));
@@ -307,7 +308,26 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error ?? $"'{name}' is required", ct);
             return;
         }
-        var outcome = save(item);
+        await ReplySavedAsync(client, request, save(item), ct);
+    }
+
+    /// <summary><c>http.collections.saveRequest</c> <c>{collection, item}</c>.</summary>
+    private async Task SaveRequestAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var item = Read<HttpCollectionItem>(request, "item", out var error);
+        if (item is not null) error = item.Request is null ? "'item' has no request" : Validate(item.Request);
+        var collection = request.GetParam("collection") is { ValueKind: JsonValueKind.String } c ? c.GetString() : null;
+        if (error is null && collection is null) error = "'collection' is required";
+        if (error is not null || item is null || collection is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, error ?? "'item' is required", ct);
+            return;
+        }
+        await ReplySavedAsync(client, request, _store.SaveRequest(collection, item), ct);
+    }
+
+    private static async Task ReplySavedAsync(ServerClient client, JsonRpcRequest request, HttpStoreOutcome outcome, CancellationToken ct)
+    {
         if (outcome.Error is not null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, outcome.Error, ct);

@@ -425,7 +425,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         var aliveProcessId = FindMessage("process:spawned")!.Value.Payload
             .GetProperty("processId").GetString()!;
 
-        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge));
+        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge), new SessionTransportRegistry());
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
 
@@ -458,7 +458,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
     [Fact]
     public async Task SessionReconcile_UnknownSessionManager_ReportsADaemonRestart_NotExits()
     {
-        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge));
+        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge), new SessionTransportRegistry());
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
 
@@ -501,7 +501,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
     [Fact]
     public async Task SessionReconcile_EmptyPayload_EmitsNothing()
     {
-        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge));
+        var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge), new SessionTransportRegistry());
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
 
@@ -720,6 +720,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.Contains("process:spawn", _routes.Keys);
         Assert.Contains("process:input", _routes.Keys);
         Assert.Contains("process:take-unread", _routes.Keys);
+        Assert.Contains("process:typing", _routes.Keys);
         Assert.Contains("process:resize", _routes.Keys);
         Assert.Contains("process:kill", _routes.Keys);
         Assert.Contains("process:background", _routes.Keys);

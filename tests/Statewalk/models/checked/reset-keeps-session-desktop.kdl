@@ -8,7 +8,7 @@
 // One remote session's desktop, one reset, one command typed after it.
 //
 // Safety: the command runs in the session the page was opened for (`runs-in-the-pages-session`). Progress: the command
-// runs (`statewalk check` reports a deadlock otherwise). The unprotected variant (unprotected/reset-keeps-session-desktop.kdl)
+// runs (`statewalk check` reports a deadlock otherwise). The unprotected variant
 // closes the session's desktop with the other tabs, as before.
 // Checked only: the E2E specs that open a remote auto-session page and reset it (ssh-configs, ssh-pty) drive it.
 model "reset-keeps-session-desktop"
@@ -59,3 +59,12 @@ machine "Command" {
 }
 
 invariant "runs-in-the-pages-session" "not (c is RanLocally)"
+
+variant "unprotected" expect="runs-in-the-pages-session" description="the reset keeps the first tab, so the remote session's desktop, the second, is closed and shut down" {
+    change "Reset.closeOtherTabs" {
+        description "every tab but the FIRST is closed, the remote session's desktop with them"
+    }
+    add "Reset.closeOtherTabs" {
+        effect instance="d" from="Open" to="Detached"
+    }
+}

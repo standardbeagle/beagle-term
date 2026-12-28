@@ -180,6 +180,17 @@ export function successorForegroundProcessId(
  */
 export type ProcessPresence = 'present' | 'killed' | 'detached';
 
+/**
+ * {@link ProcessPresence} asked of the desktop that holds the process NOW, not the one its connect started on: the
+ * user can move a tab that is still connecting. `elsewhere`: another client moved it to a desktop this window does not
+ * show, so the session belongs to the window that does.
+ */
+export interface ConnectStanding {
+  desktopId: string;
+  presence: ProcessPresence;
+  elsewhere: boolean;
+}
+
 export function processPresence(
   desktops: readonly Pick<Desktop, 'id' | 'processes'>[],
   desktopId: string,
@@ -360,6 +371,8 @@ export interface PendingOverlayRestore {
   round?: unknown;
   /** A draft a closed editor kept (`payload.kept`): restored as kept for its file's next open, never opened. */
   kept?: boolean;
+  /** The record a kept draft came from. */
+  attachmentId?: string;
 }
 
 /**
@@ -407,6 +420,13 @@ export interface DesktopContext {
   getActiveDesktopId(): string | null;
   setActiveDesktopId(id: string | null): void;
   getActiveDesktop(): Desktop | undefined;
+
+  /**
+   * The other machine a line typed in `proc` runs on now, and a machine shell as the process it is (console.svelte.ts).
+   * Handed in, not imported: the console store reads the connections, which read the desktops these stores make up.
+   */
+  shellAt(proc: DesktopProcess | undefined): { processId: string; hostKey: string; sessionManagerId?: string } | undefined;
+  shellRow(processId: string | null | undefined): Pick<DesktopProcess, 'id' | 'name' | 'sessionManagerId' | 'source'> | undefined;
 
   // Desktops that are detached rather than closed — see DetachedDesktop.
   getDetachedDesktops(): DetachedDesktop[];

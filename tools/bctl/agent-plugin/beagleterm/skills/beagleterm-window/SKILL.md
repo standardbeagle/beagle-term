@@ -71,6 +71,9 @@ revision name (`HEAD~2`, `main`, a hash) and needs `git` on this host.
     bctl viewer list
     bctl viewer close diagram.png
 
+A viewer is for a file the user wants to look at. A report or design page you wrote goes to the panel with
+`notice_post {html_file}` (beagleterm-notices), where they can also answer.
+
 A viewer opens over the desktop. With `--panel` it is a pane beside your terminal instead, so the
 user can keep typing to you while a video plays. Use it for anything the user will watch or read
 while they answer you: videos, recordings, screenshots, a folder of results. A folder panel lists

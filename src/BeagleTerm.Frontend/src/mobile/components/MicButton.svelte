@@ -29,9 +29,18 @@
     }
     problem = null;
     const before = value;
+    let written = before;
     live = startDictation(
       {
-        onText: (final, interim) => onvalue(appendDictated(before, [final, interim].filter(Boolean).join(' '))),
+        onText: (final, interim) => {
+          // Sent or edited since: the words so far would bring back what is gone from the box, or undo the edit.
+          if (value !== written) {
+            live?.stop();
+            return;
+          }
+          onvalue(appendDictated(before, [final, interim].filter(Boolean).join(' ')));
+          written = value;
+        },
         onEnd: (error) => {
           live = null;
           problem = error;

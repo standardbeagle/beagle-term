@@ -20,6 +20,8 @@ namespace BeagleTerm.SessionServer.Addons;
 ///     about "What is left on each account"
 ///     added-by "you, in Settings"
 /// }
+/// // In services.kdl (docs/features/services.md) the node is `service`, its booking is `booking`, and it may also say:
+/// //  cwd "~/work/agent"   restart "on-failure"   supervised-by "outside"   recycle after="24h" mem="1g"
 /// off "agent:claude" "status:cmd-1"   // the other things hooked up on this host that are switched off
 /// </code>
 /// </summary>
@@ -34,7 +36,11 @@ internal sealed record AddonEntry(
     int MemoryMb = AddonEntry.DefaultMemoryMb,
     IReadOnlyList<string>? Secrets = null,
     string? About = null,
-    string? AddedBy = null)
+    string? AddedBy = null,
+    string? Cwd = null,
+    string Restart = RestartRules.Always,
+    bool Outside = false,
+    RecycleRules? Recycle = null)
 {
     public const string LocalHost = "local";
     public const double DefaultCores = 0.05;
@@ -87,7 +93,12 @@ internal sealed record AddonEntry(
         {
             var text = string.Join("\u001f", new[] { Name, Command, Host, Service ? "service" : "direct",
                 Cores.ToString("R", CultureInfo.InvariantCulture), MemoryMb.ToString(CultureInfo.InvariantCulture) }.Concat(Args)
-                .Concat((Secrets ?? []).Select(s => "\u001esecret:" + s)));
+                .Concat((Secrets ?? []).Select(s => "\u001esecret:" + s))
+                // Only what a service sets: an add-on's configuration keeps the fingerprint its records were written with.
+                .Concat(Cwd is null ? [] : ["\u001ecwd:" + Cwd])
+                .Concat(Restart == RestartRules.Always ? [] : ["\u001erestart:" + Restart])
+                .Concat(Outside ? ["\u001eoutside"] : [])
+                .Concat(Recycle is null ? [] : ["\u001erecycle:" + Recycle.Stamp]));
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16].ToLowerInvariant();
         }
     }
@@ -140,12 +151,15 @@ internal static class AddonConfigFile
     internal const int MaxBytes = 256 * 1024;
     /// <summary>Other hooked-up things that can be switched off on one host.</summary>
     internal const int MaxOff = 128;
+    /// <summary>What a service's <c>supervised-by</c> says when something other than this server starts it again.</summary>
+    internal const string OutsideWord = "outside";
 
-    public static AddonConfig Parse(string text)
+    public static AddonConfig Parse(string text, SupervisedKind? kind = null)
     {
+        kind ??= SupervisedKind.Addon;
         List<KdlNode> nodes;
         try { nodes = new KdlTreeReader(text).ReadDocument(); }
-        catch (FormatException ex) { return AddonConfig.Unusable($"addons.kdl: {ex.Message}"); }
+        catch (FormatException ex) { return AddonConfig.Unusable($"{kind.FileName}: {ex.Message}"); }
 
         var entries = new List<AddonEntry>();
         var problems = new List<string>();
@@ -154,69 +168,114 @@ internal static class AddonConfigFile
         var off = new List<string>();
         foreach (var node in nodes)
         {
-            if (node.Name == "off")
+            if (node.Name == "off" && !kind.HasRules)
             {
                 off.AddRange(node.Args.OfType<string>().Where(HookedItems.IsSwitchId).Take(MaxOff - off.Count));
                 continue;
             }
-            if (node.Name != "addon") { problems.Add($"line {node.Line}: unknown node '{node.Name}' (expected addon \"<name>\" {{ … }})"); continue; }
+            if (node.Name != kind.Node) { problems.Add($"line {node.Line}: unknown node '{node.Name}' (expected {kind.Node} \"<name>\" {{ … }})"); continue; }
             var name = node.Args.FirstOrDefault() as string;
-            if (!AddonEntry.IsValidName(name)) { problems.Add($"line {node.Line}: an add-on's name is 1-48 letters, digits, '.', '_' or '-'"); continue; }
-            if (!names.Add(name!)) { problems.Add($"line {node.Line}: add-on '{name}' is declared twice; the first one is used"); continue; }
-            if (entries.Count >= AddonEntry.MaxAddons) { held.Add(name!); problems.Add($"line {node.Line}: at most {AddonEntry.MaxAddons} add-ons; '{name}' is ignored"); continue; }
-            if (node.Value("command") is not string command || string.IsNullOrWhiteSpace(command)) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
+            if (!kind.IsValidName(name)) { problems.Add($"line {node.Line}: {kind.One}'s name is {kind.NameRule}"); continue; }
+            if (!names.Add(name!)) { problems.Add($"line {node.Line}: {kind.Name} '{name}' is declared twice; the first one is used"); continue; }
+            if (entries.Count >= kind.Max) { held.Add(name!); problems.Add($"line {node.Line}: at most {kind.Max} {kind.Name}s; '{name}' is ignored"); continue; }
+            if (node.Value("command") is not string command || string.IsNullOrWhiteSpace(command)) { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}' has no command"); continue; }
 
             var args = node.Child("args")?.Args.Select(a => Convert.ToString(a, CultureInfo.InvariantCulture) ?? "").ToList() ?? [];
-            if (args.Count > AddonEntry.MaxArgs) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
-            if (command.Any(char.IsControl) || args.Any(a => a.Any(char.IsControl))) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has a control character in its command or args"); continue; }
+            if (args.Count > AddonEntry.MaxArgs) { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
+            if (command.Any(char.IsControl) || args.Any(a => a.Any(char.IsControl))) { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}' has a control character in its command or args"); continue; }
             var host = node.Value("host") as string is { Length: > 0 } h ? h : AddonEntry.LocalHost;
             var enabled = node.Value("enabled") is not false;
 
             var secrets = node.Child("secrets")?.Args.OfType<string>().Distinct(StringComparer.Ordinal).ToList() ?? [];
             if (secrets.Count > AddonEntry.MaxSecrets || secrets.Any(x => !Secrets.SecretRules.IsValidName(x)))
-            { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}': secrets are names of BeagleTerm secrets, at most {AddonEntry.MaxSecrets}"); continue; }
+            { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}': secrets are names of BeagleTerm secrets, at most {AddonEntry.MaxSecrets}"); continue; }
+
+            string? cwd = null;
+            var restart = RestartRules.Always;
+            var outside = false;
+            RecycleRules? recycle = null;
+            if (kind.HasRules)
+            {
+                cwd = node.Value("cwd") as string is { Length: > 0 } dir ? dir : null;
+                restart = node.Value("restart") as string ?? RestartRules.Always;
+                var by = node.Value("supervised-by") as string;
+                outside = by == OutsideWord;
+                var wrong = cwd is not null && !AddonRules.IsCwd(cwd) ? "its cwd is a full path, or one under ~"
+                    : !RestartRules.IsValid(restart) ? "restart is always, on-failure or never"
+                    : by is not null && !outside ? $"supervised-by is \"{OutsideWord}\", or left out" : null;
+                // Said twice, or in another way, part of it would be dropped unseen.
+                if (node.Props.ContainsKey("recycle") || node.Children.Count(c => c.Name == "recycle") > 1) wrong ??= "recycle is one line in its block: recycle after=\"24h\" mem=\"1g\"";
+                if (wrong is null && node.Child("recycle") is { } r)
+                {
+                    (recycle, wrong) = RecycleRules.Read(r.Props.ToDictionary(p => p.Key,
+                        p => p.Value is string or double ? Convert.ToString(p.Value, CultureInfo.InvariantCulture) : null, StringComparer.Ordinal), wire: false);
+                    // Said as an argument or a child node it would be dropped unseen.
+                    if (wrong is null && (recycle is null || r.Args.Count > 0 || r.Children.Count > 0)) wrong = "recycle is said as recycle after=\"24h\" mem=\"1g\"";
+                    wrong ??= RecycleProblem(outside, node.Child(kind.BookingNode)?.Args.FirstOrDefault() is not false);
+                }
+                // Held, never guessed: a rule read wrong could start again what must not run twice.
+                if (wrong is not null) { held.Add(name!); problems.Add($"line {node.Line}: {kind.Name} '{name}': {wrong}"); continue; }
+            }
 
             var service = true;
             var cores = AddonEntry.DefaultCores;
             var mem = AddonEntry.DefaultMemoryMb;
-            if (node.Child("service") is { } svc)
+            if (node.Child(kind.BookingNode) is { } svc)
             {
                 if (svc.Args.FirstOrDefault() is false) service = false;
                 // The bounds the booking itself checks (LaunchBooking.Service): a value outside them is said, never dropped unseen.
                 if (svc.Props.TryGetValue("cores", out var c))
                 {
                     if (c is double cd && AddonEntry.CoresInBounds(cd)) cores = cd;
-                    else problems.Add($"line {svc.Line}: add-on '{name}': cores is {AddonEntry.CoresBounds}; booked at the default {AddonEntry.DefaultCores}");
+                    else problems.Add($"line {svc.Line}: {kind.Name} '{name}': cores is {AddonEntry.CoresBounds}; booked at the default {AddonEntry.DefaultCores}");
                 }
                 if (svc.Props.TryGetValue("mem", out var m))
                 {
                     if (m is double md && md == Math.Floor(md) && md <= int.MaxValue && AddonEntry.MemoryInBounds((int)md)) mem = (int)md;
-                    else problems.Add($"line {svc.Line}: add-on '{name}': mem is {AddonEntry.MemoryBounds}; booked at the default {AddonEntry.DefaultMemoryMb}");
+                    else problems.Add($"line {svc.Line}: {kind.Name} '{name}': mem is {AddonEntry.MemoryBounds}; booked at the default {AddonEntry.DefaultMemoryMb}");
                 }
             }
             entries.Add(new AddonEntry(name!, command, args, host, enabled, service, cores, mem,
                 secrets.Count > 0 ? secrets : null, AddonEntry.ShownText(node.Value("about") as string, AddonEntry.MaxAboutChars),
-                AddonEntry.ShownText(node.Value("added-by") as string, AddonEntry.MaxAddedByChars)));
+                AddonEntry.ShownText(node.Value("added-by") as string, AddonEntry.MaxAddedByChars), cwd, restart, outside, recycle));
         }
         return new AddonConfig(entries, problems, Held: held, Off: off.Distinct(StringComparer.Ordinal).ToList());
     }
 
+    /// <summary>Why this service cannot be recycled at all; null when it can, where tman does that.</summary>
+    internal static string? RecycleProblem(bool outside, bool booking) =>
+        outside ? "recycle is not for a service that something else restarts"
+        : booking ? null : "recycle needs its booking: tman recycles only what it runs";
+
     /// <summary>The file's text for <paramref name="entries"/>: every value quoted, so it reads back exactly.</summary>
-    public static string Format(IReadOnlyList<AddonEntry> entries, IReadOnlyList<string>? off = null)
+    public static string Format(IReadOnlyList<AddonEntry> entries, IReadOnlyList<string>? off = null, SupervisedKind? kind = null)
     {
+        kind ??= SupervisedKind.Addon;
         var sb = new StringBuilder();
-        sb.Append("// Add-ons: programs BeagleTerm's session server starts with it and keeps running (docs/features/addons.md).\n");
-        sb.Append("// Edit here, in Settings > Add-ons, or with bctl addon add|enable|disable|remove.\n");
+        if (kind.HasRules) sb.Append("// Services: long-running programs BeagleTerm's session server keeps running by their restart rule (docs/features/services.md).\n");
+        else
+        {
+            sb.Append("// Add-ons: programs BeagleTerm's session server starts with it and keeps running (docs/features/addons.md).\n");
+            sb.Append("// Edit here, in Settings > Add-ons, or with bctl addon add|enable|disable|remove.\n");
+        }
         foreach (var e in entries)
         {
-            sb.Append('\n').Append("addon ").Append(Str(e.Name)).Append(" {\n");
+            sb.Append('\n').Append(kind.Node).Append(' ').Append(Str(e.Name)).Append(" {\n");
             sb.Append("    command ").Append(Str(e.Command)).Append('\n');
             if (e.Args.Count > 0) sb.Append("    args ").Append(string.Join(' ', e.Args.Select(Str))).Append('\n');
             if (!string.Equals(e.Host, AddonEntry.LocalHost, StringComparison.OrdinalIgnoreCase)) sb.Append("    host ").Append(Str(e.Host)).Append('\n');
             sb.Append("    enabled ").Append(e.Enabled ? "#true" : "#false").Append('\n');
-            if (!e.Service) sb.Append("    service #false\n");
+            if (kind.HasRules)
+            {
+                if (e.Cwd is { } cwd) sb.Append("    cwd ").Append(Str(cwd)).Append('\n');
+                sb.Append("    restart ").Append(Str(e.Restart)).Append('\n');
+                if (e.Outside) sb.Append("    supervised-by ").Append(Str(OutsideWord)).Append('\n');
+                if (e.Recycle is { } recycle)
+                    sb.Append("    recycle ").Append(string.Join(' ', recycle.Said().Select(w => w.Word + "=" + Str(w.Value)))).Append('\n');
+            }
+            if (!e.Service) sb.Append("    ").Append(kind.BookingNode).Append(" #false\n");
             else if (e.Cores != AddonEntry.DefaultCores || e.MemoryMb != AddonEntry.DefaultMemoryMb)
-                sb.Append("    service cores=").Append(e.Cores.ToString("R", CultureInfo.InvariantCulture))
+                sb.Append("    ").Append(kind.BookingNode).Append(" cores=").Append(e.Cores.ToString("R", CultureInfo.InvariantCulture))
                   .Append(" mem=").Append(e.MemoryMb.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (e.Secrets is { Count: > 0 } secrets) sb.Append("    secrets ").Append(string.Join(' ', secrets.Select(Str))).Append('\n');
             if (e.About is { } about) sb.Append("    about ").Append(Str(about)).Append('\n');
@@ -236,19 +295,20 @@ internal static class AddonConfigFile
     }
 
     /// <summary>Reads the file; a missing file is no add-ons, never an error.</summary>
-    public static AddonConfig Read(string path)
+    public static AddonConfig Read(string path, SupervisedKind? kind = null)
     {
+        kind ??= SupervisedKind.Addon;
         try
         {
             // Only a file that is certainly not there is "no add-ons": File.Exists is also false for a directory this account
             // cannot read just now, and reading that as an empty list would end every add-on that runs.
             try { File.GetAttributes(path); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return AddonConfig.Empty; }
-            return ReadBounded(path, MaxBytes) is { } text ? Parse(text) : AddonConfig.Unusable($"addons.kdl is larger than {MaxBytes / 1024} KB");
+            return ReadBounded(path, MaxBytes) is { } text ? Parse(text, kind) : AddonConfig.Unusable($"{kind.FileName} is larger than {MaxBytes / 1024} KB");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return AddonConfig.Unusable($"addons.kdl could not be read: {ex.GetType().Name}");
+            return AddonConfig.Unusable($"{kind.FileName} could not be read: {ex.GetType().Name}");
         }
     }
 
@@ -283,11 +343,12 @@ internal static class AddonConfigFile
     /// Replaces the file (temp file, flush, rename), creating its directory: never a half-written file, and never one this
     /// daemon would then refuse to read (<see cref="MaxBytes"/>) — that is refused with the file untouched.
     /// </summary>
-    public static async Task WriteAsync(string path, IReadOnlyList<AddonEntry> entries, CancellationToken ct, IReadOnlyList<string>? off = null)
+    public static async Task WriteAsync(string path, IReadOnlyList<AddonEntry> entries, CancellationToken ct, IReadOnlyList<string>? off = null,
+        SupervisedKind? kind = null)
     {
-        var text = Format(entries, off);
+        var text = Format(entries, off, kind);
         if (Encoding.UTF8.GetByteCount(text) > MaxBytes)
-            throw new AddonRefusal("too-large", $"The add-ons' list would be larger than {MaxBytes / 1024} KB; use shorter arguments");
+            throw new AddonRefusal("too-large", $"The {(kind ?? SupervisedKind.Addon).Name}s' list would be larger than {MaxBytes / 1024} KB; use shorter arguments");
         if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
         await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
     }

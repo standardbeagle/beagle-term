@@ -21,10 +21,11 @@ public sealed class ScreenHandlerTests
         public readonly ScriptBridge Bridge = new();
         private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
-        public Rig(bool deviceInput = true)
+        public Rig(bool deviceInput = true, bool atPrompt = true)
         {
             Bridge.On("server.capabilities", deviceInput
-                ? """{"methods":[],"features":["window.remote","input.device"]}"""
+                ? atPrompt ? """{"methods":[],"features":["window.remote","input.atPrompt","input.device"]}"""
+                    : """{"methods":[],"features":["window.remote","input.device"]}"""
                 : """{"methods":[],"features":["window.remote"]}""");
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
@@ -74,6 +75,56 @@ public sealed class ScreenHandlerTests
         any.Bridge.On("process.input", """{"written":true}""");
         await any.SendAsync("screen:inputAny", """{"correlationId":"c2","processId":"p1","data":"MQ==","fullTerminal":false}""");
         Assert.Contains("\"fullTerminal\":true", Assert.Single(any.Bridge.Requests, r => r.Method == "process.input").Params);
+    }
+
+    [Fact]
+    public async Task ANumberedKey_KeepsItsNumber_AndItsAnswerOrRefusalSaysHowFarTheyGot()
+    {
+        const string key = """{"correlationId":"c1","processId":"p1","data":"MQ==","typist":"phone-1","typed":{"run":2,"seq":3,"place":"9.runs"}}""";
+        var rig = new Rig();
+        rig.Bridge.On("process.input", """{"written":true,"typed":{"run":2,"through":3,"shows":"shown","place":"9.runs"}}""");
+        var (_, payload) = await rig.SendAsync("screen:input", key);
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method == "process.input").Params;
+        Assert.Contains("\"typist\":\"phone-1\"", sent);
+        Assert.Contains("\"seq\":3", sent);
+        Assert.Equal(3, payload.GetProperty("typed").GetProperty("through").GetInt32());
+
+        var refused = new Rig();
+        refused.Bridge.Refuse("process.input", -32602, "Not typed", """{"processId":"p1","reason":"typed-elsewhere","typed":{"run":2,"through":2}}""");
+        (_, payload) = await refused.SendAsync("screen:input", key);
+        Assert.Equal("typed-elsewhere", payload.GetProperty("code").GetString());
+        Assert.Equal(2, payload.GetProperty("typedThrough").GetInt32());
+
+        // A no without a reason is still a no, not a lost link.
+        var bare = new Rig();
+        bare.Bridge.Refuse("process.input", -32602, "No", "{}");
+        (_, payload) = await bare.SendAsync("screen:input", key);
+        Assert.Equal("refused", payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task ALineForAPrompt_IsRelayedAsOne_FromAFullTerminalOnly()
+    {
+        var any = new Rig();
+        any.Bridge.On("process.input", """{"written":true}""");
+        await any.SendAsync("screen:inputAny", """{"correlationId":"c1","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.Contains("\"atPrompt\":true", Assert.Single(any.Bridge.Requests, r => r.Method == "process.input").Params);
+
+        var agent = new Rig();
+        agent.Bridge.On("process.input", """{"written":true}""");
+        await agent.SendAsync("screen:input", """{"correlationId":"c2","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.DoesNotContain("atPrompt", Assert.Single(agent.Bridge.Requests, r => r.Method == "process.input").Params);
+    }
+
+    [Fact]
+    public async Task ALineForAPrompt_IsNotSentToADaemonThatWouldTypeItAnywhere()
+    {
+        var rig = new Rig(atPrompt: false);
+        rig.Bridge.On("process.input", """{"written":true}""");
+        var (type, payload) = await rig.SendAsync("screen:inputAny", """{"correlationId":"c1","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.Equal("screen:inputAny:error", type);
+        Assert.Equal("cannot-check", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain(rig.Bridge.Requests, r => r.Method == "process.input");
     }
 
     [Fact]

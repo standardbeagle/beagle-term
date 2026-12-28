@@ -105,11 +105,21 @@ into.
 - `Ctrl+Alt+1…9` retargets to machine N, keeping the shell. It matches on the typed character, so AltGr+7 typing
   `{` is never taken.
 
+### One place
+
+The machine and folder the entry shows are where everything started from it runs, typed commands and slash commands
+alike: `/claude` and `/acp` start as `claude` typed there would. The target captured at the keypress carries the machine
+(`ExecutionTarget.shell`), and `promptPlace` (`stores/prompt-place.ts`) is the one reader of it: the shell, its folder,
+and the process that owns a file opened there. Completion, command help, `/x`, `/tile`, `/task`, `/edit`, `/view`, `/db`,
+`/upload`, `/download`, `/sync`, `/ssh` and `/docker` all go through it. The tab's own session is not a second answer:
+after a `cd` to another host it is still on the first machine, in whatever folder it was left in. While the machine is
+not connected yet, a slash command says so and starts nothing anywhere.
+
 ### `@machine` for one command
 
 At the very start of the line, `@buildhost3 uname -a` runs one command on buildhost3; `@2 ls` names machine 2;
 `@"office build" make` takes a label with spaces. `@(`, `@{`, `@'` and `@"…"` not followed by a space are never read
-as a machine. While the token names a machine, the button is dashed and reads `buildhost3 · pwsh · once`, and the cwd is
+as a machine. A slash command takes it too: `@buildhost3 /claude`. While the token names a machine, the button is dashed and reads `buildhost3 · pwsh · once`, and the cwd is
 buildhost3's. An `@word` that names no machine reads `@word ?`, and Enter asks — `Run it as typed on …` or `Cancel` —
 before anything is sent. Applying a choice in the dialog, or `Ctrl+Alt+N`, while a token is typed removes the token
 and makes the choice sticky; the polite live region says so.
@@ -122,6 +132,9 @@ and makes the choice sticky; the polite live region says so.
 
 Every dispatch claims its accepted row (`waiting → started`) before it runs, so a command runs once.
 
+Ctrl+C takes back a line that was not sent yet (being accepted, or waiting for its machine): it shows as cancelled, runs
+nowhere, and its row is cancelled with the daemon. The states: [ctrl-c-before-sent](../states/ctrl-c-before-sent.md).
+
 ## The list
 
 While the CLI is in front, its list is one feed of every command it ran, on any of its machines, sorted by the
@@ -131,6 +144,8 @@ machine.
 
 - A finished row **collapses** once a newer command has started, unless you opened it; the newest finished one stays
   open until then. Collapsed, it shows its last output line, faint.
+- A message from BeagleTerm, such as an upload's progress, is not a command: it collapses nothing above it and does not
+  count towards the Earlier fold.
 - A **failed** row keeps its last three lines in view under its header, so the reason shows without a click.
 - With two or more machines, **every** row shows its machine in a fixed, right-aligned column; with one, there is
   no column.
@@ -182,9 +197,9 @@ trail:
 - The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
-- **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
-  CLI's target machine, in the folder the CLI's shell there is in — never a second console. With no CLI yet it opens
-  the Connection picker, as before.
+- **New process** (`Shift+Alt+N`, or **New terminal** in the leader menu) opens a terminal pane to the right of
+  the CLI running `pwsh` on the CLI's target machine, in the folder the CLI's shell there is in — never a second
+  console. If there is no CLI yet, it opens the Connection picker.
 - `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
   Against a daemon without console ops they open a tab, as before.
 - Extra shells from before the migration stay as panes with their own minimal entry (see above).

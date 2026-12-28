@@ -10,7 +10,7 @@
 //
 // Safety: a restart never ends the server that holds the terminals (`terminals-kept`), and only a server that died is
 // restarted (`only-a-dead-server-is-restarted`; otherwise the host has a second, empty one). The unprotected variant
-// (unprotected/attach-replaced-race.kdl) is the old rule, no socket means no server: statewalk check finds that the new
+// (variant `unprotected`) is the old rule, no socket means no server: statewalk check finds that the new
 // server binds between the look and the restart, and the restart ends it.
 //
 // The wait has a bound, and the model takes the new server to bind within it: one that takes longer is restarted as a
@@ -98,3 +98,17 @@ machine "Attach" {
 
 invariant "terminals-kept" "not (a is Killed)"
 invariant "only-a-dead-server-is-restarted" "w is Restarted => d is Crashed"
+
+variant "unprotected" expect="only-a-dead-server-is-restarted terminals-kept" description="no socket means no server, so it is restarted" {
+    remove "Attach.Waiting"
+    remove "Attach.wait"
+    remove "Attach.findSuccessor"
+    change "Attach.giveUp" {
+        description "the window looks for a server, finds none, and decides on a restart at once"
+    }
+    remove "Attach.giveUp" "move" from="Waiting"
+    change "Attach.giveUp" "requires" from="d is Crashed" to="not (a is Listening)"
+    add "Attach.giveUp" {
+        move from="Closed" to="Restarting"
+    }
+}

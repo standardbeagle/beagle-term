@@ -51,29 +51,13 @@ export default async (d) => {
 
   await vo;
   vo = d.say('n4', {wait: false});
-  // Go to knows PowerShell: a command opens as a form; "tour" starts the tour.
+  // Go to knows PowerShell: a command opens as a form.
   await chord(page, 'Control+Alt+G', 'Ctrl + Alt + G');
   const search = page.locator('[aria-label="Search terminals"]');
   await search.waitFor({state: 'visible', timeout: 10_000});
   await page.keyboard.type('Get-Process', {delay: 70});
   await d.mark('goto');
   await d.sleep(2200);
-  await search.fill('');
-  await page.keyboard.type('tour', {delay: 90});
-  await d.sleep(1000);
-  await page.keyboard.press('Enter');
-  const tour = page.locator('[data-testid="assist-tour"]');
-  await tour.waitFor({state: 'visible', timeout: 10_000});
-  await d.mark('tour');
-  await vo;
-  vo = d.say('n5', {wait: false});
-  for (let i = 0; i < 5; i++) {
-    await d.sleep(2300);
-    await clickOn(page, tour.getByRole('button', {name: 'Next'}));
-  }
-  await d.sleep(2300);
-  await d.mark('tourend');
-  await clickOn(page, tour.getByRole('button', {name: /Done|Close/}).first());
   await vo;
   await d.sleep(800);
 };

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isTouchFirst, linkActions, linksOnRows, linkText, type LinkSurface } from './link-actions';
+import { isTouchFirst, linkActions, linksOnRows, linkText, onComputerOnly, type LinkSurface } from './link-actions';
 
 const ids = (link: Parameters<typeof linkActions>[0], s: LinkSurface) => linkActions(link, s).map((a) => a.id);
 
@@ -17,6 +17,28 @@ describe('a web address’s menu', () => {
   it('phone (no browser panel): open in the browser, or copy', () => {
     const a = linkActions({ kind: 'url', url: 'https://x.dev' }, phone);
     expect(a.map((x) => [x.id, x.label])).toEqual([['open', 'Open in browser'], ['copy-link', 'Copy link']]);
+  });
+
+  it('a page on the computer itself is never opened on the phone, only there', () => {
+    for (const url of ['http://localhost:5173/', 'https://127.0.0.1/x', 'http://[::1]:80/', 'http://0.0.0.0:3000']) {
+      const link = { kind: 'url', url } as const;
+      expect(onComputerOnly(link), url).toBe(true);
+      expect(linkActions(link, { ...phone, hasComputer: true }).map((x) => x.label)).toEqual(['Open on the computer', 'Copy link']);
+      expect(ids(link, phone)).toEqual(['copy-link']);
+      expect(ids(link, desktop)).toEqual(['open-system', 'open-panel', 'copy-link']);
+    }
+    expect(onComputerOnly({ kind: 'url', url: 'https://localhost.example.com/' })).toBe(false);
+  });
+
+  it('a plain-HTTP page on the computer opens on the phone where the host does that', () => {
+    const pages = { ...phone, hasPages: true };
+    const link = { kind: 'url', url: 'http://localhost:5173/' } as const;
+    const offered = linkActions(link, { ...pages, hasComputer: true });
+    expect(offered.map((x) => x.label)).toEqual(['Open on this phone', 'Open on the computer', 'Copy link']);
+    expect(offered.filter((x) => x.primary).map((x) => x.id)).toEqual(['open-on-phone']);
+    expect(ids(link, pages)).toEqual(['open-on-phone', 'copy-link']);
+    expect(ids({ kind: 'url', url: 'https://localhost:5173/' }, pages)).toEqual(['copy-link']);
+    expect(ids({ kind: 'url', url: 'http://x.dev/' }, pages)).toEqual(['open', 'copy-link']);
   });
 });
 

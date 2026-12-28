@@ -10,12 +10,13 @@
  * the models (tests/Statewalk/models/outbox-answer.kdl); only this shows the page, two daemons and the window that carries between them together.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { checkSshFixturePort, closeAllSessions, desktopSidebar, isWindows, sshFixtureSkipReason, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
+import { openFromMarker, pickOption } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ALIAS = 'beagle-test-ssh-away';
@@ -26,7 +27,12 @@ const HOST = `workspace://testuser@${ALIAS}`;
 /** Docker, in WSL on Windows, where a shell reads the arguments again: none here has anything for it to expand. */
 function docker(args: string[], input?: Buffer | string): string {
   const [file, argv] = isWindows ? ['wsl', ['docker', ...args]] as const : ['docker', args] as const;
-  return execFileSync(file, argv, { input, encoding: 'utf8', timeout: 60_000, stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+  const began = Date.now();
+  const ran = spawnSync(file, argv, { input, encoding: 'utf8', timeout: 60_000, stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+  if (ran.status === 0 && !ran.error) return ran.stdout;
+  // wsl.exe writes its own errors to stdout, as UTF-16: without it such a failure has no reason at all.
+  const told = `${ran.stderr ?? ''}${ran.stdout ?? ''}`.replaceAll('\0', '').trim().slice(-500);
+  throw new Error(`${file} ${argv.slice(0, 8).join(' ')} ended with ${ran.error?.message ?? ran.signal ?? ran.status} after ${Date.now() - began} ms: ${told || 'it said nothing'}`);
 }
 const onHost = (...argv: string[]) => docker(['exec', '-u', 'testuser', CONTAINER, ...argv]);
 function writeOnHost(path: string, content: Buffer | string): void {
@@ -53,7 +59,7 @@ sleep 900
 `;
 
 const active = '.desktop-content:not(.hidden)';
-const column = (page: Page) => page.locator(`${active} [data-testid="notice-column"]`);
+const column = (page: Page) => page.locator(`[data-testid="notice-column"]`);
 const note = (page: Page) => column(page).getByTestId('given-note');
 
 /** The host's connection as the page has it; with `again`, also asks to connect now instead of at the next of its own tries. */
@@ -115,8 +121,8 @@ async function askThenLose(page: Page, title: string): Promise<void> {
   await expect.poll(() => said(`${dir}/said`), { timeout: 60_000, message: 'the program on the host never asked' }).toContain('asked');
 
   const marker = page.locator(`${active} [data-testid="post-marker"]`).first();
-  await expect(marker, 'its terminal shows no question').toBeVisible({ timeout: 45_000 });
-  await marker.click();
+  await expect(marker, 'its terminal has no question').toBeAttached({ timeout: 45_000 });
+  await openFromMarker(page, marker, title);
   await expect(column(page)).toContainText(title, { timeout: 15_000 });
   await waitForLayoutPersisted(page);
 
@@ -126,7 +132,7 @@ async function askThenLose(page: Page, title: string): Promise<void> {
 
 /** The user answers, and sees that the answer waits for the host. */
 async function answerMeanwhile(page: Page, choice: string): Promise<void> {
-  await column(page).locator(`[data-testid="post-question"] [data-option="${choice}"]`).click();
+  await pickOption(column(page).locator(`[data-testid="post-question"] [data-option="${choice}"]`));
   await column(page).getByTestId('post-send').click();
   await expect(note(page)).toContainText('Waiting for', { timeout: 60_000 });
   await expect(note(page)).toContainText(ALIAS);

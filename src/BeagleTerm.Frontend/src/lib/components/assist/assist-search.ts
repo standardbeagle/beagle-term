@@ -1,13 +1,12 @@
 /**
- * The help and assist entries in Go to (Ctrl+Alt+G) — the window's command palette: open a command as a form, take
- * the tour, switch the pipeline X-ray, open the assist settings. Registered once, at startup (App.svelte).
+ * The help and assist entries in Go to (Ctrl+Alt+G) — the window's command palette: open a command as a form,
+ * switch the pipeline X-ray, open the assist settings. Registered once, at startup (App.svelte).
  */
 import { registerSearchSource, type SearchHit } from '$lib/utils/search-sources';
 import { commandForm } from '$lib/stores/command-form.svelte';
 import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
 import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
 import { assistEnabled } from '$lib/stores/assist-preferences.svelte';
-import { assistTourControl } from './assist-tour.svelte';
 
 function matches(query: string, ...words: string[]): number {
   const q = query.trim().toLowerCase();
@@ -27,9 +26,6 @@ export function assistHits(query: string, activeSessionManagerId: () => string |
       activate: { to: 'call', run: () => commandForm.open({ command: q, sessionManagerId: activeSessionManagerId() }) },
     });
   }
-  const tour = matches(q, 'tour', 'welcome', 'getting started', 'help');
-  if (tour) hits.push({ key: 'tour', title: 'Take the PowerShell tour', subtitle: 'Grids, $sel, pipeline X-ray, forms, explain', badge: 'help', score: tour,
-    activate: { to: 'call', run: () => assistTourControl.start() } });
   const xray = matches(q, 'x-ray', 'xray', 'pipeline');
   if (xray) hits.push({ key: 'xray', title: `Pipeline X-ray: turn ${xrayEnabled.value ? 'off' : 'on'}`, badge: 'setting', score: xray,
     activate: { to: 'call', run: () => xrayEnabled.set(!xrayEnabled.value) } });

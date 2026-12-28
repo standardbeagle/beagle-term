@@ -14,7 +14,11 @@ import (
 func backlogMCPTools() []mcpTool {
 	project := str("A project key, name or path inside a checkout. Default: the project of your working directory.")
 	id := str("The item id (bl_…) backlog_add or backlog_list returned.")
-	return []mcpTool{
+	model := str("The model it runs on, from backlog_source_list's agents. Default: what the agent's CLI is set to.")
+	effort := str("The reasoning effort, from the same list. An agy model's name says it already. Default: as the CLI is set.")
+	rules := map[string]any{"type": "array", "items": map[string]any{"type": "object"},
+		"description": "Tasks with a tag start on another agent: [{tag, agent, model?, effort?}], e.g. {tag: \"neon\", agent: \"agy\", model: \"gemini-4-neon-high\"}. The first that fits counts."}
+	return append(backlogReadyMCPTools(), []mcpTool{
 		{
 			Name: "backlog_add",
 			Description: "Queue a new agent session (claude or agy) for a project instead of starting it now; the session " +
@@ -26,6 +30,8 @@ func backlogMCPTools() []mcpTool {
 				"project":  project,
 				"cwd":      str("Directory to start it in (absolute on the host). Default: the project's root."),
 				"agent":    {"type": "string", "enum": backlogAgents, "description": "claude (default) | agy."},
+				"model":    model,
+				"effort":   effort,
 				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
 				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default) | low."},
 				"desktop":  str("The desktop (id or name) to put its terminal on when it starts."),
@@ -35,6 +41,7 @@ func backlogMCPTools() []mcpTool {
 			}, "prompt"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Agent: strArg(a, "agent"),
+					Model: strArg(a, "model"), Effort: strArg(a, "effort"),
 					Prompt: strArg(a, "prompt"), Title: strArg(a, "title"), Priority: strArg(a, "priority"),
 					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"}}
 				if est, ok, err := objArg(a, "estimate"); err != nil {
@@ -70,9 +77,9 @@ func backlogMCPTools() []mcpTool {
 		},
 		{
 			Name: "backlog_list",
-			Description: "List the backlog of queued agent sessions, grouped by project: each item's state (queued, starting, " +
-				"running, failed, finished), priority, title, what a queued one waits for (waitingText) and the processId a " +
-				"started one runs in, with slot for an idle one (finished and waiting for the user, or why it still counts); " +
+			Description: "List the backlog of agent sessions, grouped by project: each item's state (entered, ready, queued on a host without plans, " +
+				"starting, running, failed, finished), its plan and why it is not ready (planning), priority, title, what a queued one waits for (waitingText) and the processId a " +
+				"started one runs in, with slot for an idle one (finished, waiting without counting, or why it still counts); " +
 				"plus whether starting is paused and running/maxRunning. Finished items only with all.",
 			InputSchema: schema(map[string]map[string]any{
 				"project": str("Only this project (a key, name or path). Default: every project on this host."),
@@ -172,6 +179,15 @@ func backlogMCPTools() []mcpTool {
 			handler:     backlogByProject("backlog.resume"),
 		},
 		{
+			Name: "backlog_limit",
+			Description: "Set how many agents this host runs at once, for good. With fewer than now none is ended: no new one starts until enough have finished. " +
+				"Only when the user asks for it.",
+			InputSchema: schema(map[string]map[string]any{"most": {"type": "integer", "minimum": 1, "maximum": backlogMostRunning, "description": "The most agents at once."}}, "most"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return backlogCall(s, a, "backlog.limit", map[string]any{"most": int(numArg(a, "most", 0))})
+			},
+		},
+		{
 			Name:        "backlog_retry",
 			Description: "Queue a failed or finished item again (its attempts start over).",
 			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
@@ -187,7 +203,7 @@ func backlogMCPTools() []mcpTool {
 		{
 			Name: "backlog_source_list",
 			Description: "List the backlog's sources: other trackers (worktrack, …) whose ready tasks are imported into a project's " +
-				"queue, each with what its last pull found; and the kinds this host has with the settings each takes.",
+				"queue, each with what its last pull found; and the kinds this host has with the settings each takes, and the models and efforts each agent takes.",
 			InputSchema: schema(map[string]map[string]any{}),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -204,6 +220,9 @@ func backlogMCPTools() []mcpTool {
 				"project":  project,
 				"settings": map[string]any{"type": "object", "description": "The adapter's settings as strings, e.g. {\"workspace\": \"alpha\", \"tag\": \"agent\"}."},
 				"agent":    {"type": "string", "enum": backlogAgents, "description": "Which agent its items start: claude (default) | agy."},
+				"model":    model,
+				"effort":   effort,
+				"rules":    rules,
 			}, "kind"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				kind, err := requireStr(a, "kind")
@@ -228,10 +247,40 @@ func backlogMCPTools() []mcpTool {
 					project, _ = os.Getwd()
 				}
 				params := map[string]any{"kind": kind, "project": project, "settings": settings}
-				if ag := strArg(a, "agent"); ag != "" {
-					params["agent"] = ag
+				if err := sourceStartArgs(a, params); err != nil {
+					return "", err
 				}
 				return backlogCall(s, a, "backlog.addSource", params)
+			},
+		},
+		{
+			Name: "backlog_source_update",
+			Description: "Change what a source's items start (agent, model, effort, tag rules), for those it imports from now on. " +
+				"What is left out stays; an empty model or effort is the CLI's own setting, and rules replaces them all. Returns {source}.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":              str("The source id (src_…) backlog_source_list returned."),
+				"agent":           {"type": "string", "enum": backlogAgents, "description": "claude | agy."},
+				"model":           model,
+				"effort":          effort,
+				"rules":           rules,
+				"ask_permissions": flag("Take back the leave to run agy without permission questions. Only the user can give it, in the window."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				params := map[string]any{"id": id}
+				if err := sourceStartArgs(a, params); err != nil {
+					return "", err
+				}
+				if boolArg(a, "ask_permissions") {
+					params["skipPermissions"] = false
+				}
+				if len(params) == 1 {
+					return "", errors.New("give what to change: agent, model, effort, rules or ask_permissions")
+				}
+				return backlogCall(s, a, "backlog.updateSource", params)
 			},
 		},
 		{
@@ -241,7 +290,26 @@ func backlogMCPTools() []mcpTool {
 			Annotations: destructive,
 			handler:     backlogByID("backlog.removeSource"),
 		},
+	}...)
+}
+
+// sourceStartArgs puts what a source's items start into params: only what was given, an empty model or effort included.
+func sourceStartArgs(a, params map[string]any) error {
+	for _, name := range []string{"agent", "model", "effort"} {
+		if v, ok := a[name].(string); ok && (v != "" || name != "agent") {
+			params[name] = v
+		}
 	}
+	raw, ok := a["rules"]
+	if !ok || raw == nil {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return errors.New("rules must be a list of {tag, agent, model?, effort?}")
+	}
+	params["rules"] = list
+	return nil
 }
 
 func backlogByID(method string) func(s *mcpServer, a map[string]any) (string, error) {

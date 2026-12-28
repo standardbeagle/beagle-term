@@ -56,6 +56,24 @@ public sealed class SurfaceMessageHandlerTests
     }
 
     [Fact]
+    public async Task PageRead_ForwardsOnePart_AndTheWindowSaysItReadsPages()
+    {
+        var hash = new string('a', 64);
+        var rig = new Rig();
+        rig.Bridge.On("page.read", "{\"hash\":\"" + hash + "\",\"offset\":3,\"bytes\":5,\"data\":\"aGk=\"}");
+        var (type, payload) = await rig.SendAsync("page:read", "{\"correlationId\":\"c9\",\"hash\":\"" + hash + "\",\"offset\":3}");
+        Assert.Equal("page:read:result", type);
+        Assert.Equal(5, payload.GetProperty("bytes").GetInt32());
+        Assert.Equal("aGk=", payload.GetProperty("data").GetString());
+        Assert.Contains("\"offset\":3", Assert.Single(rig.Bridge.Requests).Item2);
+
+        var list = new Rig();
+        list.Bridge.On("surface.list", """{"surfaces":[]}""");
+        await list.SendAsync("surface:list", "{}");
+        Assert.Contains("\"pages\":true", Assert.Single(list.Bridge.Requests).Item2);
+    }
+
+    [Fact]
     public async Task Action_ForwardsTheValues()
     {
         var rig = new Rig();
@@ -170,6 +188,38 @@ public sealed class SurfaceMessageHandlerTests
         var (method, sent) = Assert.Single(rig.Bridge.Requests);
         Assert.Equal("surface.close", method);
         Assert.Contains("\"by\":\"user\"", sent);
+    }
+
+    [Fact]
+    public async Task UsePick_SendsTheTickedRowsOfThatWait()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.usePick", """{"used":2}""");
+
+        var (type, payload) = await rig.SendAsync("surface:usePick",
+            """{"correlationId":"c1","ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":["3","0"]}""");
+
+        Assert.Equal("surface:usePick:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("surface.usePick", method);
+        Assert.Equal("""{"ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":["3","0"]}""", sent);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[1]")]
+    [InlineData("\"0\"")]
+    [InlineData("[\"\"]")]
+    public async Task UsePick_RefusesRowsThatAreNotRowIds_WithoutAskingTheHost(string rows)
+    {
+        var rig = new Rig();
+
+        var (type, _) = await rig.SendAsync("surface:usePick",
+            $$"""{"ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":{{rows}}}""");
+
+        Assert.Equal("surface:usePick:error", type);
+        Assert.Empty(rig.Bridge.Requests);
     }
 
     private const string Press =

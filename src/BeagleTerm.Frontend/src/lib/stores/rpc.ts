@@ -125,6 +125,10 @@ export interface RpcOptions {
   errorField?: boolean;
 }
 
+/** The failure of a request that never left this page: `LINK_DOWN_CODE` in its payload tells it from one that may have arrived. */
+const notSent = (code: RpcFailureCode, method: string, correlationId: string): RpcError =>
+  new RpcError(code, method, correlationId, `${method}: not sent, the link to the backend is down`, { code: LINK_DOWN_CODE });
+
 /** A settled request, for callers that would rather branch than catch. */
 export type RpcOutcome<T> =
   | { ok: true; value: T }
@@ -295,7 +299,9 @@ export function tryRequest<TResult = unknown>(
       // A request that failed without a reply may still be sitting in the bus's reconnect-gap
       // queue, waiting to be replayed to a backend whose answer nobody will read. Pull it out:
       // the caller has been told it failed, and a request must not run after that.
-      if (!outcome.ok) discardQueued(correlationId);
+      // If it was still there it never left this page, and the failure says so.
+      if (!outcome.ok && discardQueued(correlationId) && outcome.error.code !== 'aborted')
+        outcome = { ok: false, error: notSent(outcome.error.code, method, correlationId) };
       resolve(outcome as RpcOutcome<TResult>);
     }
 
@@ -381,8 +387,7 @@ export function tryRequest<TResult = unknown>(
     if (neverSent(outcome)) {
       settle({
         ok: false,
-        error: new RpcError('disconnected', method, correlationId,
-          `${method}: not sent, the link to the backend is down`, { code: LINK_DOWN_CODE })
+        error: notSent('disconnected', method, correlationId)
       });
     }
   });

@@ -107,6 +107,42 @@ func TestParseWindowCLI_PrimaryFlagsAndAbsolutePaths(t *testing.T) {
 	}
 }
 
+// The window reads the column as text: --column was parsed as the editor's cursor column, a number, so
+// a type was refused here and a position by the window, and no `bctl dock move` worked.
+func TestParseWindowCLI_DockMoveColumn(t *testing.T) {
+	v := findWindowVerb("dock", "move")
+	for _, c := range []struct {
+		in           []string
+		process, col string
+	}{
+		{[]string{"p1", "compact"}, "p1", "compact"},
+		{[]string{"p1", "2"}, "p1", "2"},
+		{[]string{"p1", "--column", "2"}, "p1", "2"},
+		{[]string{"dev", "server", "--column=preview"}, "dev server", "preview"},
+		{[]string{"dev", "server", "preview"}, "dev server", "preview"},
+		{[]string{"--process", "p1", "compact"}, "p1", "compact"},
+	} {
+		raw, _, err := parseWindowCLI(v, c.in, "", nil)
+		if err != nil {
+			t.Fatalf("%v: %v", c.in, err)
+		}
+		args, err := windowArgs(v, raw, "")
+		if err != nil || args["process"] != c.process || args["column"] != c.col {
+			t.Errorf("%v: got %v, %v", c.in, args, err)
+		}
+	}
+	raw, _, _ := parseWindowCLI(v, []string{"p1"}, "", nil)
+	if _, err := windowArgs(v, raw, ""); err == nil || !strings.Contains(err.Error(), "column") {
+		t.Errorf("a move with no column must be refused, got %v", err)
+	}
+	if _, _, err := parseWindowCLI(v, []string{"p1", "2", "--process", "p2"}, "", nil); err == nil {
+		t.Error("two processes must be refused, not one of them dropped")
+	}
+	if args, err := windowArgs(v, map[string]any{"process": "p1", "column": float64(2)}, ""); err != nil || args["column"] != "2" {
+		t.Errorf("a position sent as a number must reach the window as text, got %v, %v", args, err)
+	}
+}
+
 func TestParseWindowCLI_ViewerOpenPanelFlag(t *testing.T) {
 	cwd := t.TempDir()
 	v := findWindowVerb("viewer", "open")

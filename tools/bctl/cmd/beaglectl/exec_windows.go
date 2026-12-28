@@ -20,7 +20,8 @@ func run(target string, args []string) int {
 	cmd := exec.Command(target, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// Ctrl+C reaches every process on the console; bctl decides what it means, and this one waits.
-	signal.Ignore(os.Interrupt)
+	// Handled, not ignored: on Windows an ignored one still ends this process, and the job bctl with it.
+	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: could not run %s: %v\n", oldName, target, err)
 		return 126

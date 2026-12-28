@@ -14,7 +14,7 @@ internal sealed class WorktrackTasks
     /// <summary>Workspaces come and go rarely; a refresh reads them again.</summary>
     internal static readonly TimeSpan WorkspacesFresh = TimeSpan.FromMinutes(5);
     internal const int MaxShown = 200;
-    internal const int MaxRepos = 128;
+    internal const int MaxRepos = GitHubRepos.MaxRepos;
     internal const int PageSize = 100;
     /// <summary>How far one read goes. What lies beyond it is said (<see cref="TrackedTasks.More"/>), not dropped in silence.</summary>
     internal const int MaxPages = 20;
@@ -67,11 +67,29 @@ internal sealed class WorktrackTasks
     /// <summary>Answers within <see cref="AskerWaits"/>: a slow server must not hold back what else the project shows.</summary>
     public async Task<TrackedTasks> GetAsync(string? origin, bool refresh, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(origin)) return new TrackedTasks(TrackedTaskStates.NoWorkspace, "This project has no repository address to find its tasks by");
-        Repo repo;
+        if (string.IsNullOrEmpty(origin)) return NoAddress;
+        var repo = RepoOf(origin);
+        var read = repo.Read.GetAsync(refresh, ct);
+        try { return (await read.WaitAsync(AskerWaits, _time, ct).ConfigureAwait(false)).Tasks; }
+        catch (TimeoutException) when (!read.IsCompleted) { return Failed(repo.Last, TrackedTaskStates.Reading).Tasks; }
+    }
+
+    /// <summary>As <see cref="GetAsync"/>, for one who can wait until the read has ended.</summary>
+    internal Task ReadAsync(string origin, bool refresh, CancellationToken ct) => RepoOf(origin).Read.GetAsync(refresh, ct);
+
+    /// <summary>The last answer about a repository's tasks, however old and without asking worktrack; null when they were never read. The same object until another read ends.</summary>
+    internal TrackedTasks? Peek(string? origin) => string.IsNullOrEmpty(origin) ? NoAddress : LastOf(origin)?.Tasks;
+
+    /// <summary>Whether the last read of a repository's tasks was tried this long ago, or never; false without an address.</summary>
+    internal bool IsOlder(string? origin, TimeSpan than) => !string.IsNullOrEmpty(origin) && (LastOf(origin) is not { } last || !Younger(last.TriedAt, than));
+
+    private Held? LastOf(string origin) { lock (_gate) return _repos.TryGetValue(origin, out var repo) ? repo.Last : null; }
+
+    private Repo RepoOf(string origin)
+    {
         lock (_gate)
         {
-            if (!_repos.TryGetValue(origin, out repo!))
+            if (!_repos.TryGetValue(origin, out var repo))
             {
                 if (_repos.Count >= MaxRepos)
                     foreach (var old in _repos.Where(r => !r.Value.Read.Busy).OrderBy(r => r.Value.AskedAt).Take(MaxRepos / 4).ToList())
@@ -81,10 +99,8 @@ internal sealed class WorktrackTasks
                 _repos[origin] = repo = made;
             }
             repo.AskedAt = _time.GetUtcNow();
+            return repo;
         }
-        var read = repo.Read.GetAsync(refresh, ct);
-        try { return (await read.WaitAsync(AskerWaits, _time, ct).ConfigureAwait(false)).Tasks; }
-        catch (TimeoutException) when (!read.IsCompleted) { return Failed(repo.Last, TrackedTaskStates.Reading).Tasks; }
     }
 
     private async Task<Held> ReadAsync(string origin, Repo repo, bool forced)
@@ -250,6 +266,8 @@ internal sealed class WorktrackTasks
 
     private Held Failed(Held? last, string state) =>
         new(last?.Tasks.ReadAt is null || state == TrackedTaskStates.NoWorkspace ? Without(state) : last.Tasks with { State = state, Text = TextOf(state) }, _time.GetUtcNow());
+
+    private static readonly TrackedTasks NoAddress = new(TrackedTaskStates.NoWorkspace, "This project has no repository address to find its tasks by");
 
     private static TrackedTasks Without(string state) => new(state, TextOf(state));
 

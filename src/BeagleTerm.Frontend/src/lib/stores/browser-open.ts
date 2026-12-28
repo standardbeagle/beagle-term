@@ -48,6 +48,8 @@ export interface UrlRequestedPayload {
    * `sourceId`, a PTY session id or a daemon process id. Resolved through `sessionManagerOf`.
    */
   sourceId?: string | null;
+  /** The user followed the link on another device (`process.followUrl`); no program asked for the page. */
+  followed?: boolean;
 }
 
 export interface EnsuredPort {
@@ -95,7 +97,7 @@ function isWebUrl(u: URL | null): u is URL {
 /** The port a loopback http(s) address points at, or null when it is not one. */
 export function loopbackPort(url: string): number | null {
   const u = parse(url);
-  if (!isWebUrl(u) || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return null;
+  if (!isWebUrl(u) || !(LOOPBACK_HOSTS.has(u.hostname) || u.hostname.endsWith('.localhost'))) return null;
   if (u.port) return Number(u.port);
   return u.protocol === 'https:' ? 443 : 80;
 }
@@ -163,6 +165,8 @@ export interface Reached {
   notes: string[];
   /** Whether any note is a problem rather than news. */
   trouble: boolean;
+  /** The page's own port is on the host and could not be brought here: this address is another page, or none. */
+  unreachable?: true;
 }
 
 /**
@@ -170,13 +174,15 @@ export interface Reached {
  * (`forward:ensure`) for that host's session manager, and the page's own address is moved onto the
  * local port. A redirect port inside the query is forwarded but never rewritten (see the module note).
  * Without a session manager the address is taken as one on this machine and returned as it is.
+ * `pageOnly`: only the page's own port; what its query names is another device's word.
  * Shared by `$BROWSER` opens (`handleUrlRequested`) and a terminal's `bctl open --panel` /
  * `browser open|navigate` (browser-panels), so the two cannot disagree about where a page is.
  */
 export async function reachUrl(original: string, sessionManagerId: string | null | undefined,
-  ensurePort: BrowserOpenDeps['ensurePort']): Promise<Reached> {
+  ensurePort: BrowserOpenDeps['ensurePort'], pageOnly = false): Promise<Reached> {
   let url = original;
   let forwarded = false;
+  let unreachable = false;
   const notes: string[] = [];
   if (sessionManagerId) {
     const { page, redirects } = loopbackTargets(original);
@@ -191,10 +197,11 @@ export async function reachUrl(original: string, sessionManagerId: string | null
             : `Port ${page} on the host is forwarded to local port ${ensured.localPort}.`);
         }
       } catch (err) {
-        notes.push(`Port ${page} could not be forwarded from the host (${message(err)}); the page may not load.`);
+        unreachable = true;
+        notes.push(`Port ${page} could not be forwarded from the host (${message(err)}).`);
       }
     }
-    for (const port of redirects) {
+    for (const port of pageOnly ? [] : redirects) {
       try {
         const ensured = await ensurePort(sessionManagerId, port);
         if (ensured.localPort !== port) {
@@ -207,19 +214,21 @@ export async function reachUrl(original: string, sessionManagerId: string | null
       }
     }
   }
-  return { url, forwarded, notes, trouble: notes.some((n) => /could not|will not|busy/.test(n)) };
+  return { url, forwarded, notes, trouble: notes.some((n) => /could not|will not|busy/.test(n)), ...(unreachable ? { unreachable } : {}) };
 }
 
 /** What a caller that shows its own error (a surface's button) is told when a page did not open. */
 export const PAGE_NOT_OPENED = 'The page could not be opened.';
+export const ONLY_ON_ITS_HOST = 'It is an address on the computer the page came from, which cannot be reached from here.';
+export const ADDRESS_NOT_OPENED = 'The address could not be opened.';
 export const NOT_A_WEB_ADDRESS = 'Only http and https addresses open as web pages.';
 
 /**
  * Opens the page. Resolves to null when it opened, else to a short allowlisted reason — the detail
  * (the address, what failed) is in the error toast this raises, so a caller that has its own error
- * line (`SurfaceCard`) can say the press failed without repeating it.
+ * line (`SurfaceCard`) can say the press failed without repeating it. `followed`: the user followed a link in the app.
  */
-export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<string | null> {
+export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps, followed = false): Promise<string | null> {
   const original = typeof payload.url === 'string' ? payload.url : '';
   if (!isWebUrl(parse(original))) return NOT_A_WEB_ADDRESS;
   const panel = resolveOpenTarget(payload.target, deps, original) === 'panel';
@@ -227,7 +236,12 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
   const sessionManagerId = payload.sessionManagerId || payload.sessionId
     || (source ? deps.sessionManagerOf?.(source) : undefined) || null;
 
-  const { url, notes, trouble } = await reachUrl(original, sessionManagerId, deps.ensurePort);
+  const { url, notes, trouble, unreachable } = await reachUrl(original, sessionManagerId, deps.ensurePort, payload.followed);
+  if (unreachable && followed) {
+    // The same address here is this computer's own page. (A program that asked for a page may still bring it up.)
+    deps.notify('Could not open the page', `${original} — ${ONLY_ON_ITS_HOST} ${notes.join(' ')}`, 'error');
+    return ONLY_ON_ITS_HOST;
+  }
   try {
     if (panel) {
       const desktopId = deps.desktopFor(payload.processId);
@@ -258,7 +272,7 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
   let unsubscribe: (() => void) | null = null;
   return {
     start() {
-      unsubscribe ??= deps.subscribe((p) => { void handleUrlRequested(p, deps); });
+      unsubscribe ??= deps.subscribe((p) => { void handleUrlRequested(p, deps, p.followed); });
       active = deps;
     },
     stop() {
@@ -279,10 +293,24 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
  * the opener: in the desktop window it opens a bare WebView with none of the user's sign-ins.
  */
 export function openPage(request: UrlRequestedPayload): Promise<string | null> {
-  if (active) return handleUrlRequested(request, active);
+  if (active) return handleUrlRequested(request, active, true);
   if (typeof request.url !== 'string' || !isWebUrl(parse(request.url))) return Promise.resolve(NOT_A_WEB_ADDRESS);
+  // Without the opener nothing forwards a host's port, and here the address would be another machine's.
+  if ((request.sessionManagerId || request.processId) && loopbackPort(request.url) !== null) return Promise.resolve(ONLY_ON_ITS_HOST);
   (nativeOpen ?? window.open)(request.url, '_blank', 'noopener');
   return Promise.resolve(null);
+}
+
+/** Hands a `mailto:` or `tel:` address to this machine's app for it. The address is in the message when that fails. */
+export async function openInSystemApp(url: string): Promise<string | null> {
+  if (!active) return ADDRESS_NOT_OPENED;
+  try {
+    await active.openExternal(url);
+  } catch (err) {
+    active.notify('Could not open the address', `${url} — ${message(err)}.`, 'error');
+    return ADDRESS_NOT_OPENED;
+  }
+  return null;
 }
 
 /**

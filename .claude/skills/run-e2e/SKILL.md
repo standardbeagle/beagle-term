@@ -9,17 +9,17 @@ disable-model-invocation: true
 ## 速起
 
 ```bash
-# 1. Start backend (with mock Claude for AI tests)
-PSHOME=$(dirname $(which pwsh)) BEAGLE_CLAUDE_PATH="node C:/Users/dev/work/beagle-term/tests/playwright/fixtures/mock-claude.js" nohup dotnet run --project src/BeagleTerm/BeagleTerm.csproj -p:SkipFrontend=true -- --dev-server --port 5174 > /tmp/backend.log 2>&1 &
+# 1. Backend with the mock agents and the SSH aliases (:5280). Stays in the foreground: own terminal
+tman run --name backend --replace --alias backend-e2e
 
-# 2. Start frontend
-cd src/BeagleTerm.Frontend && pnpm dev &
+# 2. Frontend (:5273). Own terminal too
+tman run --name frontend --replace --alias frontend
 
-# 3. (Optional) Start SSH fixtures
-tests/playwright/fixtures/ssh/setup.sh
+# 3. (Optional) SSH fixtures
+tman fixtures
 
 # 4. Run tests
-cd tests/playwright && pnpm test
+tman e2e
 ```
 
 ## 跑選試
@@ -41,7 +41,7 @@ cd tests/playwright && npx playwright test --debug
 ## 要注
 
 - **後端重啟** — 大跑之間。七十餘試則 PS runspace 盡。殺而再啟。
-- **健檢點誑** — `http://localhost:5174/health` 仍返 200。雖會話已不可生。末試敗則重啟後端。
+- **健檢點誑** — `http://127.0.0.1:5280/health` 仍返 200。雖會話已不可生。末試敗則重啟後端。
 - **SessionServer 二進制** — 後端項目自建。缺則 createSession 皆敗。欲跳：`-p:SkipSessionServer=true`。
 - **IPv4 明** — 治具用 `127.0.0.1`。非 localhost（Node.js 解為 IPv6 `::1`。HttpListener 不應）。
 - **SSH 治具查** — `tests/playwright/fixtures/ssh/check.sh` 驗諸 Docker 是否跑。

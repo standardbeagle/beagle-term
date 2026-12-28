@@ -34,7 +34,39 @@ public class WindowAuthorityInvariantTests
     /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
     private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
     {
+        [Ss + "Backlog/BacklogRpcHandler.Branches.cs::var by = client.IsWindow ? \"the user\" : caller is null ? \"a program\" : NameOfTerminal(caller) ?? \"an agent\";"] =
+            (Needs.Any, "backlog.dropBranch: only the name that goes on record with the drop; it allows nothing, and DeviceGate refuses a phone"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))"] =
+            (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)"] =
+            (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.choseHost: what the Add form opens with next time is the user's choice, not an agent's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow && !moved)"] =
+            (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow || Pairs(given, \"question\", \"answer\", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)"] =
+            (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers,"] =
+            (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
+            (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip && !client.IsWindow)"] =
+            (Needs.Any, "backlog.add: letting agy run without permission questions is the user's to choose, from the desktop or a phone, as an /acp chat's Allow all is"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip is { ValueKind: JsonValueKind.True } && !client.IsWindow)"] =
+            (Needs.Any, "backlog.addSource / backlog.updateSource: the same choice for a source's items; taking it back is anyone's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var outcome = sources.Update(id, change, client.IsWindow);"] =
+            (Needs.Any, "backlog.updateSource: while a source's agy is not asked for permission, only the user changes which tasks it gets"),
+        [Ss + "Capabilities/GitRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsWindow)"] =
+            (Needs.Any, "git.history edit/goto/apply/goback/forget/settle: the user's draft and branch are the user's to change, from any of their windows; an agent is refused"),
+        [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =
+            (Needs.Any, "TellWindows: a notice without contents that there is something new to look at, for any of the user's windows"),
         // ---- local window only ------------------------------------------------------------------
+        [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
+            (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is asked to approve a secret store: a secret is approved at the computer"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id"] =
@@ -47,8 +79,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "reserving or cancelling allocations as the user"),
         [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
             (Needs.Local, "fleet.hostRead: the desktop window reads this host's tman for its own daemon; a phone does not"),
-        [Ss + "Fleet/FleetRpcHandler.Allocation.cs::: client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is { ValueKind: JsonValueKind.Object } ob"] =
-            (Needs.Local, "fleet.overuseReply: who answered, for a terminal on another host, is the desktop window's to say"),
+        [Ss + "Fleet/FleetRpcHandler.WindowKey.cs::if (!client.IsLocalWindow || CallerIdentity.Of(client, request).ProcessId is not null)"] =
+            (Needs.Local, "fleet.windowKey: the key a host checks the user's clicks with is the desktop window's; a phone signs nothing"),
         [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
             (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
@@ -70,12 +102,26 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::Store.WindowConnected = () => _subscribers.Values.Any(c => c.IsLocalWindow);"] =
+            (Needs.Local, "whether a table can wait for ticked rows: a phone shows no table beside a prompt"),
+        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::if (!client.IsLocalWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
+            (Needs.Local, "surface.usePick: the rows feed the command that waits at the user's own prompt, so they are chosen at the computer"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (_subscribers.TryRemove(clientId, out var left) && left.IsLocalWindow) Store.PicksMoved();"] =
+            (Needs.Local, "a table's wait is told that the window left; a phone never showed it"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (client.IsLocalWindow) Store.WindowSettled();"] =
+            (Needs.Local, "a table's wait is told that a window came; a phone does not show it"),
+
         [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
             (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
         [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
             (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
         [Ss + "Capabilities/ClaudeAccounts/ClaudeAccountsRpcHandler.cs::if (client.IsLocalWindow) return true;"] =
             (Needs.Local, "claudeacct.login/loginCancel/resume/announce: a sign-in replaces a folder's account and its page opens in a browser at the computer"),
+
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (!client.IsLocalWindow || !ProcessRpcHandler.StartedByThePerson(client, request)) return null;"] =
+            (Needs.Local, "firstTask.happened: the first task is what the person did at this computer, where the question it opens is asked"),
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (client.TryDeclareWindow(request) && client.IsLocalWindow) return true;"] =
+            (Needs.Local, "firstTask.get/note: the usage-statistics question is this computer's; a phone neither asks it nor says it may be asked"),
 
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
@@ -109,6 +155,11 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsLocalWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
             (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
                           "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
+        [Ss + "ProcessRpcHandler.cs::|| !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)"] =
+            (Needs.Local, "process.followUrl: a link followed on a phone is opened at the computer, by the desktop window that holds its terminal"),
+        [Ss + "Capabilities/ProjectWork/ProjectGoalRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsLocalWindow)"] =
+            (Needs.Local, "goal.*: the user's goals and what they put under them are changed in the window on their computer, which carries them " +
+                          "to every host (goal.merge); a phone's gate lets none of it through, and an agent suggests"),
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
             (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +
@@ -125,11 +176,13 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.Watch.cs::if (client.IsWindow && _surface.IsWatching(client.Id, sessionId)) return Task.FromResult(false);"] =
             (Needs.Any, "a window watching an /acp chat prompts, stops, answers and sets it as the user, whichever window holds it: " +
                         "the same standing as the phone typing into an agent's terminal; the web host gates it on the device's chats scope"),
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::Consent = new UserConsent(Store) { HasWindow = () => Store.HasWindow || _subscribers.Values.Any(c => c.IsWindow) };"] =
+            (Needs.Any, "whether there is a window to show a consent question: a phone shows it too; who may answer is surface.action's"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
                         "requires the verified device a remote window names (the IsLocalWindow site below)"),
-        [Ss + "Addons/AddonRpcHandler.cs::if (caller.IsLocalWindow || (remote && caller.IsWindow)) return null;"] =
+        [Ss + "Addons/SupervisedRpcHandler.cs::if (caller.IsLocalWindow || (remote && caller.IsWindow)) return null;"] =
             (Needs.Any, "a remote window turns on and off, and restarts, only what is already hooked up, and the web host gates it on the " +
                         "device's scopes; adding, replacing and removing say remote: false, so only the local window does them unasked"),
         [Ss + "Addons/AddonRpcHandler.cs::private static bool EditsHere(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request) is { IsLocalWindow: true, ProcessId: null };"] =
@@ -137,8 +190,12 @@ public class WindowAuthorityInvariantTests
                           "reader gets it with credentials replaced, and no list of secret names"),
         [Ss + "Addons/AddonRpcHandler.cs::if (caller.ProcessId is null && !caller.IsWindow)"] =
             (Needs.Any, "restarting what is on, or switching it: a client that is neither a window nor a terminal does nothing; what each may do is decided after"),
-        [Ss + "Addons/AddonRpcHandler.cs::return caller.IsWindow"] =
+        [Ss + "Addons/SupervisedRpcHandler.cs::return caller.IsWindow"] =
             (Needs.Any, "which refusal a caller that may not change this is given; it grants nothing"),
+        [Ss + "Addons/SupervisedRpcHandler.cs::if (caller.ProcessId is null && !caller.IsWindow)"] =
+            (Needs.Any, "restarting an add-on or service that is on, which runs what the user already chose; a client that is neither a window nor a terminal does nothing"),
+        [Ss + "Addons/ServiceRpcHandler.cs::if (caller.ProcessId is null && !caller.IsLocalWindow)"] =
+            (Needs.Local, "saying that any terminal at all is a service's: a terminal may name only itself or one it started, and nobody does this from a phone"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
@@ -150,6 +207,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
+        [Ss + "ProcessRpcHandler.cs::&& !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam(\"command\") ?? \"\", ArgsOf(request)))"] =
+            (Needs.Any, "process.spawn {continueOf}: going on from a cut-off terminal is its user's click, from a phone too; anybody else only with the same command"),
+        [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetParam(\"answers\") is { ValueKind: JsonValueKind.Object } a"] =
+            (Needs.Any, "process.input: which of the program's questions a terminal's own reply answers; it only holds back a second reply, never a key"),
         [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =
             (Needs.Any, "process.input / process.takeUnread: gives a terminal block back what that same block typed and nothing read; a phone types too"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
@@ -177,6 +238,16 @@ public class WindowAuthorityInvariantTests
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
         [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
             (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "OwnershipGuard.cs::if (holder == ReturningWindow && caller.IsLocalWindow) return true;"] =
+            (Needs.Local, "a terminal kept for the desktop window during a live upgrade is that window's; a phone names the holder, as before the upgrade"),
+        [Ss + "TerminalInputWriter.cs::if (holder == OwnershipGuard.ReturningWindow && c.Client.IsLocalWindow) return null;"] =
+            (Needs.Local, "the same for keys"),
+        [Ss + "PtyOutputPump.cs::get { lock (_lock) return _client is { } holder ? holder.IsLiveHolder && (holder.IsWindow || holder.IsReturningWindow) : KeptForWindowLocked; }"] =
+            (Needs.Any, "whether the user's window holds it, for the next daemon; remote windows never hold a terminal"),
+        [Ss + "SessionServer.LiveUpgrade.cs::|| holder is not null && _clients.TryGetValue(holder, out var client) && client.IsLiveHolder && (client.IsWindow || client.IsReturningWindow);"] =
+            (Needs.Any, "whether the user's window holds a session, for the next daemon; a hold only ever refuses more"),
+        [Ss + "ProcessRpcHandler.Panes.cs::&& client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);"] =
+            (Needs.Any, "pane.*: a session's terminals held by a window, some attached again after a live upgrade and some still kept for it"),
         [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =
             (Needs.Any, "a request passed on to the next daemon says what its own connection said; a remote window is passed on as one"),
         [Ss + "ClientSupersession.cs::if (!caller.IsWindow) return superseded;"] =
@@ -241,7 +312,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "CallerIdentity.cs::internal readonly record struct Caller(string? ProcessId, bool IsWindow, WindowOrigin Origin = WindowOrigin.Local)"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::public bool IsLocalWindow => IsWindow && Origin == WindowOrigin.Local;"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::return new Caller(processId, client.IsWindow, client.WindowOrigin);"] = (Needs.Definition, ""),
-        [Ss + "CallerIdentity.cs::public bool IsWindow(string? clientId) => Find(clientId)?.IsWindow == true;"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::public bool IsWindow(string? clientId) =>"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::clientId == OwnershipGuard.ReturningWindow || Find(clientId) is { } c && (c.IsWindow || c.IsReturningWindow);"] = (Needs.Definition, ""),
         [Ss + "DesktopChangeFeed.cs::public bool IsLocalWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.TakesWindowRequests;"] = (Needs.Definition, ""),
         [Ss + "WindowCallRpcHandler.cs::internal bool IsLocalWindow(string clientId) => _feed.IsLocalWindow(clientId);"] = (Needs.Definition, ""),
     };

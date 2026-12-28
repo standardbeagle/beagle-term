@@ -14,11 +14,13 @@ namespace BeagleTerm.Utilities;
 /// </summary>
 public static class OwnerOnlyFile
 {
-    public static void WriteAllText(string path, string contents)
+    /// <param name="flushToDisk">Return only once the disk has it: for a file that replaces another by rename.</param>
+    public static void WriteAllText(string path, string contents, bool flushToDisk = false)
     {
         using var stream = OperatingSystem.IsWindows() ? CreateWindows(path) : CreateUnix(path);
         var bytes = new UTF8Encoding(false).GetBytes(contents);
         stream.Write(bytes, 0, bytes.Length);
+        if (flushToDisk) stream.Flush(flushToDisk: true);
     }
 
     private static FileStream CreateUnix(string path)

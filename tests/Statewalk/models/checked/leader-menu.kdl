@@ -10,8 +10,8 @@
 //
 // Safety: a key meant for the menu never reaches the program (`no-stray-key`), and the menu never flashes up for a
 // sequence typed faster than the delay (`never-flashes`). The unprotected variants show the menu at once on the leader
-// (unprotected/leader-menu.kdl: it appears and vanishes under a fast sequence) and let a key that selects nothing fall
-// through to the program, as a which-key that gives up on an unknown key does (unprotected/leader-menu-leaks.kdl).
+// (variant `unprotected`: it appears and vanishes under a fast sequence) and let a key that selects nothing fall
+// through to the program, as a which-key that gives up on an unknown key does (variant `leaks`).
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven by
 // machine.test.ts against the reducer and in a real window by leader-menu.spec.ts.
@@ -116,3 +116,24 @@ machine "Program" {
 
 invariant "no-stray-key" "not (p is GotStray)"
 invariant "never-flashes" "not (l is Flashed)"
+
+variant "unprotected" expect="never-flashes" description="the menu shows the moment the leader is pressed" {
+    change "Leader.pressesLeader" {
+        description "Ctrl+' with the leader idle: the menu shows at once"
+    }
+    change "Leader.pressesLeader" "move" from="Idle" to="Open"
+    change "Leader.picksCommand" "move" from="Open" to="Flashed"
+}
+
+variant "leaks" expect="no-stray-key" description="a key that selects nothing falls through to the program" {
+    change "Leader.picksNothing" {
+        description "a key bound to nothing at this level: the leader gives up and the key goes on to the program"
+    }
+    change "Leader.picksNothing" "move" from="Armed" to="Idle"
+    change "Leader.picksNothing" "move" from="Open" to="Idle"
+    change "Leader.picksNothing" "move" from="Inside" to="Idle"
+    change "Leader.picksNothing" "move" from="InsideOpen" to="Idle"
+    add "Leader.picksNothing" {
+        effect instance="p" from="Untouched" to="GotStray"
+    }
+}

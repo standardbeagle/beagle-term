@@ -17,7 +17,7 @@
 // Safety: an item gets one terminal, never two (`started-once`), and the daemon that serves knows of a terminal that was
 // started (`start-is-known`). The file the successor serves from has every change (`change-is-written`) and is not written
 // over by the daemon that let go (`file-is-the-servers`).
-// The unprotected variant (unprotected/backlog-handover.kdl) leaves the first daemon's loop running, as before: an item
+// The unprotected variant leaves the first daemon's loop running, as before: an item
 // started after the file was read runs unseen, and the successor starts it a second time; and it lets the first daemon
 // write after it let go.
 //
@@ -134,3 +134,15 @@ invariant "started-once" "not (t is Two)"
 invariant "start-is-known" "(h is Adopted and t is One) => v is Running"
 invariant "change-is-written" "not (h is Adopted and f is Behind)"
 invariant "file-is-the-servers" "not (f is Overwritten)"
+
+variant "unprotected" expect="file-is-the-servers start-is-known started-once" description="the first daemon's loop goes on during the hand-over" {
+    change "Handover.read-queued" "requires" from="i is Queued" to="i is Queued or i is Starting"
+    change "Item.begin" "requires" from="h is Serving" to="h in (Serving, Stopping, Read)"
+    add "File" {
+        action "write-late" description="the first daemon writes its copy after it let go" {
+            move from="Written" to="Overwritten"
+            roles "donor"
+            requires "h is Adopted" bound=#true
+        }
+    }
+}

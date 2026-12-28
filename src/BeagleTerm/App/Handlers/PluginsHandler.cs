@@ -197,6 +197,12 @@ internal sealed class PluginsHandler : IMessageHandler
         if (!_pluginInjectedSessions.TryAdd(session.Id, 0))
             return;
 
+        if (session.LanguageLimit is not null)
+        {
+            session.Refuse("Send-BeaglePluginMessage");
+            return;
+        }
+
         var pluginSender = new PluginMessageSender(_sender);
         session.SetVariable("__BeaglePluginSender", pluginSender);
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
@@ -113,6 +114,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // result, sent by the daemon to the one window the run belongs to.
             ["action.changed"] = "action:changed",
             ["action.resulted"] = "action:resulted",
+            // Somebody proposed a rebase in some repository of the host; an open history view looks again.
+            [GitCapabilityMethods.HistoryProposed] = "git:historyProposed",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
@@ -139,7 +142,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "delivery.givenChanged", "status.changed", "action.changed", "action.resulted" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "delivery.givenChanged", "status.changed", "action.changed", "action.resulted", GitCapabilityMethods.HistoryProposed },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
@@ -154,7 +157,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         };
         _pipeline = new BridgeRequestPipeline(routes, wire, nameof(SmHandler));
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
-        _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
+        _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire, _pipeline);
         _enhancedRules = new StoredEnhancedRules(store);
         _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync, _enhancedRules);
         _remoteSessions = new PsRemoteSessionsRelay(sender, _pipeline);
@@ -328,9 +331,6 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         rpcParams["prompts"] = true;
         // The page asks for the pipeline X-ray (sm.xray → sm:xray) unless the user switched it off.
         if (payload.TryGetProperty("xray", out var xrayEl) && xrayEl.ValueKind == JsonValueKind.True) rpcParams["xray"] = true;
-        // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
-        // marks the timeline. This hop only carries it.
-        if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
         // A CLI command's place in the CLI's order (desktop:consoleAccept): the machine's daemon keeps it on the
         // command's history entry. This hop only carries it.
         if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number

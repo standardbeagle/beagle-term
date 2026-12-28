@@ -5,7 +5,7 @@ places it names:
 
 - the command palette (Go to, Ctrl+Alt+G);
 - a folder's menu, in the file tree and in the file viewer's listings;
-- a project's menu and its project screen (the Projects lens and the project panel);
+- a project's menu and its project screen (the Projects lens and the project's page);
 - a linked worktree's row on the project screen;
 - a host's menu in the sidebar.
 
@@ -15,7 +15,7 @@ desktop and pane, and who asked). It can talk back with the usual `bctl` verbs: 
 (`bctl surface ask`, `bctl notice post`), a message to another terminal (`bctl msg send`). It ends by
 reporting a result: a toast, or a terminal to open beside the user.
 
-BeagleTerm ships two actions built on this: **New agent here** and **Remove this worktree**
+BeagleTerm ships three actions built on this: **Start an agent**, **New agent here** and **Remove this worktree**
 ([below](#bundled-actions)).
 
 ```sh
@@ -47,6 +47,9 @@ bctl action result --toast "$n Go files in $(basename "$BEAGLE_ACTION_PATH")"
 | `installed` | `bctl action register --install`, which asks the user first | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | the user: their window, or a terminal they allow |
 | `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | always | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
 
+A live upgrade of the session server moves a `terminal` action with its terminal. If the new server ships or has
+installed an action with the same id, that one stays and the terminal's is dropped.
+
 The owner of a `terminal` action is the terminal its `BEAGLE_PROCESS_TOKEN` proves (`callerToken`,
 AGENTS.md security item 6). Outside a BeagleTerm terminal, `register` is refused with `no-identity`.
 `<plugins>` is `BeagleTermPaths.PluginsDirectory` (the `plugins` path setting, else
@@ -56,9 +59,10 @@ Installed actions are not per instance: like plugins and templates, they are the
 **What stays in the user's menus is the user's to choose.** An installed action outlives the terminal that
 added it and runs, when chosen, as the user's own act; so a terminal's `--install`, its re-register of an
 id that is installed (a replacement), and its `remove` of an installed or bundled action each ask the user
-first, on that terminal (`UserConsent`: a card naming the terminal, the action and the exact argv — every word,
+first, in the window and on that terminal (`UserConsent`: a question naming the terminal, the action and the exact argv — every word,
 uncut and JSON-quoted in a code block, and a note when the program is a path relative to the folder it
-runs in; Allow or Deny, 60 s). Anything but Allow is refused with `user-declined`. The user's local window removes
+runs in; Allow or Deny, 10 minutes). Anything but Allow is refused: `user-declined`, `user-no-answer`,
+`user-no-window` when no window is open to ask in, or `user-not-asked` when too many questions are open. The user's local window removes
 without asking; a remote window cannot remove them. The menus say where an action came from: a terminal's
 "from <name>", an installed one's "installed by <name>".
 
@@ -159,6 +163,25 @@ its exit code. A run is kept for 10 minutes after it ends (at most 64), so `acti
 
 ## Bundled actions
 
+### Start an agent
+
+BeagleTerm's "Go to" command palette runs `bctl agent-here start` on the focused terminal's
+computer. A computer's sidebar menu offers this action too.
+
+1. The session server reports installed agents (`start.found`, as on the start page). Nothing starts
+   or installs. Failed checks show errors, never "none".
+2. A form lists installed agents and what BeagleTerm shows without setup. For direct Codex and
+   Gemini CLI status reports, it shows `bctl hooks install <agent>` (hidden on native Windows or
+   after hook installation). Below, `bctl agents setup` enables BeagleTerm's tools for all except
+   Claude Code.
+3. Choose an agent, folder (default: focused terminal's folder, otherwise home), and adjacent tile
+   or new desktop. Optional first prompt: `claude`, `codex`, `agy`, `opencode` only. The form
+   reopens to explain missing folders or unsupported prompts.
+4. The agent opens focused in that folder.
+
+It uses that folder's files; "New agent here" creates a separate worktree and also offers only
+installed agents.
+
 ### New agent here
 
 From a folder (file tree or viewer), a project's screen or the palette, on any host. Built only on the
@@ -195,5 +218,6 @@ never removed.
 | GUI relay | `src/BeagleTerm/App/Handlers/ActionMessageHandler.cs`, `SmHandler` (router map) |
 | The window's copy, menus, palette, results | `lib/stores/ui-actions.svelte.ts`, `lib/stores/ui-actions-wiring.ts` |
 | CLI and MCP | `tools/bctl/action.go`, `tools/bctl/action_mcp.go` |
+| Start an agent | `tools/bctl/agent_start.go` |
 | New agent here / Remove this worktree | `tools/bctl/agent_here.go` |
 | State models | `tests/Statewalk/models/ui-action-lifecycle.kdl`, `new-agent-worktree.kdl` |

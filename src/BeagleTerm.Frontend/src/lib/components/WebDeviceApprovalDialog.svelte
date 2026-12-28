@@ -79,12 +79,12 @@
       </label>
       <label class="scope">
         <input type="checkbox" bind:checked={approve} data-testid="web-device-approve" />
-        <span><strong>Approve</strong> — answer “allow another client” cards, with Face ID or a fingerprint on the device each time.</span>
+        <span><strong>Approve</strong> — answer “allow another client” cards, with Face ID or a fingerprint on the device each time. It can also turn on Agent chats for itself, with Face ID once: from then on it reads your agent chats, sends prompts and answers permission requests.</span>
       </label>
       <p class="match">Only allow it if your device shows this code:</p>
       <p class="fingerprint" data-testid="web-device-fingerprint">{r.fingerprint}</p>
       <p class="note">
-        Not answering declines it{#if left !== null} ({left}s){/if}.
+        Not answering declines it{#if left !== null}{' '}({left}s){/if}.
         {#if more > 0}{more} more {more === 1 ? 'device' : 'devices'} waiting.{/if}
       </p>
       <div class="actions">

@@ -120,7 +120,7 @@ test.describe('desktop-level PTY tile', () => {
         await expect(desktopRow).toHaveAttribute('aria-expanded', 'true', { timeout: 5_000 });
       }
       await expect(processTabs(page), 'the tile was not restored').toHaveCount(2, { timeout: 30_000 });
-      const tileTab = processTabs(page).filter({ hasText: 'pwsh' }).last();
+      const tileTab = processTabs(page).filter({ hasText: 'PowerShell' }).last();
       await tileTab.click();
       await expect(tileTab).toHaveClass(/foreground/, { timeout: 10_000 });
       await expect(xtermContainer(page), 'the restored tile has no terminal').toBeVisible({ timeout: 30_000 });

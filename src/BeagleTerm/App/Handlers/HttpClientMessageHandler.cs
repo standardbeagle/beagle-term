@@ -23,6 +23,7 @@ internal sealed class HttpClientMessageHandler : IMessageHandler
         ["http:format"] = HttpCapabilityMethods.Format,
         ["http:listCollections"] = HttpCapabilityMethods.CollectionsList,
         ["http:saveCollection"] = HttpCapabilityMethods.CollectionsSave,
+        ["http:saveRequest"] = HttpCapabilityMethods.CollectionsSaveRequest,
         ["http:deleteCollection"] = HttpCapabilityMethods.CollectionsDelete,
         ["http:listEnvironments"] = HttpCapabilityMethods.EnvironmentsList,
         ["http:saveEnvironment"] = HttpCapabilityMethods.EnvironmentsSave,

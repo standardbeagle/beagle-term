@@ -1,0 +1,122 @@
+// The life of a branch the backlog made (BacklogService.Branches.cs, Branches/BranchLedger.cs; docs/design/backlog/DESIGN.md §11).
+//
+// The rule: the work of a branch ends on main, or it is dropped, on record and with a copy of its commits kept. An agent that ends, is
+// killed or has its request closed leaves a branch behind. After a quiet day that is a leftover: an item that settles it is queued, and
+// nothing new starts in the project until none is left.
+//
+// Safety: no branch is gone without one of the two (`never-lost`), and no new item starts over a leftover (`leftovers-first`).
+// Liveness: `statewalk check` finds no state that nothing leads out of. A settling item waits for no leftover, its own or another's, so two
+// branches left behind can't hold each other.
+//
+// Not modelled: git and its remotes failing half way through a removal, a folder that is still open when its branch is dropped, two
+// repositories in one project (BranchLedgerTests, BacklogBranchesTests).
+model "branch-lifecycle"
+fixture "two-branches-of-one-project"
+
+actor "daemon" role="daemon"
+
+machine "Branch" {
+    state "Working" initial=#true observe="its item's agent works on it"
+    state "Resting" observe="its agent is gone and its work is not on main; that is not a day ago"
+    state "Leftover" observe="a day later nobody has touched it, or its request; the project says so"
+    state "Settling" observe="the agent of a settling item works on it"
+    state "Proposed" observe="its pull request is open, and somebody touched it within the day"
+    state "Merged" terminal=#true observe="its work is on main; its worktree, the branch and its copy on the remote are gone"
+    state "Dropped" terminal=#true observe="it was given up for a reason, and a copy of its commits can be read back; it is gone"
+    state "Lost" terminal=#true observe="it is gone, and its work is neither on main nor on record"
+    instance "one"
+    instance "two"
+
+    action "agentExits" environment=#true description="its agent ends, or is killed, with a commit that is not on main" {
+        move from="Working" to="Resting"
+        roles "daemon"
+    }
+    action "proposes" environment=#true description="its agent pushes it, opens a pull request and ends" {
+        move from="Working" to="Proposed"
+        move from="Settling" to="Proposed"
+        roles "daemon"
+    }
+    action "dayPasses" environment=#true description="for a day nobody touches it" {
+        move from="Resting" to="Leftover"
+        roles "daemon"
+        requires "count(Branch, Resting) == 1" bound=#true
+    }
+    action "requestLeft" environment=#true description="for a day nobody touches its open request" {
+        move from="Proposed" to="Leftover"
+        roles "daemon"
+        requires "count(Branch, Resting) == 0" bound=#true
+    }
+    action "requestClosed" environment=#true description="its request is closed without a merge, and a day passes" {
+        move from="Proposed" to="Leftover"
+        roles "daemon"
+        requires "count(Branch, Resting) == 0" bound=#true
+    }
+    action "requestMerged" environment=#true description="its request is merged as one commit" {
+        move from="Proposed" to="Merged"
+        roles "daemon"
+    }
+    action "settles" environment=#true description="the item that settles it starts, also while the other branch is a leftover" {
+        move from="Leftover" to="Settling"
+        roles "daemon"
+    }
+    action "settlerExits" environment=#true description="that agent ends with nothing done" {
+        move from="Settling" to="Leftover"
+        roles "daemon"
+    }
+    action "dropped" environment=#true description="the user or its agent gives it up, for a reason" {
+        move from="Resting" to="Dropped"
+        move from="Leftover" to="Dropped"
+        roles "daemon"
+    }
+    action "itemRemoved" environment=#true description="somebody removes its item, or clears the ended ones: refused, and the way is named" {
+        move from="Resting" to="Resting"
+        move from="Leftover" to="Leftover"
+        roles "daemon"
+    }
+}
+
+machine "Next" {
+    state "None" initial=#true terminal=#true observe="no new item waits in the project"
+    state "Held" observe="a new item waits, and says which branches it waits for"
+    state "Started" terminal=#true observe="the new item was started with no leftover in the project"
+    state "Over" terminal=#true observe="the new item was started over a leftover"
+    instance "next"
+
+    action "startsAtOnce" environment=#true description="a new item is queued" {
+        move from="None" to="Started"
+        roles "daemon"
+        requires "count(Branch, Leftover) == 0" bound=#true
+    }
+    action "isHeld" environment=#true description="a new item is queued while a branch is a leftover" {
+        move from="None" to="Held"
+        roles "daemon"
+        requires "count(Branch, Leftover) > 0" bound=#true
+    }
+    action "starts" environment=#true description="the last leftover is settled, or being settled" {
+        move from="Held" to="Started"
+        roles "daemon"
+        requires "count(Branch, Leftover) == 0" bound=#true
+    }
+}
+
+invariant "never-lost" "count(Branch, Lost) == 0"
+invariant "leftovers-first" "count(Next, Over) == 0"
+
+variant "removable" expect="never-lost" description="removing the item takes its worktree and branch along" {
+    add "Branch" {
+        action "goesWithItem" environment=#true description="its item is removed, and the branch with it" {
+            move from="Resting" to="Lost"
+            move from="Leftover" to="Lost"
+            roles "daemon"
+        }
+    }
+}
+variant "unheld" expect="leftovers-first" description="new work starts whatever was left behind" {
+    add "Next" {
+        action "startsOver" environment=#true description="a new item starts beside a leftover" {
+            move from="None" to="Over"
+            roles "daemon"
+            requires "count(Branch, Leftover) > 0" bound=#true
+        }
+    }
+}

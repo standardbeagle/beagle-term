@@ -53,7 +53,22 @@ function Install-BeagleTerm {
         try {
             $json = (Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $api).Content
         } catch {
-            if (-not $Version) { throw "Could not read the release list at $api ($($_.Exception.Message)). Set `$env:BEAGLETERM_VERSION to a release tag from $repo and run again." }
+            if (-not $Version) {
+                # The API allows 60 anonymous requests an hour per address, which people behind one address
+                # share. The release feed has no such limit but names only tags, newest first: ask for each
+                # one's Setup.exe, and hand the answer on as the link the list would have held.
+                $why = $_.Exception.Message
+                $agent = @{ 'User-Agent' = 'BeagleTerm-installer' }
+                try { $feed = (Invoke-WebRequest -UseBasicParsing -Headers $agent -Uri "$repo.atom").Content } catch { $feed = '' }
+                foreach ($t in [regex]::Matches([string]$feed, 'href="[^"]*/releases/tag/([^"]+)"')) {
+                    foreach ($name in 'BeagleTerm-win-Setup.exe', 'BeagleTerm-beta-win-Setup.exe') {
+                        $url = "$repo/download/$($t.Groups[1].Value)/$name"
+                        try { $null = Invoke-WebRequest -UseBasicParsing -Headers $agent -Method Head -Uri $url; $json = $url; break } catch { }
+                    }
+                    if ($json) { break }
+                }
+                if (-not $json) { throw "Could not read the release list at $api ($why). Set `$env:BEAGLETERM_VERSION to a release tag from $repo and run again." }
+            }
         }
         # The newest release (the list is newest first) that carries a Setup.exe; each download URL names its tag.
         $pattern = if ($Version) { "releases/download/$([regex]::Escape($Version))/(BeagleTerm-(beta-)?win-Setup\.exe)" } else { 'releases/download/([^/"]+)/(BeagleTerm-(beta-)?win-Setup\.exe)' }

@@ -137,6 +137,16 @@ public class CheckLineAssemblerTests
 
 public class CheckOutputParserTests
 {
+    [Fact]
+    public void APattern_IsBuiltAtItsFirstMatch_NotBefore()
+    {
+        var pattern = new CheckOutputParser.Pattern(@"^error (?<n>\d+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        Assert.False(pattern.Built);
+        Assert.Equal("7", pattern.Match("ERROR 7").Groups["n"].Value);
+        Assert.True(pattern.Built);
+        Assert.False(pattern.IsMatch("errors 7"));
+    }
+
     private static CheckOutputParser Parse(CheckParserFamilies families, string output)
     {
         var p = new CheckOutputParser(families);

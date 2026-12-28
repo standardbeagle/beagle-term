@@ -1,16 +1,14 @@
 name: Models
 
-# The daemon's state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers, and model-checked with TLC.
+# The state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers or the window's own code, and model-checked with TLC.
 # testwalk and statewalk come from nuget.org, pinned. GitHub-hosted, so it takes no fleet runner.
 on:
   push:
     branches: [main]
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
-  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore: ["**/*.md", "docs/**", "site/**"]
-  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  # Not on a pull request: it takes 8 to 11 minutes, and long runs belong to the merge, not to each push. While working on a model:
+  # `tman models`, or start this workflow by hand on the branch.
+  # merge-batch.yml runs it for a batch of pull requests; its event is then that push.
   workflow_call:
   workflow_dispatch:
 
@@ -19,8 +17,8 @@ permissions:
 
 concurrency:
   # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
-  group: models-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: models-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   models:
@@ -29,7 +27,6 @@ jobs:
       matrix:
         tier: [models, models-tlc]
     name: ${{ matrix.tier }}
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -37,10 +34,21 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      # The window driver runs on node over the window's packages; the tier's own build node installs them.
+      - uses: pnpm/action-setup@v4
+        if: matrix.tier == 'models'
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        if: matrix.tier == 'models'
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
       - name: Install testwalk and statewalk
         run: |
           dotnet tool install -g Testwalk --version 0.2.6
-          dotnet tool install -g Statewalk --version 1.3.1
+          dotnet tool install -g Statewalk --version 1.5.0
       # statewalk downloads TLC from a GitHub release on first use; a 502 there failed the tier
       # as "unreadable". Keep the jar in the Actions cache and prefetch it with retries on a miss.
       - name: Cache TLC
@@ -60,10 +68,13 @@ jobs:
             mv "$jar.tmp" "$jar"
           fi
       # The drivers make a store per scenario and the daemon syncs each write to disk; the runner's disk took most of the tier's time.
+      # 4 to 9 minutes on a normal machine. A hosted machine ten times slower took 46 and was not done (2026-12-25); past the limit
+      # the step fails, and a rerun gets another machine.
       - name: testwalk --tier ${{ matrix.tier }}
+        timeout-minutes: 20
         env:
           TMPDIR: /dev/shm
-        run: testwalk --tier ${{ matrix.tier }} --events none
+        run: testwalk --tier ${{ matrix.tier == 'models' && 'models,models-domain' || matrix.tier }} --events none
       # In the shorter of the two jobs: it needs statewalk and the models, no build.
       - name: State pages match the models
         if: matrix.tier == 'models-tlc'

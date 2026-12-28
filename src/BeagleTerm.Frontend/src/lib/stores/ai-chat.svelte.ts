@@ -11,6 +11,8 @@
 
 import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
+import { ChatAttachments } from './chat-attachments.svelte';
+import { tryRequest } from './rpc';
 import { clearedAsks } from './cleared-asks.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
@@ -42,6 +44,8 @@ export interface ChatMessage {
    * says by it whether the passage is short narration folded with the work.
    */
   segKey?: string;
+  /** The `/claude` CLI's id for the message this is: its later parts are added to it. */
+  cliMessageId?: string;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
@@ -79,6 +83,8 @@ export interface AiChatSession {
   renewCorrelationId(): string;
   /** Current input field value. */
   inputValue: string;
+  /** The files attached to the message being written. */
+  readonly attachments: ChatAttachments;
   /** Whether the backend session is connected. */
   isConnected: boolean;
   /** Whether a response is being processed. */
@@ -97,6 +103,21 @@ export interface AiChatSession {
    * it instead of starting a second agent. A plain field: read from a teardown.
    */
   pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
+  /** The starts of this chat a later one replaced (agent-chat-lifecycle.ts). */
+  readonly replacedAttempts: Set<string>;
+  /**
+   * The agent refused to resume the conversation this chat was opened to continue. The recovered chat
+   * it replaced then holds the only copy, so this chat never closes it. A plain field, kept across
+   * remounts and cleared by `open()`.
+   */
+  resumeRefused: boolean;
+  /**
+   * The `/claude` CLI this chat spawned has not said it is up yet. `resume`: it was asked to continue a
+   * conversation, so an exit before that is a refusal. `continuation`: what the daemon said to continue it
+   * with, sent once it is up. On the session, not the component: a CLI can refuse after its chat was
+   * remounted, or while no chat is. A plain field, cleared by `open()`.
+   */
+  startingCli: { resume: boolean; continuation: string | null } | null;
   /**
    * The session daemon restarted under this chat's agent (`process:interrupted`, reason
    * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
@@ -169,9 +190,14 @@ export interface AiChatSession {
    * Bumped by {@link requestRecheck}: the chat's daemon may no longer hold the agent this chat is bound to (a reconnect's
    * re-verify found it only as a recovered transcript — the daemon was restarted or replaced under it). A chat that
    * still shows itself live re-attaches, so the daemon's own answer (`*:attached {recovered}`) puts it right.
+   * `sessionManagerId`: the manager that has the agent now, when the reconnect made a new one.
    */
   readonly recheckRequest: number;
-  requestRecheck(): void;
+  requestRecheck(sessionManagerId?: string): void;
+  /** The manager the last {@link requestRecheck} named. */
+  readonly recheckManager: string | undefined;
+  /** A request {@link requestRecheck} made that nobody has acted on. A plain field. */
+  readonly recheckPending: boolean;
   /** The request {@link requestRecheck} made, once — so a remount does not re-run an old one. */
   takeRecheck(): boolean;
   /**
@@ -250,6 +276,18 @@ export interface AiChatSession {
    * not a signal and is not reverted, which is the whole reason this one is not `$state`.
    */
   readonly closing: boolean;
+  /**
+   * The close under way only takes the chat off the desktop: what its host keeps of the conversation stays there
+   * (`agentProcesses.dismissChat`). A plain field, as {@link closing} is; cleared by `open()`.
+   */
+  keepOnHost: boolean;
+  /**
+   * This chat is not connected to its agent, which may run all the same: in a terminal ("Open in terminal"), held by another
+   * window, or silent. So the chat is not disconnected for good. Over once it connects, or its agent is seen to end.
+   */
+  agentMayRun: boolean;
+  /** Its create or attach is out ({@link pendingStart}), for what is drawn from it. */
+  readonly isStarting: boolean;
   /** Background the session (hide but keep alive). */
   background(onDone?: () => void): void;
   /** Bring a backgrounded session to the foreground. */
@@ -393,8 +431,14 @@ export function createAiChatSession(
   // Deliberately NOT $state. Read from a component's teardown, which runs while Svelte has
   // reverted every signal to its pre-batch value — see the interface remarks on `closing`.
   let _closing = false;
+  let _keepOnHost = false;
+  let _agentMayRun = $state(false);
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  let _isStarting = $state(false);
+  const _replacedAttempts = new Set<string>();
+  let _resumeRefused = false;
+  let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
@@ -436,6 +480,7 @@ export function createAiChatSession(
   let _recheckRequest = $state(0);
   // Plain: consumed once by the chat (takeRecheck).
   let _recheckPending = false;
+  let _recheckManager: string | undefined;
   // Plain: where focus was at the request, consumed once by AiChat.
   let _pendingFocus: { origin: Element | null } | null = null;
   let _lastActivityAt = $state(Date.now());
@@ -445,6 +490,7 @@ export function createAiChatSession(
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
   const _stats = new AgentStats();
+  const _attachments = new ChatAttachments(tryRequest);
   /** Every write to processing or to a pending prompt goes past here, so the clocks follow it. */
   function syncStats() {
     const blocked = isBlocked();
@@ -471,7 +517,10 @@ export function createAiChatSession(
   }
 
   function reset() {
+    _agentMayRun = false;
     _pendingStart = null;
+    _isStarting = false;
+    _replacedAttempts.clear();
     _daemonRestarted = null;
     _providerState = null;
     _turnAbandoned = false;
@@ -501,6 +550,7 @@ export function createAiChatSession(
     _turnFolds = {};
     _openFolds = {};
     _stats.reset();
+    _attachments.clear();
   }
 
   return {
@@ -522,8 +572,9 @@ export function createAiChatSession(
     },
     get inputValue() { return _inputValue; },
     set inputValue(v) { _inputValue = v; },
+    attachments: _attachments,
     get isConnected() { return _isConnected; },
-    set isConnected(v) { _isConnected = v; },
+    set isConnected(v) { _isConnected = v; if (v) _agentMayRun = false; },
     get isProcessing() { return _isProcessing; },
     set isProcessing(v) { _isProcessing = v; syncStats(); },
     get backgroundWork() { return _backgroundWork; },
@@ -531,7 +582,13 @@ export function createAiChatSession(
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
-    set pendingStart(v) { _pendingStart = v; },
+    set pendingStart(v) { _pendingStart = v; _isStarting = v !== null; },
+    get isStarting() { return _isStarting; },
+    replacedAttempts: _replacedAttempts,
+    get resumeRefused() { return _resumeRefused; },
+    set resumeRefused(v) { _resumeRefused = v; },
+    get startingCli() { return _startingCli; },
+    set startingCli(v) { _startingCli = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
     get providerState() { return _providerState; },
@@ -577,8 +634,11 @@ export function createAiChatSession(
       return pending;
     },
     get recheckRequest() { return _recheckRequest; },
-    requestRecheck() {
+    get recheckManager() { return _recheckManager; },
+    get recheckPending() { return _recheckPending; },
+    requestRecheck(sessionManagerId) {
       _recheckPending = true;
+      _recheckManager = sessionManagerId;
       _recheckRequest++;
     },
     takeRecheck() {
@@ -634,7 +694,13 @@ export function createAiChatSession(
       // match this new one and bind it to a dead backend session.
       _correlationId = crypto.randomUUID();
       _closing = false;
+      _keepOnHost = false;
+      _agentMayRun = false;
       _pendingStart = null;
+      _isStarting = false;
+      _replacedAttempts.clear();
+      _resumeRefused = false;
+      _startingCli = null;
       _daemonRestarted = null;
       _providerState = null;
       _turnAbandoned = false;
@@ -662,9 +728,14 @@ export function createAiChatSession(
       _turnFolds = {};
       _openFolds = {};
       _stats.reset();
+      _attachments.clear();
     },
 
     get closing() { return _closing; },
+    get keepOnHost() { return _keepOnHost; },
+    set keepOnHost(v) { _keepOnHost = v; },
+    get agentMayRun() { return _agentMayRun; },
+    set agentMayRun(v) { _agentMayRun = v; },
 
     close() {
       // Set BEFORE reset, on a plain field — see the interface remarks on `closing`.

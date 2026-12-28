@@ -25,6 +25,38 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("ProcessEnvironment")]
 public class PipesTranscriptRedactionTests
 {
+    /// <summary>A place in the stream is stored only with bytes that reach it: a crash there would otherwise lose the held-back ones.</summary>
+    [Fact]
+    public void AChunk_IsStoredWithItsPlace_UnlessThePossibleStartOfASecretIsHeldBack()
+    {
+        const string name = "PIPES_TRANSCRIPT_PLACE_TEST";
+        var token = "tok-" + Guid.NewGuid().ToString("N");
+        SecretLeaseCache.Process.Lease([new SecretLease(name, [], token, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: false);
+        try
+        {
+            var pump = new PtyOutputPump("Process test", hasScreen: false, 80, 24, 1 << 20, 1024,
+                new OutputNotificationFrame("process.output", "processId", "test"));
+            var stored = new List<(string Text, long? Through)>();
+            pump.Stored = (bytes, through) => stored.Add((Encoding.UTF8.GetString(bytes), through));
+            long at = 0;
+            void Feed(string text)
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                pump.Append(bytes, bytes.Length, at += bytes.Length);
+            }
+
+            Feed("one\n");
+            Assert.Equal(("one\n", at), Assert.Single(stored));
+            Feed("two" + token[..10]);
+            Assert.Null(stored[^1].Through);
+            Assert.Null(pump.CheckpointPipe());
+            Feed(token[10..] + "\n");
+            Assert.Equal(at, stored[^1].Through);
+            Assert.DoesNotContain(token, string.Concat(stored.Select(s => s.Text)));
+        }
+        finally { SecretLeaseCache.Process.Revoke([name]); }
+    }
+
     [Fact]
     public async Task ALeasedSecret_NeverReachesThePersistedTranscript()
     {

@@ -37,7 +37,20 @@
     const proc = desktopStore.desktops.find((d) => d.id === drag.desktopId)?.processes.find((p) => p.id === drag.processId);
     return proc ? processTitle(proc) : '';
   });
+
+  /** Between the pointer and the chip, and what the chip keeps free of the window's edges. */
+  const OFF = 12;
+  const EDGE = 4;
+  let windowWidth = $state(0);
+  let windowHeight = $state(0);
+  let width = $state(0);
+  let height = $state(0);
+  /** Whole in the window: pushed in from the right, and above the pointer where there is no room below it. */
+  const left = $derived(drag ? Math.max(EDGE, Math.min(drag.x + OFF, windowWidth - width - EDGE)) : 0);
+  const top = $derived(!drag ? 0 : drag.y + OFF + height + EDGE <= windowHeight ? drag.y + OFF : Math.max(EDGE, drag.y - OFF - height));
 </script>
+
+<svelte:window bind:innerWidth={windowWidth} bind:innerHeight={windowHeight} />
 
 {#if pane}
   <div class="pane-drop-preview" data-testid="pane-drop-preview" data-zone={pane.zone} data-target={pane.targetId}
@@ -47,7 +60,8 @@
 {/if}
 {#if drag}
   <div class="process-drag-ghost" class:over={drag.overDock || !!drag.pane || !!drag.desktop} data-testid="process-drag-ghost"
-    aria-hidden="true" style:left="{drag.x + 12}px" style:top="{drag.y + 12}px">
+    aria-hidden="true" style:left="{left}px" style:top="{top}px"
+    bind:offsetWidth={width} bind:offsetHeight={height}>
     <span class="name">{name}</span>
     <span class="hint">{hint}</span>
   </div>
@@ -61,6 +75,7 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
+    width: max-content;
     max-width: 240px;
     padding: 4px 8px;
     border-radius: 4px;

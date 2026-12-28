@@ -103,7 +103,7 @@ if ($IsolatedRuntime) {
 
 # The DEV backend is its own instance unless told otherwise. It used to run as `default`, the
 # same as the installed app (%USERPROFILE%\.local\opt\beagle-term): one discovery file, so one
-# local daemon serving both; one sessions.db; one %APPDATA%\BeagleTerm log directory; and on every
+# local daemon serving both; one sessions.db; one log directory; and on every
 # WSL/SSH host one ~/.beagle-term, one socket and one deploy lock — so each build found the
 # other's daemon running a different build and asked to replace it. As `dev` it has its own of
 # every one of those (BeagleTermPaths, RemoteHostLayout, DiagnosticLog). An explicit value wins:

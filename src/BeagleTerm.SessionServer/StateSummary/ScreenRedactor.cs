@@ -35,6 +35,18 @@ internal static partial class ScreenRedactor
     [GeneratedRegex(@"(?i)\b([A-Za-z0-9_\-]*(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|auth|credential|session)[A-Za-z0-9_\-]*)(\s*[=:]\s*)(""[^""]*""|'[^']*'|[^\s""']+)")]
     private static partial Regex SecretAssignment();
 
+    // A command line's option with a value of its own: --password x, --api-key x, -token x.
+    [GeneratedRegex(@"(?i)(?<![\w\-])(--?[a-z0-9\-]*(password|passwd|passphrase|pwd|secret|token|api-?key|access-?key|credential)[a-z0-9\-]*)(\s+)(?!-)(""[^""]*""|'[^']*'|\S+)")]
+    private static partial Regex SecretOption();
+
+    // sshpass -p x
+    [GeneratedRegex(@"(?i)\b(sshpass\s+-p\s*)(""[^""]*""|'[^']*'|\S+)")]
+    private static partial Regex SshPass();
+
+    // curl's -u user:password
+    [GeneratedRegex(@"(?<![\w\-])((-u|--user)[\s=]+[""']?[^\s:""']+:)[^\s""']+")]
+    private static partial Regex UserOption();
+
     // A URL's userinfo: scheme://user:password@host.
     [GeneratedRegex(@"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@]+):([^/\s@]+)@")]
     private static partial Regex UrlCredentials();
@@ -67,6 +79,9 @@ internal static partial class ScreenRedactor
         text = Jwt().Replace(text, Redacted);
         text = UrlCredentials().Replace(text, m => m.Groups[1].Value + Redacted + "@");
         text = SecretAssignment().Replace(text, m => m.Groups[1].Value + m.Groups[3].Value + Redacted);
+        text = SecretOption().Replace(text, m => m.Groups[1].Value + m.Groups[3].Value + Redacted);
+        text = SshPass().Replace(text, m => m.Groups[1].Value + Redacted);
+        text = UserOption().Replace(text, m => m.Groups[1].Value + Redacted);
         text = OpaqueToken().Replace(text, Redacted);
         return text.Length <= MaxChars ? text : text[^MaxChars..];
     }

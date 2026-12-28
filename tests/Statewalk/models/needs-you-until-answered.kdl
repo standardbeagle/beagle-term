@@ -15,7 +15,7 @@
 // Safety: while a question stands the terminal needs the user, whatever was pressed (`asked-needs-you`), and once it is
 // answered it does not (`answered-is-quiet`).
 // The keys are marked environment: the daemon never refuses a key, so there is no refusal to probe.
-// The unprotected variant (unprotected/needs-you-until-answered.kdl) ends the report on any input, as the daemon did:
+// The unprotected variant ends the report on any input, as the daemon did:
 // statewalk check finds arrow. The other ones, each as the daemon did: -lost-key lets the key the stopped program never got
 // answer (statewalk check finds suspend, ctrlC), -unread-key the key it has not read yet (suspend, typeAhead), and
 // -redrawn lets the drawing of a continued program end the question (suspend, resume).
@@ -119,3 +119,41 @@ machine "Terminal" {
 
 invariant "asked-needs-you" "(q is Asked => t is NeedsYou) and (q is AskedAgain => t is NeedsYouAgain) and (q is Typed => t is NeedsYouTyped) and (q is TypedAgain => t is NeedsYouAgainTyped)"
 invariant "answered-is-quiet" "(q is Answered => t is Quiet) and (q is AnsweredAgain => t is QuietAgain)"
+
+variant "unprotected" expect="asked-needs-you" description="any input ends the report, as the daemon did" {
+    change "Arrow.arrow" {
+        description "the user moves the choice; any input ends the report"
+    }
+    add "Arrow.arrow" {
+        effect instance="t" from="NeedsYou" to="Quiet"
+        effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+}
+
+variant "lost-key" expect="asked-needs-you" description="a Ctrl-C that the stopped program never got ends the report, as the daemon did" {
+    change "Job.ctrlC" {
+        description "the user presses Ctrl-C: it is not written, yet it counts as an answer"
+    }
+    add "Job.ctrlC" {
+        effect instance="t" from="NeedsYou" to="Quiet"
+        effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+}
+
+variant "redrawn" expect="asked-needs-you" description="a program that draws itself again as it is continued is taken to have gone on, which ends the report, as the daemon did" {
+    add "Job.resume" {
+        effect instance="t" from="NeedsYou" to="Quiet"
+        effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+}
+
+variant "unread-key" expect="asked-needs-you" description="a key typed at a stopped program ends the report before the program has read it, as the daemon did" {
+    change "Question.typeAhead" {
+        description "the user presses y at the stopped program: it counts as an answer at once"
+    }
+    change "Question.typeAhead" "effect" instance="t" from="NeedsYou" to="Quiet"
+    change "Question.typeAheadAgain" {
+        description "the user presses y at the stopped program: it counts as an answer at once"
+    }
+    change "Question.typeAheadAgain" "effect" instance="t" from="NeedsYouAgain" to="QuietAgain"
+}

@@ -10,7 +10,10 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </summary>
 internal sealed record HandoverManifest
 {
-    /// <summary>The format of a handover by descriptors (Linux). A newer build that still reads 1 keeps accepting it.</summary>
+    /// <summary>
+    /// The format of a handover by descriptors (Linux), beside which an entry may name a host session
+    /// (<see cref="FeatureMixedTerminals"/>). A newer build that still reads 1 keeps accepting it.
+    /// </summary>
     internal const int Format = 1;
 
     /// <summary>
@@ -56,6 +59,18 @@ internal sealed record HandoverManifest
     /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
     public List<HandedSurfaceOwner>? Surfaces { get; init; }
 
+    /// <summary>A window showed the donor's surfaces, and will subscribe here. False from an older donor.</summary>
+    public bool SurfaceWindow { get; init; }
+
+    /// <summary>
+    /// The status-bar items the moving terminals and pipes processes set, in the bar's order. Null from an older donor:
+    /// each is then back when its program sets it again.
+    /// </summary>
+    public List<HandedStatusItem>? StatusItems { get; init; }
+
+    /// <summary>The UI actions the moving terminals and pipes processes registered for themselves. Null from an older donor.</summary>
+    public List<HandedUiAction>? UiActions { get; init; }
+
     /// <summary>What each tile was started as (<see cref="TileStarts"/>), so that a window which asks the successor does not start it again.</summary>
     public List<HandedStart>? Starts { get; init; }
 
@@ -68,8 +83,20 @@ internal sealed record HandoverManifest
     /// <summary>An adopter's <c>hello</c> lists this when it adopts <see cref="Pipes"/>.</summary>
     internal const string FeaturePipes = "pipes";
 
+    /// <summary>
+    /// An adopter's <c>hello</c> lists this when it keeps a PowerShell session on another computer as what it is. An older one
+    /// makes a session of this computer of it, so it is handed none.
+    /// </summary>
+    internal const string FeatureRemoteManagers = "remote-managers";
+
+    /// <summary>
+    /// An adopter's <c>hello</c> lists this when it takes terminals by descriptor and terminals in the PTY host (or a holder)
+    /// from one manifest. The donor hands an older one such a mix not at all.
+    /// </summary>
+    internal const string FeatureMixedTerminals = "mixed-terminals";
+
     /// <summary>What this build reads beyond its formats, offered in its <c>hello</c>.</summary>
-    internal static readonly string[] ReadableFeatures = [FeaturePipes];
+    internal static readonly string[] ReadableFeatures = [FeaturePipes, FeatureRemoteManagers, FeatureMixedTerminals];
 
     /// <summary>How many descriptors follow the manifest, in the order the entries index them.</summary>
     public int FdCount { get; init; }
@@ -81,7 +108,8 @@ internal sealed record HandoverManifest
 }
 
 /// <summary>A session manager that owns at least one handed-over terminal: rebuilt under the same id.</summary>
-internal sealed record HandedManager(string Id, string? IndexKey, string ConnectionKind, string? ConnectionUri, string? Cwd);
+/// <param name="WindowHeld">As <see cref="HandedProcess.WindowHeld"/>, for the session itself.</param>
+internal sealed record HandedManager(string Id, string? IndexKey, string ConnectionKind, string? ConnectionUri, string? Cwd, bool WindowHeld = false);
 
 /// <summary>A <c>process.*</c> PTY terminal.</summary>
 internal sealed record HandedProcess
@@ -102,6 +130,8 @@ internal sealed record HandedProcess
     public double? CellHeight { get; init; }
     public DateTime StartedAt { get; init; }
     public string? LaunchCwd { get; init; }
+    /// <summary>The user's window holds it: kept for that window (<see cref="PtyOutputPump.KeepForWindow"/>). An older donor says nothing.</summary>
+    public bool WindowHeld { get; init; }
     /// <summary>The screen and scrollback as an attach paints them, base64 (<see cref="PtyScreen.TrySerialize"/>).</summary>
     public string? Screen { get; init; }
     public string? Token { get; init; }
@@ -125,6 +155,10 @@ internal sealed record HandedProcess
     /// client set it: what it hands over with one is a terminal somebody tagged, never an add-on to take back or end.
     /// </summary>
     public bool AddonTagsReserved { get; init; }
+    /// <summary>The same of a service's tags, which a donor from before services let any client set.</summary>
+    public bool ServiceTagsReserved { get; init; }
+    /// <summary>The same of the tag of a test of a rebase draft's commit.</summary>
+    public bool HistoryTestTagsReserved { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }
@@ -134,6 +168,7 @@ internal sealed record HandedProcess
     public bool StartersRecorded { get; init; }
     public string? EndWithParentLabel { get; init; }
     public bool RunOnce { get; init; }
+    public bool Rerun { get; init; }
     public bool EndsWithParent { get; init; }
     public JsonElement? RelaunchSpec { get; init; }
     public int RelaunchAttempt { get; init; } = 1;
@@ -164,7 +199,18 @@ internal sealed record HandedProcess
     public HandedShellResume? HeldResume { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
+    /// <summary>
+    /// Which numbered keys it has taken (<see cref="SessionServer.TypedKeys"/>). Always written, so its absence means an older
+    /// donor: a key a window sends again is then refused as unknown instead of typed a second time.
+    /// </summary>
+    public HandedTypedKeys? TypedKeys { get; init; }
 }
+
+/// <param name="Complete">Every terminal block that ever typed here is listed.</param>
+internal sealed record HandedTypedKeys(bool Complete, List<HandedTypist> Typists);
+
+/// <summary>One terminal block's last run of keys, and the last key of it that was taken.</summary>
+internal sealed record HandedTypist(string Typist, long Run, long Through, bool Uncertain);
 
 /// <summary>An agent's resume line not yet typed into its restarted shell: the ledger decision it came from, and the command.</summary>
 internal sealed record HandedShellResume
@@ -275,12 +321,16 @@ internal sealed record HandedActivity
     public bool Suspended { get; init; }
     /// <summary>Keys typed at the stopped program, which can answer its question once it reads them.</summary>
     public HandedUnread? Unread { get; init; }
+    /// <summary>An arrow an answer button typed that the program has not reacted to: an Enter behind it would take another choice.</summary>
+    public HandedArrow? Arrow { get; init; }
+    /// <summary>A question an answer button answered that has not left the screen: it is not offered again. Absent from an older donor.</summary>
+    public HandedAnswer? Answer { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null && !Suspended && Unread is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
@@ -291,6 +341,12 @@ internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
 
 /// <summary>How many keys that can answer a question a stopped program has not read, and when the last was typed (null: none was one).</summary>
 internal sealed record HandedUnread(long Count, DateTime? At);
+
+/// <summary>The question an arrow was typed at, its highlighted choice then, and when the program had last printed as the question was last seen.</summary>
+internal sealed record HandedArrow(string Fingerprint, int From, DateTime? OutputAt);
+
+/// <summary>The id and the words of an answered question, and when the program had last printed as it was last seen.</summary>
+internal sealed record HandedAnswer(string PromptId, string Fingerprint, DateTime? OutputAt);
 
 /// <summary>
 /// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any
@@ -369,10 +425,46 @@ internal sealed record HandedPipeState
     public string? ClaudeCwd { get; init; }
     /// <summary>The ring is mirrored into a transcript file (kind <c>pipes</c>, keyed by the process id).</summary>
     public bool TranscriptBound { get; init; }
+    /// <summary>The partial line a /claude chat's prompt queue holds (base64); null when it was not said (an older donor).</summary>
+    public string? WatcherTail { get; init; }
+    public bool WatcherDiscarding { get; init; }
+    /// <summary>The names of the secrets whose values were replaced in its output: it is not read on before they can be again.</summary>
+    public List<string>? Secrets { get; init; }
+    /// <summary>
+    /// The state above stands for the stream up to here. What is read before it goes to the ring and the transcript only.
+    /// Zero, or behind what was read, when a server has caught up. A crash note leaves it out: its own offset says it.
+    /// </summary>
+    public long ReadThrough { get; init; }
+
+    // ---- What a crash recovery found out from the transcript (SessionServer.CrashRecovery): never on a wire ----
+
+    /// <summary>The first chunk of <see cref="Ring"/> the state above does not know: its readers are given it, and what follows, first.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public int? Unread { get; init; }
+    /// <summary>The state does not fit the stream any more: its readers begin at the next line.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool AtUnknownPlace { get; init; }
+    /// <summary>Output in front of what is read next that neither the transcript has nor will be read.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public long LeftOut { get; init; }
 }
 
 /// <summary>One owner's surfaces and the user's acts queued on them, as a live upgrade carries them.</summary>
-internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events);
+internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events)
+{
+    /// <summary>Masked values whose act was heard as mail and no wait has returned yet. Null from an older donor.</summary>
+    public List<Surfaces.HeldValue>? Values { get; init; }
+
+    /// <summary>Waits for ticked rows that have ended, for a program that has not heard yet. Null from an older donor.</summary>
+    public List<Surfaces.SurfaceStore.EndedPick>? EndedPicks { get; init; }
+}
+
+/// <summary>
+/// A status-bar item a program pushed (<c>status.set</c>). <paramref name="UpdatedAt"/> is when the program last set it, not
+/// when it moved, so an old item does not look fresh.
+/// </summary>
+internal sealed record HandedStatusItem(string OwnerProcessId, string Key, string Text, string? Title, string? Tone, string? Click,
+    string ClickAction, DateTimeOffset UpdatedAt, long Order, StatusItems.StatusItemRich? Rich = null);
+
+/// <summary>A UI action a terminal registered for itself (<c>action.register</c> without <c>install</c>).</summary>
+internal sealed record HandedUiAction(string OwnerProcessId, string? OwnerName, Capabilities.UiActions.UiActionSpec Spec);
 
 /// <summary>
 /// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,
@@ -403,13 +495,16 @@ internal sealed record HandedProgramState
 /// <see cref="HoldLabel"/> name the donor's booking itself (a <c>tman hold --wait</c>, by its tman id and its
 /// <c>bthold</c> label), which a donor and adopter that both know how hand over in place
 /// (<see cref="HandoverManifest"/>'s hello: <c>slots: "transfer"</c>) instead of releasing and rebooking it. Absent
-/// from an older donor, and for a booking a <c>tman hold</c> process keeps.
+/// from an older donor, and for a booking a <c>tman hold</c> process keeps. <see cref="Resting"/>: the agent rests and its
+/// slot was given back, so nothing is booked until it goes on (an older adopter books it). <see cref="Origin"/>: where its
+/// terminal was started from.
 /// </summary>
-internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null);
+internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null,
+    bool Resting = false, string? Origin = null);
 
 /// <summary>One of <see cref="TileStarts"/>: what was started, as which process, the digest of its command line, and how it ended.</summary>
 internal sealed record HandedStart(string Name, string ProcessId, string Argv, string? Replaced = null, bool Ended = false,
-    int? ExitCode = null, string? Instance = null);
+    int? ExitCode = null, string? Instance = null, IReadOnlyList<string>? Before = null);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession
@@ -425,8 +520,12 @@ internal sealed record HandedSession
     public int Rows { get; init; }
     public string? Screen { get; init; }
     public int? ExitCode { get; init; }
+    /// <summary>As <see cref="HandedProcess.WindowHeld"/>.</summary>
+    public bool WindowHeld { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>When it was started (UTC). Null from an older donor.</summary>
+    public DateTime? Created { get; init; }
 }
 
 /// <summary>

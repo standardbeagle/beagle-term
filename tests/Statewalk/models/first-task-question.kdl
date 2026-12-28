@@ -1,0 +1,207 @@
+// When the usage-statistics question may show (firstTask.get, docs/features/start-page.md; FirstTask/FirstTaskRecord): after the first task, and only
+// while it is open: neither answered nor closed. The first task has happened when a command the person started has finished without an error, or a terminal they
+// started has ended, with any exit code. The session server keeps the one record of it; the window brings whether the question is open, and shows
+// what the server says. The answer is the window's, in one file (App/Telemetry/TelemetryStore).
+//
+// Safety: the question never shows before the person's own first task (`only-after-the-first-task`): starting something is not enough, nor is its
+// output (a shell prints its prompt before anything was done), nor a command that failed or was stopped, nor what an agent runs. It never shows once
+// it is answered or closed (`never-after-an-answer-or-an-x`). Afterwards it is not lost: with the first task done and no answer it shows, also after the session server
+// started again (`asked-when-due`).
+// Closing the question (its X) is no answer: it goes for good, on every window and after a restart, and closed never becomes consent. Statistics
+// are on only after a yes (`only-after-a-yes`). Settings still takes either answer.
+// The first task is on disk only once the question was due (`kept-only-after-the-task`): a session server that nobody asks, on another host or beside
+// a window that offers no statistics or has its answer, keeps nothing and forgets it when it stops.
+// Two unprotected variants: `output-counts` takes output for a task done, and an agent's work for the person's, so the question shows over work
+// that is still going on; `closed-is-a-yes` takes the X for a yes.
+//
+// Driven: FirstTaskRpcHandler over its file, asked by SmRpcHandler for commands on a real runspace and by terminals that end when the scenario says so;
+// and the window's TelemetryMessageHandler and TelemetryService over theirs.
+model "first-task-question"
+fixture "first-task-question"
+
+actor "person" role="person"
+actor "agent" role="agent"
+actor "computer" role="computer"
+
+machine "Question" {
+    state "Hidden" initial=#true terminal=#true observe="telemetry:status says askNow false (firstTask.get {open} decides)" description="The question does not show."
+    state "Shown" terminal=#true observe="telemetry:status says askNow true (firstTask.get {open} decides)" description="The question shows."
+    instance "question"
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="(state.json holds no decision)" description="The person has neither answered the question nor closed it."
+    state "Closed" terminal=#true observe="state.json: decision closed" description="The person closed the question without an answer."
+    state "Allowed" terminal=#true observe="state.json: decision allowed" description="The person said yes, on the card or in Settings."
+    state "Declined" terminal=#true observe="state.json: decision declined" description="The person said no, on the card or in Settings."
+    instance "answer"
+
+    action "closes" environment=#true description="the card's X: not now, which is neither a yes nor a no" {
+        move from="None" to="Closed"
+        roles "person"
+        requires "question is Shown" bound=#true
+        effect instance="question" from="Shown" to="Hidden"
+    }
+    action "allows" environment=#true description="yes, on the card or in Settings, where it can still be said after an X or a no" {
+        move from="None" to="Allowed"
+        move from="Closed" to="Allowed"
+        move from="Declined" to="Allowed"
+        roles "person"
+        effect instance="question" from="Shown" to="Hidden"
+        effect instance="statistics" from="Off" to="On"
+    }
+    action "declines" environment=#true description="no, on the card or in Settings, where it can still be said after an X or a yes" {
+        move from="None" to="Declined"
+        move from="Closed" to="Declined"
+        move from="Allowed" to="Declined"
+        roles "person"
+        effect instance="question" from="Shown" to="Hidden"
+        effect instance="statistics" from="On" to="Off"
+    }
+}
+
+machine "Statistics" {
+    state "Off" initial=#true terminal=#true observe="telemetry:status mode is not on" description="Nothing is kept to send, and nothing is sent."
+    state "On" terminal=#true observe="telemetry:status mode is on" description="Usage statistics are kept and sent."
+    instance "statistics"
+}
+
+machine "PersonsTask" {
+    state "NotStarted" initial=#true terminal=#true observe="(the person has started nothing that still runs, and nothing has counted)" description="The person has started nothing yet, or only what failed."
+    state "CommandRuns" terminal=#true observe="(sm.exec accepted, and no completion)" description="A command of the person's runs."
+    state "TerminalRuns" terminal=#true observe="(process.spawn accepted, and no exit)" description="A terminal of the person's runs."
+    state "Done" terminal=#true observe="firstTask.get says happened" description="The first task has happened."
+    instance "task"
+
+    action "startsCommand" environment=#true description="the person runs a command" {
+        move from="NotStarted" to="CommandRuns"
+        roles "person"
+    }
+    action "startsTerminal" environment=#true description="the person starts a terminal" {
+        move from="NotStarted" to="TerminalRuns"
+        roles "person"
+    }
+    action "commandPrints" environment=#true description="output alone is not a task done" {
+        move from="CommandRuns" to="CommandRuns"
+        roles "computer"
+    }
+    action "terminalPrints" environment=#true description="a prompt is output: it is not a task done" {
+        move from="TerminalRuns" to="TerminalRuns"
+        roles "computer"
+    }
+    action "commandFails" environment=#true description="it ends with an error, which does not count" {
+        move from="CommandRuns" to="NotStarted"
+        roles "computer"
+    }
+    action "stopsCommand" environment=#true description="the person cancels it, which does not count" {
+        move from="CommandRuns" to="NotStarted"
+        roles "person"
+    }
+    action "commandFinishes" environment=#true description="it ends without an error, and the question has no answer" {
+        move from="CommandRuns" to="Done"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    action "commandFinishesNotAsked" environment=#true description="it ends without an error, and the question was answered or closed before" {
+        move from="CommandRuns" to="Done"
+        roles "computer"
+        requires "answer is Closed or answer is Allowed or answer is Declined" bound=#true
+    }
+    action "terminalEnds" environment=#true description="it ends, with any exit code, and the question has no answer" {
+        move from="TerminalRuns" to="Done"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    action "terminalEndsNotAsked" environment=#true description="it ends, with any exit code, and the question was answered or closed before" {
+        move from="TerminalRuns" to="Done"
+        roles "computer"
+        requires "answer is Closed or answer is Allowed or answer is Declined" bound=#true
+    }
+}
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="(no first-task file)" description="Nothing about the first task is on disk."
+    state "Kept" terminal=#true observe="(first-task in the data folder)" description="That the first task has happened outlives the session server."
+    instance "file"
+}
+
+machine "AgentsTask" {
+    state "NotStarted" initial=#true terminal=#true observe="(no agent has started anything)" description="No agent has started anything."
+    state "Running" terminal=#true observe="(started, and no exit)" description="A terminal an agent started runs."
+    state "Ended" terminal=#true observe="(it ended)" description="What an agent started has ended."
+    instance "agents"
+
+    action "agentStarts" environment=#true description="a program in a terminal starts a terminal, with its own terminal's token" {
+        move from="NotStarted" to="Running"
+        roles "agent"
+    }
+    action "agentsEnds" environment=#true description="it ends" {
+        move from="Running" to="Ended"
+        roles "computer"
+    }
+}
+
+machine "Server" {
+    state "Up" initial=#true terminal=#true observe="(the session server answers)" description="The session server runs."
+    instance "server"
+
+    action "restarts" environment=#true description="the session server starts again: what ran is gone, and does not count" {
+        move from="Up" to="Up"
+        roles "computer"
+        requires "task is NotStarted or task is CommandRuns or task is TerminalRuns or file is Kept" bound=#true
+        effect instance="task" from="CommandRuns" to="NotStarted"
+        effect instance="task" from="TerminalRuns" to="NotStarted"
+        effect instance="agents" from="Running" to="NotStarted"
+    }
+    action "restartsAndForgets" environment=#true description="the same, with a first task that nobody was going to be asked after" {
+        move from="Up" to="Up"
+        roles "computer"
+        requires "task is Done and file is None" bound=#true
+        effect instance="task" from="Done" to="NotStarted"
+        effect instance="agents" from="Running" to="NotStarted"
+    }
+}
+
+machine "Window" {
+    state "Up" initial=#true terminal=#true observe="(the window answers)" description="The window runs."
+    instance "window"
+
+    action "windowRestarts" environment=#true description="the window's app starts again, or a second one opens: an answer and an X both stand" {
+        move from="Up" to="Up"
+        roles "person"
+    }
+}
+
+invariant "only-after-the-first-task" "question is Shown => task is Done"
+invariant "never-after-an-answer-or-an-x" "question is Shown => answer is None"
+invariant "only-after-a-yes" "statistics is On => answer is Allowed"
+invariant "kept-only-after-the-task" "file is Kept => task is Done"
+invariant "asked-when-due" "(task is Done and answer is None) => question is Shown"
+
+variant "output-counts" expect="only-after-the-first-task" description="output counts as the first task, and so does an agent's work" {
+    add "PersonsTask.commandPrints" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    add "PersonsTask.terminalPrints" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+    add "AgentsTask.agentsEnds" {
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
+    }
+}
+
+variant "closed-is-a-yes" expect="only-after-a-yes" description="closing the question turns statistics on" {
+    add "Answer.closes" {
+        effect instance="statistics" from="Off" to="On"
+    }
+}

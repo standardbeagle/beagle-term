@@ -17,7 +17,14 @@
   import SettingGroup from './kit/SettingGroup.svelte';
 
   interface Status {
-    tailscale: { state: 'missing' | 'stopped' | 'running'; dnsName: string | null; serving: boolean; url: string | null };
+    tailscale: {
+      state: 'missing' | 'stopped' | 'running';
+      dnsName: string | null;
+      serving: boolean;
+      /** Published, but no web host runs. */
+      unanswered?: boolean;
+      url: string | null;
+    };
     host: {
       running: boolean;
       port: number | null;
@@ -26,6 +33,17 @@
       note?: string | null;
       noteAt?: string | null;
     };
+    /** Localhost pages on paired phones: `closed` is off because the web host could not use the port, `broken` is shared but not served, `taken` when something else uses every port. Null while the web host is not published. */
+    pages?: {
+      state: 'on' | 'off' | 'closed' | 'broken' | 'taken' | 'unknown';
+      serving: boolean;
+      port: number;
+      /** The HTTPS ports pages have now, and those the button would add. */
+      open: number[];
+      more: number[];
+      /** Something else uses them now, and turning it on leaves them out. */
+      lost: number[];
+    } | null;
   }
   interface Device {
     id: string;
@@ -176,35 +194,58 @@
     run('serve', async () => {
       status = await request<Status>('remote:serve', {}, { timeoutMs: 30_000 });
     });
+  let addingPages = $state(false);
+  // Both start the web host again, which can take two stops and two starts; more addresses for pages that are on do not.
+  const switchPages = (on: boolean) =>
+    run('pages', async () => {
+      addingPages = on && status?.pages?.state === 'on';
+      try {
+        status = await request<Status>(on ? 'remote:pagesOn' : 'remote:pagesOff', {}, { timeoutMs: 150_000 });
+      } catch (err) {
+        // What is on now may differ from what was shown before.
+        status = await request<Status>('remote:status').catch(() => status);
+        throw err;
+      }
+    });
+  const addresses = (n: number, more = '') => `${['no', 'one', 'two', 'three', 'four'][n] ?? n} ${more}${n === 1 ? 'address' : 'addresses'}`;
+  const listed = (ports: number[]) => (ports.length < 2 ? `port ${ports[0]}` : `ports ${ports.slice(0, -1).join(', ')} and ${ports.at(-1)}`);
   const makeCode = () =>
     run('pair', async () => {
       pair = await request<PairCode>('remote:pairCode');
     });
-  /** Full terminal: the device may type into plain shells too. Takes effect on its open connections at once. */
-  const setFullTerminal = (d: Device, enabled: boolean) =>
-    run(`full:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
+  /**
+   * What a device paired with this computer may do:
+   * - terminal (Full terminal): type into plain shells too; takes effect on its open connections at once.
+   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog, and move what waits there.
+   * - files (Transfer files): put a file on a terminal's host (and at its prompt, as typing) and save one from it.
+   * - chats (Agent chats): see the /acp chats and take part in them (prompts, Stop, permission answers).
+   * - approve (Approve): answer consent cards, each answer verified on the phone (Face ID / fingerprint).
+   */
+  const SCOPE_SETTERS = {
+    terminal: 'remote:setFullTerminal',
+    agents: 'remote:setStartAgents',
+    files: 'remote:setFiles',
+    chats: 'remote:setChats',
+    approve: 'remote:setApprove'
+  } as const;
+
+  async function loadDevices() {
+    try {
+      devices = (await request<{ devices: Device[] }>('remote:devices')).devices ?? [];
+    } catch {
+      // Not readable now: the list keeps what was last read.
+    }
+  }
+
+  async function setScope(d: Device, scope: keyof typeof SCOPE_SETTERS, box: HTMLInputElement) {
+    const enabled = box.checked;
+    await run(`scope:${scope}:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>(SCOPE_SETTERS[scope], { deviceId: d.id, enabled })).devices ?? [];
     });
-  /** Start agents: the device may queue a claude or agy session in a project, through its host's backlog. */
-  const setStartAgents = (d: Device, enabled: boolean) =>
-    run(`agents:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setStartAgents', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Transfer files: the device may put a file on a terminal's host (and at its prompt, as typing) and save one from it. */
-  const setFiles = (d: Device, enabled: boolean) =>
-    run(`files:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setFiles', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Agent chats: the device may see the /acp chats and take part in them (prompts, Stop, permission answers). */
-  const setChats = (d: Device, enabled: boolean) =>
-    run(`chats:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setChats', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
-  const setApprove = (d: Device, enabled: boolean) =>
-    run(`approve:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setApprove', { deviceId: d.id, enabled })).devices ?? [];
-    });
+    if (problem) await loadDevices();
+    // The click already flipped the box, and an unchanged `checked` does not flip it back.
+    box.checked = devices.find((x) => x.id === d.id)?.scopes?.includes(scope) ?? false;
+  }
 
   /** What the last test push said, per device. */
   let tested = $state<Record<string, { ok: boolean; message: string }>>({});
@@ -236,7 +277,7 @@
     // A device that pairs while this page is open shows up without a click.
     const poll = setInterval(() => {
       if (busy) return;
-      void request<{ devices: Device[] }>('remote:devices').then((r) => (devices = r.devices ?? []), () => {});
+      void loadDevices();
       for (const h of others) for (const w of h.webHosts) void loadOtherDevices(h, w);
     }, 5000);
     return () => {
@@ -251,7 +292,7 @@
 </script>
 
 <SettingGroup title="Remote access"
-  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions, watch terminals and type into agents' terminals; they cannot read files or change settings. Typing into plain shells needs Full terminal, per device.">
+  description="See what your agents need and answer them from your phone, over your tailnet. Paired devices can always answer agent questions, watch terminals and type into agents' terminals; they can never change settings. Everything else is off until you allow it per device under &quot;Paired devices&quot; below: Full terminal, Start agents, Transfer files, Agent chats and Approve.">
   {#if status}
     <dl class="ra-status" data-testid="remote-status">
       <dt>Tailscale</dt>
@@ -273,7 +314,7 @@
         {/if}
         {#if webHost?.note}
           <p class="ra-note" data-testid="remote-host-note">
-            {#if webHost.noteAt}{when(webHost.noteAt)}: {/if}{webHost.note}
+            {#if webHost.noteAt}{when(webHost.noteAt)}:{' '}{/if}{webHost.note}
           </p>
         {/if}
       </dd>
@@ -282,6 +323,8 @@
         <dd>
           {#if status.tailscale.serving}
             Published at <code>{status.tailscale.url}</code>
+          {:else if status.tailscale.unanswered}
+            <span data-testid="remote-unanswered">Published at <code>{status.tailscale.url}</code>, but the web host is not running, so phones cannot reach BeagleTerm there. Press Start the web host.</span>
           {:else}
             Not published
           {/if}
@@ -308,6 +351,57 @@
     <p class="ra-problem" role="alert" data-testid="remote-problem">{problem}</p>
   {/if}
 </SettingGroup>
+
+{#if status?.pages}
+  {@const pages = status.pages}
+  {@const canTurnOn = pages.state === 'off' || pages.state === 'closed' || pages.state === 'broken'}
+  {@const canAdd = pages.state === 'on' && pages.more.length > 0}
+  {@const canDrop = pages.state === 'on' && !canAdd && pages.lost.length > 0}
+  <SettingGroup title="Pages from this computer"
+    description="Open a page that runs on this computer, such as http://localhost:5173, on a paired phone that has Full terminal: press its link on the phone.">
+    <p class="ra-pages-state" data-testid="remote-pages-state" data-state={pages.state}>
+      {#if pages.state === 'on'}
+        On, for {pages.open.length > 1 ? `up to ${pages.open.length} pages at once` : 'one page at a time'} on each phone. A page closes after 15 minutes without use.
+      {:else if pages.state === 'closed'}
+        Off. The web host could not use port {pages.port} when it started, so BeagleTerm stopped sharing it. Another program may have that port.
+      {:else if pages.state === 'broken'}
+        Not working: Tailscale and the web host do not agree on the addresses for pages. Turn it on again, or turn it off.
+      {:else if pages.state === 'taken'}
+        Not available: ports 8444 to 8447 of your tailnet address are all used for something else.
+      {:else if pages.state === 'unknown'}
+        Tailscale did not say what it shares. Press Check again.
+      {:else}
+        Off
+      {/if}
+    </p>
+    {#if pages.lost.length > 0}
+      <p class="ra-note" data-testid="remote-pages-lost">Something else uses {listed(pages.lost)} of your tailnet address now. A page that opens there does not work until you leave {pages.lost.length > 1 ? 'them' : 'it'} out.</p>
+    {/if}
+    <div class="ra-actions">
+      {#if canTurnOn || canAdd || canDrop}
+        <button class="sk-btn" class:sk-btn-primary={canTurnOn} disabled={busy !== null} onclick={() => switchPages(true)} data-testid="remote-pages-on">
+          {#if canDrop}
+            Leave out {listed(pages.lost)}
+          {:else if canAdd}
+            Open {addresses(pages.more.length, 'more ')} in your tailnet
+          {:else if pages.state === 'broken'}
+            Turn on again
+          {:else}
+            Open {addresses(pages.more.length)} in your tailnet for pages from this computer
+          {/if}
+        </button>
+      {/if}
+      {#if pages.state === 'on' || pages.state === 'broken' || (pages.serving && pages.state !== 'unknown')}
+        <button class="sk-btn" disabled={busy !== null} onclick={() => switchPages(false)} data-testid="remote-pages-off">Turn off</button>
+      {/if}
+    </div>
+    {#if busy === 'pages'}
+      <p class="ra-note" role="status">{addingPages ? 'Tailscale is opening the addresses.' : 'The web host is starting again. Phones reconnect by themselves.'}</p>
+    {:else if (canTurnOn || canAdd) && pages.more.length > 0}
+      <p class="ra-note">This {canAdd ? '' : 'starts the web host again and '}runs <code>tailscale serve --bg --https=&lt;port&gt; http://127.0.0.1:{pages.port}</code> for {listed(pages.more)}. Each page that is open has an address of its own, so that pages cannot read each other. Only devices on your tailnet can reach it. If another program has the port when the web host starts, BeagleTerm stops sharing it by itself, and you turn it on again here.</p>
+    {/if}
+  </SettingGroup>
+{/if}
 
 {#if webHost?.running}
   <SettingGroup title="Pair a device" description="Scan the code with your phone's camera. This computer then asks you to allow it.">
@@ -376,7 +470,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
-                      Start agents: start or queue claude or agy in a project, through its host’s backlog
+                      Start agents: start or queue claude or agy in a project, through its host’s backlog, change the order of what waits there, and start, stop and restart add-ons and services
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
@@ -391,7 +485,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget)} data-testid="remote-other-approve" />
-                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
                     </label>
                   </div>
                   <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revokeOther(h, w, d)}
@@ -424,28 +518,28 @@
             <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
-                onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
+                onchange={(e) => setScope(d, 'terminal', e.currentTarget)} data-testid="remote-full-terminal" />
               Full terminal: also type into plain shells
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
-                onchange={(e) => setStartAgents(d, e.currentTarget.checked)} data-testid="remote-start-agents" />
-              Start agents: start or queue claude or agy in a project, through its host’s backlog
+                onchange={(e) => setScope(d, 'agents', e.currentTarget)} data-testid="remote-start-agents" />
+              Start agents: start or queue claude or agy in a project, through its host’s backlog, change the order of what waits there, and start, stop and restart add-ons and services
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
-                onchange={(e) => setFiles(d, e.currentTarget.checked)} data-testid="remote-files" />
+                onchange={(e) => setScope(d, 'files', e.currentTarget)} data-testid="remote-files" />
               Transfer files: attach files to a terminal’s computer and save files from it
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
-                onchange={(e) => setChats(d, e.currentTarget.checked)} data-testid="remote-chats" />
+                onchange={(e) => setScope(d, 'chats', e.currentTarget)} data-testid="remote-chats" />
               Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
-                onchange={(e) => setApprove(d, e.currentTarget.checked)} data-testid="remote-approve" />
-              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+                onchange={(e) => setScope(d, 'approve', e.currentTarget)} data-testid="remote-approve" />
+              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
             </label>
             {#if d.scopes?.includes('approve')}
               <span class="ra-note" data-testid="remote-webauthn-state">
@@ -453,7 +547,7 @@
               </span>
             {/if}
             <span class="ra-push" data-push={d.push ?? 'none'} data-testid="remote-push-state">
-              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'} (turn them on from the phone){/if}
+              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'}{' '}(turn them on from the phone){/if}
             </span>
             {#if d.push && d.push !== 'none' && webHost?.running}
               <button class="sk-btn" disabled={busy !== null} onclick={() => testPush(d)} data-testid="remote-test-push">Send a test notification</button>
@@ -479,6 +573,10 @@
   }
   .ra-status dt {
     color: var(--text-muted);
+  }
+  /* The same distance to the buttons below as .ra-status keeps. */
+  .ra-pages-state {
+    margin: 0 0 12px;
   }
   .ra-note {
     margin: 2px 0 0;

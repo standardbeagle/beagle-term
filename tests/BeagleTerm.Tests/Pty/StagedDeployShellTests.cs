@@ -55,6 +55,98 @@ public sealed class StagedDeployShellTests : IDisposable
         _homeTmp.Dispose();
     }
 
+    // ---- the mark of an early build ---------------------------------------------------------
+
+    [SkippableTheory]
+    [InlineData("early-hash {later}\n", "early-hash")]
+    [InlineData("early-hash {later}", "early-hash")] // no newline at the end
+    [InlineData("early-hash {week}\n", "early-hash")]
+    [InlineData("early-hash {overAWeek}\n", null)]
+    [InlineData("early-hash 99999999999999999999\n", null)]
+    [InlineData("early-hash {earlier}\n", null)]
+    [InlineData("early-hash\n", null)] // no end is no mark
+    [InlineData("early-hash never\n", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public async Task EarlyBuildMark_IsReportedByBothProbes_UntilItEnds(string? mark, string? expected)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "file modes are the host's");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Install);
+        if (mark is not null)
+        {
+            await WriteMarkAsync(mark
+                .Replace("{later}", InHours(1)).Replace("{earlier}", InHours(-1))
+                .Replace("{week}", InHours(7 * 24 - 1)).Replace("{overAWeek}", InHours(7 * 24 + 1)));
+        }
+
+        var report = Run(sh, RemoteConnectionBase.EarlyBuildProbeScript + "echo SOCKET=RUNNING");
+
+        Assert.Equal(expected, WslConnection.ParseProbeResult(report).EarlyBuild?.Build);
+        Assert.Equal(expected, WorkspaceConnection.ParseSshProbeResult(report).EarlyBuild?.Build);
+        if (expected is not null)
+            Assert.InRange(WslConnection.ParseProbeResult(report).EarlyBuild!.Until, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(7));
+        Assert.True(WslConnection.ParseProbeResult(report).SocketRunning, "the probe stopped at the mark: " + report);
+        Assert.Contains(RemoteConnectionBase.EarlyBuildProbeScript, WslConnection.ProbeScript);
+        Assert.Contains(RemoteConnectionBase.EarlyBuildProbeScript, WorkspaceConnection.ProbeScript);
+    }
+
+    /// <summary>The doctor names it whichever flavor it is, and only while the mark is about an installed build.</summary>
+    [SkippableTheory]
+    [InlineData(".version", "early-hash", "MISSING", true)]
+    [InlineData(".version-fd", "early-hash", "10.0.100", true)]
+    [InlineData(".version-fd", "early-hash", "MISSING", false)] // a connect does not keep it either: it cannot be attached with
+    [InlineData(".version-fd", "another", "10.0.100", false)]
+    public async Task TheDoctor_NamesAnInstalledEarlyBuild(string stamp, string installed, string dotnet, bool named)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "file modes are the host's");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Install);
+        await File.WriteAllTextAsync(Path.Combine(Install, stamp), installed + "\n");
+        await WriteMarkAsync($"early-hash {InHours(1)}\n");
+
+        var result = ConnectionDoctor.EarlyBuildResult(Run(sh, ConnectionDoctor.EarlyBuildScript), dotnet);
+
+        Assert.Equal(named, result is not null);
+        if (named) Assert.Contains("early build (early-ha)", result!.Message);
+    }
+
+    private static string InHours(int hours)
+        => DateTimeOffset.UtcNow.AddHours(hours).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private async Task<string> WriteMarkAsync(string mark, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite)
+    {
+        var path = Path.Combine(Install, RemoteConnectionBase.EarlyBuildFileName);
+        await File.WriteAllTextAsync(path, mark);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, mode);
+        return path;
+    }
+
+    /// <summary>Only a plain file that its owner alone can read and write counts; a file of another user needs root to make, so it is not tried here.</summary>
+    [SkippableTheory]
+    [InlineData("0644")]
+    [InlineData("0620")]
+    [InlineData("link")]
+    public async Task EarlyBuildMark_ThatOthersCouldHaveWritten_IsNoMark(string kind)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "file modes are the host's");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Install);
+        const UnixFileMode own = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var path = await WriteMarkAsync($"early-hash {InHours(1)}\n",
+            kind == "0644" ? own | UnixFileMode.GroupRead | UnixFileMode.OtherRead : kind == "0620" ? own | UnixFileMode.GroupWrite : own);
+        if (kind == "link")
+        {
+            File.Move(path, path + ".real");
+            File.CreateSymbolicLink(path, path + ".real");
+        }
+
+        var report = Run(sh, RemoteConnectionBase.EarlyBuildProbeScript + "echo SOCKET=RUNNING");
+
+        Assert.DoesNotContain("EARLY_BUILD", report);
+        Assert.Contains("SOCKET=RUNNING", report);
+    }
+
     // ---- the happy path -------------------------------------------------------------------
 
     [SkippableFact]

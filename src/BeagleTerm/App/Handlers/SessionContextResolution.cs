@@ -23,10 +23,13 @@ internal static class SessionContextResolution
             ? sessions.GetLocalContext()
             : sessions.TryGetContext(routingSessionId)) as BridgeSessionContext;
 
-    /// <summary>The bridge of <see cref="Resolve"/>'s context, or null when there is none.</summary>
+    /// <summary>
+    /// The bridge of <see cref="Resolve"/>'s context for work on its host, or null when there is none.
+    /// </summary>
+    /// <exception cref="HostWorkUnavailableException">The session's server is not on its host.</exception>
     public static async Task<ISessionBridge?> ResolveBridgeAsync(SessionContextManager sessions,
         string? routingSessionId)
         => Resolve(sessions, routingSessionId) is { } context
-            ? await context.GetSessionBridgeAsync().ConfigureAwait(false)
+            ? await context.GetHostBridgeAsync().ConfigureAwait(false)
             : null;
 }

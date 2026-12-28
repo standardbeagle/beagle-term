@@ -71,6 +71,38 @@ public class CommandExitCodeTests
         Assert.Equal(0, sm.LastExitCode);
     }
 
+    /// <summary>In PowerShell's limited mode the capture works as well, and adds nothing to the command's own output.</summary>
+    [Fact]
+    public async Task LastExitCode_InLimitedMode_IsTheCommandsOwn_AndTheLimitIsSaidOnce()
+    {
+        BeagleTerm.PowerShell.PolicyRunspace.AskForTests.Value = () => System.Management.Automation.Security.SystemEnforcementMode.Enforce;
+        try
+        {
+            using var sm = new SessionManagerInstance("exit-limited", "test");
+            List<string> output = [], errors = [];
+            async Task<int> RunAsync(string command, bool bash = false)
+            {
+                output.Clear();
+                await sm.ExecuteAsync(command, o => output.Add(o.Content.TrimEnd()), _ => { }, errors.Add, bashMode: bash);
+                return sm.LastExitCode;
+            }
+
+            Assert.Equal(0, await RunAsync("Write-Output \"$($ExecutionContext.SessionState.LanguageMode)\""));
+            Assert.Equal(2, output.Count);
+            Assert.StartsWith("PowerShell sessions follow", output[0]);
+            Assert.Equal("ConstrainedLanguage", output[1]);
+            Assert.Equal(0, await RunAsync("Write-Output 'ok'"));
+            Assert.Equal(["ok"], output);
+            Assert.Equal(7, await RunAsync(FailingNativeCommand(7)));
+            Assert.Equal(7, await RunAsync(FailingNativeCommand(7), bash: true));
+            Assert.Equal(0, await RunAsync(FailingNativeCommand(0), bash: true));
+            Assert.Empty(errors);
+            Assert.Equal(1, await RunAsync("Get-Item /no/such/thing"));
+            Assert.Single(errors);
+        }
+        finally { BeagleTerm.PowerShell.PolicyRunspace.AskForTests.Value = null; }
+    }
+
     /// <summary>
     /// A command that ends before the capture suffix runs — a top-level <c>exit N</c>,
     /// <c>return</c> or <c>break</c> — must not report the PREVIOUS command's code. The snapshot

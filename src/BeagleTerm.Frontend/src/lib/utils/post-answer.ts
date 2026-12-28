@@ -14,9 +14,35 @@ export function initialChoices(q: PostQuestion | null): string[] {
   return q.multiple ? known : known.slice(0, 1);
 }
 
+/**
+ * The choices once the user writes in the question's own-words field. Words sent alone go with no option: a recommendation
+ * nobody touched is taken off, in sight, as the first word is written, and is back when the field is empty again. What the
+ * user chose (`chose`) stays, the recommended option too.
+ */
+export function choicesWhileWriting(q: PostQuestion | null, choices: string[], before: string, now: string, chose: boolean): string[] {
+  const start = initialChoices(q);
+  if (chose || !start.length || !before.trim() === !now.trim()) return choices;
+  return now.trim() ? [] : start;
+}
+
 /** A surface post's actions the user answers with (its `event` ones; the window performs no other kind here). */
 export function surfaceAnswerActions(p: Post): Array<{ id: string; label: string; style: string | null }> {
   return (p.surface?.actions ?? []).filter((a) => a.effect.type === 'event').map(({ id, label, style }) => ({ id, label, style }));
+}
+
+/** The name of the last field of an agent's question, for the user's own words (bctl's `ownWords`). */
+export const OWN_WORDS = 'comment';
+
+/** The answer the user's words are all of, by its own id: an asker's choice may be called `comment` (bctl's `ownWordsAlone`). */
+export const OWN_WORDS_ALONE = 'own-words';
+
+/** What goes with a press on a form, or on a page with fields under it: every field, or the words and nothing the user did not say when those are all of it. */
+export const formAnswer = (s: Parameters<typeof takesOwnWords>[0], actionId: string, values: Record<string, unknown>): Record<string, unknown> =>
+  actionId === OWN_WORDS_ALONE && takesOwnWords(s) ? { [OWN_WORDS]: values[OWN_WORDS] } : { ...values };
+
+/** Whether a surface ends with the field for the user's own words. */
+export function takesOwnWords(s: { kind: string; data: Record<string, unknown> | null } | null | undefined): boolean {
+  return (s?.kind === 'form' || s?.kind === 'frame') && Array.isArray(s.data?.fields) && (s.data?.fields as Array<{ name?: unknown } | null>).some((f) => f?.name === OWN_WORDS);
 }
 
 /** One line for how the user answered, or null while unanswered. */
@@ -25,11 +51,13 @@ export function answerSummary(p: Post): string | null {
   if (p.round) return null;
   const a = p.answer;
   if (!a) return null;
+  const attached = Array.isArray(a.values?.attachedFiles) ? a.values.attachedFiles.length : 0;
   const picked = a.choices.map((c) => p.question?.options.find((o) => o.id === c)?.label ?? c);
   const what = [
     ...(picked.length ? [picked.join(', ')] : []),
     ...(a.label && !picked.length ? [a.label] : []),
-    ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
+    ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : []),
+    ...(attached ? [attached === 1 ? '1 file' : `${attached} files`] : [])
   ].join(' — ');
   // The daemon says when the asker ended for good before it heard the answer: never "delivered" then.
   const how = a.neverHeard ? 'never received: its terminal ended first' : a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
@@ -38,14 +66,36 @@ export function answerSummary(p: Post): string | null {
   return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
 }
 
+/** How long a press that was accepted is said before its notice goes by itself. */
+export const ACCEPTED_MS = 4000;
+
+/**
+ * That a press on a notice's button was accepted: the daemon's own words where it did what was asked (`pressed.said`), else who was
+ * told. Null while nothing was pressed, and for a button that opens something, which shows for itself.
+ */
+export function acceptedWord(p: Pick<Post, 'pressed' | 'actions' | 'from'>): string | null {
+  if (!p.pressed) return null;
+  if (p.pressed.said) return p.pressed.said;
+  const action = p.actions.find((a) => a.id === p.pressed!.actionId);
+  if (!action || /^open-(file|panel):/.test(action.effect)) return null;
+  return p.from.processId ? `Sent to ${p.from.name ?? p.from.agent ?? 'its terminal'}: ${action.label}.` : `Sent: ${action.label}.`;
+}
+
+/**
+ * The text to read with a post. None once the daemon did what its own question asked: that text argues for a choice that is made
+ * ("ignored until you trust it"), and `pressed.said` tells how things stand.
+ */
+export const textOf = (p: Pick<Post, 'body' | 'pressed'>): string | null => (p.pressed?.said ? null : p.body);
+
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
 export function awaitsWord(p: Post): string | null {
-  return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept, and given to it when you resume its conversation.' : null;
+  return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept here, and an agent that resumes its conversation gets it.' : null;
 }
 
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
   if (p.round) return null;
+  if (p.errand && p.resolved?.reason === 'done') return 'Done.';
   if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
   if (p.state === 'dismissed') {
     const where = whereSettled(p.resolved?.on);

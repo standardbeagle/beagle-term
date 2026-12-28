@@ -40,6 +40,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
     /// <summary>Files on the hosts this backend reaches, for the web host's downloads.</summary>
     internal Transfers.HostFileSource HostFiles { get; private set; }
+    /// <summary>Localhost ports on those hosts, for the web host's pages of dev servers.</summary>
+    internal HostPorts HostPorts { get; private set; }
 
     private bool _disposed;
 
@@ -251,7 +253,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             try
             {
-                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true }))
+                await bridge.SendRequestAsync(method, _window.Into(new Dictionary<string, object?> { ["subscribe"] = true, ["pages"] = true }))
                     .WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -270,8 +272,18 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
         // The vault is the local daemon's; leases reach remote hosts through the bridges this
         // backend holds (docs/design/secrets/SPEC.md §5.2).
+        if (_options.SignsWindowGrants)
+            _windowGrants = new BeagleTerm.Secrets.WindowGrantKey(
+                BeagleTermPaths.WindowKeyDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current),
+                BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => DiagnosticLog.Log(m)));
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
-        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
+        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent)
+        {
+            WaitingChanged = waiting => _dispatcher.Sender.Send("secret:waitingChanged", new
+            {
+                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since, ask = w.Ask }),
+            }),
+        };
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
         // lends nothing: a host it attaches to for a phone learns no secret from it.
         if (!_options.RemoteWindow)
@@ -293,17 +305,31 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
         HostFiles = new Transfers.HostFileSource(runtimeResolver);
+        HostPorts = new HostPorts(runtimeResolver, _sessionTransportRegistry, WorkspaceConnectionManager.Default);
         // What is a host's own reaches the page by a link to that host, which lives as long as the connection. The web host's
         // phones ask for themselves.
         var hostLinks = _options.RemoteWindow ? null : new HostLinks(_sessionTransportRegistry, _dispatcher.Sender, (bridge, hostId) =>
         {
             _smHandler.WireHost(bridge, hostId);
             if (hostId is not null) _processHandler.WireIfNeeded(bridge);
-        });
+        }) { SavedScreens = _savedScreensOnHosts = new SavedScreensOnHosts() };
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
         if (_options.RemoteWindow)
             _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath)));
+        // Which hosts have desktops of their own, for the web host, which only reads it (SavedRemoteHostsAsync). Written off the
+        // thread that listed, in the order things happened: a listing never waits for the database.
+        var remembered = _options.RemoteWindow ? null : new RemoteAccess.RememberedHosts(_services.SessionStore);
+        var rememberedWrites = new SerialChain();
+        void Remember(Action<RemoteAccess.RememberedHosts> write)
+        {
+            if (remembered is null) return;
+            _ = rememberedWrites.Enqueue(() =>
+            {
+                try { write(remembered); }
+                catch (Exception ex) { DiagnosticLog.Log($"[RememberedHosts] not written: {ex.GetType().Name}"); }
+            });
+        }
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
         {
             TransportConfig config = new LocalTransportConfig();
@@ -336,23 +362,38 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
             Links = hostLinks,
+            OfferKey = _windowGrants is { } grants
+                ? new WindowKeyHandOver(grants.PublicKey, (type, payload) => _dispatcher.Sender.Send(type, payload)).OfferAsync : null,
             // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
             HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
             {
                 if (transportResolver.TryParse(host, out var at) && at?.ConnectionKey is { } key)
                     runtimeResolver.ManagerFor(at)?.OpenedByUser(key, seen);
             },
+            HostListed = _options.RemoteWindow ? null : (host, any) =>
+            {
+                if (transportResolver.TryParse(host, out var at) && at is not null) Remember(hosts => hosts.Listed(at, any));
+            },
         };
         _desktopBackend = desktopBackend;
         if (hostLinks is not null) desktopBackend.Follow(_services.BridgeManagers);
+        // The user's goals are brought from host to host here, whatever page is open. The web host's devices change none.
+        if (!_options.RemoteWindow)
+        {
+            _goalCarrier = new GoalCarrier(() => _dispatcher.Sender.Send("goal:changed", new Dictionary<string, object?>()));
+            _goalCarrier.Follow(_services.BridgeManagers);
+        }
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
         if (!_options.RemoteWindow)
             foreach (var manager in _services.Bridges.Remote)
+            {
+                manager.HostOpened = key => Remember(hosts => hosts.Opened(key));
                 manager.HostNeeded = key =>
                     _sessionTransportRegistry.GetSessionManagerIdsForConnectionKey(key).Count > 0
                     || desktopBackend.UsesHost(key,
                         uri => transportResolver.TryParse(uri, out var at) ? at?.ConnectionKey : null);
+            }
         // A held spawn that continued on the new server after its page went away is recorded where its block was.
         _processHandler.RecordAttachment = desktopBackend.RecordAttachmentAsync;
         // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).
@@ -369,7 +410,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             {
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
-            });
+            },
+            _sessionTransportRegistry.Unregister,
+            // Only for the browser tests: anywhere else a stray reset must not end terminals this page never named.
+            !BeagleTermPaths.IsTestInstance(BeagleTermPaths.InstanceName) ? null
+                : () => _sessionTransportRegistry.GetAll().Select(m =>
+                    (m.SessionManagerId, runtimeResolver.ManagerFor(m.Config)?.TryGetConnectedBridge(m.Config))));
 
         var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
             stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
@@ -383,10 +429,16 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             _smHandler,
 
             new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
-            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync },
+            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync, Grants = _windowGrants },
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
+            // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
+            new ProjectPlanMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
+            // The user's goals: read from every host, changed on one and carried to the others.
+            new ProjectGoalMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Carrier = _goalCarrier },
+            // Which host takes one more agent best, and an item that goes to another host.
+            new BacklogHostMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
@@ -427,6 +479,11 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(AddonMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Settings > Privacy: whether the last lines of the terminals are saved, here and on every connected host.
+            new SavedScreensMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(SavedScreensMessageHandler)), _savedScreensOnHosts),
             new BacklogMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -455,13 +512,14 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new KeyConfigHandler(_dispatcher.Sender),
             new ObjectStyleHandler(_dispatcher.Sender),
 
-            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
+            new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub, profile: new(
+                () => _services.SessionStore.GetUiPreference(Browser.LinkBrowserProfile.PreferenceKey), new ClaudeAccounts.ProfileBrowsers())),
 
             new PtyMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 _ptyCoordinator.BackgroundedPtySessions),
 
-            new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager) { Window = _window },
 
             new DbMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -473,7 +531,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
             // restarted backend, ends the processes the daemon proves exited and reports the ones
             // a daemon restart took as an interruption (SessionReconciler).
-            new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
+            new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry),
 
             new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),
 
@@ -483,6 +541,9 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
             new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            // The start page: what is on this computer to start with (start.found on the local session server).
+            new StartMessageHandler(_dispatcher.Sender, VaultBridgeAsync),
 
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
@@ -494,7 +555,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore),
+            new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore, remembered),
 
             new BackgroundExecutionHandler(
                 _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
@@ -506,7 +567,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             _processWatchHandler = new ProcessWatchHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new PasteImageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new CodeIntelMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
             new HttpClientMessageHandler(_dispatcher.Sender, _services.SessionContextManager, runtimeResolver),
 
@@ -523,6 +583,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new ConfigHandler(_dispatcher.Sender),
 
             _updateHandler = _options.AppUpdates ? new UpdateHandler(_dispatcher.Sender, AppUpdates.Service) : null,
+
+            // What Windows starts at sign-in is this computer's own business: the desktop window's only.
+            _options.RemoteWindow ? null : new SignInStartHandler(_dispatcher.Sender, SignInStart.Offered,
+                new SignInStart(), Environment.ProcessPath ?? ""),
 
             new PerfMessageHandler(_dispatcher.Sender, CollectionCounts),
 
@@ -543,7 +607,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
                 ? new Telemetry.TelemetryMessageHandler(_dispatcher.Sender, () => Telemetry.AppTelemetry.Service,
-                    _services.SessionStore, LocalDaemonTelemetryAsync)
+                    _services.SessionStore, LocalDaemonTelemetryAsync, MayAskAfterFirstTaskAsync)
                 : null,
 
             _portForwardHandler = new PortForwardMessageHandler(
@@ -586,6 +650,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _remoteHosts?.Start();
         // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
         if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
+        desktopBackend.FirstTaskHappened = () => _ = AskFirstTaskAsync("firstTask.note", WindowDeclaration.Local.Params(), CancellationToken.None);
+        desktopBackend.FirstTaskNoted = () => _ = _telemetryHandler?.AnnounceAsync();
         desktopBackend.ClaudeSwitchRequested = () => _claudeAccounts?.SwitchRequested();
         if (_claudeAccounts is { } accounts)
         {
@@ -645,13 +711,17 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         // "decision on the record" IServerReplacementConfirmer describes: auto-approve, set
         // only by fixtures that must always run the build under test. Never default it.
         IServerReplacementConfirmer replacementConfirmer = credentialPrompt;
-        if (Environment.GetEnvironmentVariable(AutoReplaceServerEnvVar) is "1" or "true")
+        var unattended = Environment.GetEnvironmentVariable(AutoReplaceServerEnvVar) is "1" or "true";
+        if (unattended)
         {
             DiagnosticLog.Log($"[MessageRouter] {AutoReplaceServerEnvVar} set: a running session server on a different build is replaced without asking");
             replacementConfirmer = AllowServerReplacement.Instance;
         }
         foreach (var manager in _services.BridgeManagers)
+        {
             manager.ReplacementConfirmer = replacementConfirmer;
+            manager.InstallWithoutAsking = unattended; // the same nobody would have to agree to a first install
+        }
 
         _dispatcher.RegisterHandler("auth:response", p =>
         {
@@ -730,6 +800,31 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         }
     }
 
+    /// <summary>Whether the usage-statistics question may show now, as the local session server says; false while it cannot say.</summary>
+    private async Task<bool> MayAskAfterFirstTaskAsync(Telemetry.FirstTaskQuestion question, CancellationToken ct) =>
+        await AskFirstTaskAsync("firstTask.get", WindowDeclaration.Local.Into(new(StringComparer.Ordinal)
+        {
+            ["open"] = question.Open,
+            ["forget"] = question.StartOver,
+        }), ct).ConfigureAwait(false)
+            is { } answer && answer.TryGetProperty("mayAsk", out var may) && may.ValueKind == JsonValueKind.True;
+
+    /// <summary>Asks this computer's session server, which keeps the record for a task on any host.</summary>
+    private async Task<JsonElement?> AskFirstTaskAsync(string method, object request, CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        try
+        {
+            var response = await bridge.SendRequestAsync(method, request, ct).ConfigureAwait(false);
+            return response.IsError ? null : response.Result;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException or JsonException)
+        {
+            DiagnosticLog.Log($"[MessageRouter] {method}: the local session server did not answer: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -739,8 +834,11 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
         _remoteHosts?.Dispose();
         _phoneCourier?.Dispose();
+        _savedScreensOnHosts?.Dispose();
+        _goalCarrier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
+        _windowGrants?.Dispose();
         _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
@@ -787,6 +885,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private TerminalExecutionHandler _terminalHandler = null!;
     private DaemonDesktopBackend? _desktopBackend;
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
+    /// <summary>Null in the web host.</summary>
+    private GoalCarrier? _goalCarrier;
     /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
     private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;
@@ -794,7 +894,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     /// <summary>
     /// The remote hosts the user already has, from where the desktop window gets its host rows: the hosts this
     /// computer's desktops run work on (the local daemon's <c>desktop.list</c>, the record the window restores and
-    /// keys each process's host by), then recent connections and saved profiles (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).
+    /// keys each process's host by), then recent connections, saved profiles and the hosts
+    /// the window remembers to have desktops of their own (<see cref="RemoteAccess.RemoteHostWatch.SavedHosts"/>).
     /// The GUI's own store used to be the only source, and on a machine whose desktops moved to the daemon it named
     /// nothing remote: the web host then watched no host at all and said nothing about it. A desktop list that cannot
     /// be read leaves the other sources and is named in <c>unread</c>.
@@ -817,9 +918,11 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             desktopUris,
             _services.SessionStore.GetRecentHistory(50).Select(h => h.SourceUri),
             _services.SessionStore.GetAllConnectionProfiles(),
-            unread);
+            unread,
+            new RemoteAccess.RememberedHosts(_services.SessionStore).Uris());
     }
     private Secrets.SecretBroker? _secretBroker;
+    private BeagleTerm.Secrets.WindowGrantKey? _windowGrants;
     private Secrets.SecretConsentService? _secretConsent;
 
     /// <summary>The local daemon's bridge: where the secrets vault is.</summary>
@@ -828,6 +931,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
     private GivenMessageHandler? _givenHandler;
+    private SavedScreensOnHosts? _savedScreensOnHosts;
 
     /// <summary>The user removed a paired device: takes back what it gave for hosts that are away. False: to be asked again.</summary>
     internal Task<bool> CancelGivenByAsync(string device, CancellationToken ct) => _givenHandler?.CancelDeviceAsync(device, ct) ?? Task.FromResult(false);

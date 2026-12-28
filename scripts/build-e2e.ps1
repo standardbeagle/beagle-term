@@ -10,7 +10,7 @@
 #     payloads the WSL/SSH specs deploy (BeagleTerm.csproj: BuildLocalSessionServer,
 #     PublishSessionServer);
 #   * for the specs that start the optional web host add-on themselves and serve the production
-#     frontend bundle through it (they name `BeagleTerm/wwwroot`: web-pairing, mobile-held-consent),
+#     frontend bundle through it (they name `BeagleTerm/wwwroot`: web-pairing, mobile-held-consent, phone-localhost-pages),
 #     src/BeagleTerm.Web, which references the backend so one build covers both, and the bundle in
 #     src/BeagleTerm/wwwroot. Every other spec runs against Vite's dev server and no web host.
 #     -Frontend auto builds them when the selected specs include such a spec; matching on the spec's

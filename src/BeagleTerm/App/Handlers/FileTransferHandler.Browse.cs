@@ -61,7 +61,7 @@ internal sealed partial class FileTransferHandler
     /// <summary>The host's answer to <c>process.resolvePath</c>, or null when the request has been answered with a failure.</summary>
     private async Task<(string Path, bool Exists)?> ResolveAsync(string? sm, Dictionary<string, object?> args, ReplyScope scope)
     {
-        var reply = await _pipeline.SendAsync(sm, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, "process.resolvePath", args, scope);
         if (Refused(reply, scope, "process.resolvePath")) return null;
         if (!reply.TryGetResult(out var r) || StrOf(r, "path") is not { } path)
         {
@@ -79,7 +79,7 @@ internal sealed partial class FileTransferHandler
             scope.Error("Missing 'path'", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sm, "filetree.list", new Dictionary<string, object?> { ["path"] = path, ["depth"] = 1 }, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, "filetree.list", new Dictionary<string, object?> { ["path"] = path, ["depth"] = 1 }, scope);
         if (Refused(reply, scope, "filetree.list")) return;
         if (!reply.TryGetResult(out var result))
         {
@@ -104,7 +104,7 @@ internal sealed partial class FileTransferHandler
         }
         var args = new Dictionary<string, object?> { ["path"] = path };
         if (Long(payload, "maxBytes") is { } maxBytes and > 0) args["maxBytes"] = maxBytes;
-        var reply = await _pipeline.SendAsync(sm, "file.read", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, "file.read", args, scope);
         if (Refused(reply, scope, "file.read")) return;
         if (!reply.TryGetResult(out var r))
         {
@@ -159,7 +159,7 @@ internal sealed partial class FileTransferHandler
         };
         if (Str(payload, "textEncoding", MaxIdChars) is { } textEncoding) args["textEncoding"] = textEncoding;
         if (Str(payload, "newline", MaxIdChars) is { } newline) args["newline"] = newline;
-        var reply = await _pipeline.SendAsync(sm, "file.write", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, "file.write", args, scope);
         if (Refused(reply, scope, "file.write")) return;
         if (!reply.TryGetResult(out var r))
         {

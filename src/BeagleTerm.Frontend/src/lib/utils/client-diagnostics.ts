@@ -101,6 +101,12 @@ export function clearDiagnostics(): void {
   entries.length = 0;
 }
 
+/**
+ * Not a failure: an observer changed a size in its own report (a terminal that shrinks to its first row before it is
+ * painted), and the browser hands the reports that follow from it to the next frame. It says so with an error event.
+ */
+const LATE_RESIZE_REPORT = /^ResizeObserver loop /;
+
 let installed = false;
 
 /**
@@ -112,7 +118,10 @@ export function installClientDiagnostics(target: Window = window): void {
   installed = true;
 
   // The Error (its stack says where) when there is one; the message alone said only "boom".
-  target.addEventListener('error', (e) => recordDiagnostic('error', e.error ?? e.message));
+  target.addEventListener('error', (e) => {
+    if (!e.error && LATE_RESIZE_REPORT.test(e.message)) return;
+    recordDiagnostic('error', e.error ?? e.message);
+  });
   target.addEventListener('unhandledrejection', (e) => recordDiagnostic('unhandledrejection', e.reason));
 
   // The originals still run, so the devtools console is unchanged. Our own failure to record must

@@ -54,6 +54,41 @@ public class WorkflowPrivateTempInvariantTests
             "actions/checkout, `- uses: ./.github/actions/private-temp`:\n  " + string.Join("\n  ", violations));
     }
 
+    /// <summary>
+    /// Two Windows runners on one machine share the service account's home. pnpm/action-setup empties <c>~/setup-pnpm</c> and installs
+    /// into it, so a job beside it found no pnpm (win-build4, 2026-12-28). A job that can run there installs into its RUNNER_TEMP.
+    /// Linux jobs keep the default: their package store lives in that folder.
+    /// </summary>
+    [Fact]
+    public void EveryJobOnOurWindowsRunners_InstallsPnpmIntoItsOwnFolder()
+    {
+        var violations = new List<string>();
+        var checkedCount = 0;
+        foreach (var (name, text) in Workflows())
+        {
+            var keys = JobKey.Matches(text).ToList();
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var job = text[keys[i].Index..(i + 1 < keys.Count ? keys[i + 1].Index : text.Length)];
+                var runsOn = Regex.Match(job, @"^    runs-on:(?<v>.*)$", RegexOptions.Multiline).Groups["v"].Value;
+                var ours = runsOn.Contains("self_hosted", StringComparison.Ordinal)
+                    || (runsOn.Contains("self-hosted", StringComparison.Ordinal) && runsOn.Contains("Windows", StringComparison.Ordinal));
+                if (!ours) continue;
+                foreach (Match step in Regex.Matches(job, @"^      - uses: pnpm/action-setup@[^\n]*\n(?:(?:        [^\n]*)?\n)*", RegexOptions.Multiline))
+                {
+                    checkedCount++;
+                    if (!Regex.IsMatch(step.Value, @"^\s+dest:[^\n]*runner\.temp", RegexOptions.Multiline))
+                        violations.Add($"{name}: job {keys[i].Groups["name"].Value}");
+                }
+            }
+        }
+
+        Assert.True(checkedCount > 0, "no job on our Windows runners sets up pnpm; the patterns no longer match");
+        Assert.True(violations.Count == 0,
+            "pnpm is installed into a folder the machine's other runners empty. Give pnpm/action-setup, under with:, " +
+            "`dest: ${{ runner.temp }}/setup-pnpm`:\n  " + string.Join("\n  ", violations));
+    }
+
     /// <summary>The action is the one place a workflow points the temp variables anywhere.</summary>
     [Fact]
     public void NoWorkflow_SetsTheTempVariablesItself()

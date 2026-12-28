@@ -1,0 +1,151 @@
+// The user's fixer, a program that is told of a disk that is almost full before the user is (docs/features/fleet-allocation.md, "A fixer
+// that goes first"; FleetDiskNotices, FleetFixer). One machine, runner-a, one disk, and a fixer that has 30 minutes.
+//
+// Safety: a fixer may delay the notice, never swallow it. While nobody has told the user, the fixer works on it (`with-the-fixer-means-it-works`)
+// or has ended well, and has time left (`no-more-than-its-time`); it is never started beside a call that still runs (`never-two`). Four
+// things would break that: waiting on for a fixer that failed, letting it have as long as it takes, waiting for a silent machine to answer,
+// and starting it again meanwhile.
+//
+// Observed through the questions up, and the calls of the fixer that have not ended.
+//
+// Environment: the disk's readings, the fixer, and time through a test clock.
+//
+// Not modelled: a restart of the session server, which forgets the call (the documentation says so). In unit tests
+// (FleetDiskNoticesTests, FleetFixerTests): something else running short while the fixer works, a setting with a mistake, what the notice
+// says of the fixer, the program itself. Without a fixer: disk-notice.kdl.
+model "fleet-disk-fixer"
+fixture "runner-a-with-a-fixer"
+
+actor "user" role="user"
+
+machine "Disk" {
+    state "Quiet" initial=#true observe="no notice is up, and there is room"
+    state "WithFixer" observe="the fixer works on it: no notice is up"
+    state "FixerDone" observe="the fixer has ended and the disk is still short: no notice is up before its time is over"
+    state "Told" observe="one notice is up"
+    state "Read" observe="the user has read the notice: none is up"
+    state "QuietLate" observe="as Quiet, while an earlier call of the fixer still works"
+    state "ToldLate" observe="as Told, while a call of the fixer that is not waited for any more still works"
+    state "ReadLate" observe="as Read, while a call of the fixer that is not waited for any more still works"
+
+    field "room" type="string" initial="room" observe="the disk as last read: room, or none (short)"
+    field "program" type="string" initial="idle" observe="the fixer: idle, working (one call has not ended), or two (two have not)"
+    field "time" type="string" initial="left" observe="the fixer's 30 minutes: left, or over"
+
+    instance "d1"
+
+    action "fills" environment=#true description="the disk is almost full, and stays so for four minutes: the fixer is told" {
+        move from="Quiet" to="WithFixer"
+        roles "user"
+        set "room" "'none'"
+        set "program" "'working'"
+        set "time" "'left'"
+        clock by="PT4M"
+    }
+    action "fillsAgainWhileItWorks" environment=#true description="the disk runs short again while an earlier call still works: the user is told" {
+        move from="QuietLate" to="ToldLate"
+        roles "user"
+        set "room" "'none'"
+        clock by="PT4M"
+    }
+    action "fillsAndItCannotStart" environment=#true description="the disk is almost full, and the fixer cannot be started: the user is told" {
+        move from="Quiet" to="Told"
+        roles "user"
+        set "room" "'none'"
+        clock by="PT4M"
+    }
+    action "fixerMakesRoom" environment=#true description="the fixer makes room and ends: the user hears nothing" {
+        move from="WithFixer" to="Quiet"
+        roles "user"
+        set "room" "'room'"
+        set "program" "'idle'"
+        clock by="PT4M"
+    }
+    action "fixerEnds" environment=#true description="the fixer ends well, and the disk is still short" {
+        move from="WithFixer" to="FixerDone"
+        roles "user"
+        set "program" "'idle'"
+        clock by="PT1M"
+    }
+    action "fixerFails" environment=#true description="the fixer fails: the user is told at once" {
+        move from="WithFixer" to="Told"
+        roles "user"
+        set "program" "'idle'"
+        clock by="PT1M"
+    }
+    action "timeIsUp" environment=#true description="the fixer's time goes by, and the disk is still short" {
+        move from="WithFixer" to="ToldLate"
+        move from="FixerDone" to="Told"
+        roles "user"
+        set "time" "'over'"
+        clock by="PT31M"
+    }
+    action "silentPastItsTime" environment=#true description="the machine falls silent, and the fixer's time goes by: the user is told all the same" {
+        move from="WithFixer" to="ToldLate"
+        move from="FixerDone" to="Told"
+        roles "user"
+        set "time" "'over'"
+        clock by="PT31M"
+    }
+    action "endsLate" environment=#true description="a call that was not waited for any more ends, with a failure: that changes nothing" {
+        move from="QuietLate" to="Quiet"
+        move from="ToldLate" to="Told"
+        move from="ReadLate" to="Read"
+        roles "user"
+        set "program" "'idle'"
+        clock by="PT1M"
+    }
+    action "staysShort" environment=#true description="the disk stays short for another 40 minutes: the fixer is not told again" {
+        move from="Told" to="Told"
+        move from="Read" to="Read"
+        move from="ToldLate" to="ToldLate"
+        move from="ReadLate" to="ReadLate"
+        roles "user"
+        clock by="PT40M"
+    }
+    action "roomAgain" environment=#true description="there is room to spare again, whoever made it: the notice goes" {
+        move from="WithFixer" to="QuietLate"
+        move from="FixerDone" to="Quiet"
+        move from="Told" to="Quiet"
+        move from="Read" to="Quiet"
+        move from="ToldLate" to="QuietLate"
+        move from="ReadLate" to="QuietLate"
+        roles "user"
+        set "room" "'room'"
+        clock by="PT4M"
+    }
+    action "userReads" description="the user presses OK, or dismisses the notice" {
+        move from="Told" to="Read"
+        move from="ToldLate" to="ReadLate"
+        roles "user"
+        refusal "no-question" from="Quiet,WithFixer,FixerDone,Read,QuietLate,ReadLate" reason="state"
+    }
+
+    invariant "told-means-short" "(self is Told or self is ToldLate) => room == 'none'"
+    invariant "quiet-means-room" "(self is Quiet or self is QuietLate) => room == 'room'"
+    invariant "with-the-fixer-means-it-works" "self is WithFixer => program == 'working'"
+    invariant "late-means-it-works" "(self is QuietLate or self is ToldLate or self is ReadLate) => program == 'working'"
+    invariant "no-more-than-its-time" "(self is WithFixer or self is FixerDone) => time == 'left'"
+    invariant "never-two" "program != 'two'"
+}
+
+variant "unprotected" expect="late-means-it-works with-the-fixer-means-it-works" description="the user is not told when the fixer fails" {
+    change "Disk.fixerFails" "move" from="WithFixer" to="WithFixer"
+}
+
+variant "no-limit" expect="no-more-than-its-time" description="the fixer has as long as it takes" {
+    change "Disk.timeIsUp" "move" from="WithFixer" to="WithFixer"
+    change "Disk.timeIsUp" "move" from="FixerDone" to="FixerDone"
+}
+
+variant "silent" expect="no-more-than-its-time" description="the user is not told while the machine does not answer" {
+    change "Disk.silentPastItsTime" "move" from="WithFixer" to="WithFixer"
+    change "Disk.silentPastItsTime" "move" from="FixerDone" to="FixerDone"
+}
+
+variant "twice" expect="late-means-it-works never-two no-more-than-its-time with-the-fixer-means-it-works" description="the fixer is started again beside a call that has not ended" {
+    change "Disk.fillsAgainWhileItWorks" "move" from="QuietLate" to="WithFixer"
+    add "Disk.fillsAgainWhileItWorks" {
+        set "program" "'two'"
+    }
+}

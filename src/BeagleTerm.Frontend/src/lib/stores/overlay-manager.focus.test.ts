@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Closing a view / edit / database overlay puts keyboard focus back where it was when the overlay
@@ -49,6 +49,9 @@ import { withEffectRoot } from '$lib/utils/effect-root.svelte';
 import { createOverlayManager as create } from './overlay-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { centerFocus } from './center-focus.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** Under happy-dom svelte is its client build, where the manager's `$effect` needs a root. */
 const roots: (() => void)[] = [];

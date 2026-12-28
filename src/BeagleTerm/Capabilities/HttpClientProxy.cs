@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 
@@ -39,6 +41,51 @@ internal sealed class HttpClientProxy
         // No deadline of our own: an HTTP request may legitimately take minutes (curl -m), the
         // daemon heartbeats it, and the user's Cancel aborts it on every hop.
         var response = await _bridge.SendRequestAsync(method, parameters, cancellationToken).ConfigureAwait(false);
+        if (method == HttpCapabilityMethods.CollectionsSaveRequest && response.Error?.Code == JsonRpcProtocol.MethodNotFound)
+            return await SaveRequestIntoCollectionAsync(parameters, cancellationToken).ConfigureAwait(false);
+        return Answer(response);
+    }
+
+    /// <summary>
+    /// <c>http.collections.saveRequest</c> on a host from before it: the collection as the host holds it now, with the
+    /// one request put in, saved whole. Another window's save between the two can still be lost there; the host's own
+    /// method has no such gap.
+    /// </summary>
+    private async Task<HttpClientProxyResult> SaveRequestIntoCollectionAsync(
+        Dictionary<string, object?> parameters, CancellationToken cancellationToken)
+    {
+        if (parameters.GetValueOrDefault("collection") is not JsonElement { ValueKind: JsonValueKind.String } name
+            || parameters.GetValueOrDefault("item") is not JsonElement { ValueKind: JsonValueKind.Object } given)
+            return new(null, "'collection' and 'item' are required");
+
+        var listed = Answer(await _bridge.SendRequestAsync(HttpCapabilityMethods.CollectionsList,
+            new Dictionary<string, object?>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false));
+        if (listed.Result is not { } list) return listed;
+        // What it could not read is not an empty collection.
+        if (list.TryGetProperty("problem", out var problem) && problem.ValueKind == JsonValueKind.String)
+            return new(null, $"Nothing was saved: {problem.GetString()}");
+
+        static string? Text(JsonNode? node, string property) =>
+            node?[property] is JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
+        var collections = JsonNode.Parse(list.GetRawText())?["items"] as JsonArray;
+        var collection = collections?.FirstOrDefault(c => Text(c, "name") == name.GetString())?.DeepClone() as JsonObject
+            ?? new JsonObject { ["name"] = name.GetString() };
+        if (collection["items"] is not JsonArray items) collection["items"] = items = [];
+        var item = JsonObject.Create(given)!;
+        var at = Enumerable.Range(0, items.Count).FirstOrDefault(i => Text(items[i], "name") == Text(item, "name"), -1);
+        if (at < 0) items.Add(item);
+        else
+        {
+            item["id"] = Text(items[at], "id") ?? "";
+            if (string.IsNullOrEmpty(Text(item, "folder"))) item["folder"] = Text(items[at], "folder") ?? "";
+            items[at] = item;
+        }
+        return Answer(await _bridge.SendRequestAsync(HttpCapabilityMethods.CollectionsSave,
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["collection"] = collection }, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static HttpClientProxyResult Answer(JsonRpcResponse response)
+    {
         if (response.IsError)
         {
             return new(null, response.Error?.Code == JsonRpcProtocol.MethodNotFound

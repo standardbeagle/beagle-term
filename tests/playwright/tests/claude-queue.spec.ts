@@ -7,7 +7,7 @@
  * What it proves through the real window: Enter mid-turn queues (a chip, a count), the DAEMON sends the
  * queued prompt when the turn's result arrives (shown as the user's message, answered by the CLI);
  * Ctrl+Enter interrupts the running turn and sends once it has ended; a failed turn pauses the queue
- * until Resume; and the queue is still there after a reload (the daemon holds it, not the page).
+ * until Continue; and the queue is still there after a reload (the daemon holds it, not the page).
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
@@ -70,7 +70,7 @@ test('Ctrl+Enter interrupts the turn and sends once it has ended', async ({ loca
   await expect(claudeChat(page).getByTestId('chat-queue-paused')).toHaveCount(0);
 });
 
-test('a failed turn pauses the queue until Resume', async ({ localPage: page }) => {
+test('a failed turn pauses the queue until Continue', async ({ localPage: page }) => {
   await openClaude(page);
 
   await say(page, '/slow 3000');
@@ -85,7 +85,7 @@ test('a failed turn pauses the queue until Resume', async ({ localPage: page }) 
   await expect(chatMessages(page)).not.toContainText('Echo: after-failure');
 
   await claudeChat(page).getByTestId('chat-queue-resume').click();
-  await expect(chatMessages(page), 'Resume sent the rest').toContainText('Echo: after-failure', { timeout: 15_000 });
+  await expect(chatMessages(page), 'Continue sent the rest').toContainText('Echo: after-failure', { timeout: 15_000 });
   await expect(chips(page)).toHaveCount(0);
 });
 

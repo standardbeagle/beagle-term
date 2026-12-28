@@ -57,3 +57,10 @@ machine "Query" {
 }
 
 invariant "no-query-past-its-limit" "l1 is Passed => not (q1 is Running)"
+
+variant "unprotected" expect="deadlock no-query-past-its-limit" description="one interrupt when the limit passes, none after it" {
+    change "Query.stepLate" {
+        description "SQLite starts after the limit: the one interrupt is gone, and it runs on"
+    }
+    change "Query.stepLate" "move" from="Ready" to="Running"
+}

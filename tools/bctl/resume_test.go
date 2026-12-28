@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -253,6 +254,21 @@ func TestClaudeHookReportsTheResumeOfItsConversation(t *testing.T) {
 	}
 	if strings.Contains(seq, "tok-0123456789abcdefghij") {
 		t.Fatal("the token is in the sequence")
+	}
+}
+
+// The brief of "Plan work" is several KB on many lines, which a report does not hold: the conversation is still kept.
+func TestClaudeHookReportsAConversationWithALongSystemPrompt(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the hook reads claude's arguments on Linux only")
+	}
+	for _, prompt := range []string{"two\nlines", strings.Repeat("x", 6000)} {
+		procs := fakeProcs{30: {1, []string{"claude", "--append-system-prompt", prompt, "--model", "opus", "Plan work"}}}
+		got, err := claudeHookSequence(strings.NewReader(`{"session_id":"`+hookSession+`"}`), "tok-0123456789abcdefghij", 30, procs, 1700000000)
+		want, _ := osc7577Set(30, 1700000000, []string{"claude", "--model", "opus", "--resume", hookSession}, "", "tok-0123456789abcdefghij")
+		if err != nil || got != want {
+			t.Errorf("got %q %v", got, err)
+		}
 	}
 }
 

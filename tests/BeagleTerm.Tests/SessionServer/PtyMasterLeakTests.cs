@@ -57,7 +57,7 @@ public class PtyMasterLeakTests
     }
 
     /// <summary>
-    /// Porta.Pty ITSELF, with none of our spawn around it: its 2.2.4 connection closes its own master on
+    /// Porta.Pty ITSELF, with none of our spawn around it: its connection closes its own master on
     /// dispose, in both I/O modes. This is the claim the upgrade rests on (1.0.7 failed it, and this is the
     /// test that failed there), so it must not pass because a wrapper of ours closed the fd.
     /// </summary>

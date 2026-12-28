@@ -127,12 +127,28 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
-    public async Task ASurfaceNobodyWaitsOn_TakesEveryPress()
+    public async Task AWaitOnAPageThatClosedItself_IsRefused_NotLeftWaiting()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.True(rig.Handler.Store.CloseAnswered(rig.Handler.Store.Get("p-agent", "plan")!, () => { }));
+        // Its answer is still handed over first.
+        var heard = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 60_000 }));
+        Assert.Equal("approve", Assert.Single(heard.GetProperty("events").EnumerateArray()).GetProperty("actionId").GetString());
+        Assert.Equal("answered-closed", Reason(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 60_000 })));
+    }
+
+    [Fact]
+    public async Task ASurfaceNobodyWaitsOn_TakesOnePress_AndAChangeOfMind()
     {
         var rig = NewRig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
         Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject" }));
-        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        var again = await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        Assert.Equal("answer-given", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(1, rig.Handler.Store.EventCount("p-agent"));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve", change = true }));
         Assert.Equal(2, rig.Handler.Store.EventCount("p-agent"));
     }
 
@@ -204,6 +220,38 @@ public partial class SurfaceRpcTests
         Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
         Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "iv")!.Review!.State);
         Assert.NotNull(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+    }
+
+    [Fact]
+    public async Task AnAnsweredInterview_IsNotPutUpAgainByAWait_AndAWaiterThatAsksIsTold()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        var waiting = CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", waitMs = 10_000 });
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "iv", actionId = "answer", values = new { round = 1 } }));
+        var heard = Assert.Single(Result(await waiting.WaitAsync(Bound)).GetProperty("events").EnumerateArray()).GetProperty("eventId").GetString();
+
+        // The same waiter goes on, having acknowledged the answer: what put the answered page back on screen.
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", ack = new[] { heard }, waitMs = 20 }));
+        Assert.Equal(SurfaceReview.Submitted, rig.Handler.Store.Get("p-agent", "iv")!.Review!.State);
+        Assert.Null(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+
+        var told = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent",
+            new { @as = "p-agent", surfaceId = "iv", tellAnswered = true, waitMs = 60_000 }).WaitAsync(Bound));
+        Assert.True(told.GetProperty("answered").GetBoolean());
+        Assert.Empty(told.GetProperty("events").EnumerateArray());
+        Assert.Null(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+    }
+
+    [Fact]
+    public async Task DismissingAnInterview_SaysWhichRound()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "iv", by = "user" }));
+
+        var events = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent" })).GetProperty("events");
+        Assert.Equal(1, Assert.Single(events.EnumerateArray()).GetProperty("values").GetProperty("round").GetInt32());
     }
 
     [Fact]

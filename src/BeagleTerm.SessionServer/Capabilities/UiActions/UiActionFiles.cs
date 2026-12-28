@@ -144,7 +144,7 @@ internal sealed class UiActionFiles
                 fs.Write(bytes);
                 fs.Flush(flushToDisk: true);
             }
-            File.Move(stage, path, overwrite: true);
+            SharedFile.Replace(stage, path);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

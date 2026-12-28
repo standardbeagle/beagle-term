@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   older: new Map<string, Record<string, unknown>>(),
   replacements: new Map<string, Record<string, unknown>>(),
   bootstrapFailed: false,
+  posts: [] as Post[],
+  errandDone: vi.fn(async () => null),
+  openPage: vi.fn(async (): Promise<string | null> => null),
   local: undefined as { state: string; error?: string } | undefined,
   request: vi.fn(async (type: string): Promise<unknown> => ({ ok: true, value: type === 'connection:restartLocalServer' ? h.restart : { triggered: true } })),
   restart: { restarted: true } as { restarted: boolean; message?: string },
@@ -38,7 +41,8 @@ vi.mock('$lib/stores/connection.svelte', () => ({
     replaceOlderServers: vi.fn(),
     dismissOlderServer: vi.fn(),
     dismissReplaceFailure: vi.fn(),
-    cancelPendingReplace: vi.fn()
+    cancelPendingReplace: vi.fn(),
+    reconnect: (connectionKey: string) => (h.request as (...a: unknown[]) => unknown)('connection:reconnect', { connectionKey })
   },
   LOCAL_CONNECTION_KEY: 'local',
   describeOlderServer: (key: string) => `${key} is running an older session server`
@@ -52,6 +56,9 @@ vi.mock('$lib/stores/restore-status.svelte', () => ({
   }
 }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: h.request }));
+vi.mock('$lib/stores/posts.svelte', () => ({ posts: { get all() { return h.posts; }, errandDone: h.errandDone, dismiss: vi.fn(async () => null), snooze: vi.fn(async () => null) } }));
+vi.mock('$lib/stores/rail.svelte', () => ({ railClock: { now: Date.parse('2026-12-23T15:00:00Z'), acquire: () => () => {} } }));
+vi.mock('$lib/stores/browser-open', () => ({ openPage: h.openPage }));
 vi.mock('$lib/stores/messages', () => ({
   on: (type: string, fn: (p: unknown) => void) => { h.handlers.set(type, fn); return () => h.handlers.delete(type); },
   onConnectionChange: () => () => {}, send: vi.fn(), discardQueued: vi.fn(), getConnectionStatus: () => 'connected'
@@ -61,6 +68,7 @@ vi.mock('$lib/utils/client-diagnostics', () => ({ recordDiagnostic: vi.fn() }));
 
 import { mount, unmount, flushSync } from 'svelte';
 import ActionBar from './ActionBar.svelte';
+import { parsePost, type Post } from '$lib/stores/post-model';
 import { localServer } from '$lib/stores/local-server.svelte';
 
 let host: HTMLElement | null = null;
@@ -85,6 +93,7 @@ afterEach(() => {
   h.replacements.clear();
   h.bootstrapFailed = false;
   h.local = undefined;
+  h.posts = [];
   h.request.mockClear();
   vi.useRealTimers();
 });
@@ -179,6 +188,33 @@ describe('ActionBar', () => {
     stop();
   });
 
+  it('says at once what keeps the background process from starting, and offers another try only when none is waiting', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    const say = (p: object) => { h.handlers.get('connection:localServer')!(p); flushSync(); };
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    h.local = { state: 'failed', error: 'x' };
+    say({ startingMs: 100, keepsTerminals: true, problem: 'Close that program.' });
+    expect(row()!.getAttribute('role')).toBe('alert');
+    expect(row()!.textContent).toContain('Close that program.');
+    expect(row()!.textContent).toContain('goes on by itself');
+    expect(row()!.textContent).toContain('keep running');
+    expect(row()!.querySelector('button')).toBeNull();
+
+    say({ startingMs: null, problem: 'Close that program.' });
+    expect(row()!.textContent).not.toContain('goes on by itself');
+    (row()!.querySelector('[data-testid="local-server-start"]') as HTMLButtonElement).click();
+    expect(h.request).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'local' });
+
+    h.local = undefined;
+    say({ startingMs: null, problem: null });
+    expect(row()).toBeNull();
+    stop();
+  });
+
   it('is one region with every row in it, most urgent first', () => {
     h.holder = { pid: 1 };
     h.older.set('devbox', { reason: 'unanswered', localVersion: 'b', remoteVersion: 'a' });
@@ -197,5 +233,55 @@ describe('ActionBar', () => {
     expect(at('shutdown')).toBeGreaterThan(at('local-holder-bar'));
     expect(at('replace')).toBeGreaterThan(at('shutdown'));
     expect(at('restore-failed')).toBeGreaterThan(at('replace'));
+  });
+
+  const errand = (id: string, extra: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => parsePost({
+    id, projectKey: 'folder:/w/app', kind: 'action', demand: 'blocked', title: `Approve ${id}`, createdAt: `2026-12-23T1${id.length}:00:00Z`, snoozable: true,
+    errand: { url: 'https://github.com/acme/web/actions/runs/7', state: 'waiting', until: null, watched: true, said: null, ...extra }, ...more
+  }, 'local', 'sm-1')!;
+  const $ = (root: ParentNode, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('keeps what only the user can do in one line with one button to its place, however often it was read', async () => {
+    h.posts = [errand('a', {}, { readAt: '2026-12-23T12:00:00Z', cleared: false })];
+    h.openPage.mockResolvedValueOnce('No browser here.');
+    const bar = render();
+    const line = $(bar, 'errand')!;
+    expect(line.textContent).toContain('Approve a');
+    expect(line.textContent).toContain('since ');
+    // The place's own address, and nothing to say it is done where the place says so itself.
+    expect($(line, 'errand-open')!.textContent).toBe('Open github.com');
+    expect($(line, 'errand-done')).toBeNull();
+    expect($(line, 'errand-dismiss')).toBeNull();
+    $(line, 'errand-open')!.click();
+    expect(h.openPage).toHaveBeenCalledWith({ url: 'https://github.com/acme/web/actions/runs/7', sessionManagerId: 'sm-1' });
+    await vi.waitFor(() => expect($(bar, 'errand-refused')?.textContent).toBe('No browser here.'));
+  });
+
+  it('lets the user say it is done where the place does not, and put away one that failed', () => {
+    h.posts = [errand('a', { watched: false })];
+    let bar = render();
+    $(bar, 'errand-done')!.click();
+    expect(h.errandDone).toHaveBeenCalledWith(h.posts[0]);
+    unmount(mounted!);
+    h.posts = [errand('a', { state: 'failed', said: 'The run was cancelled' })];
+    bar = render();
+    expect($(bar, 'errand')!.dataset.state).toBe('failed');
+    expect(bar.textContent).toContain('The run was cancelled');
+    expect($(bar, 'errand-dismiss')).not.toBeNull();
+    expect($(bar, 'errand-done')).toBeNull();
+    expect($(bar, 'snooze')).toBeNull();
+  });
+
+  it('counts several in one line that opens the list, without those put off, done or put away', () => {
+    h.posts = [errand('aaa'), errand('a'), errand('bb', { state: 'ran-out' }), errand('z', {}, { snoozedUntil: '2026-12-24T09:00:00Z' }),
+      errand('y', {}, { resolved: { reason: 'done', at: '2026-12-23T12:00:00Z' } }), errand('x', { state: 'failed' }, { cleared: true })];
+    const bar = render();
+    expect($(bar, 'errand-bar')!.dataset.count).toBe('3');
+    expect($(bar, 'errand-count')!.textContent).toBe('2 things wait for you, 1 ended without you');
+    expect($(bar, 'errand-list')).toBeNull();
+    expect($(bar, 'errands-said')!.textContent).toBe('2 things wait for you, 1 ended without you');
+    $(bar, 'errand-list-toggle')!.click();
+    flushSync();
+    expect([...bar.querySelectorAll('[data-testid="errand"]')].map((e) => e.querySelector('.title')!.textContent)).toEqual(['Approve a', 'Approve bb', 'Approve aaa']);
   });
 });

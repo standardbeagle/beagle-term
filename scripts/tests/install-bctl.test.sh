@@ -51,6 +51,7 @@ echo "\$url" >> "$work/curl.log"
 emit() { if [ -n "\$out" ]; then cat "\$1" > "\$out"; else cat "\$1"; fi; }
 case "\$url" in
   https://api.github.com/*) [ -n "\${FAKE_API:-}" ] && [ -f "\$FAKE_API" ] || exit 22; emit "\$FAKE_API" ;;
+  https://github.com/standardbeagle/beagle-term-releases/releases.atom) [ -n "\${FAKE_FEED:-}" ] && [ -f "\$FAKE_FEED" ] || exit 22; emit "\$FAKE_FEED" ;;
   */releases/download/"\$FAKE_TAG"/*) f="$work/assets/\${url##*/}"; [ -f "\$f" ] || exit 22; emit "\$f" ;;
   *) exit 22 ;;
 esac
@@ -84,6 +85,12 @@ if run c3; then no "3: succeeded without a release list"; fi
 grep -q 'BCTL_VERSION' "$work/out" || no "3: error does not name BCTL_VERSION"
 [ ! -e "$work/c3/bctl" ] || no "3: installed something"
 ok "API unreachable -> error naming BCTL_VERSION"
+
+# 3b. The API refuses (its hourly allowance is used up): the release feed names the newest tag.
+echo '<feed><link href="https://github.com/standardbeagle/beagle-term-releases/releases"/><entry><link rel="alternate" href="https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1"/></entry><entry><link rel="alternate" href="https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.1.0"/></entry></feed>' > "$work/feed.atom"
+run c3b FAKE_FEED="$work/feed.atom" || no "3b: failed although the release feed answered"
+[ "$("$work/c3b/bctl")" = 1.2.0-beta.1 ] || no "3b: did not install the feed's newest tag"
+ok "API refused -> newest tag from the release feed"
 
 # 4. An empty list (no release at all) is the same clear error.
 echo '[]' > "$work/empty.json"

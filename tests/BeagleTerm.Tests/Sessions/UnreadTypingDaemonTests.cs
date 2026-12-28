@@ -128,12 +128,15 @@ public sealed class UnreadTypingDaemonTests
         Assert.Equal("echo next\n", await rig.TakeAsync(id));
     }
 
-    /// <summary>A password must not land in the command box: the program turns echo off and exits without reading.</summary>
+    /// <summary>
+    /// A password must not land in the command box: the program turns echo off and exits without reading. It ends once its
+    /// terminal holds the line: a line typed after its end was never hidden, and comes back on purpose.
+    /// </summary>
     [SkippableTheory]
-    [InlineData("stty -echo; echo ready; sleep 1")]
-    [InlineData("stty -echo; echo ready; sleep 1; stty echo")]
-    [InlineData("stty raw -echo; echo ready; sleep 1; stty sane")]
-    [InlineData("printf '\\033[?1049h'; echo ready; sleep 1; printf '\\033[?1049l'")]
+    [InlineData("stty -echo; echo ready; until read -t 0; do sleep 0.02; done")]
+    [InlineData("stty -echo; echo ready; until read -t 0; do sleep 0.02; done; stty echo")]
+    [InlineData("stty raw -echo; echo ready; until read -t 0; do sleep 0.02; done; stty sane")]
+    [InlineData("printf '\\033[?1049h'; echo ready; until read -t 0; do sleep 0.02; done; printf '\\033[?1049l'")]
     public async Task WhatWasHidden_NeverComesBack(string script)
     {
         SkipUnlessLinux();

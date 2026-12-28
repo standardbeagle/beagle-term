@@ -21,6 +21,8 @@ public abstract class GitServiceBase
     /// <summary>Network operations traverse a remote that may be unreachable; local reads do not.</summary>
     internal static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
+    /// <summary>Killed, nobody knows whether the remote took it, and a <c>pre-push</c> hook can run a test suite.</summary>
+    internal static readonly TimeSpan LeasedPushTimeout = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Git must never wait on a human. An editor invoked by <c>rebase --continue</c> /
@@ -57,7 +59,14 @@ public abstract class GitServiceBase
     internal static TimeSpan? TimeoutFor(IReadOnlyList<string> args)
     {
         if (args.Count == 0) return LocalTimeout;
+        // Killed, it leaves every ref it had locked locked, and with a slow hook of the user's it is not git that hangs.
+        if (args[0] == "update-ref") return null;
+        // Killed, it leaves a folder with files of two versions.
+        if (args[0] == "checkout" && args.Contains("-B")) return null;
+        // All files of a repository, for GitHistoryTestFolder: as long as there are files. Who asked for it can stop it.
+        if (args[0] == "checkout" && args.Contains("--detach") && args.Contains("--force")) return null;
         if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
+        if (args[0] == "push" && !args.Contains("--dry-run") && args.Any(a => a.StartsWith("--force-with-lease=", StringComparison.Ordinal))) return LeasedPushTimeout;
         return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
     }
 
@@ -88,6 +97,11 @@ public abstract class GitServiceBase
     protected Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, string standardInput, CancellationToken ct)
         => RunGitCoreAsync(args, workDir, standardInput, environment: null, ct);
+
+    /// <summary>Both: <paramref name="standardInput"/> to stdin, and <paramref name="environment"/> on top of the usual one.</summary>
+    protected Task<GitCommandResult> RunGitAsync(
+        IReadOnlyList<string> args, string workDir, string standardInput, IReadOnlyDictionary<string, string> environment, CancellationToken ct)
+        => RunGitCoreAsync(args, workDir, standardInput, environment, ct);
 
     /// <summary><paramref name="environment"/> on top of <see cref="GitEnvironment"/>.</summary>
     protected static IReadOnlyDictionary<string, string> WithGitEnvironment(IReadOnlyDictionary<string, string> environment) =>

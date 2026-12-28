@@ -210,7 +210,7 @@ internal static class CoLocatedDaemon
             EventHandler onClosed = (_, _) => { closing.Dispose(); socket.Dispose(); };
             closing.Track(() => made.Closed += onClosed, () => made.Closed -= onClosed);
             bridge.StartReading();
-            var auth = await bridge.SendRequestAsync("auth", new Dictionary<string, object?> { ["key"] = key }, ct).ConfigureAwait(false);
+            var auth = await bridge.SendRequestAsync("auth", new Dictionary<string, object?> { ["key"] = key, ["place"] = "window" }, ct).ConfigureAwait(false);
             if (auth.Error is not null) throw new UnauthorizedAccessException("The session server refused its own key");
             return bridge;
         }

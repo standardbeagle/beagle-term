@@ -38,8 +38,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     internal static MachineOutlookReading? From(FleetSnapshotWire snap, IReadOnlyDictionary<string, FleetMachineSpec> specs, DateTimeOffset now)
     {
         var runs = snap.Allocations.Where(IsRun).ToLookup(a => a.Machine, StringComparer.OrdinalIgnoreCase);
-        var underWay = snap.Allocations.Where(a => a.Source == "tman" && a.TmanParentId is null && a.State is not ("waiting" or "queued" or "exited"))
-            .ToLookup(a => a.Machine, StringComparer.OrdinalIgnoreCase);
+        var noBasis = FleetEstimates.QueuesWithoutBasis(snap.Allocations, now);
         if (snap.Machines.Count == 0
             || snap.Machines is [{ Reach: "local" } only] && (only.State is "no-tman" or "unknown" || WorkQueue(only) is null && !runs.Contains(only.Name))) return null;
         var machines = snap.Machines.Select(m =>
@@ -49,9 +48,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             var ids = here.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             // A run inside another uses that one's booking.
             here.RemoveAll(a => a.TmanParentId is { } parent && ids.Contains(parent));
-            // A hold and a service have no end either, so what waits behind one has no start.
-            var noBasis = underWay[m.Name].Where(a => a.Hold || a.Service || !HasEnd(a, now)).Select(a => a.Queue).ToHashSet();
-            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, !noBasis.Contains(a.Queue), now))
+            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, !noBasis.Contains((a.Machine, a.Queue)), now))
                 .OrderBy(r => r.State switch { OutlookRunStates.Running => 0, OutlookRunStates.Held => 1, _ => 2 }).ThenBy(r => r.Place ?? int.MaxValue)
                 .ThenBy(r => r.ExpectedEndAt ?? long.MaxValue).ThenBy(r => r.StartedAt ?? r.QueuedAt).ThenBy(r => r.Id, StringComparer.Ordinal)
                 .ToList();
@@ -76,11 +73,11 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     private static long? Usual(FleetAllocationWire a) =>
         a.PredictedRuns >= FleetEstimates.MinRuns && a.PredictedWallSeconds is { } wall ? (long)Math.Round(wall) : null;
 
-    /// <summary>
-    /// Its history still says when it ends. tman gives a run without one, or past its usual length, its own age again as the
-    /// rest: a guess, not shown.
-    /// </summary>
-    private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => a.AdmittedAt + Usual(a) * 1000 > now.ToUnixTimeMilliseconds();
+    /// <summary>Its history still says when it ends (<see cref="FleetEstimates"/>).</summary>
+    private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => FleetEstimates.UsualEndOf(a) > now.ToUnixTimeMilliseconds();
+
+    /// <summary>The name fleet-run was given for it, without its run number. fleet-run starts every run through <c>env</c>, so the program says nothing.</summary>
+    private static string? GivenName(FleetAllocationWire a) => a.Labels.GetValueOrDefault("size.family") is { Length: > 0 } name ? name : null;
 
     /// <param name="aheadHasEnds">Every run its queue has under way has an end; without that, an older tman's start is a guess too.</param>
     private static OutlookRun Run(FleetAllocationWire a, bool current, bool aheadHasEnds, DateTimeOffset now)
@@ -94,8 +91,8 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             : a.SaysStart || aheadHasEnds ? a.EstimatedStartAt : null;
         var end = waiting ? start + usual * 1000 : current && !held && HasEnd(a, now) ? a.EstimatedEndAt : null;
         return new OutlookRun(a.Id, waiting ? OutlookRunStates.Waiting : held ? OutlookRunStates.Held : OutlookRunStates.Running,
-            a.Name ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
-            a.Origin?.Project ?? a.Repo,
+            a.Name ?? GivenName(a) ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
+            a.Origin?.Project ?? (a.RepoIsFolder == true ? null : a.Repo),   // a folder is not a project
             a.Origin is { ProcessId: not null } o ? new OutlookTerminal(o.Host, o.ProcessId, o.Name ?? o.Agent) : null,
             a.Cores, a.MemMb, a.QueuedAt, waiting ? null : a.AdmittedAt,
             start, end, usual, a.PredictedRuns, waiting ? a.Position : null, a.Priority, waiting ? a.WaitingOn ?? a.WaitReason : null,

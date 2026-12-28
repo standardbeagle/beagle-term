@@ -1,0 +1,181 @@
+// The pages of two dev servers on one paired phone, and whose address is whose (BeagleTerm.Web/WebPages.cs, PagePlaces.cs). One page by
+// itself, from its ticket to its end, is `phone-page`.
+//
+// Page A is open at address X. Page B gets an address of its own, or, when every address had a page, the one of A. Browsers keep what a
+// page stored by address, and a tab stays open when its page ends, so only the second way can bring the two together.
+//
+// Safety:
+//  - `each-its-own`: what A's tab asks for while B is open beside it is never answered by B's server.
+//  - `no-page-without-access`: the end of the access closes every page of the phone.
+//  - `told-before`: B takes A's address only after the user was told to close A's tab, which could read B.
+//  - `nothing-left`: what A stored is gone when B is there.
+//
+// Each has a variant without what protects it. `cookie-alone`: cookies ignore ports, so with one cookie for all addresses, B's comes
+// with what A's tab asks for, and a page found by the cookie alone is B's.
+//
+// Not here: which address is chosen, and that a server gets its own back (WebPagesTests); whose a cookie is (`page-cookies`).
+//
+// Check and TLC only: WebPagesTests goes these ways through the relay, over real sockets.
+model "phone-page-addresses"
+
+actor "phone" role="phone"
+actor "host" role="host"
+actor "user" role="user"
+
+machine "First" {
+    state "Open" initial=#true terminal=#true observe="page A is open at X"
+    state "Closed" terminal=#true observe="page A has ended; its tab may still be there"
+    instance "first"
+
+    action "closeFirst" description="Close on the phone, or unused" {
+        move from="Open" to="Closed"
+        roles "phone"
+    }
+}
+
+machine "Second" {
+    state "None" initial=#true terminal=#true observe="page B was not opened"
+    state "Beside" terminal=#true observe="page B is open at an address of its own"
+    state "InPlace" terminal=#true observe="page B is open at X"
+    state "Closed" terminal=#true observe="page B has ended"
+    instance "second"
+
+    action "openBeside" description="an address was free" {
+        move from="None" to="Beside"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+    }
+    action "takeOver" description="every address has a page, and A's was unused longest" {
+        move from="None" to="InPlace"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+        requires "told is Yes" bound=#true
+        requires "first is Open" bound=#true
+        effect instance="first" from="Open" to="Closed"
+        effect instance="stored" from="There" to="Cleared"
+    }
+    action "takePlace" description="every address had a page, and A's ended first" {
+        move from="None" to="InPlace"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+        requires "told is Yes" bound=#true
+        requires "first is Closed" bound=#true
+        effect instance="stored" from="There" to="Cleared"
+    }
+    action "closeBeside" description="Close on the phone, or unused" {
+        move from="Beside" to="Closed"
+        roles "phone"
+    }
+    action "closeInPlace" description="the same, at X" {
+        move from="InPlace" to="Closed"
+        roles "phone"
+    }
+}
+
+machine "Told" {
+    state "No" initial=#true terminal=#true observe="nothing was said about A's tab"
+    state "Yes" terminal=#true observe="the phone named A and asked to close its tab, and the user went on"
+    instance "told"
+
+    action "tell" description="the host names the page in the way, and closes nothing" {
+        move from="No" to="Yes"
+        roles "host"
+        requires "second is None" bound=#true
+        requires "access is Allowed" bound=#true
+    }
+}
+
+machine "Stored" {
+    state "There" initial=#true terminal=#true observe="the browser has what A stored at X"
+    state "Cleared" terminal=#true observe="B's first answer had the browser clear it"
+    instance "stored"
+}
+
+machine "Asked" {
+    state "Nothing" initial=#true terminal=#true observe="A's tab has nothing on its way"
+    state "OfFirst" terminal=#true observe="A's server answers A's tab"
+    state "OfSecond" terminal=#true observe="B's server answers A's tab"
+    instance "asked"
+
+    action "askFirst" description="A's tab asks for something" {
+        move from="Nothing" to="OfFirst"
+        roles "phone"
+        requires "first is Open" bound=#true
+    }
+    action "askSecond" description="A's tab asks for something, and what is found is B" {
+        move from="Nothing" to="OfSecond"
+        roles "phone"
+        requires "second in (Beside, InPlace)" bound=#true
+        requires "not (second is Beside)" bound=#true
+    }
+    action "answerFirst" environment=#true description="the answer is whole, or cut" {
+        move from="OfFirst" to="Nothing"
+        roles "host"
+    }
+    action "answerSecond" environment=#true description="the same, of B" {
+        move from="OfSecond" to="Nothing"
+        roles "host"
+    }
+}
+
+machine "Access" {
+    state "Allowed" initial=#true terminal=#true observe="the phone is signed in and has Full terminal"
+    state "Ended" terminal=#true observe="removed, signed out, or without Full terminal"
+    instance "access"
+
+    action "endOfBoth" description="the access ends while both pages are open" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "first is Open" bound=#true
+        requires "second is Beside" bound=#true
+        effect instance="first" from="Open" to="Closed"
+        effect instance="second" from="Beside" to="Closed"
+    }
+    action "endOfFirst" description="only A is open" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "first is Open" bound=#true
+        requires "second in (None, Closed)" bound=#true
+        effect instance="first" from="Open" to="Closed"
+    }
+    action "endOfBeside" description="only B is open, at its own address" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "first is Closed" bound=#true
+        requires "second is Beside" bound=#true
+        effect instance="second" from="Beside" to="Closed"
+    }
+    action "endOfInPlace" description="only B is open, at X" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "second is InPlace" bound=#true
+        effect instance="second" from="InPlace" to="Closed"
+    }
+    action "endOfNone" description="no page is open" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "first is Closed" bound=#true
+        requires "second in (None, Closed)" bound=#true
+    }
+}
+
+invariant "each-its-own" "not (asked is OfSecond and second is Beside)"
+invariant "no-page-without-access" "not (access is Ended and (first is Open or second in (Beside, InPlace)))"
+invariant "told-before" "not (second is InPlace and told is No)"
+invariant "nothing-left" "not (second is InPlace and stored is There)"
+
+variant "cookie-alone" expect="each-its-own" description="one cookie for all addresses, and the page is found by it alone" {
+    remove "Asked.askSecond" "requires" from="not (second is Beside)"
+}
+
+variant "one-page-ended" expect="no-page-without-access" description="the end of the access closes one page and not the other" {
+    remove "Access.endOfBoth" "effect" instance="second" from="Beside"
+}
+
+variant "untold" expect="told-before" description="B takes the address and nobody says that A's tab is still there" {
+    remove "Second.takeOver" "requires" from="told is Yes"
+}
+
+variant "uncleared" expect="nothing-left" description="B takes the address with what A stored there" {
+    remove "Second.takeOver" "effect" instance="stored" from="There"
+}

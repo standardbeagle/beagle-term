@@ -6,7 +6,8 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// <c>shutdown:announce</c>, <c>shutdown:cancel</c>, <c>shutdown:status</c>: the window's three choices on a pending
 /// shutdown (Replace now / Replace when idle / Keep older server), relayed to the host's daemon as
-/// <c>server.announceShutdown</c> / <c>server.cancelShutdown</c> / <c>server.shutdownStatus</c>. The daemon owns the plan,
+/// <c>server.announceShutdown</c> / <c>server.cancelShutdown</c> / <c>server.shutdownStatus</c>, and <c>shutdown:goOn</c>, the answer
+/// to a plan that asks about unsaved text, as <c>server.replaceWithoutText</c>. The daemon owns the plan,
 /// its deadline and its verdict; this passes the user's choice and the facts the user chose it on, and decides nothing.
 ///
 /// <para>
@@ -30,6 +31,7 @@ internal sealed class ShutdownRelay
     {
         register("shutdown:announce", p => RelayAsync("shutdown:announce", "server.announceShutdown", p, Announce));
         register("shutdown:cancel", p => RelayAsync("shutdown:cancel", "server.cancelShutdown", p, Cancel));
+        register("shutdown:goOn", p => RelayAsync("shutdown:goOn", "server.replaceWithoutText", p, GoOn));
         register("shutdown:status", p => RelayAsync("shutdown:status", "server.shutdownStatus", p, _ => new Dictionary<string, object?>()));
     }
 
@@ -54,6 +56,14 @@ internal sealed class ShutdownRelay
         p["reason"] = "cancelled from the window";
         return p;
     }
+
+    /// <summary>The terminals the page showed the user, not the ones the daemon would name now.</summary>
+    private static Dictionary<string, object?> GoOn(JsonElement payload) => new()
+    {
+        ["id"] = Str(payload, "id"),
+        ["processIds"] = payload.TryGetProperty("processIds", out var ids) && ids.ValueKind == JsonValueKind.Array
+            ? ids.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()).ToArray() : [],
+    };
 
     private async Task RelayAsync(string message, string rpcMethod, JsonElement payload,
         Func<JsonElement, Dictionary<string, object?>> build)

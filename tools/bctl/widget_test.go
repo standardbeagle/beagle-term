@@ -78,6 +78,14 @@ func TestWidgetPublishPrintsTheDaemonsReason(t *testing.T) {
 	}
 }
 
+func TestWidgetPublishFromAPrompt_SaysWhetherAWindowShowsIt(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"surface.publish": {`{"surface":{"id":"tbl"},"window":false}`}}}
+	code, out, e := runWidgetTest(t, c, incidentsDoc, nil, "publish", "tbl", "--json", "-", "--prompt")
+	if code != 0 || out != `{"state":"published","window":false}`+"\n" || c.last("surface.publish")["carrier"] != "prompt" {
+		t.Fatalf("exit %d %q %q", code, out, e)
+	}
+}
+
 func TestWidgetRemoveClosesYourWidget(t *testing.T) {
 	c := &fakeCaller{}
 	if code, _, e := runWidgetTest(t, c, "", nil, "remove", "agnt.incidents"); code != 0 {
@@ -105,7 +113,7 @@ func TestWidgetListShowsOnlyPublishedWidgets(t *testing.T) {
 }
 
 func TestWidgetSubcommandsAreTheOnlyWordsThatLeaveWidgetGet(t *testing.T) {
-	for _, w := range []string{"publish", "remove", "list"} {
+	for _, w := range []string{"publish", "pick", "remove", "list"} {
 		if !widgetSubcommands[w] {
 			t.Errorf("%s is not a widget subcommand", w)
 		}

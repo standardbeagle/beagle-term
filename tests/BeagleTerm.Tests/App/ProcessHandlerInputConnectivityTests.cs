@@ -187,6 +187,47 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Empty(Messages());
     }
 
+    // ── Numbered keys (process:input {typed}) ─────────────────────────────────────────────────
+
+    private const string NumberedKey =
+        """{ "sessionManagerId": "sm-w", "processId": "p1", "data": "bA==", "typist": "page-1", "correlationId": "k1", "typed": { "run": 2, "seq": 5, "again": true, "place": "77.runs" } }""";
+
+    [Theory]
+    [InlineData("""{"processId":"p1","written":true,"typed":{"run":2,"through":5,"shows":"shown","place":"77.runs"}}""", true)]
+    [InlineData("""{"processId":"p1","written":true}""", false)] // an older session server
+    public async Task ANumberedKey_ReachesTheDaemonAsSent_AndItsAnswerReachesThePage(string result, bool numbered)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge { Result = result };
+
+        await Routes(new ProbeManager(live: null), new ProbeManager(live: bridge))["process:input"](Json(NumberedKey));
+
+        var typed = Json(Assert.Single(bridge.Params)).GetProperty("typed");
+        Assert.Equal((2, 5, true, "77.runs"), (typed.GetProperty("run").GetInt32(), typed.GetProperty("seq").GetInt32(),
+            typed.GetProperty("again").GetBoolean(), typed.GetProperty("place").GetString()));
+        var answer = Assert.Single(Messages());
+        Assert.Equal("process:input-ack", answer.Type);
+        Assert.Equal("k1", answer.Payload.GetProperty("correlationId").GetString());
+        var has = answer.Payload.TryGetProperty("typed", out var back) && back.ValueKind == JsonValueKind.Object;
+        Assert.Equal(numbered, has);
+        if (numbered) Assert.Equal(5, back.GetProperty("through").GetInt32());
+    }
+
+    [Fact]
+    public async Task ARefusedNumberedKey_SaysWhy_AndWhichKeysTheDaemonHas()
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var data = Json("""{"processId":"p1","code":"typed-elsewhere","typed":{"run":2,"through":4}}""");
+        var bridge = new RecordingBridge { Refusal = new JsonRpcError(-32602, "Not typed", data) };
+
+        await Routes(new ProbeManager(live: null), new ProbeManager(live: bridge))["process:input"](Json(NumberedKey));
+
+        var error = Assert.Single(Messages());
+        Assert.Equal("process:error", error.Type);
+        Assert.Equal("typed-elsewhere", error.Payload.GetProperty("code").GetString());
+        Assert.Equal(4, error.Payload.GetProperty("typedThrough").GetInt32());
+    }
+
     // ── Typing the program never read (process:take-unread) ────────────────────────────────────
 
     [Fact]
@@ -207,6 +248,31 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Equal("t1", answer.Payload.GetProperty("correlationId").GetString());
         Assert.Equal("ls\n", answer.Payload.GetProperty("text").GetString());
         Assert.True(answer.Payload.GetProperty("withheld").GetBoolean());
+    }
+
+    /// <summary>"Run again" is always answered, with the daemon's reason in a word the page knows and none of its text.</summary>
+    [Theory]
+    [InlineData(null, "process:run-command:result", null)]
+    [InlineData("draft-present", "process:run-command:error", "draft-present")]
+    [InlineData("not-at-prompt", "process:run-command:error", "not-at-prompt")]
+    [InlineData("something-new", "process:run-command:error", null)]
+    public async Task RunCommand_IsAnswered_WithTheReasonItWasNotTyped(string? refused, string type, string? code)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge { Result = """{"processId":"p1","written":true}""" };
+        if (refused is not null) bridge.Refusal = new JsonRpcError(-32602, "typed: hunter2", Json($$"""{ "code": "{{refused}}" }"""));
+
+        await Routes(new ProbeManager(live: null), new ProbeManager(live: bridge))["process:run-command"](
+            Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "line": "npm run dev", "correlationId": "r1" }"""));
+
+        var sent = Json(Assert.Single(bridge.Params));
+        Assert.True(sent.GetProperty("command").GetBoolean());
+        Assert.Equal("npm run dev", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sent.GetProperty("data").GetString()!)));
+        var answer = Assert.Single(Messages());
+        Assert.Equal(type, answer.Type);
+        Assert.Equal("r1", answer.Payload.GetProperty("correlationId").GetString());
+        Assert.Equal(code, answer.Payload.TryGetProperty("code", out var c) ? c.GetString() : null);
+        Assert.DoesNotContain("hunter2", answer.Payload.GetRawText(), StringComparison.Ordinal);
     }
 
     /// <summary>Never a connect for it, never the daemon's words, and never without saying who typed.</summary>

@@ -114,6 +114,12 @@ internal sealed partial class SecretVault
         string? delivery = null, IReadOnlyList<string>? scopes = null, string? legacyEnvName = null)
         => PutAll([new PutItem(name, value, aliases, description, delivery, scopes, legacyEnvName)])[0];
 
+    /// <summary>A store met secrets it was not to replace; nothing was stored.</summary>
+    public sealed class SecretsExistException(IReadOnlyList<string> names) : Exception("already in the vault")
+    {
+        public IReadOnlyList<string> Names { get; } = names;
+    }
+
     /// <summary>One secret for <see cref="PutAll"/>.</summary>
     public sealed record PutItem(string Name, string Value, IReadOnlyList<string>? Aliases = null, string? Description = null,
         string? Delivery = null, IReadOnlyList<string>? Scopes = null, string? LegacyEnvName = null);
@@ -124,7 +130,9 @@ internal sealed partial class SecretVault
     /// the vault — in memory and on disk — as it was. A per-item loop of <see cref="Put"/> left the
     /// secrets before a failure stored and the rest not, which a caller told "failed" cannot see.
     /// </summary>
-    public IReadOnlyList<SecretMetadata> PutAll(IReadOnlyList<PutItem> items)
+    /// <param name="mayReplace">The stored secrets this may replace; null is all. Any other one there is refuses the whole store
+    /// (<see cref="SecretsExistException"/>), decided under the same lock as the change.</param>
+    public IReadOnlyList<SecretMetadata> PutAll(IReadOnlyList<PutItem> items, IReadOnlyCollection<string>? mayReplace = null)
     {
         foreach (var i in items)
         {
@@ -135,6 +143,8 @@ internal sealed partial class SecretVault
 
         lock (_gate)
         {
+            if (mayReplace is not null && items.Select(i => i.Name).Where(n => _entries.ContainsKey(n) && !mayReplace.Contains(n)).ToList()
+                is { Count: > 0 } kept) throw new SecretsExistException(kept);
             var before = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal);
             try
             {
@@ -211,6 +221,42 @@ internal sealed partial class SecretVault
         }
     }
 
+    /// <summary>
+    /// How <paramref name="names"/> are handed to new terminals, and nothing else about them. All or nothing: with a
+    /// name the vault lacks (<c>Missing</c>) no secret changes. <c>Unchanged</c> already had this delivery.
+    /// </summary>
+    public (IReadOnlyList<string> Changed, IReadOnlyList<string> Unchanged, IReadOnlyList<string> Missing) SetDelivery(
+        IReadOnlyList<string> names, string delivery, string? forHost = null)
+    {
+        if (!SecretDelivery.IsValid(delivery)) throw new ArgumentException(SecretDelivery.Choices);
+        lock (_gate)
+        {
+            var missing = names.Where(n => !_entries.TryGetValue(n, out var e)
+                || (forHost is not null && !SecretPolicy.Allows(e.Scopes, forHost))).ToList();
+            if (missing.Count > 0) return ([], [], missing);
+            var changed = names.Where(n => _entries[n].Delivery != delivery).ToList();
+            if (changed.Count == 0) return ([], names, []);
+            var before = changed.Select(n => _entries[n]).ToList();
+            try
+            {
+                foreach (var name in changed)
+                {
+                    var entry = _entries[name].Copy();
+                    entry.Delivery = delivery;
+                    entry.UpdatedAt = _time.GetUtcNow();
+                    _entries[name] = entry;
+                }
+                SaveLocked();
+            }
+            catch
+            {
+                foreach (var entry in before) _entries[entry.Name] = entry;
+                throw;
+            }
+            return (changed, names.Except(changed, StringComparer.Ordinal).ToList(), []);
+        }
+    }
+
     public bool Delete(string name)
     {
         lock (_gate)
@@ -279,7 +325,7 @@ internal sealed partial class SecretVault
         if (aliases is not null) SecretVariables.Normalize(name, aliases);
         if (legacyEnvName is not null && !SecretRules.IsValidName(legacyEnvName)) throw new ArgumentException("envName must be a valid environment variable name");
         if (description is { Length: > SecretRules.MaxDescriptionChars }) throw new ArgumentException("description is too long");
-        if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
+        if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException(SecretDelivery.Choices);
         if (scopes is not null)
         {
             if (scopes.Count > SecretRules.MaxScopes) throw new ArgumentException("too many scopes");
@@ -459,7 +505,22 @@ internal sealed partial class SecretVault
         /// <summary>Format 1's one variable. Read, folded into <see cref="Aliases"/>, and never written again.</summary>
         public string? EnvName { get; set; }
         public string? Description { get; set; }
-        public string Delivery { get; set; } = SecretDelivery.Auto;
+
+        /// <summary>
+        /// Kept as on a lease (<see cref="SecretDelivery.ToWire"/>): a BeagleTerm from before <c>auto-agents</c> that opens
+        /// this file, or a backup of it, reads <c>auto</c>, not a word it refuses.
+        /// </summary>
+        [JsonIgnore]
+        public string Delivery
+        {
+            get => SecretDelivery.FromWire(KeptDelivery, Agents == true);
+            set => (KeptDelivery, Agents) = SecretDelivery.ToWire(value);
+        }
+
+        [JsonPropertyName("delivery")]
+        public string KeptDelivery { get; set; } = SecretDelivery.Auto;
+
+        public bool? Agents { get; set; }
         public List<string> Scopes { get; set; } = [];
         public DateTimeOffset CreatedAt { get; set; }
         public DateTimeOffset UpdatedAt { get; set; }

@@ -1,0 +1,73 @@
+// An unattended update of BeagleTerm ends a plain shell that cannot move to the new server. What the shell shows is saved for the one that
+// opens in its place (restart-screen.kdl), and that can fail or take too long: saving is off, no key, no room, a slow disk.
+//
+// The protection: the server saves first, for at most ten seconds, and says of each shell whether its text is on disk
+// (server.shutdownPreview {saveScreens}, SessionServer.SaveBeforeUpdateAsync). A shell whose text is not is not ended; the update asks
+// again later. A write that ends after the answer changes nothing until then.
+//
+// Safety: `no-shell-ends-without-its-text`. In variant `unprotected` the update is told "saved" without a look, as when it only asks
+// whether saving is on.
+// Checked only: RestartRecordServerTests drives a real shell, with a key that fails and a disk that is stuck. Not in the model: what the
+// shell prints after the answer, which the stop itself saves in the second it has; and a replace the user asked for, which goes on without.
+model "update-saves-first"
+fixture "one-shell-an-update-would-end"
+
+actor "daemon" role="daemon"
+actor "deploy" role="deploy"
+
+machine "Shell" {
+    state "Running" initial=#true terminal=#true observe="process.list has it"
+    state "Ended" terminal=#true observe="the update ended it"
+    instance "s"
+}
+
+machine "Text" {
+    state "Unsaved" initial=#true terminal=#true observe="no .screen file holds what the shell shows"
+    state "Saved" terminal=#true observe="its .screen file holds it"
+    instance "t"
+
+    action "save" description="RestartScreens.Save; also a write that was slow and ends after the answer" {
+        move from="Unsaved" to="Saved"
+        roles "daemon"
+        requires "u in (Asking, LeftAlone)" bound=#true
+    }
+}
+
+machine "Update" {
+    state "Waiting" initial=#true terminal=#true observe="a newer build is there"
+    state "Asking" observe="the server saves, for at most ten seconds"
+    state "MayEnd" observe="the item says textSaved: true"
+    state "LeftAlone" terminal=#true observe="the item says textSaved: false; the old server goes on"
+    state "Done" terminal=#true observe="the new server serves"
+    instance "u"
+
+    action "ask" {
+        move from="Waiting" to="Asking"
+        roles "deploy"
+    }
+    action "answerSaved" {
+        move from="Asking" to="MayEnd"
+        roles "daemon"
+        requires "t is Saved" bound=#true
+    }
+    action "answerNotSaved" description="it failed, or the ten seconds are over" {
+        move from="Asking" to="LeftAlone"
+        roles "daemon"
+        requires "t is Unsaved" bound=#true
+    }
+    action "askAgainLater" {
+        move from="LeftAlone" to="Asking"
+        roles "deploy"
+    }
+    action "swap" {
+        move from="MayEnd" to="Done"
+        roles "deploy"
+        effect instance="s" from="Running" to="Ended"
+    }
+}
+
+invariant "no-shell-ends-without-its-text" "not (s is Ended and t is Unsaved)"
+
+variant "unprotected" expect="no-shell-ends-without-its-text" description="the answer says saved without a look at the shell's file" {
+    remove "Update.answerSaved" "requires" from="t is Saved"
+}

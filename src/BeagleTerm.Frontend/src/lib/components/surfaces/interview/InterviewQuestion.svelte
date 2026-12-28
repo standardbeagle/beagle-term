@@ -5,9 +5,10 @@
    * component. Any interaction inside the card is credited to this question's time and marks it as
    * the user's own (`touched`), which is what a partial send goes by.
    */
-  import { hasRecommendation, isAnswered, recordActivity, useRecommendation, type Draft, type InterviewQuestion, type Timing }
+  import { hasOwnAnswer, hasRecommendation, isAnswered, isOptional, recordActivity, useRecommendation, type Draft, type InterviewQuestion, type Timing }
     from './interview-model';
   import { KIND_COMPONENTS } from './kinds';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
 
   interface Props {
@@ -21,7 +22,7 @@
   let { question, draft = $bindable(), timing, n, locked }: Props = $props();
 
   const Kind = $derived(KIND_COMPONENTS[question.kind]);
-  const done = $derived(isAnswered(question, draft));
+  const done = $derived(isOptional(question) ? hasOwnAnswer(question, draft) : isAnswered(question, draft));
 
   function activity() {
     if (locked) return;
@@ -48,6 +49,7 @@
   <div class="qhead">
     <span class="qnum">{n}.</span>
     <span class="qtitle">{question.title}</span>
+    {#if isOptional(question)}<OptionalMark />{/if}
     {#if question.confidence}<span class="pill {question.confidence}" title="The agent's confidence in its recommendation">{question.confidence}</span>{/if}
   </div>
   {#if question.why}<div class="why">Why it matters: {question.why}</div>{/if}
@@ -56,7 +58,7 @@
   {#if Kind}<Kind {question} bind:draft {locked} />{/if}
 
   {#if question.kind !== 'text'}
-    <textarea rows="1" class="note" placeholder="Add a note or say it differently (optional)" aria-label="Note on {question.title}"
+    <textarea rows="1" class="note" placeholder="Add a note (optional)" aria-label="Note on {question.title}"
       disabled={locked} value={draft.note ?? ''} oninput={(e) => (draft.note = e.currentTarget.value)}></textarea>
   {/if}
   {#if !locked}

@@ -55,7 +55,7 @@ public sealed class BacklogMessageHandlerTests
         var rig = new Rig();
         var (type, payload) = await rig.SendAsync("backlog:add", new
         {
-            correlationId = "c1", sessionManagerId = Route, project = "repo:/w/web", agent = "agy", prompt = "fix the build", priority = "urgent",
+            correlationId = "c1", sessionManagerId = Route, project = "repo:/w/web", agent = "agy", model = "gemini-helium-high", effort = "low", prompt = "fix the build", priority = "urgent",
         });
 
         Assert.Equal("backlog:add:result", type);
@@ -68,8 +68,52 @@ public sealed class BacklogMessageHandlerTests
         using var args = JsonDocument.Parse(sent);
         Assert.Equal("repo:/w/web", args.RootElement.GetProperty("project").GetString());
         Assert.Equal("agy", args.RootElement.GetProperty("agent").GetString());
+        Assert.Equal("gemini-helium-high", args.RootElement.GetProperty("model").GetString());
+        Assert.Equal("low", args.RootElement.GetProperty("effort").GetString());
         Assert.Equal("urgent", args.RootElement.GetProperty("priority").GetString());
         Assert.Equal("fix the build", args.RootElement.GetProperty("prompt").GetString());
+    }
+
+    [Theory]
+    [InlineData("backlog:hold", """{"id":"bl_1","held":true}""", """{"id":"bl_1","held":true}""")]
+    [InlineData("backlog:planNow", """{"id":"bl_1"}""", """{"id":"bl_1"}""")]
+    [InlineData("backlog:start", """{"id":"bl_1","revision":2}""", """{"id":"bl_1","revision":2}""")]
+    [InlineData("backlog:finish", """{"id":"bl_1","landed":false}""", """{"id":"bl_1","landed":false}""")]
+    [InlineData("backlog:planSettings", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""")]
+    [InlineData("backlog:updateSource", """{"id":"src_1","agent":"agy","model":null,"rules":[{"tag":"neon","agent":"agy","model":"m"}]}""",
+        """{"id":"src_1","agent":"agy","model":null,"rules":[{"tag":"neon","agent":"agy","model":"m","effort":null}]}""")]
+    [InlineData("backlog:updateSource", """{"id":"src_1","skipPermissions":true}""", """{"id":"src_1","skipPermissions":true,"window":true}""")]
+    [InlineData("backlog:updateSource", """{"id":"src_1","rules":[{"tag":"neon"}]}""", null)]
+    [InlineData("backlog:updateSource", """{"id":"src_1","skipPermissions":"yes"}""", null)]
+    [InlineData("backlog:start", """{"id":"bl_1"}""", null)]
+    [InlineData("backlog:answerPlan", """{"id":"bl_1","revision":2,"answers":[{"question":"q"}]}""", null)]
+    [InlineData("backlog:planSettings", """{"shared":"all"}""", null)]
+    [InlineData("backlog:branches", """{"project":"p"}""", """{"project":"p"}""")]
+    [InlineData("backlog:branches", """{}""", null)]
+    [InlineData("backlog:mergeBranch", """{"project":"p","branch":"bl/a"}""", """{"project":"p","branch":"bl/a"}""")]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it"}""",
+        """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it","window":true}""")]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc"}""", null)]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","reason":"main has it"}""", null)]
+    public async Task WhatConcernsAPlan_CrossesAsItWasSaid_OrNotAtAll(string type, string payload, string? expected)
+    {
+        var rig = new Rig();
+        rig.Local.On(type.Replace(':', '.'), """{"item":{"id":"bl_1"}}""");
+        var (answered, _) = await rig.SendAsync(type, JsonDocument.Parse(payload).RootElement);
+        Assert.Equal(type + (expected is null ? ":error" : ":result"), answered);
+        if (expected is null) Assert.Empty(rig.Local.Requests);
+        else Assert.Equal(expected, Assert.Single(rig.Local.Requests).Item2);
+    }
+
+    [Fact]
+    public async Task AnAnswerToAPlansQuestion_SaysThatAWindowGivesIt()
+    {
+        var rig = new Rig();
+        rig.Local.On("backlog.answerPlan", """{"item":{"id":"bl_1"}}""");
+        await rig.SendAsync("backlog:answerPlan", new { id = "bl_1", revision = 1, answers = new[] { new { question = "q", answer = "a" } } });
+        using var sent = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Item2);
+        Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
+        Assert.Equal("a", sent.RootElement.GetProperty("answers")[0].GetProperty("answer").GetString());
     }
 
     [Fact]

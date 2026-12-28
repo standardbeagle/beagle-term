@@ -93,7 +93,7 @@ widgets {
 
 ## Version Requirements
 
-Use the `beagleterm` block to declare the minimum BeagleTerm version the plugin requires:
+Use the `beagleterm` block to record `min-version` metadata. BeagleTerm parses and stores the value without enforcing it, so a plugin requesting a newer version still loads.
 
 ```kdl
 beagleterm {
@@ -118,7 +118,7 @@ plugin {
 
 ### Docker Widget Plugin
 
-This is the canonical example from [`examples/plugins/docker-widget/manifest.kdl`](https://github.com/beagle/beagle-term/tree/main/examples/plugins/docker-widget/manifest.kdl):
+This is the canonical example from [`examples/plugins/docker-widget/manifest.kdl`](https://github.com/standardbeagle/beagle-term/tree/main/examples/plugins/docker-widget/manifest.kdl):
 
 ```kdl
 plugin {
@@ -154,7 +154,7 @@ Plugins are loaded from `~/.beagleterm/plugins/`. Each plugin lives in its own s
       widget.js
 ```
 
-The `PluginService` scans each subdirectory for a `manifest.kdl` file. Directories without a valid manifest are silently skipped.
+The `PluginService` scans each subdirectory for a `manifest.kdl` file. It skips directories without a manifest silently, and logs any manifest that fails to parse to the debug log with the directory and reason.
 
 ## KDL Syntax Notes
 

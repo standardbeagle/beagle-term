@@ -140,7 +140,7 @@ internal sealed partial class ProcessRpcHandler
         // Before the index: whoever finds the terminal finds its feeder.
         managed.Feed!.Feeder = new(client.Id, CallerIdentity.Of(client, request).ProcessId, onEnd == "close");
         _processIndex.TryAdd(managed.Id, managed);
-        SetInitialTags(managed.Id, [ReadonlyTag, .. tags.Take(MaxTags - 1)]);
+        SetInitialTags(managed, [ReadonlyTag, .. tags.Take(MaxTags - 1)]);
         WireIndexed(managed);
         // Nobody holds it yet: the creator feeds, it does not read. A window that shows it attaches, and
         // the bytes fed meanwhile are on the screen it paints.

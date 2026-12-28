@@ -28,7 +28,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'session:rename', 'history:add',
   'attention:request', 'attention:clear',
   'notification:dismiss', 'notification:dismissAll',
-  'post:read', 'post:dismiss',
+  'post:read', 'post:dismiss', 'post:snooze',
   'telemetry:note', 'diag:clientError', 'diag:inputLatency', 'motion:input', 'formats:report',
 
   // What a terminal on screen is: its size, whether it is in front, what it has taken in.
@@ -52,7 +52,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
 
   // Reads.
   'acp:agents', 'acp:queue', 'acp:reviewRules', 'addon:hooked', 'addon:list', 'addon:offers', 'backlog:list', 'backlog:listSources', 'bashMode:status',
-  'browser:proxy', 'build:status', 'chat:list', 'chat:terminalRead', 'check:get', 'check:list',
+  'browser:profiles', 'browser:proxy', 'build:status', 'chat:list', 'chat:terminalRead', 'check:get', 'check:list',
   'connection:getLocalHolder', 'connection:getLocalServer', 'connection:listSessions',
   'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
   'connections:list', 'connections:resolve', 'copilot:transcript',
@@ -62,13 +62,14 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'getBackgroundOutput', 'getEnvironment', 'getHistory', 'git:worktree:list',
   'history:recent', 'host:resources', 'hosts:list', 'listBackgroundProcesses', 'listJobs',
   'modules:list', 'modules:search', 'notice:list', 'notification:list', 'objects:style-check', 'plugins:list',
-  'post:get', 'post:list', 'post:roundDiff',
+  'goal:history', 'goal:list', 'plan:accounts', 'plan:attention', 'plan:backlog', 'plan:machines', 'plan:overview', 'plan:work',
+  'post:get', 'post:list', 'post:roundDiff', 'service:list',
   'process:listActivity', 'process:look', 'process:messages', 'process:place', 'process:preview',
-  'process:resolve-path', 'process:unplaced', 'process:describe-work', 'process:thread-diff',
+  'process:resolve-path', 'process:unplaced', 'process:describe-work', 'process:thread-diff', 'process:thread-hint',
   'profile:detect-docker', 'profile:detect-wsl', 'profile:list', 'project:identify', 'project:list', 'project:summary',
   'prompt:get', 'psremote:list-sessions', 'pty:resolveCommand', 'pty:resolveLaunch',
   'remote:devices', 'remote:hostDevices', 'remote:hostWebHosts', 'remote:status', 'report:preview',
-  'screen:commands', 'secret:list', 'secret:resolveHost', 'secret:usage', 'serve:detect', 'shell:list', 'shutdown:status',
+  'savedScreens:get', 'screen:commands', 'secret:list', 'secret:resolveHost', 'secret:usage', 'serve:detect', 'shell:list', 'shutdown:status', 'signin:status', 'start:found',
   'sm:children', 'sm:command-help', 'sm:completions', 'sm:enhance-preview', 'sm:enhance-rules', 'sm:form-build', 'sm:form-explain', 'sm:form-read',
   'sm:get-history', 'sm:grid-editable', 'sm:grid-select', 'sm:grid-styled', 'sm:history-search',
   'sm:launch-check', 'sm:list-active', 'sm:list-processes', 'sm:list-prompts',

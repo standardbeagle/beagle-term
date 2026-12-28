@@ -49,6 +49,12 @@ internal interface ITransportResolver
     /// </summary>
     bool CancelConnect(string connectionKey);
 
+    /// <summary><see cref="ISessionBridgeManager.SetInstallAllowed"/>, on whichever manager has the host.</summary>
+    bool SetInstallAllowed(string connectionKey, bool allowed) => false;
+
+    /// <summary><see cref="ISessionBridgeManager.PlainTerminal"/>, from whichever manager has the host.</summary>
+    IReadOnlyList<string>? PlainTerminal(string connectionKey) => null;
+
     /// <summary>Gives up on a reconnect loop for the key, on whichever manager runs one.</summary>
     void CancelReconnect(string connectionKey) { }
 
@@ -57,6 +63,9 @@ internal interface ITransportResolver
 
     /// <summary>Every host the user disconnected (<see cref="ISessionBridgeManager.DisconnectedByUser"/>), over all managers.</summary>
     IReadOnlyDictionary<string, string> DisconnectedByUser => new Dictionary<string, string>();
+
+    /// <summary>Every connected host that keeps an early build (<see cref="ISessionBridgeManager.EarlyBuilds"/>), over all managers.</summary>
+    IReadOnlyDictionary<string, BeagleTerm.Utilities.EarlyBuildMark> EarlyBuilds => new Dictionary<string, BeagleTerm.Utilities.EarlyBuildMark>();
 
     /// <summary><see cref="ISessionBridgeManager.ConnectAgain"/>, on whichever manager served the key.</summary>
     bool ConnectAgain(string connectionKey) => false;
@@ -68,7 +77,7 @@ internal interface ITransportResolver
     bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned) => false;
 
     /// <summary>Takes back a waiting replace (<see cref="ISessionBridgeManager.CancelPendingReplace"/>).</summary>
-    bool CancelPendingReplace(string connectionKey) => false;
+    bool CancelPendingReplace(string connectionKey, string? planId = null) => false;
 
     /// <summary>What replacing the key's server would end (<see cref="ISessionBridgeManager.PreviewReplaceAsync"/>).</summary>
     Task<System.Text.Json.JsonElement?> PreviewReplaceAsync(string connectionKey, CancellationToken ct)

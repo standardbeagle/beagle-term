@@ -17,7 +17,7 @@ namespace BeagleTerm.SessionServer;
 /// but not free, and the hot paths ask on every write. A probe that fails (a path that is not
 /// there yet, a filesystem that will not say) is UNKNOWN, and unknown never stops a write: the
 /// guard exists to avoid filling a disk, not to silence a daemon on a host it cannot measure.
-/// <c>BEAGLE_MIN_FREE_DISK_MB=0</c> switches it off.
+/// <c>min-free-disk-mb "0"</c> in <c>server.kdl</c> or <c>BEAGLE_MIN_FREE_DISK_MB=0</c> switches it off.
 /// </para>
 /// </summary>
 internal sealed class DiskSpaceGuard
@@ -32,41 +32,36 @@ internal sealed class DiskSpaceGuard
     private readonly string _path;
     private readonly Func<string, long?> _freeBytes;
     private readonly string _what;
+    private readonly long? _floorBytes;
     private readonly object _gate = new();
     private long _nextCheckTicks;
     private bool _low;
 
     /// <param name="path">A file or directory on the filesystem to watch; need not exist yet.</param>
-    /// <param name="floorBytes">Free bytes below which <see cref="HasRoom"/> says no. 0 or less: never.</param>
+    /// <param name="floorBytes">Free bytes below which <see cref="HasRoom"/> says no. 0 or less: never. <see cref="HostFloor"/>: this host's.</param>
     /// <param name="what">What is being skipped, for the transition message ("transcript writes").</param>
     /// <param name="freeBytes">The probe; defaults to <see cref="QueryFreeBytes"/>. Test seam.</param>
     /// <param name="recheck">How long one probe's answer is reused.</param>
-    public DiskSpaceGuard(string path, long floorBytes, string what,
+    public DiskSpaceGuard(string path, long? floorBytes, string what,
         Func<string, long?>? freeBytes = null, TimeSpan? recheck = null)
     {
         _path = path;
-        FloorBytes = floorBytes;
+        _floorBytes = floorBytes;
         _what = what;
         _freeBytes = freeBytes ?? QueryFreeBytes;
         RecheckInterval = recheck ?? DefaultRecheckInterval;
     }
 
-    public long FloorBytes { get; }
+    /// <summary>The host's floor may be changed while the server runs.</summary>
+    public long FloorBytes => _floorBytes ?? Settings.ServerSettings.Current.MinFreeDiskBytes;
 
     public TimeSpan RecheckInterval { get; }
 
     /// <summary>True while the last probe found less than the floor.</summary>
     public bool IsLow { get { lock (_gate) return _low; } }
 
-    /// <summary>The floor from <see cref="FloorEnvVar"/> (MB), else <see cref="DefaultFloorBytes"/>.</summary>
-    internal static long FloorFromEnvironment() => ParseFloor(Environment.GetEnvironmentVariable(FloorEnvVar));
-
-    /// <summary>Parses a floor in MB: 0 switches the guard off, garbage or a negative falls back to the default.</summary>
-    internal static long ParseFloor(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return DefaultFloorBytes;
-        return long.TryParse(raw.Trim(), out var mb) && mb >= 0 ? mb * 1024 * 1024 : DefaultFloorBytes;
-    }
+    /// <summary>The floor this host's settings say (<see cref="Settings.ServerSettings.MinFreeDiskBytes"/>), asked at each probe.</summary>
+    internal static readonly long? HostFloor = null;
 
     /// <summary>
     /// Whether a write may proceed. <paramref name="transition"/> is non-null exactly when the
@@ -75,8 +70,6 @@ internal sealed class DiskSpaceGuard
     public bool HasRoom(out string? transition)
     {
         transition = null;
-        if (FloorBytes <= 0) return true;
-
         var now = Environment.TickCount64;
         lock (_gate)
         {
@@ -85,19 +78,20 @@ internal sealed class DiskSpaceGuard
         }
 
         long? free;
-        try { free = _freeBytes(_path); }
+        var floor = FloorBytes;
+        try { free = floor <= 0 ? null : _freeBytes(_path); }
         catch { free = null; }
 
         lock (_gate)
         {
-            var low = free is { } f && f < FloorBytes;
+            var low = free is { } f && f < floor;
             if (low != _low)
             {
                 _low = low;
                 transition = low
-                    ? $"Free disk space at {_path} is {free / (1024 * 1024)} MB, below the {FloorBytes / (1024 * 1024)} MB floor " +
+                    ? $"Free disk space at {_path} is {free / (1024 * 1024)} MB, below the {floor / (1024 * 1024)} MB floor " +
                       $"({FloorEnvVar}); skipping {_what} until there is room"
-                    : $"Free disk space at {_path} is back above the {FloorBytes / (1024 * 1024)} MB floor; resuming {_what}";
+                    : $"Free disk space at {_path} is back above the {floor / (1024 * 1024)} MB floor; resuming {_what}";
             }
             return !_low;
         }

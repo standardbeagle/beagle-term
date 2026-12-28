@@ -7,7 +7,7 @@
 //
 // Safety: once a tick has run, the row shows the question exactly while the agent asks it (`asked-is-shown`,
 // `answered-is-gone`).
-// The unprotected variant (unprotected/backlog-question.kdl) tells the windows only when a QUEUED item's reason to wait
+// The unprotected variant tells the windows only when a QUEUED item's reason to wait
 // changes, as before: the agent waits on the user and the row says nothing.
 //
 // Check and TLC only: the agent's own prompt is not something the daemon's driver can host. BacklogServiceTests
@@ -70,3 +70,7 @@ machine "Tick" {
 
 invariant "asked-is-shown" "(t is Told and a is Asking) => r is Asks"
 invariant "answered-is-gone" "(t is Told and r is Asks) => a is Asking"
+
+variant "unprotected" expect="asked-is-shown" description="the tick reads the question and tells nobody" {
+    remove "Tick.tell-question" "effect" instance="r" from="Silent"
+}

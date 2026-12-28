@@ -133,8 +133,7 @@ public sealed class BeagleJob : IDisposable
             iss.Providers.Add(new SessionStateProviderEntry(
                 SessionEnvironmentProvider.ProviderName, typeof(SessionEnvironmentProvider), null));
         }
-        _runspace = RunspaceFactory.CreateRunspace(iss);
-        _runspace.Open();
+        _runspace = PolicyRunspace.Open(iss);
 
         if (environment is not null)
         {

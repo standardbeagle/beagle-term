@@ -28,6 +28,16 @@ describe('ended programs leave the lists by themselves', () => {
     expect(gone).toEqual(['ok']);
   });
 
+  it('one ended on request goes at once, one the system killed stays to be seen', () => {
+    const { gone, leave } = setup([
+      proc('asked', { state: 'exited', exitCode: 129, exitOutcome: { outcome: 'cancelled', cancelledBy: 'owner', alerts: false } }),
+      proc('killed', { state: 'exited', exitCode: 137, exitOutcome: { outcome: 'infra-failed', cause: 'killed-sigkill', alerts: true } })
+    ]);
+    leave.sync();
+    vi.advanceTimersByTime(1);
+    expect(gone).toEqual(['asked']);
+  });
+
   it('one whose exit code nobody reported is not taken for a success', () => {
     const { gone, leave } = setup([proc('unknown', { state: 'exited' })]);
     leave.sync();

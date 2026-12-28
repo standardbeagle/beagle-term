@@ -276,3 +276,58 @@ describe('the phone’s agent chat', () => {
     expect($(host, 'chat-review-reason')?.textContent).toContain('pushes to a remote repository');
   });
 });
+
+describe('the phone chat’s box while a prompt is on its way', () => {
+  it('keeps what was typed since, and does not send the prompt twice', async () => {
+    const t = fakeTransport();
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const request = t.transport.request;
+    t.transport.request = async <T,>(method: string, payload?: Record<string, unknown>) => {
+      const reply = request<T>(method, payload);
+      if (method === 'chat:prompt') await held;
+      return reply;
+    };
+    const host = await render(t);
+    t.emit('acp.attached', { busy: false, pendingPermissionIds: [] });
+    await tick();
+    const input = $(host, 'chat-input') as HTMLTextAreaElement;
+    await type(host, 'first');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    await tick();
+    input.value = 'second thought';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    answer();
+    await vi.waitFor(() => expect(($(host, 'chat-send') as HTMLButtonElement).disabled).toBe(false));
+    expect(input.value).toBe('second thought');
+    expect($$(host, 'chat-queued')).toHaveLength(0);
+    expect(t.sent.filter((s) => s.method === 'chat:prompt')).toHaveLength(1);
+  });
+});
+
+describe('a prompt the host refused', () => {
+  it('waits in the queue and not in the box as well; Send tries it again', async () => {
+    const refuse: Record<string, string> = { 'chat:prompt': 'forbidden' };
+    const t = fakeTransport(refuse);
+    const host = await render(t);
+    t.emit('acp.attached', { busy: false, pendingPermissionIds: [] });
+    await tick();
+    await type(host, 'do it');
+    expect($$(host, 'chat-queued')).toHaveLength(1);
+    await vi.waitFor(() => expect(($(host, 'chat-input') as HTMLTextAreaElement).value).toBe(''));
+    const prompts = () => t.sent.filter((s) => s.method === 'chat:prompt').map((s) => s.payload);
+    expect(prompts()).toHaveLength(1);
+
+    delete refuse['chat:prompt'];
+    ($(host, 'chat-send') as HTMLButtonElement).click();
+    await vi.waitFor(() => tick());
+    expect($$(host, 'chat-queued')).toHaveLength(0);
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[1]).toEqual(prompts()[0]);
+  });
+
+  it('starts with what was written while the chat was being started', async () => {
+    const host = await render(fakeTransport(), { target: { chatId: 'chat-1', via: null, agent: 'codex', draft: 'and lint' } });
+    expect(($(host, 'chat-input') as HTMLTextAreaElement | null)?.value ?? 'no box').toBe('and lint');
+  });
+});

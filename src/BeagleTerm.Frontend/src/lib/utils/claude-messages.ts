@@ -24,6 +24,8 @@
  * prompt itself (`system/permission_denied`) and Stop had nothing to send.
  */
 
+import { ownWords, type ElicitationField } from './acp-elicitation';
+
 /** A permission request from Claude asking to use a tool. */
 export interface ClaudePermissionRequest {
   tool: string;
@@ -86,14 +88,24 @@ export function describeGrants(grants: ClaudePermissionUpdate[]): string {
   return parts.join(', ');
 }
 
-/** A question from Claude asking the user for input (the `AskUserQuestion` tool). */
+/** One question of an `AskUserQuestion` call. */
+export interface ClaudeQuestionItem {
+  /** Its text: the key of its answer in the `answers` the CLI reads. */
+  question: string;
+  /** The CLI's one- or two-word name for it. */
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect: boolean;
+}
+
+/** A question from Claude asking the user for input (the `AskUserQuestion` tool): one call, one or more questions. */
 export interface ClaudeQuestion {
-  /** What the dialog shows: every question text, in order. */
+  /** Every question text, in order. */
   question: string;
   requestId: string;
   input: Record<string, unknown>;
-  /** Each question's own text — the keys of the `answers` the CLI reads. */
-  questions: string[];
+  /** Empty when the call names none: it is then answered with text ({@link questionFields}). */
+  questions: ClaudeQuestionItem[];
   toolUseId?: string;
 }
 
@@ -103,11 +115,52 @@ export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'dangerously-skip
 /** The tool the CLI asks its questions through; answered, not approved. */
 const ASK_USER_QUESTION = 'AskUserQuestion';
 
-function questionTexts(input: Record<string, unknown>): string[] {
-  const list = Array.isArray(input.questions) ? input.questions : [];
-  return list
-    .map((q) => (isRecord(q) && typeof q.question === 'string' ? q.question : ''))
-    .filter((q) => q.length > 0);
+const NO_QUESTION_TEXT = 'Claude is asking for your input.';
+
+function questionItems(input: Record<string, unknown>): ClaudeQuestionItem[] {
+  return (Array.isArray(input.questions) ? input.questions : []).filter(isRecord).flatMap((q) => {
+    const question = str(q.question);
+    if (!question) return [];
+    const header = str(q.header);
+    const options = (Array.isArray(q.options) ? q.options : []).filter(isRecord).flatMap((o) => {
+      const label = str(o.label);
+      const description = str(o.description);
+      return label ? [{ label, ...(description ? { description } : {}) }] : [];
+    });
+    return [{ question, ...(header ? { header } : {}), options, multiSelect: q.multiSelect === true }];
+  });
+}
+
+/**
+ * The card's fields for a question call, one for each question: its options and a place for own words, or text alone
+ * when it has no options. Keyed by position (`q0`, `q0_other`): two questions can share a header.
+ */
+export function questionFields(question: Pick<ClaudeQuestion, 'questions'>): ElicitationField[] {
+  const items = question.questions.length ? question.questions : [{ question: NO_QUESTION_TEXT, options: [], multiSelect: false }];
+  return items.map((q: ClaudeQuestionItem, i): ElicitationField => {
+    const key = `q${i}`;
+    const base = { key, title: q.header ?? (items.length > 1 ? `Question ${i + 1}` : 'Question'), description: q.question, required: true };
+    if (q.options.length === 0) return { kind: 'text', ...base, secret: false, multiline: true };
+    const choices = q.options.map((o) => ({ value: o.label, label: o.label, description: o.description }));
+    return { kind: q.multiSelect ? 'multi' : 'choice', ...base, choices, ownWordsKey: `${key}_other` };
+  });
+}
+
+/**
+ * The filled-in card as the `answers` the CLI reads: question text → answer. Several choices are joined with commas, in
+ * the order the options stand, own words last (as the CLI's own dialog does it); a single choice gives way to own words.
+ */
+export function questionAnswers(question: Pick<ClaudeQuestion, 'questions'>, content: Record<string, unknown>): Record<string, string> {
+  const answers: Record<string, string> = {};
+  questionFields(question).forEach((field, i) => {
+    const own = ownWords(field, content);
+    const value = content[field.key];
+    const answer = field.kind === 'multi'
+      ? [...field.choices.map((c) => c.value).filter((v) => Array.isArray(value) && value.includes(v)), ...(own ? [own] : [])].join(', ')
+      : own || (typeof value === 'string' ? value.trim() : '');
+    if (answer) answers[question.questions[i]?.question ?? 'answer'] = answer;
+  });
+  return answers;
 }
 
 function controlRequestOf(msg: Record<string, unknown>): { requestId: string; request: Record<string, unknown> } | null {
@@ -150,9 +203,9 @@ export function parseUserQuestion(msg: Record<string, unknown>): ClaudeQuestion 
   if (control.request.tool_name !== ASK_USER_QUESTION) return null;
 
   const input = isRecord(control.request.input) ? control.request.input : {};
-  const questions = questionTexts(input);
+  const questions = questionItems(input);
   return {
-    question: questions.length > 0 ? questions.join('\n\n') : 'Claude is asking for your input.',
+    question: questions.length > 0 ? questions.map((q) => q.question).join('\n\n') : NO_QUESTION_TEXT,
     requestId: control.requestId,
     input,
     questions,
@@ -188,8 +241,13 @@ export interface ClaudeUsage {
 
 /** Body of an `assistant` stream message. */
 export interface ClaudeAssistantBody {
+  /**
+   * Which message the record belongs to. The CLI sends a message block by block, a record for each: records under one
+   * id are parts of one message, and another id is the next message (measured with 2.1.358).
+   */
+  id?: string;
   content: ClaudeContentBlock[];
-  /** `null` while the assistant is still streaming; a string once it stops. */
+  /** `null` on what the CLI streams, the last record of a turn included; the turn's `result` is what ends it. */
   stop_reason?: string | null;
   /** The record's model call: its input side is how full the context window is right now. */
   usage?: ClaudeUsage;
@@ -215,6 +273,8 @@ export interface ClaudeSystemMessage {
 export interface ClaudeAssistantMessage {
   type: 'assistant';
   message: ClaudeAssistantBody | null;
+  /** A subagent wrote it (`parent_tool_use_id`): its words are not this conversation's. */
+  subagent?: true;
 }
 
 /** The CLI asks permission to use a tool. */
@@ -257,6 +317,8 @@ export interface ClaudeUserMessage {
   type: 'user';
   /** Tool calls this record settles — a replayed prompt for one of these was answered. */
   toolResultIds: string[];
+  /** The CLI's notice that the user stopped the turn; its `result` follows. */
+  interrupted?: true;
   /**
    * The user's own prompt, on a line the daemon seeded from Claude's transcript when a terminal's conversation
    * opened as a chat (`beagleterm_seed`). The CLI's own `user` lines never carry it: they echo tool results only.
@@ -264,8 +326,18 @@ export interface ClaudeUserMessage {
   seededText?: string;
 }
 
+/** Why a turn ended without finishing. */
+export interface ClaudeTurnFailure {
+  /** The CLI's words, or its name for the error; empty when it gave neither. */
+  reason: string;
+  /** The user stopped the turn: the CLI reports that as an error too. */
+  stopped: boolean;
+}
+
 export interface ClaudeResultMessage {
   type: 'result';
+  /** Set when the turn failed (`is_error`). */
+  failure?: ClaudeTurnFailure;
   total_cost_usd?: number;
   usage?: ClaudeUsage;
   /** The turn's wall time, as the CLI measured it (real even when the record is replayed). */
@@ -337,6 +409,7 @@ function parseAssistantBody(raw: unknown): ClaudeAssistantBody | null {
   const stop_reason = typeof sr === 'string' ? sr : sr === null ? null : undefined;
   const usage = parseUsage(raw.usage);
   return {
+    ...(str(raw.id) ? { id: str(raw.id) } : {}),
     content,
     stop_reason,
     ...(usage ? { usage } : {}),
@@ -357,6 +430,22 @@ function parseUsage(raw: unknown): ClaudeUsage | undefined {
   if (cr !== undefined) u.cache_read_input_tokens = cr;
   if (cw !== undefined) u.cache_creation_input_tokens = cw;
   return u;
+}
+
+/**
+ * A `result`'s failure. `is_error` decides, not `subtype`: a call the API refused is an error of subtype `success`.
+ * Lines the CLI writes for its own developers (`[ede_diagnostic]`) are no reason to show anyone.
+ */
+function parseTurnFailure(raw: Record<string, unknown>): ClaudeTurnFailure | undefined {
+  if (raw.is_error !== true) return undefined;
+  const errors = (Array.isArray(raw.errors) ? raw.errors : [])
+    .filter((e): e is string => typeof e === 'string' && !e.startsWith('[ede_diagnostic]'));
+  const subtype = str(raw.subtype);
+  const reason = (str(raw.result) ?? errors.join('\n')).trim() || (subtype && subtype !== 'success' ? subtype.replace(/_/g, ' ') : '');
+  return {
+    reason,
+    stopped: str(raw.terminal_reason)?.startsWith('aborted') === true,
+  };
 }
 
 function maxContextWindow(raw: unknown): number | undefined {
@@ -413,7 +502,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(raw.compact_metadata !== undefined ? { compactMetadata: raw.compact_metadata } : {}),
       };
     case 'assistant':
-      return { type: 'assistant', message: parseAssistantBody(raw.message) };
+      return { type: 'assistant', message: parseAssistantBody(raw.message), ...(str(raw.parent_tool_use_id) ? { subagent: true } : {}) };
     case 'control_request': {
       const question = parseUserQuestion(raw);
       if (question) return { type: 'question_request', question };
@@ -455,16 +544,20 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
             .map((c) => c.text as string).join('\n');
         if (text.trim()) return { type: 'user', toolResultIds, seededText: text };
       }
-      return { type: 'user', toolResultIds };
+      const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
+      return { type: 'user', toolResultIds, ...(interrupted ? { interrupted: true } : {}) };
     }
-    case 'result':
+    case 'result': {
+      const failure = parseTurnFailure(raw);
       return {
         type: 'result',
+        ...(failure ? { failure } : {}),
         total_cost_usd: typeof raw.total_cost_usd === 'number' ? raw.total_cost_usd : undefined,
         usage: parseUsage(raw.usage),
         ...(num(raw.duration_ms) !== undefined ? { duration_ms: num(raw.duration_ms) } : {}),
         ...(maxContextWindow(raw.modelUsage) !== undefined ? { contextWindow: maxContextWindow(raw.modelUsage) } : {}),
       };
+    }
     case 'rate_limit_event':
       return parseRateLimit(raw);
     default:
@@ -545,21 +638,20 @@ export function buildPermissionResponse(
 }
 
 /**
- * The answer to a question. Answered: the question tool is allowed with `answers` (question text
- * → answer) added to its input. Dismissed (an empty answer): denied, so the CLI is not left
+ * The answer to a question. Answered: the question tool is allowed with `answers`
+ * ({@link questionAnswers}) added to its input. Dismissed (null): denied, so the CLI is not left
  * waiting on a dialog the user closed.
  */
 export function buildQuestionResponse(
-  question: Pick<ClaudeQuestion, 'requestId' | 'input' | 'questions'>,
-  answer: string,
+  question: Pick<ClaudeQuestion, 'requestId' | 'input'>,
+  answers: Record<string, string> | null,
 ): string {
-  if (!answer.trim()) {
+  if (!answers) {
     return controlSuccess(question.requestId, { behavior: 'deny', message: 'The user dismissed the question without answering.' });
   }
-  const keys = question.questions.length > 0 ? question.questions : ['answer'];
   return controlSuccess(question.requestId, {
     behavior: 'allow',
-    updatedInput: { ...question.input, answers: Object.fromEntries(keys.map((q) => [q, answer])) },
+    updatedInput: { ...question.input, answers },
   });
 }
 

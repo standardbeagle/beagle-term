@@ -60,11 +60,12 @@ func cmdDesktop(args []string) {
 func desktopFatal(err error) {
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) {
-		fmt.Fprintf(os.Stderr, "bctl: %s\n", describeDesktopError(rpcErr))
+		msg := describeDesktopError(rpcErr)
+		fmt.Fprintf(os.Stderr, "bctl: %s\n", msg)
 		if rpcErr.Reason() == "not-found" {
 			os.Exit(exitNotFound)
 		}
-		os.Exit(1)
+		os.Exit(exitStatusFor(msg))
 	}
 	var usage *desktopUsageError
 	if errors.As(err, &usage) {

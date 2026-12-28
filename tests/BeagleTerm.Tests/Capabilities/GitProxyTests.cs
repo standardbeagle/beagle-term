@@ -1,5 +1,5 @@
+using BeagleTerm.Tests.Helpers;
 using System.Text.Json;
-using System.Runtime.CompilerServices;
 using BeagleTerm.App;
 using BeagleTerm.App.Capabilities;
 using BeagleTerm.App.Handlers;
@@ -16,7 +16,7 @@ public sealed class GitProxyTests
     [Fact]
     public void ReplaceDontKeep_GuiGitPathHasNoParserOrDirectProcessFallback()
     {
-        var repoRoot = FindRepoRoot();
+        var repoRoot = SourceTree.Root;
         var proxySource = File.ReadAllText(Path.Combine(repoRoot,
             "src", "BeagleTerm", "Capabilities", "GitProxy.cs"));
         var handlerSource = File.ReadAllText(Path.Combine(repoRoot,
@@ -29,27 +29,6 @@ public sealed class GitProxyTests
         Assert.DoesNotContain("RunGit", guiPath, StringComparison.Ordinal);
         Assert.DoesNotContain("Porcelain", guiPath, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ParseStatus", guiPath, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string FindRepoRoot([CallerFilePath] string sourceFile = "")
-    {
-        foreach (var start in new[]
-                 {
-                     Path.GetDirectoryName(sourceFile),
-                     Environment.CurrentDirectory,
-                     AppContext.BaseDirectory
-                 })
-        {
-            if (string.IsNullOrWhiteSpace(start))
-                continue;
-            var directory = new DirectoryInfo(start);
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BeagleTerm.sln")))
-                directory = directory.Parent;
-            if (directory is not null)
-                return directory.FullName;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root");
     }
 
     [Fact]
@@ -73,6 +52,29 @@ public sealed class GitProxyTests
         Assert.False(parameters.ContainsKey("sessionId"));
         Assert.False(parameters.ContainsKey("correlationId"));
         Assert.Equal("a.txt", Assert.IsType<JsonElement>(parameters["paths"])[0].GetString());
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.HistoryApply, false, true)]
+    [InlineData(GitCapabilityMethods.HistoryApply, true, true)]
+    [InlineData(GitCapabilityMethods.Push, true, false)]
+    [InlineData(GitCapabilityMethods.Pull, true, false)]
+    [InlineData(GitCapabilityMethods.Fetch, false, false)]
+    public async Task InvokeAsync_SaysWhichWindowAsks_AndNeverTakesThePagesWordForIt(string method, bool remote, bool declares)
+    {
+        using var request = JsonDocument.Parse("""{"window":false,"remote":"elsewhere","callerToken":"x","head":"h"}""");
+        using var response = JsonDocument.Parse("{}");
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, response.RootElement.Clone(), null));
+
+        await new GitProxy(bridge) { Window = BeagleTerm.App.WindowDeclaration.For(remote) }.InvokeAsync(method, request.RootElement, "/repo");
+
+        var sent = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(bridge.SentRequests[0].Params);
+        Assert.Equal(declares ? (object)true : null, sent.GetValueOrDefault("window"));
+        if (declares) Assert.Equal(remote ? (object)true : null, sent.GetValueOrDefault("remote"));
+        else Assert.Equal("elsewhere", Assert.IsType<JsonElement>(sent["remote"]).GetString()); // git's own remote
+        Assert.False(sent.ContainsKey("callerToken"));
+        Assert.True(sent.ContainsKey("head"));
     }
 
     [Fact]
@@ -124,7 +126,7 @@ public sealed class GitProxyTests
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
 
-        Assert.Equal(55, routes.Count);
+        Assert.Equal(67, routes.Count);
         Assert.Contains("git:checkoutConflict", routes.Keys);
         Assert.Contains("git:dag", routes.Keys);
 

@@ -14,6 +14,16 @@
     <SkipFrontend>true</SkipFrontend>
   </PropertyGroup>
 
+  <!--
+    The test host keeps its heap compact instead of letting it grow. Measured on `tman gate` (Linux, 6 cores, two
+    rounds in turn): peak 3209/3335 -> 2676/2455 MB, average 2081/2375 -> 1663/1648 MB, wall 323/287 -> 343/284 s,
+    which is within the scatter. Only this host gets it: the servers and shells the tests start keep their own
+    settings. DOTNET_GCConserveMemory still overrides it. TestHostGcSettingsTests checks that it arrives.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.*" />
@@ -39,7 +49,13 @@
     <!-- The PTY host's binaries in ptyhost/ beside the tests, as beside the daemon (PtyHostTests). -->
     <ProjectReference Include="..\..\src\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly" />
+    <!-- The tbl module in tbl/ beside the tests, as beside the daemon (TblModuleTests). -->
+    <ProjectReference Include="..\..\src\BeagleTerm.Tbl\BeagleTerm.Tbl.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TblModule" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
+  <Target Name="CopyTblModuleForTests" AfterTargets="Build" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(OutDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="CopyPtyHostForTests" AfterTargets="Build" Condition="'@(PtyHostAssembly)' != ''">
     <ItemGroup>
       <_PtyHostDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />

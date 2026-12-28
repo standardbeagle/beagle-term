@@ -108,6 +108,23 @@ describe('HostRows (a machine as a tree)', () => {
     expect(win.querySelector('[data-testid="host-row-measured"]')!.textContent).toBe('unknown (last reading 27h old)');
   });
 
+  it('a silent target is drawn as normal and does not flag its machine; one unknown for another reason does', () => {
+    const with2nd = (silent: boolean) => {
+      const r = rows(false).map((x) => ({ ...x, alerts: [] }));
+      r[1] = { ...r[1], state: 'unreachable', stateText: 'offline 1h 2m', error: 'did not answer in time', silent };
+      return finishGroup({ id: 'box', name: 'box', imbalanced: false, total: sumTotal(r), rows: r });
+    };
+    const calm = (id: string) => target.querySelector(`[data-row="box-win"] [data-testid="${id}"]`)!.classList.contains('calm');
+    render(HostRows, { group: with2nd(true), now: NOW, place: 'panel' });
+    expect([calm('host-row-state'), calm('host-row-error')]).toEqual([true, true]);
+    expect(target.querySelector<HTMLElement>('[data-testid="host-group"]')!.dataset.attention).toBeUndefined();
+    unmount(app!);
+    target.remove();
+    render(HostRows, { group: with2nd(false), now: NOW, place: 'panel' });
+    expect([calm('host-row-state'), calm('host-row-error')]).toEqual([false, false]);
+    expect(target.querySelector<HTMLElement>('[data-testid="host-group"]')!.dataset.attention).toBe('true');
+  });
+
   it("closed, it is one line that still shows its children's icons, bubbled, and a flag", () => {
     hostTreeStore.set('panel', 'box', false);
     render(HostRows, { group: machine(true), now: NOW, place: 'panel' });

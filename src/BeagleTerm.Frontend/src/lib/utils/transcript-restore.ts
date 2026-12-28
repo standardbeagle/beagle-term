@@ -41,24 +41,11 @@ export interface HistoryRecoveryWire {
   at?: string;
   throughSeq: number;
   entries?: number;
-  /**
-   * The commands a stop or replace of the session server cut off, with the daemon's verdict (the shutdown ledger):
-   * `rerun` ones are run again by the window, naming the cut-off run (`sm:exec {rerunOf}`).
-   */
-  rerun?: Array<{ executionId: string; command: string; rerun: boolean; why?: string }> | null;
 }
 
-/**
- * The commands the daemon said to run again after a replace, in the order they ran. Only what it said: an interactive
- * command, a deploy or a push, or one with `BEAGLE_AUTO_RESTART=off` comes back as its interrupted block and no more.
- */
-export function rerunsOf(recovery?: HistoryRecoveryWire | null): Array<{ executionId: string; command: string }> {
-  const rows = Array.isArray(recovery?.rerun) ? recovery!.rerun! : [];
-  return rows
-    .filter((r) => r && r.rerun === true && typeof r.executionId === 'string' && r.executionId
-      && typeof r.command === 'string' && r.command.trim() !== '')
-    .map((r) => ({ executionId: r.executionId, command: r.command }));
-}
+/** What a command's block says when the session server went while it ran. */
+export const CUT_OFF_NOTE =
+  'Cut off: the session server restarted before this command finished. It was not run again.';
 
 /**
  * The seq of an older window's (or an older daemon's) last clear, from an `sm:history` reply (`clearedThroughSeq`); 0 when
@@ -195,7 +182,10 @@ export function rebuildExecutionsFromHistory(
     // The same bound live output is held to (execution-output-cap.ts): the daemon's timeline is
     // capped by entries, not by what one entry holds.
     exec.outputs = appendCappedOutputs([], coalesceText(exec.outputs));
-    if (exec.endTime === undefined && !(exec === newest && !exec.recovered)) exec.cancelled = true;
+    if (exec.endTime === undefined && !(exec === newest && !exec.recovered)) {
+      exec.cancelled = true;
+      if (exec.recovered) sayCutOff(exec);
+    }
     // A command's terminal closes with the command: an ended one has no terminal to attach to, and
     // its last screen (when the daemon kept one) is already among the outputs as text.
     if (!isStillRunning(exec)) exec.outputs = exec.outputs.filter((o) => o.type !== 'pty');
@@ -203,6 +193,17 @@ export function rebuildExecutionsFromHistory(
 
   // Cleared output does not come back (console-clear.ts). One still running stays: a clear never touches live work.
   return beforeClear.size === 0 ? executions : executions.filter((e) => !beforeClear.has(e) || isStillRunning(e));
+}
+
+/**
+ * Says that the command was cut off and not run again, as information: nothing failed. It takes the place of the line
+ * the daemon ends such a command with ("Interrupted: …", an error entry), which says half of it.
+ */
+function sayCutOff(exec: Execution): void {
+  exec.cutOff = true;
+  const last = exec.outputs.at(-1);
+  if (last?.type === 'error' && last.message.startsWith('Interrupted: ')) exec.outputs.pop();
+  exec.outputs.push({ type: 'info', message: CUT_OFF_NOTE });
 }
 
 const truncatedMarkers = new WeakSet<TerminalOutput>();

@@ -89,6 +89,27 @@ public sealed class WorkSightingsTests : IDisposable
     }
 
     [Fact]
+    public async Task TheLastMergeOfEachBranch_IsKept_OverARestart_TheLatestOnly_UpToTheCap()
+    {
+        static Dictionary<string, long> At(params (string Branch, long At)[] merges) => merges.ToDictionary(m => m.Branch, m => m.At);
+        var before = new WorkSightings(Db, _time, maxMerges: 2);
+        before.Merges("p", At(("a", 1), ("b", 5)));
+        // An older read that comes later takes nothing back.
+        Assert.Equal(At(("a", 7), ("b", 5)), before.Merges("p", At(("a", 7))));
+        Assert.Equal(At(("a", 7), ("b", 5)), before.Merges("p", At(("a", 1))));
+        Assert.Empty(before.Merges("q", At()));
+        await before.Saved.WaitAsync(TestTimeouts.Hang);
+
+        var after = new WorkSightings(Db, _time, maxMerges: 2);
+        Assert.Equal(At(("a", 7), ("b", 5)), after.Merges("p", At()));
+        // The earliest goes, and does not come back to push out another; what was just read is said all the same.
+        Assert.Equal(At(("a", 7), ("c", 9)), after.Merges("p", At(("c", 9))));
+        Assert.Equal(At(("a", 7), ("b", 5), ("c", 9)), after.Merges("p", At(("b", 5))));
+        await after.Saved.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(At(("a", 7), ("c", 9)), new WorkSightings(Db, _time).Merges("p", At()));
+    }
+
+    [Fact]
     public void OneTerminal_KeepsEveryAgentItHeld()
     {
         var sightings = new WorkSightings(null, _time);

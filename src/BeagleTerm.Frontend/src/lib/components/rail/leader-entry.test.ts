@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(), on: () => () => {}, onConnectionChange: () => () => {}, discardQueued: vi.fn(),
@@ -10,12 +10,17 @@ vi.mock('$lib/stores/messages', () => ({
 import { NAV_GROUPS, navCommandHits } from './leader-entry';
 import { layoutTree } from '$lib/leader/assign';
 import { contributedRun, leaderGroups } from '$lib/leader/tree';
+import { addWork } from '$lib/stores/add-work.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
+import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
+import type { ProjectView } from '$lib/types/project-summary';
 import { askNavView, registerNavView, stepIndex } from '$lib/stores/view-nav';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-beforeEach(() => railStore.reset());
+beforeEach(() => { railStore.reset(); planView.close(); addWork.close(); });
 
 describe('the inbox, backlog and project commands', () => {
   it('are in the leader tree with their own ids, and each can run', () => {
@@ -45,31 +50,88 @@ describe('the inbox, backlog and project commands', () => {
     expect(navCommandHits('')).toEqual([]);
   });
 
+  it('stay on a project\'s page, which has its backlog, and add work from anywhere without a page', async () => {
+    contributedRun('backlog:add')!();
+    expect(addWork.isOpen).toBe(true);
+    expect(planView.isOpen).toBe(false);
+    const off = registerNavView('backlog', { next: () => null });
+    planView.open('project', { projectKey: 'k' });
+    contributedRun('backlog:next')!();
+    await flush();
+    expect(planView.page).toBe('project');
+    planView.open('overview');
+    contributedRun('backlog:next')!();
+    await flush();
+    expect(planView.page).toBe('days');
+    off();
+  });
+
   it('show the view, remember where the keyboard was, and say what the view answers', async () => {
     const from = document.createElement('textarea');
     document.body.append(from);
     from.focus();
     const next = vi.fn(() => 'This is the last item');
     const off = registerNavView('backlog', { next });
-    const notice = vi.spyOn(railStore, 'notice');
+    const toast = vi.spyOn(notificationStore, 'showToast');
     contributedRun('backlog:next')!();
     await flush();
-    expect(railStore.lensRequest).toBeTruthy();
+    expect(planView.page).toBe('days');
     expect(next).toHaveBeenCalledWith({ fromSearch: false });
-    expect(notice).toHaveBeenCalledWith('This is the last item');
-    // The next command comes from the list itself: Esc still goes back to where the user came from.
-    const sidebar = document.createElement('nav');
-    sidebar.className = 'sidebar';
-    const list = sidebar.appendChild(document.createElement('div'));
+    expect(toast).toHaveBeenCalledWith('This is the last item', '', 'info');
+    toast.mockRestore();
+    // The next command comes from the page itself: Esc still goes back to where the user came from.
+    const list = document.body.appendChild(document.createElement('div'));
     list.tabIndex = -1;
-    document.body.append(sidebar);
     list.focus();
     contributedRun('backlog:next')!();
     await flush();
-    expect(railStore.takeReturn()).toBe(from);
-    sidebar.remove();
+    expect(planView.cameFrom).toBe(from);
+    list.remove();
     off();
     from.remove();
+  });
+});
+
+describe('the project commands', () => {
+  const project = (key: string) => ({ key, name: key, terminals: [], parts: [] }) as unknown as ProjectView;
+  const run = async (id: string) => { contributedRun(id)!(); await flush(); await flush(); };
+  let known: ProjectView[] = [];
+
+  beforeEach(() => {
+    known = [project('a'), project('b')];
+    vi.spyOn(projectSummaryStore, 'refresh').mockResolvedValue();
+    vi.spyOn(projectSummaryStore, 'projects', 'get').mockImplementation(() => known);
+    vi.spyOn(notificationStore, 'showToast');
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('open the page, and go back to the project shown last', async () => {
+    await run('project:open');
+    expect(planView.page).toBe('project');
+    expect(notificationStore.showToast).toHaveBeenCalledWith('No project is known for this terminal: showing another one', '', 'info');
+    planView.open('project', { projectKey: 'b' });
+    planView.close();
+    vi.spyOn(projectSummaryStore, 'byKey').mockImplementation((key) => known.find((p) => p.key === key));
+    await run('project:open');
+    expect(planView.projectKey).toBe('b');
+  });
+
+  it('ask the page that is open for the step, and say what it answers', async () => {
+    const asked: string[] = [];
+    const says = (name: string) => () => { asked.push(name); return name === 'nextProject' ? 'This is the last project' : null; };
+    const off = registerNavView('project', Object.fromEntries(['nextProject', 'prevProject', 'nextSection', 'prevSection', 'terminal'].map((n) => [n, says(n)])));
+    planView.open('project', { projectKey: 'a' });
+    for (const id of ['next', 'prev', 'next-section', 'prev-section', 'terminal']) await run(`project:${id}`);
+    expect(asked).toEqual(['nextProject', 'prevProject', 'nextSection', 'prevSection', 'terminal']);
+    expect(notificationStore.showToast).toHaveBeenCalledWith('This is the last project', '', 'info');
+    off();
+  });
+
+  it('say when no host has a project, and open nothing', async () => {
+    known = [];
+    await run('project:open');
+    expect(planView.isOpen).toBe(false);
+    expect(notificationStore.showToast).toHaveBeenCalledWith('No project has anything running now', '', 'info');
   });
 });
 

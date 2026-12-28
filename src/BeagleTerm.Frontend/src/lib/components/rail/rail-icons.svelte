@@ -45,7 +45,6 @@
     down: { box: 12, shapes: [{ p: 'M6 2.5v7M3.25 6.75 6 9.5l2.75-2.75' }] },
     pause: { box: 12, shapes: [{ p: 'M4.25 3v6M7.75 3v6' }] },
     play: { box: 12, shapes: [{ p: 'M4 2.75v6.5L9.25 6z' }] },
-    backlog: { box: 16, shapes: [{ p: 'M2.5 4h7M2.5 8h7M2.5 12h4.5' }, { p: 'M12.25 3.5v7M10.25 8.5l2 2 2-2' }] },
     inbox: { box: 16, shapes: [{ p: 'M2.5 9 4.25 3.5h7.5L13.5 9v3.5h-11zM2.5 9h3.25l.75 1.5h3l.75-1.5h3.25' }] },
     projects: { box: 16, shapes: [{ p: 'M2.5 4h4l1.25 1.5h5.75v7h-11z' }, { p: 'M5.5 8.5h5' }] },
     fleet: { box: 16, shapes: [{ r: [2, 2.5, 12, 4, 1] }, { r: [2, 9.5, 12, 4, 1] }, { p: 'M4.5 4.5h.01M4.5 11.5h.01' }] },

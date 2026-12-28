@@ -96,6 +96,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+    /// <inheritdoc cref="ISessionBridge.IsClosed"/>
+    public bool IsClosed => _bridge.IsClosed;
+
     private LocalSessionBridge(DetachedProcess? serverProcess, Socket socket, SessionBridge bridge)
     {
         _serverProcess = serverProcess;
@@ -122,7 +125,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct);
             if (LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } peerWhy)
                 throw new UnsafeDaemonSocketException(socketPath, peerWhy);
-            return (socket, new NetworkStream(socket, ownsSocket: true));
+            return (socket, LocalSocketStream.Over(socket, ownsSocket: true));
         }
         catch
         {
@@ -345,7 +348,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             // Another caller was waiting for it too and has it: it serves by now, so it is found as any running one is.
             if (!mine) return await ConnectToIncumbentAsync(ct);
             process = starting.Process;
-            var socketPath = SocketPathOf(process, line);
+            var socketPath = SocketPathOf(process, line, starting.Said.Problem);
             // Cold .NET start of the daemon lives here. Measured at ~150ms on Windows, which is
             // NOT the dominant local stage — this comment used to claim it was, and optimising
             // here would have bought nothing. The real cost is the PowerShell SDK coming up
@@ -613,8 +616,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     /// Checks (in order):
     ///   1. Sibling SessionServer project's build output (dev: avoids assembly conflicts),
     ///      this binary's own configuration first
-    ///   2. Framework-dependent DLL in app directory (production)
-    ///   3. Self-contained apphost in app directory (production)
+    ///   2. Self-contained apphost in app directory (production)
+    ///   3. Framework-dependent DLL in app directory (production)
     /// </summary>
     internal static string? FindServerBinary()
     {
@@ -642,7 +645,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
 
         // Production: DLL alongside the main binary — on Windows, started from the install's server image
         // (ServerImage): a daemon run from the install directory pins it, and an install could then never swap
-        // it with the daemon running, which is what a live upgrade needs.
+        // it with the daemon running, which is what a live upgrade needs. A Windows package carries the runtime too:
+        // ServerImage then names the image's BeagleTerm.SessionServer.exe instead of the dll.
         var dll = Path.Combine(baseDir, "BeagleTerm.SessionServer.dll");
         var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
 
@@ -689,8 +693,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     {
         try
         {
+            // The dll beside an apphost: only the dll carries a version on every platform.
             return FindServerBinary() is { } path
-                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion is { Length: > 0 } v ? v : null
+                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(VersionedFile(path)).ProductVersion is { Length: > 0 } v ? v : null
                 : null;
         }
         catch (Exception ex)
@@ -698,6 +703,13 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             DiagnosticLog.Log($"[LocalSessionBridge] Could not read the local server's version: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>The file that says which version the server at <paramref name="serverPath"/> is: its dll, when there is one.</summary>
+    internal static string VersionedFile(string serverPath)
+    {
+        var dll = Path.Combine(Path.GetDirectoryName(serverPath) ?? "", "BeagleTerm.SessionServer.dll");
+        return File.Exists(dll) ? dll : serverPath;
     }
 
     /// <summary>
@@ -820,7 +832,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     }
 
     /// <summary>The socket path a started server printed, or why there is none.</summary>
-    private static string SocketPathOf(DetachedProcess process, string? line)
+    internal static string SocketPathOf(DetachedProcess process, string? line, string? problem)
     {
         if (string.IsNullOrWhiteSpace(line))
         {
@@ -833,6 +845,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
 
             if (process.HasExited && process.ExitCode == SpawnRaceLostExitCode)
                 throw new SpawnRaceLostException();
+            if (problem is not null) throw LocalServerUnavailableException.Because(problem);
 
             var exitInfo = process.HasExited ? $" (exited with code {process.ExitCode})" : "";
             throw new InvalidOperationException(

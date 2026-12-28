@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadAddWork, loadSettingsOverlay, loadPlanHost } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -42,6 +42,7 @@
   import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
+  import ServicesLine from '$lib/components/ServicesLine.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { createEndedLeave } from '$lib/stores/ended-leave';
@@ -55,7 +56,6 @@
   import LeaderReoptimize from '$lib/components/leader/LeaderReoptimize.svelte';
   import { closeActFor } from '$lib/stores/process-close';
   import { activateSearchHit } from '$lib/utils/search-activate';
-  import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
   import { daemonFolderOf } from '$lib/stores/process-identity';
@@ -89,6 +89,8 @@
   import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
+  import ConsentDialog from '$lib/components/ConsentDialog.svelte';
+  import { consentQuestions } from '$lib/stores/consent-questions.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
   import {
     serverReplacePromptStore, REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
@@ -99,14 +101,12 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
-  import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import QuestionsPill from '$lib/components/QuestionsPill.svelte';
-  import QuestionQueueDialog from '$lib/components/QuestionQueueDialog.svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import { projectPanel } from '$lib/stores/project-summary.svelte';
-  import { showTerminal } from '$lib/stores/show-terminal';
+  import { addWork } from '$lib/stores/add-work.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
@@ -121,7 +121,6 @@
   import '$lib/stores/terminal-preferences.svelte';
   import '$lib/stores/object-preferences.svelte';
   import '$lib/stores/assist-preferences.svelte';
-  import AssistTour from '$lib/components/assist/AssistTour.svelte';
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { registerAppSearch } from '$lib/utils/app-search';
   import { registerUiActionSearch } from '$lib/stores/ui-actions-palette';
@@ -169,9 +168,10 @@
   import { on, send as sendMessage } from '$lib/stores/messages';
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
+  import { bindTalkChats } from '$lib/stores/project-talk-open';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { hostLinks } from '$lib/stores/host-links.svelte';
-  import { connectionKindFromString } from '$lib/utils/connection';
+  import { connectionKindFromString, hostKeyOfRouteId } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
@@ -223,10 +223,10 @@
   $effect(() => () => endedLeave.stop());
 
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
-  /** Every question waiting on the user, from every source: the pill and the queue read it. */
+  /** Every question waiting on the user, from every source: the status bar's count and the panel read it. */
   const questions = questionsStore();
   // A question asked by a UI action this window ran a moment ago opens at once: the user just chose the action, and its
-  // form is the next step (docs/features/ui-actions.md). Once per question; one the user closes stays in the queue.
+  // form is the next step (docs/features/ui-actions.md). Once per question; one the user closes stays in the panel's list.
   const openedForRun = new Set<string>();
   $effect(() => {
     const key = questionFromRun(questions.items, uiActionsStore.runs, Date.now(), openedForRun);
@@ -253,6 +253,11 @@
   $effect(() => {
     const id = desktopStore.activeDesktopId;
     untrack(() => centerFocus.noteActiveDesktop(id));
+  });
+  // A planning page lies over the desktop: going to another one takes it away.
+  $effect(() => {
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
   });
 
   let isEmptyDesktop = $derived(
@@ -322,17 +327,11 @@
     if (!agent.processId) return false;
     const pane = desktopStore.locateDaemonProcessPane(agent.processId);
     if (!pane) return false;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     fleetPanel.close();
-    return true;
-  }
-
-  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
-  function focusProjectTerminal(processId: string): boolean {
-    if (!showTerminal(processId)) return false;
-    projectPanel.close();
     return true;
   }
 
@@ -352,7 +351,7 @@
     if (centerFocus.takeDeferredDialog()) return;
     const went = await sidebarRef?.goNextNeeding();
     if (went === false && inboxStore().eligible.length === 0) {
-      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you on the desktops open here.', 'info');
+      notificationStore.showToast('Nothing needs you', 'Nothing is waiting on you.', 'info');
     }
   }
   let showDesktopOverview = $state(false);
@@ -364,10 +363,17 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
+  /** The Connection picker: a popup, or on an empty desktop the one the desktop itself shows, which a planning page would hide. */
+  function pickConnection() {
+    if (isEmptyDesktop) planView.close();
+    showConnectionPopup = true;
+  }
+
   function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    planView.close();
     if (connection.shell) {
       openWindowsShell(desktopId, connection.shell);
       return;
@@ -406,6 +412,7 @@
     }
 
     showConnectionPopup = false;
+    planView.close();
 
     // The tab this command is for, fixed now: the one in front, or — on an empty desktop — a
     // new local one whose id is minted here so the command can be addressed to it before it
@@ -487,7 +494,7 @@
   });
 
   // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
-  consoleUi.setConnectOther(() => { showConnectionPopup = true; });
+  consoleUi.setConnectOther(pickConnection);
 
   /**
    * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
@@ -498,6 +505,7 @@
     const desktop = desktopStore.activeDesktop;
     const cli = cliOf(desktop);
     if (!desktop || !cli) return false;
+    planView.close();
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
@@ -544,7 +552,7 @@
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
-      case 'process:new': if (!openTerminalPane()) showConnectionPopup = true; break;
+      case 'process:new': if (!openTerminalPane()) pickConnection(); break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': void jumpToBlocked(); break;
@@ -589,7 +597,7 @@
       case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
       case 'questions:open': {
         if (questions.count > 0) { questions.show(); break; }
-        // No question: the notice column, when one is open, takes the keyboard (its panel keys).
+        // No question: the panel, when it is open, takes the keyboard (its panel keys).
         const column = document.querySelector<HTMLElement>('[data-testid="notice-column"]');
         if (column) column.focus();
         else notificationStore.showToast('All caught up', 'Nothing is waiting on you.', 'info');
@@ -631,7 +639,7 @@
         if (desktop && confirm(`Kill every process on "${desktop.name}"? This ends what they are running.`)) desktopStore.killAllProcesses();
         break;
       case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
-      case 'agent:claude': if (!openTerminalPane('claude')) showConnectionPopup = true; break;
+      case 'agent:claude': if (!openTerminalPane('claude')) pickConnection(); break;
       case 'files:tree': showFileTree = !showFileTree; break;
       case 'files:ports': showPorts = !showPorts; break;
       case 'files:env': showEnvVars = !showEnvVars; break;
@@ -641,7 +649,6 @@
       case 'code:checks': void openCodePanel('checks'); break;
       case 'code:summary': void openCodePanel('codeSummary'); break;
       case 'code:modules': void openCodePanel('codeModules'); break;
-      case 'assist:tour': assistTourControl.start(); break;
       case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
       case 'app:menu': appMenuRef?.openFromKeyboard(); break;
       case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
@@ -744,6 +751,7 @@
    */
   function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
+    planView.close();
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
     // row (rather than one of its processes) goes back to where focus last was on it. A terminal
@@ -929,6 +937,7 @@
       // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
       // stay on the toast, which then closed, leaving focus on the body.
       focus: (target) => {
+        planView.close();
         desktopStore.focusNotificationTarget(target);
         centerFocus.request(target.desktopId);
       }
@@ -992,10 +1001,15 @@
     // A program on a host opened a web page (bctl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own
     // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
+    // A page, a card or a notice names its host; a port is forwarded by a session on it.
+    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) => {
+      const host = hostKeyOfRouteId(sessionManagerId);
+      return request<EnsuredPort>('forward:ensure',
+        { sessionManagerId: (host && hostLinks.managerOn(host)) ?? sessionManagerId, remotePort }, { timeoutMs: 30_000 });
+    };
     const browserOpen = createBrowserOpen({
       subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
-      ensurePort: (sessionManagerId, remotePort) =>
-        request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
+      ensurePort: ensureBrowserPort,
       openExternal: async (url) => { await request('browser:openExternal', { url }); },
       // Which panel and beside whom is the daemon's decision; with none (an in-app link), the desktop given.
       openPanel: async (url, where) => {
@@ -1013,8 +1027,6 @@
     // A terminal's `bctl open --panel` / `browser open|navigate` (window.call, its caller proven by
     // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
     // forwarded exactly as a $BROWSER open is (reachUrl).
-    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>
-      request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 });
     const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
       paneOf: (processId) => desktopStore.locateDaemonProcessPane(processId),
       reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
@@ -1110,7 +1122,8 @@
         // A pane showing a chat (main or split): a click on the chat's background must not hand
         // the keyboard to the terminal's input.
         o?.anyChatShown ||
-        o?.iframeState != null;
+        o?.iframeState != null ||
+        planView.isOpen;
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
       if (target === document.body || target === document.documentElement) {
@@ -1145,6 +1158,8 @@
       // What a CLI or agent on any host asks of the window's editor, viewer, panels, chats and
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
+      // The chats "Plan work" opens for a project.
+      bindTalkChats(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
       telemetryStore.start(),
       // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
@@ -1208,7 +1223,7 @@
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
-      onNewProcess={() => { showConnectionPopup = true; }}
+      onNewProcess={pickConnection}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
@@ -1227,7 +1242,13 @@
       <ActionBar />
       <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
            tiles, like a split, inside the content area (DockSidebar). -->
-      <div class="desktops-row">
+      <div class="work-area">
+      <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. Inert as well, since a browser
+           panel makes itself visible again (OverlayStack .browser-slot) and would take the keyboard under the page. -->
+      <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
+      <!-- The desktops and the window's one panel for questions and pages: beside them, a sheet over them when the
+           room is narrow, or popped out over the window. -->
+      <NoticeFrame onFocusWork={focusWork} taken={(showFileTree ? 280 : 0) + (showPorts ? 300 : 0)}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1271,26 +1292,22 @@
               {/if}
             </div>
           {/if}
-          <!-- The tiles and the desktop's question panel: beside them, or above them when the room is
-               narrow or portrait. -->
-          <NoticeFrame desktopId={desktop.id}>
-            <div class="desktop-main">
-              <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
-                <OverlayStack
-                  {overlay}
-                  isEmptyDesktop={desktop.processes.length === 0}
-                  {isActive}
-                  desktopId={desktop.id}
-                  onSelectConnection={handleSelectConnection}
-                  onRunCommand={handleRunCommand}
-                  onInsertCommand={handleInsertCommand}
-                />
-                {#snippet failed(error: unknown, reset)}
-                  <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
-                {/snippet}
-              </svelte:boundary>
-            </div>
-          </NoticeFrame>
+          <div class="desktop-main">
+            <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
+              <OverlayStack
+                {overlay}
+                isEmptyDesktop={desktop.processes.length === 0}
+                {isActive}
+                desktopId={desktop.id}
+                onSelectConnection={handleSelectConnection}
+                onRunCommand={handleRunCommand}
+                onInsertCommand={handleInsertCommand}
+              />
+              {#snippet failed(error: unknown, reset)}
+                <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
+              {/snippet}
+            </svelte:boundary>
+          </div>
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
@@ -1300,6 +1317,7 @@
           {/if}
         </div>
       {/each}
+      </NoticeFrame>
       {#if desktopStore.activeDesktop}
         <IsolatedRegion name="dock">
         <DockSidebar
@@ -1308,6 +1326,23 @@
           onLeave={leaveDock}
         />
         </IsolatedRegion>
+      {/if}
+      </div>
+      {#if planView.isOpen}
+        <!-- The desktop is hidden meanwhile, so a page that fails says so and has a way out. -->
+        {#snippet planFailed()}
+          <div class="plan-failed" role="alert">
+            <p>This page could not be shown.</p>
+            <button type="button" onclick={() => planView.close()}>Back to the desktop</button>
+          </div>
+        {/snippet}
+        {#await loadPlanHost() then { default: PlanHost }}
+          <svelte:boundary onerror={(error) => recordDiagnostic('render', '[projects]', error)} failed={planFailed}>
+            <PlanHost />
+          </svelte:boundary>
+        {:catch}
+          {@render planFailed()}
+        {/await}
       {/if}
       </div>
     </main>
@@ -1337,6 +1372,14 @@
   <IsolatedRegion name="status bar">
   <StatusBar>
     {#snippet middleSlot()}
+      <!-- A program that waits for Allow or Deny, which the user put off (ConsentDialog's Later). -->
+      {#if consentQuestions.waiting.length > 0 && !consentQuestions.current}
+        <button type="button" class="status-btn port-prompt" data-testid="status-consent-waiting"
+          title="A program waits for you to allow or deny something. Click to answer."
+          onclick={() => consentQuestions.reopen()}>
+          <span class="port-dot" aria-hidden="true"></span>{consentQuestions.waiting.length === 1 ? '1 request waits' : `${consentQuestions.waiting.length} requests wait`} for your answer
+        </button>
+      {/if}
       <!-- A port waiting to be forwarded is a status item until it is answered (Decision 6). -->
       {#if portForwardStore.prompts.length > 0}
         {@const first = portForwardStore.prompts[0]}
@@ -1353,6 +1396,8 @@
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
       <BuildChip />
+      <!-- The dock's line of services, while there is no dock to hold it. -->
+      {#if !dockStore.drawn}<ServicesLine bar />{/if}
       <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
       {#if dockStore.visible && dockStore.hiddenDocked.count > 0}
         {@const h = dockStore.hiddenDocked}
@@ -1390,7 +1435,7 @@
           <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
             use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
-              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              onclick={() => { showMoreMenu = false; pickConnection(); }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
             </button>
             <button type="button" role="menuitem" data-testid="status-menu-switch-process"
@@ -1484,10 +1529,19 @@
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
       desktop={desktopStore.activeDesktop}
-      onSelect={(pid) => { desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
+      onSelect={(pid) => { planView.close(); desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
+  {/if}
+  {#if addWork.isOpen}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />
+    {:catch}
+      <div class="add-failed" role="alert">
+        <p>The form for adding work could not be shown.</p>
+        <button type="button" data-panel-close onclick={() => addWork.close()}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
@@ -1518,7 +1572,7 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { planView.close(); desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
       onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
@@ -1563,23 +1617,18 @@
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
   <SecretConsentDialog />
+  <!-- What only the user may allow a program, wherever the program runs. -->
+  <ConsentDialog />
   <WebDeviceApprovalDialog />
   {#if showAttachSessionDialog}
     <AttachSessionDialog
       onClose={() => { showAttachSessionDialog = false; }}
     />
   {/if}
-  <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
-  <InterviewPopup />
   <!-- A terminal's unread messages, from any view's mark. -->
   <MessagesPopover />
-  {#if questions.open}
-    <IsolatedRegion name="questions queue"><QuestionQueueDialog onFocusWork={focusWork} /></IsolatedRegion>
-  {/if}
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
-  <!-- The first-run tour (Settings → Help & assist). -->
-  <AssistTour />
   <!-- Loaded on first open (lazy-components.ts); cached after, so a reopen never shows a pending state. -->
   {#if settingsDialog.isOpen}
     {#await loadSettingsOverlay() then { default: SettingsOverlay }}
@@ -1588,12 +1637,6 @@
   {/if}
   {#if fleetPanel.isOpen}
     <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
-  {/if}
-  {#if projectPanel.key}
-    {#await loadProjectPanel() then { default: ProjectPanel }}
-      <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
-        onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
-    {/await}
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
@@ -1651,6 +1694,13 @@
     flex-direction: column;
     position: relative;
   }
+
+  .work-area { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+  .desktops-row.covered { visibility: hidden; }
+
+  .add-failed { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
+  .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {
     flex: 1;
@@ -1888,6 +1938,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     color: var(--fg-muted);
+    font-family: inherit;
     font-size: 0.8em;
     font-weight: 500;
     cursor: pointer;

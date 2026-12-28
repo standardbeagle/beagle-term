@@ -34,6 +34,9 @@ internal sealed class HostLinks : IMessageHandler
     private readonly object _gate = new();
     private long _epoch;
 
+    /// <summary>Hears of each link that is made and of each that ended, under the lock: it must not wait.</summary>
+    public SavedScreensOnHosts? SavedScreens { get; init; }
+
     /// <param name="wire">Forwards a bridge's notifications to the page, the host's own under the link's id; null ends that.</param>
     public HostLinks(SessionTransportRegistry registry, MessageSender sender, Action<ISessionBridge, string?> wire)
     {
@@ -67,6 +70,7 @@ internal sealed class HostLinks : IMessageHandler
             _wire(bridge, id);
             _registry.SetHostLink(link);
             _sender.Send("host:linked", Describe(link));
+            SavedScreens?.Linked(link);
         }
     }
 
@@ -77,6 +81,7 @@ internal sealed class HostLinks : IMessageHandler
             foreach (var link in _registry.HostLinks.Where(l => ReferenceEquals(l.Bridge, bridge)))
             {
                 _registry.RemoveHostLink(link);
+                SavedScreens?.Unlinked(link);
                 _wire(bridge, null);
                 _sender.Send("host:unlinked", new Dictionary<string, object?> { ["sessionManagerId"] = link.Id, ["connectionKey"] = link.Config.ConnectionKey });
             }

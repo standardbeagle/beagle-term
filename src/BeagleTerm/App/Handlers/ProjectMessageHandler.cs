@@ -53,25 +53,42 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("notice:list", p => RelayAsync("notice:list", "notice.list", p,
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
-            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, NoticeSetArgs));
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
+        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("notice:answer", p => RelayAsync("notice:answer", "notice.answer", p, AnswerArgs));
         // post:* — every post (notices and questions alike); post:list subscribes this window to post:changed /
         // post:removed. A daemon without posts answers method-not-found, relayed as `unsupported`: the page then
         // falls back to notice:list (stores/posts.svelte.ts).
         register("post:list", p => RelayAsync("post:list", "post.list", p,
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
+        // pages: the page itself is fetched in parts (page:read); a daemon from before that sends it whole.
         register("post:get", p => RelayAsync("post:get", "post.get", p,
-            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("post:read", p => RelayAsync("post:read", "post.read", p, NoticeSetArgs));
-        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, NoticeSetArgs));
+            q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id, ["pages"] = true } : null));
+        register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
+        // Until when: the page works out the moment in the user's own time zone; none takes it back. The daemon judges it.
+        register("post:snooze", p => RelayAsync("post:snooze", "post.snooze", p, q =>
+        {
+            if (NoticeSetArgs(q) is not { } args) return null;
+            if (!q.TryGetProperty("until", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+            // Anything else that is no time would read as "back now".
+            if (Str(q, "until", 40) is not { } until) return null;
+            args["until"] = until;
+            return args;
+        }));
+        // done: the user says that what they had to do elsewhere is done.
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q =>
+        {
+            var args = SetArgs(q, "closed");
+            if (args is null || !q.TryGetProperty("done", out var d) || d.ValueKind != JsonValueKind.True) return args;
+            args["done"] = true;
+            if (Str(q, "postedAt", 40) is { } postedAt) args["postedAt"] = postedAt;
+            return args;
+        }));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));
         // Both sides of a Program Edit diff offer, read by the daemon when the user opens it.
         register("post:roundDiff", p => RelayAsync("post:roundDiff", "post.roundDiff", p,
@@ -81,6 +98,15 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     private const int MaxChoices = 8;
     private const int MaxAnswerChars = 4000;
     private const int MaxValuesChars = 16 * 1024;
+
+    /// <summary>A press on a post's button, with the version of the post it was pressed on (its updatedAt), as for an answer.</summary>
+    private static Dictionary<string, object?>? ActionArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id || Str(p, "actionId", MaxIdChars) is not { } action) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id, ["actionId"] = action };
+        if (Str(p, "seen", 40) is { } seen) args["seen"] = seen;
+        return args;
+    }
 
     /// <summary>The answer as the user gave it; the daemon decides whether it fits the notice.</summary>
     private static Dictionary<string, object?>? AnswerArgs(JsonElement p)
@@ -109,6 +135,11 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             if (values.GetRawText().Length > MaxValuesChars) return null;
             args["values"] = values.Clone();
         }
+        if (p.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+        {
+            if (files.GetRawText().Length > MaxValuesChars) return null;
+            args["files"] = files.Clone();   // upload ids: the daemon that has them makes them files
+        }
         if (p.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True) args["partial"] = true;
         // A Program Question round's answers ({questionId: {choices, text}}) and an edit round's outcome: bounded here,
         // judged by the daemon (ProgramQuestionService), which validates them against the round whole.
@@ -133,6 +164,30 @@ internal sealed class ProjectMessageHandler : IMessageHandler
 
     private const int MaxIdChars = 64;
     private const int MaxNoticeIds = 500;
+
+    /// <summary>Which posts were read, and whether the user took them off their lists (<c>clear</c>) or only opened them.</summary>
+    internal static Dictionary<string, object?>? ReadArgs(JsonElement p) => SetArgs(p, "clear");
+
+    /// <summary>
+    /// The set, with <paramref name="flag"/> when it was given, and <c>versions</c>: which version of each post the user acted on
+    /// (its postedAt, by id). The daemon leaves one that was posted again since.
+    /// </summary>
+    private static Dictionary<string, object?>? SetArgs(JsonElement p, string flag)
+    {
+        var args = NoticeSetArgs(p);
+        if (args is not null && p.TryGetProperty(flag, out var c) && c.ValueKind == JsonValueKind.True) args[flag] = true;
+        if (args is null || !p.TryGetProperty("versions", out var given) || given.ValueKind == JsonValueKind.Null) return args;
+        // Dropped, it would clear whatever stands there now.
+        if (given.ValueKind != JsonValueKind.Object) return null;
+        var versions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var v in given.EnumerateObject())
+        {
+            if (v.Name.Length is 0 or > MaxIdChars || versions.Count == MaxNoticeIds || Str(given, v.Name, 40) is not { } at) return null;
+            versions[v.Name] = at;
+        }
+        args["versions"] = versions;
+        return args;
+    }
 
     /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
     private static Dictionary<string, object?>? NoticeSetArgs(JsonElement p)
@@ -193,7 +248,10 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             scope.Error("Invalid request", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
+        // A path is the session's host's; a key, and the list itself, are the daemon's own records.
+        var reply = args.ContainsKey("path") || args.ContainsKey("paths")
+            ? await _pipeline.SendHostWorkAsync(sessionManagerId, rpcMethod, args, scope)
+            : await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

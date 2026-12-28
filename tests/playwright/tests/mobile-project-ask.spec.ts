@@ -88,11 +88,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
       // A thumb's target.
       expect((await asks.nth(0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
       // Its mark is drawn in the row, left of the question: it once framed the whole sheet and left that column empty.
-      const [row, mark, ask] = await Promise.all([asks.nth(0).boundingBox(),
-        asks.nth(0).locator('.state-ring').boundingBox(), asks.nth(0).locator('.ask').boundingBox()]);
-      expect(mark!.width).toBeLessThanOrEqual(24);
-      expect(mark!.x).toBeGreaterThanOrEqual(row!.x);
-      expect(mark!.x + mark!.width).toBeLessThanOrEqual(ask!.x);
+      // Read in one go: the pages may still be sliding, and boxes read one after the other are of different moments.
+      const { row, mark, ask } = await asks.nth(0).evaluate((el) => {
+        const box = (e: Element) => { const { x, width } = e.getBoundingClientRect(); return { x, width }; };
+        return { row: box(el), mark: box(el.querySelector('.state-ring')!), ask: box(el.querySelector('.ask')!) };
+      });
+      expect(mark.width).toBeLessThanOrEqual(24);
+      expect(mark.x).toBeGreaterThanOrEqual(row.x);
+      expect(mark.x + mark.width).toBeLessThanOrEqual(ask.x);
       // The pages slide: the Summary has arrived when the whole row is on screen.
       await expect(asks.nth(0)).toBeInViewport({ ratio: 1 });
       const shot = testInfo.outputPath(`phone-summary-${colorScheme}.png`);

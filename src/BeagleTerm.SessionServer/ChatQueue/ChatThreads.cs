@@ -17,6 +17,9 @@ internal interface IChatThreadHost
     /// <summary>Makes a thread's folder, a new one every time. Throws <see cref="ChatQueueRefusedException"/>, composed for the user, when it cannot.</summary>
     Task<ChatThreadPlace> CreateAsync(string chatId);
 
+    /// <summary>Whether a thread of this chat could get a folder of its own. Cheap; false when that is not known.</summary>
+    Task<bool> CanCreateAsync(string chatId);
+
     /// <summary>A folder no thread will use: removed when nothing in it would be lost.</summary>
     Task DiscardAsync(ChatThreadPlace place);
 
@@ -143,11 +146,11 @@ internal sealed class ChatThreadStore(TranscriptStore store)
 
     public Task SaveAsync(string chatId, IReadOnlyList<ChatThread> threads)
         => threads.Count == 0
-            ? store.DeleteAsync(Kind, chatId)
+            ? DeleteAsync(chatId)
             : store.ResetAsync(Kind, chatId, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId },
-                threads.Select(t => t.ToLine()).ToList());
+                threads.Select(t => t.ToLine()).ToList(), callerTriesAgain: true);
 
-    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct);
+    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
     public IEnumerable<(string ChatId, List<ChatThread> Threads)> LoadAll()
         => store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key))

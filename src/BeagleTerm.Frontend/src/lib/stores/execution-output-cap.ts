@@ -51,7 +51,8 @@ export function outputWeight(o: TerminalOutput): number {
   return textOf(o)?.length ?? 0;
 }
 
-function totalOf(outputs: readonly TerminalOutput[]): number {
+/** What an execution's output counts against {@link MAX_OUTPUT_CHARS}. */
+export function totalOf(outputs: readonly TerminalOutput[]): number {
   const known = totals.get(outputs);
   if (known !== undefined) return known;
   let sum = 0;

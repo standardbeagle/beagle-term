@@ -19,6 +19,12 @@ internal sealed record CrashNote
 {
     internal const int CurrentFormat = 1;
 
+    /// <summary>
+    /// A pipes process's note (<see cref="HandedProcess.PipeState"/>). A number of its own, so that a build from before it
+    /// does not take a <c>/claude</c> chat over as a terminal with an empty screen: it ends the chat, as it always did.
+    /// </summary>
+    internal const int PipeFormat = 2;
+
     public int Format { get; init; } = CurrentFormat;
     /// <summary>The session server that wrote it, and its own lineage (<see cref="SessionServer.PredecessorInstanceIds"/>).</summary>
     public string DaemonInstanceId { get; init; } = "";
@@ -44,7 +50,8 @@ internal sealed record CrashNote
         try
         {
             var note = JsonSerializer.Deserialize<CrashNote>(text, HandoverManifest.Json);
-            return note is { Format: CurrentFormat, Process: { Id.Length: > 0, Host: not null }, DaemonInstanceId.Length: > 0 } ? note : null;
+            return note is { Process: { Id.Length: > 0, Host: not null }, DaemonInstanceId.Length: > 0 }
+                && note.Format == (note.Process.PipeState is null ? CurrentFormat : PipeFormat) ? note : null;
         }
         catch (JsonException) { return null; }
     }

@@ -105,6 +105,16 @@ internal static class DispatchOrdering
         : Manager(r, indexKeyOf);
 
     /// <summary>
+    /// <c>sm.cancel</c> of a named execution runs at once. The command typed after a running one waits for the runspace on
+    /// the manager's chain while it is routed (<c>sm.execRouted</c>, up to 30s), and a Stop behind it waited too: for the
+    /// very command it was to stop. The daemon mints the id and says it once the command is queued, so there is nothing
+    /// for the cancel to overtake. Without an id it means "what runs now" and keeps its place behind an exec sent before it.
+    /// Model: tests/Statewalk/models/checked/stop-behind-routing.kdl.
+    /// </summary>
+    private static readonly Policy Cancel = (r, indexKeyOf) =>
+        r.GetStringParam("executionId") is { Length: > 0 } ? null : Manager(r, indexKeyOf);
+
+    /// <summary>
     /// One agent conversation: a turn stuck on a rate-limited or unresponsive agent holds up only
     /// that conversation.
     /// </summary>
@@ -126,11 +136,13 @@ internal static class DispatchOrdering
     /// An agent program's spawn is the exception: it may wait in tman's queue for an agent slot for
     /// as long as the fleet is full (ProcessRpcHandler.Fleet), and on the manager's chain that wait
     /// would hold every other spawn and list into the same manager. It runs on no chain; the program
-    /// does not exist until it is admitted, so nothing it could be ordered against can see it.
+    /// does not exist until it is admitted, so nothing it could be ordered against can see it. The same goes for a terminal
+    /// on another computer, which may take a minute and a half to answer.
     /// </para>
     /// </summary>
     private static readonly Policy SpawnInto = (r, _) =>
-        r.Method == "process.spawn" && ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant())
+        r.Method == "process.spawn" && (ProcessRpcHandler.AsksForRemoteTerminal(r)
+            || ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(r.GetStringParam("command"))?.ToLowerInvariant()))
             ? null
             : "process-sm:" + (r.GetStringParam("sessionManagerId") ?? "<default>");
 
@@ -175,6 +187,12 @@ internal static class DispatchOrdering
     private static readonly Policy GitWrite = (r, _) => "git:" + (r.GetStringParam("cwd") ?? "<default>");
 
     /// <summary>
+    /// Pushes a named commit and touches no file, index or branch here, so a commit need not wait for a
+    /// <c>pre-push</c> hook that runs a test suite.
+    /// </summary>
+    private static readonly Policy GitLeasedPush = (r, _) => "git-push:" + (r.GetStringParam("cwd") ?? "<default>");
+
+    /// <summary>
     /// A write is a mutation of one file, so two of them to one path must land in the order they
     /// were sent: unordered, a quick save-then-save could run the older content last. Keyed by the
     /// RESOLVED path, exactly as file.write resolves it, so <c>a.txt</c> relative to /home/u and
@@ -208,19 +226,28 @@ internal static class DispatchOrdering
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
+        // Whether terminals' screens are saved: the changes keep the order they were made in.
+        Add(Unordered, Shutdown.SavedScreensRpcHandler.GetMethod);
+        Add((_, _) => "savedScreens", Shutdown.SavedScreensRpcHandler.SetMethod);
         // Add-ons: a list reads; a change rewrites addons.kdl, so one client's changes apply in the order it sent them
         // (the supervisor's own gate orders them across clients).
         Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
         Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
-        // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
-        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
+        // Services: the same, over services.kdl.
+        Add(Unordered, "service.list");
+        Add((_, _) => "service", "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach");
+        // A pending shutdown is one state: starting, joining, answering and ending it keep the order they were sent in. The answer
+        // (GoOn) tries to save once more before it goes on, so what the same client sends after it waits for that.
+        Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel,
+            SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
 
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");
         Add(Stop, "sm.stop");
+        Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.cancelReconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -252,6 +279,8 @@ internal static class DispatchOrdering
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
             "process.takeUnread",
+            // What a key typed now would do: read after the keys before it.
+            ProcessRpcHandler.TypingMethod,
             "process.background", "process.foreground", "process.detach", "process.attach",
             "process.resume",
             // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
@@ -287,6 +316,8 @@ internal static class DispatchOrdering
             "fleet.retry", "fleet.stats");
         // One bounded read of this host's tman, shared by whoever asks at once.
         Add(Unordered, "fleet.hostRead");
+        // One small file, made under its name or not at all: whichever offer comes first has it.
+        Add(Unordered, "fleet.windowKey");
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");
@@ -309,6 +340,8 @@ internal static class DispatchOrdering
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
             "process.threadDiff",
+            // Asks a model about text not sent yet: on the process's chain it would hold the chat's own input for seconds.
+            "process.threadHint",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -317,7 +350,7 @@ internal static class DispatchOrdering
             // A wait reads activity for up to an hour: queued on the process's chain it would hold its input.
             "process.waitActivity",
             // A request to the window, not to the process: nothing of the process's own is touched.
-            "process.openUrl",
+            "process.openUrl", "process.followUrl",
             // Flow control acts on the reader, not the stream: an ack must never queue behind the
             // process's own chain (an input or attach stuck there would hold the reader).
             "process.ackOutput");
@@ -349,7 +382,10 @@ internal static class DispatchOrdering
         // terminal directly — never through the target's own process chain, which belongs to the client
         // holding it. Everything else is a read, a store operation that is already thread-safe, or a wait that
         // must never block another request.
-        Add((r, _) => Scoped("msg-from", r.GetStringParam("from")), "msg.send");
+        // What a phone's user types has no chain: it can be held for a terminal that is still to be taken over, and TakeOverHold has to
+        // see what is sent after it. The terminal's own injection lock keeps two that are typed apart.
+        Add((r, _) => r.GetParam("device") is { ValueKind: System.Text.Json.JsonValueKind.True }
+            ? null : Scoped("msg-from", r.GetStringParam("from")), "msg.send");
         // An emitter's posts apply in order; a wait never holds anything up.
         Add((r, _) => Scoped("surface-owner", r.GetStringParam("as") ?? r.GetStringParam("ownerProcessId")),
             "surface.post", "surface.publish", "surface.update", "surface.close");
@@ -359,25 +395,39 @@ internal static class DispatchOrdering
         Add(Unordered, "status.set", "status.clear", "status.list", "status.configure", "status.run");
         // UI actions (docs/features/ui-actions.md): no stream of their own; action.get waits on a run and must hold no chain.
         Add(Unordered, "action.register", "action.remove", "action.list", "action.run", "action.get", "action.result");
-        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
+        // A page's parts come in order from the one program that sends it: a chain per upload. A read owns no stream.
+        Add((r, _) => Scoped("page-upload", r.GetStringParam("page")), "page.part");
+        Add(Unordered, "page.begin", "page.read");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.waitPick", "surface.usePick", "surface.cancelPick", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
-            "backlog.sources", "backlog.addSource", "backlog.removeSource");
+            "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
+            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
+            "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
+            // Git and the ledger's own locks, and what is dropped is judged at the commit the caller names.
+            "backlog.branches", "backlog.mergeBranch", "backlog.dropBranch");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
+        Add(Unordered, "project.overview");
+        // Reads what the others read last, and starts nothing.
+        Add(Unordered, "project.talk.options", "project.talk.launch");
+        // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
+        Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
+        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse", "piece.correct");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
+        // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
+        Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
-        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
-            "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
+        Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.snooze", "notice.dismiss",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner", "notice.takeOver",
+            "post.post", "post.list", "post.get", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a
@@ -424,7 +474,7 @@ internal static class DispatchOrdering
         Add(Unordered, "copilot.transcript");
 
         // Files.
-        Add(FileWrite, "file.write");
+        Add(FileWrite, "file.write", "file.place", "file.placeTree");
         Add(Unordered, "file.stat", "file.read", "file.serve");
         Add(FileTreeWatch, "filetree.watch", "filetree.unwatch");
         Add(Unordered, "filetree.list", "filetree.stat");
@@ -443,9 +493,9 @@ internal static class DispatchOrdering
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
         Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
-        // secret.store on a host without a vault waits minutes for the user's answer in the window;
+        // secret.store and secret.setDelivery on a host without a vault wait minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
-        Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
+        Add(Unordered, "secret.store", "secret.setDelivery", "secret.takeStore", "secret.answerStore");
         // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
         // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the
         // window, and on the vault's host takes the vault's lock: none of them may hold up a put.
@@ -469,12 +519,16 @@ internal static class DispatchOrdering
             G.Rebase, G.RebaseContinue, G.RebaseAbort, G.RebaseSkip, G.RebaseEditTodo,
             G.CherryPick, G.CherryPickAbort, G.CherryPickContinue,
             G.ResolveFile, G.CheckoutConflict,
-            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete);
+            G.WorktreeAdd, G.WorktreeRemove, G.BranchCreate, G.BranchDelete,
+            G.HistoryApply, G.HistoryRequestApply, G.HistoryGoBack, G.HistoryForget);
+        Add(GitLeasedPush, G.HistoryPush);
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
-            G.HistoryPreview);
+            // A draft edit names the version it was made on, which decides the order.
+            G.HistoryPreview, G.HistoryChanges, G.HistoryTry, G.HistoryPropose, G.HistorySettle, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints,
+            G.HistoryTest, G.HistoryRequestTest, G.HistoryTestStop, G.HistoryTestResults);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -485,7 +539,11 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
             // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
-            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
+            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening,
+            // A look at this computer's files and registry, and a bounded wait for its next change: no stream.
+            BeagleTerm.Capabilities.StartCapabilityMethods.Found,
+            // One fact that only ever becomes true.
+            FirstTask.FirstTaskRpcHandler.Get, FirstTask.FirstTaskRpcHandler.NoteMethod);
 
         // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
         // takes, so nothing may queue behind it.
@@ -516,6 +574,7 @@ internal static class DispatchOrdering
         Add(Unordered, BeagleTerm.Capabilities.PasteFileMethods.Begin);
         Add((r, _) => Scoped("paste-file", r.GetStringParam("uploadId")),
             BeagleTerm.Capabilities.PasteFileMethods.Append,
+            BeagleTerm.Capabilities.PasteFileMethods.Status,
             BeagleTerm.Capabilities.PasteFileMethods.End,
             BeagleTerm.Capabilities.PasteFileMethods.Abort);
 
@@ -534,6 +593,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSaveRequest,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
@@ -597,6 +657,14 @@ internal static class DispatchOrdering
             or "process.ackOutput";
 
     /// <summary>
+    /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
+    /// (a message, a surface's answer): it would be lost between the two. <see cref="G.HistoryRequestApply"/> waits for the
+    /// user, and a question nobody waits for must go; once it is allowed, the Apply no longer looks at the connection.
+    /// <see cref="G.HistoryRequestTest"/> is the same.
+    /// </summary>
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply or G.HistoryRequestTest;
+
+    /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):
     /// side-effect-free reads that are superseded at keystroke rate and share a session's chain with
     /// <c>sm.exec</c>. Cancelling one skips it if still queued and stops its pipeline if running.
@@ -604,6 +672,8 @@ internal static class DispatchOrdering
     /// </summary>
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
+            // The user typed on: the answer is about text that is gone, and the model call can stop.
+            or "process.threadHint"
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a

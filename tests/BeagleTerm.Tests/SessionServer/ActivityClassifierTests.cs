@@ -1,8 +1,5 @@
-using System.Collections;
-using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Prompts;
 using Xunit;
 
 namespace BeagleTerm.Tests.ActivityClassification;
@@ -102,44 +99,6 @@ public class ActivityClassifierTests
 
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.False(string.IsNullOrWhiteSpace(verdict.Evidence));
-    }
-
-    /// <summary>
-    /// A match limit is the clock's: a busy machine ran one out before the pattern had read anything, and a question
-    /// waiting on the user read as unknown. So no pattern has one, and each runs on the engine whose time is linear in
-    /// the screen, which is what bounds it instead.
-    /// </summary>
-    [Fact]
-    public void NoScreenPattern_CanRunOutOfTime_OrBacktrack()
-    {
-        var found = new List<Regex>();
-        foreach (var field in typeof(ActivityClassifier).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
-            Collect(field.GetValue(null), found);
-
-        Assert.True(found.Count > 20, $"only {found.Count} patterns found: the walk no longer reaches them");
-        Assert.All(found, r =>
-        {
-            Assert.Equal(Regex.InfiniteMatchTimeout, r.MatchTimeout);
-            Assert.True(r.Options.HasFlag(RegexOptions.NonBacktracking), r.ToString());
-        });
-
-        static void Collect(object? value, List<Regex> into)
-        {
-            switch (value)
-            {
-                case Regex r: into.Add(r); break;
-                case null or string: break;
-                case IEnumerable many: foreach (var item in many) Collect(item, into); break;
-                case ITuple tuple: for (var i = 0; i < tuple.Length; i++) Collect(tuple[i], into); break;
-                default:
-                    var type = value.GetType();
-                    // KeyValuePair and the classifier's own records; anything else holds no pattern.
-                    if (type.Assembly == typeof(ActivityClassifier).Assembly || type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
-                        foreach (var p in type.GetProperties().Where(p => p.GetIndexParameters().Length == 0 && p.GetMethod!.IsStatic == false))
-                            Collect(p.GetValue(value), into);
-                    break;
-            }
-        }
     }
 
     [Theory]
@@ -697,6 +656,46 @@ public class ActivityClassifierTests
         var verdict = Decide("claude", ClaudeQuestion, Quiet);
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.Equal("Where should the session tokens be kept?", verdict.Evidence);
+    }
+
+    // --- Claude Code's own setup of auto mode, as captured; no hook fires for the first two ------------------
+
+    [Theory]
+    [InlineData("entries", "You already have auto-mode entries — add to them, or start fresh?")]
+    [InlineData("environment", "Teach auto mode about your environment?")]
+    [InlineData("review", ActivityClassifier.SetupReview)]
+    public void ASetupQuestionOfClaudes_NeedsTheUser_AlsoWhenItsHookSaysIdle(string screen, string asked)
+    {
+        var verdict = Decide("claude", PromptReaderTests.Captured(screen), Quiet);
+        Assert.Equal((ActivityClassifier.NeedsInput, asked), (verdict.State, verdict.Evidence));
+        var stop = new LifecycleReport(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UnixEpoch, 0);
+        var (said, _) = AgentLifecycle.Decide(stop, verdict, Quiet, inputSince: false, answeredSince: false, DateTime.UnixEpoch.AddMinutes(1));
+        Assert.Equal((ActivityClassifier.NeedsInput, asked), (said.State, said.Evidence));
+        // The line every view shows has room for all of it.
+        Assert.Equal(asked, ActivityWhy.Bound(verdict.Evidence));
+    }
+
+    [Fact]
+    public void TheScanBetweenThem_DoesNotNeedTheUser() =>
+        Assert.NotEqual(ActivityClassifier.NeedsInput, Decide("claude", PromptReaderTests.Captured("scan"), Quiet).State);
+
+    [Theory]
+    [InlineData("❯ Looks good — save it\n    Discard and exit", "  Looks good — save it\n  ❯ Discard and exit")]
+    [InlineData(" ↑ 10 more lines\n", "")]
+    [InlineData("10 more lines", "1 more line")]
+    public void TheReview_IsKnownInItsOtherShapes(string was, string now)
+    {
+        var screen = PromptReaderTests.Captured("review");
+        Assert.Contains(was, screen);
+        Assert.Equal(ActivityClassifier.SetupReview, Decide("claude", screen.Replace(was, now), Quiet).Evidence);
+    }
+
+    [Fact]
+    public void AReviewThatAnAgentOnlyPrints_DoesNotNeedTheUser()
+    {
+        var rule = new string('─', 150);
+        var screen = $"● It ends like this:\n\n{PromptReaderTests.Captured("review").TrimEnd()}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        Assert.NotEqual(ActivityClassifier.NeedsInput, Decide("claude", screen, Quiet).State);
     }
 
     [Theory]

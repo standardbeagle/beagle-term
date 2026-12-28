@@ -3,11 +3,11 @@
 #   tman publish-win      # produces publish/win-x64
 #   tman install-win      # this script
 #
-# Layout matches scripts/deploy.sh (the WSL-side installer) so both paths land in the
-# same place:
+# scripts/push-windows.sh (from another machine, or inside this one's WSL: scripts/deploy.sh windows) installs
+# through this script too. It writes:
 #   %USERPROFILE%\.local\opt\beagle-term\   application directory
 #   %USERPROFILE%\.local\bin\beagle-term.cmd  launcher on PATH
-# plus a Start Menu shortcut, which the shell installer cannot create from WSL.
+# plus a Start Menu shortcut.
 #
 # The app is NOT single-file on purpose: the PowerShell SDK's PSSnapInReader needs
 # Assembly.Location, which a bundled app does not provide (AGENTS.md § PowerShell).
@@ -50,7 +50,21 @@ param(
     # swapping first and having the NEW build take their terminals over (docs/design/live-upgrade.md §10.5).
     [switch]$NoLiveUpgrade,
     # How long a kept daemon that handed its terminals over is given to exit before it is reported as left running.
-    [int]$LiveUpgradeExitWaitSec = 15
+    [int]$LiveUpgradeExitWaitSec = 15,
+    # What the caller saw installed when it decided to go on: a commit, `none`, `unmarked` or `unreadable`
+    # (scripts/push-windows-commit.sh). Anything else installed by the time of the swap, and nothing is replaced: a
+    # push's lock ends with the push, while the install it started here can go on and finish later.
+    [string]$ExpectInstalled,
+    # The mark the caller wrote into -Source (its `push-mark` file), different for every push. A push replaces the
+    # package folder under its own lock, which an install that outlived its push does not have: a package with another
+    # mark, or none, by the time it is staged was being replaced meanwhile, and what was staged may be a mix of two
+    # builds. Not the commit: two builds with uncommitted changes can name the same one.
+    [string]$ExpectSource,
+    # Installer tests only: a script run once the package is staged and before the staged copy is checked, so a test can
+    # replace the package at the point where the next push would.
+    [string]$AfterStageHook,
+    # How long another install of the same directory is waited for.
+    [int]$InstallLockWaitSec = 300
 )
 
 $ErrorActionPreference = 'Stop'
@@ -106,7 +120,7 @@ function Get-AppDirGui { @(Get-AppDirProcesses | Where-Object { (Get-AppDirRole 
 # left by an earlier run that was refused or failed is carried over: it lives in the directory this run replaces.
 $installRecord = Get-WebRestartRecordPath $appDir
 $webRecord = if ($WebLaunchesFile) { $WebLaunchesFile } else { $installRecord }
-$script:webLaunches = @(@(Read-WebRestartRecord $installRecord) + @(Read-WebRestartRecord $WebLaunchesFile) | Select-Object -Unique)
+$script:webLaunches = @() # read under the install lock, below
 $script:webRecorded = $false
 
 function Save-WebAddonLaunches($Processes) {
@@ -376,12 +390,56 @@ function Install-InPlace([string]$Stage, [string]$Target) {
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
 
+# One install of a directory at a time, whoever started it: two share .new, .old and the rollback directory. A file held
+# open, because it works across sessions and tokens (ssh and the user's desktop) and ends with the process however that ends.
+$script:installLock = $null
+function Enter-InstallLock {
+    New-Item -ItemType Directory -Force -Path (Split-Path $appDir) | Out-Null
+    $deadline = (Get-Date).AddSeconds($InstallLockWaitSec)
+    $said = $false
+    while ($true) {
+        try {
+            $script:installLock = [System.IO.File]::Open("$appDir.install-lock", 'OpenOrCreate', 'ReadWrite', 'None')
+            return
+        } catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) {
+                Stop-Install "Another install of $appDir is still running after ${InstallLockWaitSec}s; nothing was touched."
+            }
+            if (-not $said) { Write-Host "Waiting for another install of $appDir to finish" -ForegroundColor Yellow; $said = $true }
+            # One this same process gave up on (run again in one session) lets go once it is collected.
+            [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+# The build in a directory, in -ExpectInstalled's words; scripts/push-windows-commit.sh reads the same from the other side.
+function Get-BuildCommit([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return 'none' }
+    $file = Join-Path $Dir 'build-commit'
+    if (-not (Test-Path -LiteralPath $file)) { return 'unmarked' }
+    $line = "$(Get-Content -LiteralPath $file -TotalCount 1)" -replace ' changed$', ''
+    if ($line -cmatch '^[0-9a-f]{40}$') { $line } else { 'unreadable' }
+}
+
+# The mark of the push that filled a directory (-ExpectSource), or `none`.
+function Get-PushMark([string]$Dir) {
+    $file = Join-Path $Dir 'push-mark'
+    if (-not (Test-Path -LiteralPath $file)) { return 'none' }
+    "$(Get-Content -LiteralPath $file -TotalCount 1)"
+}
+
+Enter-InstallLock
+
 # An earlier run killed between its two renames leaves no install and a complete .old: put it back
 # before doing anything else, or this run would treat the machine as a first install.
 if (-not (Test-Path -LiteralPath $appDir) -and (Test-Path -LiteralPath $oldDir)) {
     Write-Host "Restoring the previous install left by an interrupted upgrade" -ForegroundColor Yellow
     [System.IO.Directory]::Move($oldDir, $appDir)
 }
+
+# Only now: an install this one waited for may have left a record, and so may the one just put back.
+$script:webLaunches = @(@(Read-WebRestartRecord $installRecord) + @(Read-WebRestartRecord $WebLaunchesFile) | Select-Object -Unique)
 
 Write-Host "Staging $Source -> $stageDir" -ForegroundColor Cyan
 Remove-Quietly $stageDir
@@ -400,6 +458,7 @@ try {
     }
     if (-not $linked) { Copy-Item -Path (Join-Path $Source '*') -Destination $stageDir -Recurse -Force }
     Get-ChildItem -Path $stageDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+    if ($AfterStageHook) { & $AfterStageHook }
 
     # A copy that returned without throwing is not proof it is complete: compare every source file
     # (pdbs excepted - stripped above) to what landed.
@@ -416,6 +475,18 @@ try {
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $stageDir -SkipSmoke
         if ($LASTEXITCODE -ne 0) { throw "the staged package failed verification (verify-package.ps1 exit $LASTEXITCODE)" }
     }
+
+    # Last: push-windows.sh takes the mark away before it changes the folder and writes its own at the end. The staged
+    # mark says which push the copy began with, the source's that no other push has touched the folder since.
+    if ($ExpectSource) {
+        foreach ($dir in $stageDir, $Source) {
+            $mark = Get-PushMark $dir
+            if ($mark -cne $ExpectSource) { throw "the package was replaced while it was staged: push mark $mark in $dir, where $ExpectSource was" }
+        }
+    }
+    # It describes the folder it was pushed to, not the installed app. The source keeps its own for a retry.
+    $stagedMark = Join-Path $stageDir 'push-mark'
+    if (Test-Path -LiteralPath $stagedMark) { Remove-Item -LiteralPath $stagedMark -Force }
 }
 catch {
     Remove-Quietly $stageDir
@@ -488,7 +559,7 @@ function Stop-AppDirProcesses {
     $dll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
     if ($daemons -and (Test-Path $dll)) {
         $pidList = @($daemons | ForEach-Object { $_.ProcessId })
-        & dotnet $dll --stop-local --all-instances --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+        Invoke-DirServer $appDir @('--stop-local', '--all-instances', '--only-pids', ($pidList -join ',')) | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         Start-Sleep -Seconds 2
     }
     foreach ($d in $procs) {
@@ -526,7 +597,7 @@ function Complete-LiveUpgrade {
     $unreachable = @{}
     if (Test-Path -LiteralPath $newDll) {
         Write-Host "Handing the running sessions to the new version: $(Format-ProcessList $kept)" -ForegroundColor Cyan
-        & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object {
+        Invoke-DirServer $appDir @('--stop-local', '--all-instances', '--live-first', '--only-pids', ($pidList -join ',')) | ForEach-Object {
             if ("$_" -match '^BEAGLE_UNREACHABLE pid=(\d+) servedBy=(\d+)') { $unreachable[[int]$Matches[1]] = [int]$Matches[2] }
             Write-Host "  $_" -ForegroundColor Gray
         }
@@ -583,6 +654,14 @@ Remove-Quietly $oldDir
 # Before anything is moved: an earlier in-place replacement killed part-way is restored first, and a finished one's
 # leftover rollback directory removed (at most one exists, and only while an install runs).
 try { Repair-RollbackDirectories } catch { Stop-Install "Install stopped before replacing anything: $($_.Exception.Message)" }
+# After the two restores (.old above, the rollback directory here): only now is it certain what this install replaces.
+if ($ExpectInstalled) {
+    $installedNow = Get-BuildCommit $appDir
+    if ($installedNow -cne $ExpectInstalled) {
+        Remove-Quietly $stageDir
+        Stop-Install "Another build was installed meanwhile: $installedNow, where $ExpectInstalled was. Nothing was replaced; push again."
+    }
+}
 $activateError = $null
 $retired = -not (Test-Path -LiteralPath $appDir)
 $guiCloses = 0
@@ -692,6 +771,7 @@ Write-Host "Installed  $appDir ($size)" -ForegroundColor Green
 Write-Host "Launcher   $binDir\beagle-term.cmd" -ForegroundColor Green
 
 foreach ($m in $script:unreachableDaemons) { Write-Warning $m }
+$script:installLock.Dispose()
 
 $onPath = ($env:PATH -split ';') -contains $binDir
 if (-not $onPath) {

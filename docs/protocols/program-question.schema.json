@@ -653,6 +653,10 @@
             }
           ]
         },
+        "snoozedUntil": {
+          "$ref": "#/$defs/timestamp",
+          "description": "Open rounds only: the user put it off until then."
+        },
         "closedAt": {
           "oneOf": [
             {

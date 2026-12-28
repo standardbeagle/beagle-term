@@ -13,6 +13,7 @@
   import ChatTerminal from './ChatTerminal.svelte';
   import type { MobileTransport } from '../transport';
   import { createChatView } from '../chat-view.svelte';
+  import { unsent } from '../unsent';
   import { agentName, chatActivity, MAX_PROMPT_CHARS, toolsSummary, type ChatTool } from '../chat-model';
   import type { OpenChat } from '../chats.svelte';
   import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
@@ -28,9 +29,11 @@
     onresume?: () => Promise<string | null>;
     /** A slot under the settings for the chat's permission level (Ask, Accept edits, BeagleTerm reviews, Allow all), when one is offered. */
     permission?: Snippet<[{ chatId: string; via: string | null; disabled: boolean; level: AcpPermissionLevel; agent: string }]>;
+    /** What stands above everything on the phone, this view included. */
+    above?: Snippet;
   }
 
-  let { transport, target, where = null, onclose, onresume, permission }: Props = $props();
+  let { transport, target, where = null, onclose, onresume, permission, above }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const view = createChatView(transport, target);
@@ -43,7 +46,8 @@
   const ring = $derived(chatActivity(chat, !view.watchError, view.now));
   const title = $derived(where ? `${agentName(chat.agent)} · ${where}` : agentName(chat.agent));
 
-  let draft = $state('');
+  // svelte-ignore state_referenced_locally
+  let draft = $state(target.draft ?? '');
   let openTools = $state<Record<string, boolean>>({});
   let showThinking = $state(false);
   let showPlan = $state(false);
@@ -59,8 +63,12 @@
   async function send(e?: Event): Promise<void> {
     e?.preventDefault();
     const text = draft;
-    if (!text.trim()) return;
-    if (await view.prompt(text)) draft = '';
+    if (view.sending) return;
+    if (!text.trim()) {
+      if (view.held) await view.sendHeld();
+      return;
+    }
+    if (await view.prompt(text)) draft = unsent(draft, text);
   }
 
   function onKey(e: KeyboardEvent): void {
@@ -96,6 +104,7 @@
 
 <section class="chat" use:fitVisualViewport data-testid="chat-view" data-chat-id={target.chatId} data-state={ring}
   data-busy={chat.busy || undefined} aria-label="Agent chat {title}">
+  {@render above?.()}
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="chat-back" aria-label="Back to the chats">‹</button>
     <StateRing state={ring} still announce={false} />
@@ -275,8 +284,8 @@
             {view.stopping ? 'Stopping…' : 'Stop'}
           </button>
         {/if}
-        <button type="submit" class="primary" disabled={!draft.trim() || view.sending || chat.replaying} data-testid="chat-send">
-          {queued ? 'Queue' : 'Send'}
+        <button type="submit" class="primary" disabled={(!draft.trim() && !view.held) || view.sending || chat.replaying} data-testid="chat-send">
+          {queued && !view.held ? 'Queue' : 'Send'}
         </button>
       </div>
     </form>

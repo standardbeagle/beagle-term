@@ -11,13 +11,19 @@
 import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { hostLinks } from './host-links.svelte';
+import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
-import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
+import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
+import { gotNoReply, notConfirmed, notSentAway, partNotSent } from './given-list.svelte';
+import { surfaceKey } from '$lib/utils/surface-key';
+import { surfaceQuestion, type FileQuestion, type Given } from '$lib/utils/question-files';
+import { questionFiles } from './question-files';
+import { parseAboutTerminal, type AboutTerminal } from './post-model';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
-export type SurfacePlacement = 'inline' | 'pinned' | 'panel' | 'overlay';
+/** A program may also ask for `overlay`, from when questions opened over the window: it lands in the panel. */
+export type SurfacePlacement = 'inline' | 'pinned' | 'panel';
 export type SurfaceState = 'fresh' | 'stale' | 'closed';
 
 export interface SurfaceEffect {
@@ -49,7 +55,7 @@ export interface Surface {
   updatedAt?: string;
   /**
    * Set by the daemon when its emitter waits on the user's answer (a review panel): `pending` is
-   * listed under To review and its project; `submitted` has been answered and archived, and leaves
+   * listed under Needs you and its project; `submitted` has been answered and archived, and leaves
    * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
    */
   review?: SurfaceReview;
@@ -59,8 +65,32 @@ export interface Surface {
    * publisher exits. Republishing the same name replaces it in place.
    */
   published?: boolean;
+  /** A program waits for the rows the user ticks in this table (docs/features/tbl.md). The daemon decides the state. */
+  pick?: SurfacePick;
+  /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
+  chosen?: { actionId: string; at?: string };
+  /** The terminal it is about, when its emitter named one. */
+  terminal?: AboutTerminal | null;
+  /** Why its emitter keeps it after the answer; without a reason the daemon closes an answered page by itself. */
+  keep?: string;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
+}
+
+export interface SurfacePick {
+  id: string;
+  state: 'waiting' | 'returned' | 'cancelled';
+  /** The ids of the rows that went back, once they have. */
+  rows: string[];
+}
+
+/** The carrier of a table made at the user's own prompt: it opens beside the terminal, never over it. */
+export const PROMPT_CARRIER = 'prompt';
+
+/** The session server's Allow / Deny questions (`UserConsent.IdPrefix`): `beagle-consent-<n>`, by the carrier no program can claim. */
+export const CONSENT_PREFIX = 'beagle-consent-';
+export function isConsentQuestion(s: Pick<Surface, 'id' | 'carrier' | 'state'>): boolean {
+  return s.carrier === 'daemon' && s.id.startsWith(CONSENT_PREFIX) && s.state !== 'closed';
 }
 
 export interface SurfaceReview {
@@ -84,15 +114,26 @@ function parseReview(raw: unknown): SurfaceReview | undefined {
   };
 }
 
+function parsePick(raw: unknown): SurfacePick | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.id !== 'string' || (p.state !== 'waiting' && p.state !== 'returned' && p.state !== 'cancelled')) return undefined;
+  return { id: p.id, state: p.state, rows: Array.isArray(p.rows) ? p.rows.filter((r): r is string => typeof r === 'string') : [] };
+}
+
+function parseChosen(raw: unknown): Surface['chosen'] {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (typeof r.actionId !== 'string') return undefined;
+  return { actionId: r.actionId, ...(typeof r.at === 'string' ? { at: r.at } : {}) };
+}
+
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
-const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'overlay']);
+const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel']);
 
 /** A page open for days could hear many hosts; this bounds what one window holds. */
 export const MAX_SURFACES = 256;
 
-export function surfaceKey(sessionManagerId: string, ownerProcessId: string, id: string): string {
-  return `${sessionManagerId}\u001f${ownerProcessId}\u001f${id}`;
-}
+export { surfaceKey };
 
 /** A wire record made safe to hold, or null when it is not one. */
 export function parseSurface(raw: unknown, sessionManagerId: string): Surface | null {
@@ -137,7 +178,11 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
+    chosen: parseChosen(r.chosen),
+    ...(typeof r.keep === 'string' && r.keep ? { keep: r.keep } : {}),
     published: r.published === true,
+    pick: parsePick(r.pick),
+    terminal: parseAboutTerminal(r.terminal),
     sessionManagerId
   };
 }
@@ -175,13 +220,20 @@ function distinct(list: Surface[]): Surface[] {
   return [...seen.values()];
 }
 
-/** Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. */
-export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) => Promise<{ refused: string | null; settled?: boolean }> | null;
+/**
+ * Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. `shownAs`: it is
+ * answered as its surface and shown as its post, which is what the user's own press is known by.
+ */
+export type SurfaceAnswerer = (s: Surface, actionId: string, values: Record<string, unknown> | undefined, uploads: readonly string[]) =>
+  Promise<Given> | { shownAs: string } | null;
+
+/** The question the files attached to a surface are for. */
+export const fileQuestionOfSurface = (s: Surface): FileQuestion => surfaceQuestion(s, hostKeyOfRoute(s.sessionManagerId) ?? s.sessionManagerId);
 
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
-  let focusRequest = $state<{ key: string; at: number } | null>(null);
   let answerer: SurfaceAnswerer | null = null;
+  let isAsked: ((s: Surface) => boolean) | null = null;
   let unsubs: Array<() => void> = [];
 
   /** A listing may be from before a frame that came while it was out. */
@@ -191,8 +243,22 @@ function createSurfacesStore() {
     const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
     const prior = byKey[key];
     if (prior && prior.seq > s.seq) return; // a late frame never undoes a newer one
-    if (!prior && Object.keys(byKey).length >= MAX_SURFACES) return;
+    // A question a program waits on is always held; the daemon has 16 open at most.
+    if (!prior && !isConsentQuestion(s) && Object.keys(byKey).length >= MAX_SURFACES) return;
     byKey = { ...byKey, [key]: s };
+  }
+
+  /**
+   * Gives up the files on pages that are gone. Not while another route still shows the page, nor while its question stays open as
+   * its post, for the agent to come back to: the post says when that is over.
+   */
+  function giveUpFiles(gone: readonly Surface[]) {
+    if (!gone.length) return;
+    const here = new Set(Object.values(byKey).filter((s) => s.state !== 'closed').map((s) => fileQuestionOfSurface(s)).map((q) => `${q.hostKey}\u001f${q.for}`));
+    for (const s of gone) {
+      const q = fileQuestionOfSurface(s);
+      if (!here.has(`${q.hostKey}\u001f${q.for}`) && !isAsked?.(s)) questionFiles.over(q);
+    }
   }
 
   function changed(p: ChangedPayload) {
@@ -202,6 +268,8 @@ function createSurfacesStore() {
     if (!s) return;
     meanwhile.heard(surfaceKey(host, s.ownerProcessId, s.id));
     put(s);
+    // Its terminal ended and the page stays to be read: it takes no answer any more.
+    if (s.state === 'closed') giveUpFiles([s]);
     flushSync();
   }
 
@@ -213,18 +281,25 @@ function createSurfacesStore() {
     if (!(key in byKey)) return;
     const { [key]: _gone, ...rest } = byKey;
     byKey = rest;
+    if (p.reason === 'owner-exited') giveUpFiles([_gone]);
+    else questionFiles.over(fileQuestionOfSurface(_gone));
     flushSync();
   }
 
   /** Replaces a host's set with what its daemon listed, less what was `pushed` since it was asked. */
   function replaceHost(host: string, list: unknown[], pushed: ReadonlySet<string>) {
     const kept: Record<string, Surface> = {};
-    for (const [k, v] of Object.entries(byKey)) if (v.sessionManagerId !== host || pushed.has(k)) kept[k] = v;
+    const before: Surface[] = [];
+    for (const [k, v] of Object.entries(byKey)) {
+      if (v.sessionManagerId !== host || pushed.has(k)) kept[k] = v;
+      else before.push(v);
+    }
     byKey = kept;
     for (const raw of list) {
       const s = parseSurface(raw, host);
       if (s && !pushed.has(surfaceKey(host, s.ownerProcessId, s.id))) put(s);
     }
+    giveUpFiles(before);
     flushSync();
   }
 
@@ -252,6 +327,41 @@ function createSurfacesStore() {
     if (!held.review) return removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
     byKey = { ...byKey, [key]: { ...held, review: { ...held.review, state: 'submitted' } } };
     flushSync();
+  }
+
+  async function act(s: Surface, actionId: string, values: Record<string, unknown> | undefined,
+    opts: { partial?: boolean; change?: boolean } | undefined, uploads: readonly string[]): Promise<Given> {
+    const given = opts?.partial ? null : answerer?.(s, actionId, values, uploads);
+    if (given && !('shownAs' in given)) {
+      const done = await given;
+      if (done.settled) settleCopy(s);
+      return done;
+    }
+    // A tab on the host keeps its cards here while the connection is gone: nothing is tried, so nothing can have arrived.
+    const host = hostKeyOfRoute(s.sessionManagerId);
+    if (host && hostLinks.isAway(host)) return { refused: notSentAway('its computer') };
+    const pressed = opts?.partial ? [] : [surfaceAskedAs(s), ...(given ? [given.shownAs] : [])];
+    for (const as of pressed) ownActs.mark(as);
+    const outcome = await tryRequest('surface:action', {
+      sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
+      ...(values ? { values } : {}),
+      ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId })) } : {}),
+      // Part of an answer still being sent (an interview's upload): it does not complete the review.
+      ...(opts?.partial ? { partial: true } : {}),
+      // The user changes the answer they gave here: without it the daemon refuses a second press.
+      ...(opts?.change ? { change: true } : {})
+    });
+    if (outcome.ok) return { refused: null };
+    if (settledElsewhere(outcome.error.payload)) {
+      settleCopy(s);
+      return { refused: null, settled: true };
+    }
+    // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
+    if (refusalCode(outcome.error.payload) === 'answer-given'
+      && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return { refused: null, settled: true };
+    for (const as of pressed) ownActs.undo(as);
+    if (!gotNoReply(outcome.error)) return { refused: outcome.error.message };
+    return { refused: opts?.partial ? partNotSent('its computer') : notConfirmed('Its computer') };
   }
 
   async function refresh(sessionManagerId: string): Promise<void> {
@@ -282,21 +392,6 @@ function createSurfacesStore() {
           && (opts?.includeAnswered || s.review?.state !== 'submitted')))
         .sort((a, b) => a.seq - b.seq);
     },
-    /**
-     * A request to bring one surface into view (from the To review list): its card expands, scrolls
-     * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
-     * card mounted AFTER the request (its desktop was not in front) still answers it.
-     */
-    get focusRequest(): { key: string; at: number } | null {
-      return focusRequest;
-    },
-    requestFocus(s: Pick<Surface, 'ownerProcessId' | 'id'>): void {
-      focusRequest = { key: `${s.ownerProcessId}\u001f${s.id}`, at: Date.now() };
-    },
-    /** The card answered the request: done, so a later remount does not scroll again. */
-    clearFocus(at: number): void {
-      if (focusRequest?.at === at) focusRequest = null;
-    },
     get all(): Surface[] {
       return distinct(Object.values(byKey)).sort((a, b) => a.seq - b.seq);
     },
@@ -306,34 +401,32 @@ function createSurfacesStore() {
 
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
-      opts?: { partial?: boolean }): Promise<string | null> {
-      const given = opts?.partial ? null : answerer?.(s, actionId, values);
-      if (given) {
-        const { refused, settled } = await given;
-        if (settled) settleCopy(s);
-        return refused;
-      }
-      const outcome = await tryRequest('surface:action', {
-        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
-        ...(values ? { values } : {}),
-        // Part of an answer still being sent (an interview's upload): it does not complete the review.
-        ...(opts?.partial ? { partial: true } : {})
+      opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
+      const { refused } = opts?.partial ? await act(s, actionId, values, opts, [])
+        : await questionFiles.send(fileQuestionOfSurface(s), (uploads) => act(s, actionId, values, opts, uploads));
+      return refused;
+    },
+    /** The user pressed "Use ticked rows". Resolves to the refusal text, or null. */
+    async usePick(s: Surface, rows: readonly string[]): Promise<string | null> {
+      if (!s.pick) return null;
+      const host = hostKeyOfRoute(s.sessionManagerId);
+      if (host && hostLinks.isAway(host)) return notSentAway('its computer');
+      const outcome = await tryRequest('surface:usePick', {
+        sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, pickId: s.pick.id, rows: [...rows]
       });
       if (outcome.ok) return null;
-      if (settledElsewhere(outcome.error.payload)) {
-        settleCopy(s);
-        return null;
-      }
-      return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
+      return gotNoReply(outcome.error) ? notConfirmed('Its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
+      ownActs.mark(surfaceAskedAs(s));
       const outcome = await tryRequest('surface:dismiss', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id
       });
       // Gone already (the owner closed it, or a daemon restart took it): nothing to keep.
       if (outcome.ok || refusalCode(outcome.error.payload) === 'no-surface' || settledElsewhere(outcome.error.payload))
         removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+      else ownActs.undo(surfaceAskedAs(s));
       return outcome.ok ? null : outcome.error.message;
     },
     /**
@@ -355,6 +448,10 @@ function createSurfacesStore() {
     useAnswerer(answer: SurfaceAnswerer): void {
       answerer = answer;
     },
+    /** Whether an open question is shown as this surface: `posts` sets it. */
+    useAsked(asked: (s: Surface) => boolean): void {
+      isAsked = asked;
+    },
     refresh,
     changed,
     removed,
@@ -374,7 +471,6 @@ function createSurfacesStore() {
     /** Test seam. */
     reset() {
       byKey = {};
-      focusRequest = null;
     }
   };
 }

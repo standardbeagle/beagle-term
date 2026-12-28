@@ -216,6 +216,16 @@ internal sealed class ViewMessageHandler : IMessageHandler
                 _sender.Send("view:openExternal:result", new { path, success = false, error = invalid });
                 return Task.CompletedTask;
             }
+            // The path is the session's host's. This computer may well have another file there.
+            if (sessionId is not null && _contextResolver(sessionId).OtherComputer is { } host)
+            {
+                _sender.Send("view:openExternal:result", new
+                {
+                    path, success = false,
+                    error = $"This file is on {host}. Choose Save to computer, then open the copy.",
+                });
+                return Task.CompletedTask;
+            }
             var resolvedPath = path;
 
             // Only files that exist on the local GUI machine can be opened externally

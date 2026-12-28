@@ -95,7 +95,7 @@ internal static class RoundState
     private static string Iso(DateTime t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
 
     /// <summary>The protocol's round state object (Round state / Edit round state) for <paramref name="p"/>.</summary>
-    internal static Dictionary<string, object?> Wire(Post p)
+    internal static Dictionary<string, object?> Wire(Post p, DateTime? snoozedUntil = null)
     {
         var round = p.Round!;
         var state = Of(p);
@@ -110,6 +110,7 @@ internal static class RoundState
             ["closedAt"] = state == Open ? null : Iso(p.Answer?.At ?? p.Resolved?.At ?? p.DismissedAt ?? p.UpdatedAt),
         };
         if (state == Withdrawn && round.WithdrawReason is { } why) w["reason"] = why;
+        if (state == Open && snoozedUntil is { } until) w["snoozedUntil"] = Iso(until);
         if (round.Protocol == PostRound.QuestionKind)
         {
             if (p.Answer is { } a && a.Values is { } values)

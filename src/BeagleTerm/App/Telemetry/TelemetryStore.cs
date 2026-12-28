@@ -13,6 +13,8 @@ internal sealed record TelemetryState
 {
     public const string Allowed = "allowed";
     public const string Declined = "declined";
+    /// <summary>The question was closed without an answer: neither a yes nor a no, and it is not asked again.</summary>
+    public const string Closed = "closed";
 
     [JsonPropertyName("decision")] public string? Decision { get; init; }
     [JsonPropertyName("decidedAt")] public DateTimeOffset? DecidedAt { get; init; }
@@ -47,7 +49,7 @@ internal sealed record SentEntry(DateTimeOffset At, string Kind, string Outcome,
 /// <summary>
 /// The telemetry directory's files, all bounded:
 /// <list type="bullet">
-///   <item><c>state.json</c> — the answer and the install ids (owner-only).</item>
+///   <item><c>state.json</c> — the answer, or that the question was closed without one, and the install ids (owner-only).</item>
 ///   <item><c>current.json</c> — today's counts so far, written only after a yes, so a restart does not lose the day.</item>
 ///   <item><c>queue/&lt;day&gt;.json</c> — finished days waiting to be sent, at most <see cref="MaxQueuedDays"/>.</item>
 ///   <item><c>sent.jsonl</c> — every payload sent or dropped, the newest <see cref="MaxLogEntries"/>, shown in Settings.</item>

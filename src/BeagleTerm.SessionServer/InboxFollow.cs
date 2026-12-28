@@ -8,8 +8,8 @@ namespace BeagleTerm.SessionServer;
 /// item follows what actually happened at its terminal instead of waiting for a click on the row.
 ///
 /// <list type="bullet">
-/// <item><see cref="Acted"/> — the user typed into a terminal (<see cref="ManagedProcess.UserTyped"/>) or
-/// answered one of its surfaces.</item>
+/// <item><see cref="Acted"/> — the user typed into a terminal (<see cref="ManagedProcess.UserTyped"/>).</item>
+/// <item><see cref="Answered"/> — the user answered something it asked, in place.</item>
 /// <item><see cref="Look"/> — a window says which terminals it shows, focused, in the foreground of its
 /// active desktop (<c>process.look</c>). A fact, not a verdict: the window does not decide what was read,
 /// and the dwell is timed here, on the daemon's clock, from when the look was first heard.</item>
@@ -74,13 +74,18 @@ internal sealed class InboxFollow : IDisposable
 
     // ---- facts ------------------------------------------------------------------------------------
 
-    /// <summary>The user acted at a terminal: typed into it, or answered one of its surfaces.</summary>
-    public void Acted(string processId)
+    /// <summary>The user acted at a terminal: typed into it.</summary>
+    public void Acted(string processId) => Acted(processId, InboxRule.Fact.Acted);
+
+    /// <summary>The user answered a question or a surface of this terminal in place. Its other questions are not answered by that.</summary>
+    public void Answered(string processId) => Acted(processId, InboxRule.Fact.AnsweredAnother);
+
+    private void Acted(string processId, InboxRule.Fact fact)
     {
         var now = Now.UtcDateTime;
-        Apply(processId, InboxRule.Fact.Acted, n => n.UpdatedAt <= now);
+        Apply(processId, fact, n => n.UpdatedAt <= now);
         if (OutcomeOf(processId) is { } outcome && outcome.At <= now
-            && InboxRule.ForTurn(outcome, InboxRule.Fact.Acted) != InboxRule.Verdict.None)
+            && InboxRule.ForTurn(outcome, fact) != InboxRule.Verdict.None)
             SettleOutcome(processId, ActivityPublisher.WireMs(outcome.At));
     }
 

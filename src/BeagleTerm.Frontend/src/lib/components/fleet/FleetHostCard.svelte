@@ -10,7 +10,7 @@
   import type { FleetKind, FleetMachine, FleetReserveParams } from '$lib/types/fleet';
   import { FLEET_KINDS } from '$lib/types/fleet';
   import {
-    ageText, coresText, hostBar, memText, offlineText, surfaceColor, type BarResource, type HostGroup
+    ageText, awayText, coresText, hostBar, isSilent, memText, offlineText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
   import FleetSurfaceConnection from './FleetSurfaceConnection.svelte';
@@ -128,7 +128,7 @@
           <span class="surface-name">{m.name}</span>
           <span class="badge role">{m.role}</span>
           {#if surfaceTag(m)}<span class="badge">{surfaceTag(m)}</span>{/if}
-          <span class="state state-{m.state}" data-testid="fleet-surface-state">{offlineText(m, now) ?? STATE_TEXT[m.state] ?? m.state}</span>
+          <span class="state state-{m.state}" class:silent={isSilent(m)} data-testid="fleet-surface-state">{offlineText(m, now) ?? STATE_TEXT[m.state] ?? m.state}</span>
           {#if m.polledAt && m.state === 'unreachable'}
             <!-- Asked, not read: beside "unreachable", a bare "5s ago" says it was there five seconds ago. -->
             <span class="polled" title="When the daemon last asked this machine, and got no answer">last tried {ageText(m.polledAt, now)} ago</span>
@@ -138,7 +138,18 @@
           <FleetSurfaceConnection machine={m} />
         </div>
         {#if m.error}
-          <p class="surface-error" class:calm={m.state === 'asleep'} data-testid="fleet-surface-error">{m.error}</p>
+          <p class="surface-error" class:calm={m.state === 'asleep' || isSilent(m)} data-testid="fleet-surface-error">{m.error}</p>
+        {/if}
+        {#if m.away}
+          <ul class="queues" aria-label="Runs on {m.name} when it last answered" data-testid="fleet-surface-away">
+            {#each m.away.runs as run (run.id)}
+              <li class="queue">
+                <span class="queue-name">{run.name ?? run.id}{run.repo ? ` · ${run.repo}` : ''}</span>
+                <span class="queue-depth">{awayText(m.name, run, m.away.lastSeenAt, now)}</span>
+              </li>
+            {/each}
+            {#if m.away.omitted}<li class="queue-depth">and {m.away.omitted} more</li>{/if}
+          </ul>
         {/if}
         {#if m.noCoresWhy}
           <p class="queue-depth" data-testid="fleet-surface-no-cores">no cores to give now: {m.noCoresWhy}</p>
@@ -296,6 +307,7 @@
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
+  .state-unreachable.silent,
   .state-no-tman,
   .state-asleep,
   .surface-error.calm { color: var(--text-muted); }

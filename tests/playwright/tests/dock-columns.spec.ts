@@ -145,6 +145,40 @@ test.describe('Dock columns', () => {
     await page.screenshot({ path: test.info().outputPath('dock-columns-two-previews.png') });
   });
 
+  test('the buttons over an icon-wide column stand clear of its edges, at its narrowest too', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+    await addProcess(page);
+    await dockOne(page);
+    await clearBackgroundWork(page);
+    await dock(page).getByTestId('dock-view-menu').click();
+    await page.getByTestId('dock-column-type-compact').click();
+    await expect(column(page, 0)).toHaveAttribute('data-column-type', 'compact');
+    const gaps = () => dock(page).getByTestId('dock-bar').evaluate((bar) => {
+      const edge = bar.getBoundingClientRect();
+      const boxes = [...bar.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+      return { buttons: boxes.length, left: boxes[0].left - edge.left, right: edge.right - boxes.at(-1)!.right,
+        between: Math.min(...boxes.slice(1).map((b, i) => b.left - boxes[i].right)) };
+    });
+    const clear = async () => {
+      const g = await gaps();
+      expect(g.buttons).toBe(3);
+      expect(Math.min(g.left, g.right), JSON.stringify(g)).toBeGreaterThanOrEqual(4);
+      expect(g.between, JSON.stringify(g)).toBeGreaterThanOrEqual(0);
+      await expect(dock(page).getByTestId('dock-bar'), 'nothing but the buttons in the room they need').toHaveText(/^\W*$/);
+    };
+    await clear();
+    const handle = (await column(page, 0).getByTestId('dock-column-resize').boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 200, handle.y + 200, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await column(page, 0).boundingBox())!.width)).toBe(76);
+    await clear();
+    await column(page, 0).getByTestId('dock-column-resize').dblclick();
+    await dock(page).getByTestId('dock-view-menu').click();
+    await page.getByTestId('dock-column-type-preview').click();
+  });
+
   test('background work has no column of its own to pay for: an icon while it runs, hidden and shown like the rest', async ({ localPage: page }) => {
     test.setTimeout(150_000);
     await addProcess(page);

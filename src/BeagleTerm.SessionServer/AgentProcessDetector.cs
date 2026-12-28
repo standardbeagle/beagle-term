@@ -51,9 +51,7 @@ internal static class AgentProcessDetector
     internal static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
     {
         if (rootPid <= 0) return null;
-        var byParent = processes.ToLookup(p => p.ParentPid);
-        var byPid = new Dictionary<int, ProcInfo>();
-        foreach (var p in processes) byPid[p.Pid] = p;
+        var (_, byPid, byParent) = IndexOf(processes);
 
         // Breadth first, so the agent nearest the shell wins over something it spawned. Bounded: a
         // process table is a tree, but a pid reuse race can make it cyclic in a snapshot.
@@ -68,6 +66,27 @@ internal static class AgentProcessDetector
                 if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
         }
         return null;
+    }
+
+    private sealed record TableIndex(IReadOnlyList<ProcInfo> Of, Dictionary<int, ProcInfo> ByPid, ILookup<int, ProcInfo> ByParent);
+
+    /// <summary>The shared snapshot's index: built once for all the terminals that ask about it, dropped with it.</summary>
+    private static TableIndex? s_sharedIndex;
+
+    private static TableIndex IndexOf(IReadOnlyList<ProcInfo> processes)
+    {
+        if (Volatile.Read(ref s_sharedIndex) is { } known && ReferenceEquals(known.Of, processes)) return known;
+        var index = BuildIndex(processes);
+        // Only the shared table is asked about again; any other list is indexed for the one question.
+        if (ReferenceEquals(processes, Volatile.Read(ref s_shared))) Volatile.Write(ref s_sharedIndex, index);
+        return index;
+    }
+
+    private static TableIndex BuildIndex(IReadOnlyList<ProcInfo> processes)
+    {
+        var byPid = new Dictionary<int, ProcInfo>(processes.Count);
+        foreach (var p in processes) byPid[p.Pid] = p;
+        return new TableIndex(processes, byPid, processes.ToLookup(p => p.ParentPid));
     }
 
     internal static string? Match(ProcInfo p)
@@ -98,8 +117,8 @@ internal static class AgentProcessDetector
     internal static long? DescendantCpu(int rootPid, IReadOnlyList<ProcInfo> processes)
     {
         if (rootPid <= 0) return null;
-        var byParent = processes.ToLookup(p => p.ParentPid);
-        if (!processes.Any(p => p.Pid == rootPid)) return null;
+        var (_, byPid, byParent) = IndexOf(processes);
+        if (!byPid.ContainsKey(rootPid)) return null;
         var seen = new HashSet<int> { rootPid };
         var queue = new Queue<int>();
         queue.Enqueue(rootPid);
@@ -152,6 +171,7 @@ internal static class AgentProcessDetector
             var now = SharedClock.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerMillisecond;
             if (now - s_sharedAtMs >= 0 && now - s_sharedAtMs < maxAge.TotalMilliseconds) return s_shared;
             s_shared = SnapshotSource?.Invoke() ?? Snapshot();
+            s_sharedIndex = null;
             s_sharedAtMs = now;
             return s_shared;
         }
@@ -209,7 +229,7 @@ internal static class AgentProcessDetector
 
         private readonly object _lock = new();
         private readonly Dictionary<int, Cached> _cmdlines = new();
-        private readonly byte[] _stat = new byte[4096];
+        private readonly byte[] _stat = new byte[ProcFile.StatBytes];
         private readonly Func<long> _clockMs = clockMs ?? (() => Environment.TickCount64);
         private long _walk;
 
@@ -226,12 +246,12 @@ internal static class AgentProcessDetector
             {
                 var walk = ++_walk;
                 var nowMs = _clockMs();
-                foreach (var dir in Directory.EnumerateDirectories(root))
+                foreach (var pid in ProcFile.Pids(root))
                 {
-                    if (!int.TryParse(Path.GetFileName(dir.AsSpan()), out var pid)) continue;
                     try
                     {
-                        var n = ReadSmall(Path.Combine(dir, "stat"), _stat);
+                        var n = ProcFile.Read(root, pid, "stat"u8, _stat);
+                        if (n <= 0) continue; // it exited while we looked
                         if (ParseStat(_stat.AsSpan(0, n)) is not { } st) continue;
                         var comm = _stat.AsSpan(st.CommStart, st.CommLength);
                         if (!_cmdlines.TryGetValue(pid, out var cached) || cached.Start != st.Start
@@ -242,7 +262,7 @@ internal static class AgentProcessDetector
                             try
                             {
                                 CmdlinesRead++;
-                                args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                                args = File.ReadAllText(Path.Combine(root, pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
                             }
                             catch (IOException) { }
                             // comm is cut to 15 chars; argv[0] is the full name when the process has one.
@@ -263,16 +283,6 @@ internal static class AgentProcessDetector
             }
             return list;
         }
-    }
-
-    /// <summary>Reads a small file into <paramref name="buffer"/> without a stream or a string; returns its length.</summary>
-    private static int ReadSmall(string path, byte[] buffer)
-    {
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var total = 0;
-        int read;
-        while (total < buffer.Length && (read = RandomAccess.Read(handle, buffer.AsSpan(total), total)) > 0) total += read;
-        return total;
     }
 
     internal readonly record struct StatFields(int CommStart, int CommLength, int ParentPid, long Cpu, long Start);

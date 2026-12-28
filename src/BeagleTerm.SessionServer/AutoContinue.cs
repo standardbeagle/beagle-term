@@ -215,12 +215,13 @@ internal sealed class AutoContinue
         // Seen at its prompt (idle, quiet past QuietBeforeIdle): from then on its busy marker is a turn of its own.
         var seenAtPrompt = false;
         var last = "no verdict";
+        Outcome? Typed() => target.UserInputSeq != userSeq ? Outcome.UserTyped
+            : target.OtherInputSeq != otherSeq ? Outcome.OtherInput : null;
         while (true)
         {
             var changed = target.NextChange();
             if (!target.IsLive) return (Outcome.Exited, null);
-            if (target.UserInputSeq != userSeq) return (Outcome.UserTyped, null);
-            if (target.OtherInputSeq != otherSeq) return (Outcome.OtherInput, null);
+            if (Typed() is { } typed) return (typed, null);
             var now = _time.GetUtcNow();
             if (target.Activity(now.UtcDateTime) is not { } verdict) return (Outcome.Exited, null);
             if (verdict.State == ActivityClassifier.NeedsInput) return (Outcome.NeedsInput, null);
@@ -253,6 +254,8 @@ internal sealed class AutoContinue
             }
             if (now >= deadline)
             {
+                // Typed after the look above and before the clock was read: that ended it, not the time.
+                if (Typed() is { } late) return (late, null);
                 ServerLog.Log($"autoContinue: {target.Id} gave up after {ArmWait.TotalMinutes:0.#} min: never settled at its prompt (last: {last})");
                 return (Outcome.TimedOut, null);
             }

@@ -53,6 +53,7 @@ import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.sve
 import { processStore } from '$lib/stores/process.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { claudeRests } from '$lib/stores/claude-rests.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -227,6 +228,52 @@ describe('ClaudeChat whose daemon restarted', () => {
     expect(restart.textContent?.trim()).toBe('Resume');
   });
 
+  it.each([
+    ['while the old chat is still drawn', false],
+    ['after the old chat is gone', true]
+  ])('the automatic resume does not restart a chat the user already restarted (%s)', async (_when, unmounts) => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    // Cut off mid-turn, so it resumes by itself, once the read of its record has answered.
+    interrupt('proc-1', { continuable: { 'proc-1': { restart: true, continue: true, back: 'conversation' } } });
+    await settle();
+    const [read] = sent('process:transcript');
+    expect(onRestart).not.toHaveBeenCalled();
+
+    // The user does not wait for it.
+    (host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement).click();
+    if (unmounts) await destroy();
+    expect(onRestart).toHaveBeenCalledOnce();
+
+    deliver('process:transcript:result', {
+      correlationId: read.correlationId,
+      result: { found: true, cwd: '/src', resume: { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }
+    });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['comes back as its conversation', { restart: true, continue: true, back: 'conversation' }, 1],
+    ['does not come back', { restart: false, continue: false, why: 'not-run-again', back: 'none' }, 0],
+    ['restarts, without saying what that means (an older one)', { restart: true, continue: true }, 0]
+  ])('with a resume record, the server says it %s', async (_what, verdict, resumes) => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    interrupt('proc-1', {
+      resumable: { 'proc-1': { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }, continuable: { 'proc-1': verdict }
+    });
+    await settle();
+    const [read] = sent('process:transcript');
+    if (read) deliver('process:transcript:result', { correlationId: read.correlationId, result: { found: true, cwd: '/src' } });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(resumes);
+    // Not by itself is still on offer.
+    if (!resumes) expect(host!.querySelector('[data-testid="restart-recovered"]')?.textContent?.trim()).toBe('Resume');
+  });
+
   it('ignores an interruption of another process, and a reason that is not a restart', async () => {
     const session = await liveChat('proc-1');
     interrupt('proc-OTHER');
@@ -234,6 +281,21 @@ describe('ClaudeChat whose daemon restarted', () => {
     await settle();
     expect(session.isConnected).toBe(true);
     expect(host!.querySelector('[data-testid="recovered-transcript"]')).toBeNull();
+  });
+
+  it('taken off the desktop as dead, it discards nothing its host keeps', async () => {
+    const session = await liveChat('proc-1');
+    interrupt('proc-1');
+    await settle();
+    expect(session.agentMayRun).toBe(false);
+
+    session.keepOnHost = true;
+    session.close();
+    await destroy();
+    await settle();
+
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:transcript').filter((m) => m.forget)).toEqual([]);
   });
 
   it('closing it discards the persisted stream instead of killing a process that is gone', async () => {
@@ -563,12 +625,166 @@ describe('ClaudeChat Stop and dialogs', () => {
     }]);
   });
 
+  describe('what the CLI says in a turn', () => {
+    // Records of one real turn (CLI 2.1.358): one content block each, blocks of a message under its id, stop_reason always null.
+    const say = (id: string, text: string, extra: object = {}) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'text', text }], stop_reason: null }, parent_tool_use_id: null, ...extra });
+    const tool = (id: string, toolId: string) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'echo hi' } }], stop_reason: null } });
+    const toolResult = (toolId: string) =>
+      ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'hi' }] } });
+    const spoken = (session: AiChatSession) => session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const notes = (session: AiChatSession) => session.messages.filter((m) => m.role === 'system').map((m) => m.content);
+
+    it('keeps the text before a tool when more text follows it', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', "I'll run it."), tool('msg_1', 't1'), toolResult('t1'),
+        say('msg_2', 'It printed hi.'), tool('msg_2', 't2'), toolResult('t2'), say('msg_3', 'All done.'));
+      await settle();
+      expect(spoken(session)).toEqual(["I'll run it.", 'It printed hi.', 'All done.']);
+      expect(session.messages.filter((m) => m.isStreaming).map((m) => m.content)).toEqual(['All done.']);
+      output('proc-1', { type: 'result', subtype: 'success', is_error: false, result: 'All done.' });
+      await settle();
+      expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+      expect(notes(session)).toEqual([]);
+    });
+
+    it('keeps two texts of one message together, and leaves out what a subagent says', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'First.'), say('msg_sub', 'inner', { parent_tool_use_id: 't1' }), say('msg_1', 'Second.'));
+      await settle();
+      expect(spoken(session)).toEqual(['First.\n\nSecond.']);
+    });
+
+    it('says that a turn failed, and why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'),
+        { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (3)'] });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: Reached maximum number of turns (3)']);
+      expect(session.isProcessing).toBe(false);
+    });
+
+    it.each(['No such model.', 'No such model. '.repeat(50).trim()])('does not repeat a reason Claude has just said', async (reason) => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('x', reason), { type: 'result', subtype: 'success', is_error: true, result: reason });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed.']);
+    });
+
+    it('cuts a very long reason', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', { type: 'result', subtype: 'success', is_error: true, result: 'x'.repeat(5000) });
+      await settle();
+      expect(notes(session)[0].length).toBeLessThan(550);
+    });
+
+    it.each([
+      ['by its own reason', [], { terminal_reason: 'aborted_tools' }],
+      ['by the notice before it', [{ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }], {}]
+    ])('does not call a turn the user stopped a failure (%s)', async (_how, before, extra) => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'), ...before, { type: 'result', subtype: 'error_during_execution', is_error: true, ...extra });
+      await settle();
+      expect(notes(session)).toEqual([]);
+      // Only that turn: the next one can fail.
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: error during execution']);
+    });
+  });
+
+  describe('a call with several questions', () => {
+    const ask = {
+      type: 'control_request', request_id: 'q1',
+      request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'tq', input: { questions: [
+        { question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cold' }] },
+        { question: 'Which extras?', header: 'Extras', multiSelect: true, options: [{ label: 'wrap', description: 'In paper' }, { label: 'tracking' }] }
+      ] } }
+    };
+    const pick = (value: string) => host!.querySelector<HTMLInputElement>(`.question-card input[value="${value}"]`)!;
+    const button = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('.question-card button')].find((b) => b.textContent === name);
+    const write = (field: string, text: string) => {
+      const box = host!.querySelector<HTMLTextAreaElement>(`.question-card [data-field="${field}"] textarea`)!;
+      box.value = text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      return box;
+    };
+    const answers = () => inputs('proc-1').at(-1)!.response.response.updatedInput?.answers;
+
+    it('shows every option with its description, and sends one answer for each question', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      const card = host!.querySelector('.question-card')!;
+      for (const text of ['Claude is asking', 'Which color?', 'Warm', 'Which extras?', 'In paper']) expect(card.textContent).toContain(text);
+      expect(button('Decline')).toBeUndefined();
+
+      const before = inputs('proc-1').length;
+      pick('blue').click();
+      button('Send')!.click();
+      await settle();
+      expect(inputs('proc-1'), 'one question is still open').toHaveLength(before);
+      expect(card.querySelector('[data-testid="acp-question-problem"]')?.textContent).toMatch(/Extras/);
+
+      pick('tracking').click();
+      pick('wrap').click();
+      button('Send')!.click();
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'blue', 'Which extras?': 'wrap, tracking' });
+      expect(session.pendingQuestion).toBeNull();
+    });
+
+    it('takes own words instead of an option, and Enter sends them', async () => {
+      await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      pick('wrap').click();
+      const box = write('q0', 'teal');
+      await settle();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'teal', 'Which extras?': 'wrap' });
+    });
+
+    it('keeps what was filled in when the answer was refused', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      write('q0', 'teal');
+      pick('tracking').click();
+      await settle();
+      button('Send')!.click();
+      await settle();
+      deliver('process:error', { processId: 'proc-1', correlationId: sent('process:input').at(-1)!.correlationId, code: 'link-down', error: 'x' });
+      await settle();
+      expect(session.pendingQuestion?.requestId).toBe('q1');
+      expect(host!.querySelector('.question-card [role="alert"]')?.textContent)
+        .toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
+      expect(host!.querySelector<HTMLTextAreaElement>('[data-field="q0"] textarea')!.value).toBe('teal');
+      expect(pick('tracking').checked).toBe(true);
+      expect(button('Dismiss')).toBeTruthy();
+    });
+
+    it('Escape cancels it, and does not stop the turn', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      session.isProcessing = true;
+      await settle();
+      const before = inputs('proc-1').length;
+      pick('red').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle();
+      expect(session.pendingQuestion).toBeNull();
+      expect(inputs('proc-1').slice(before).map((i) => i.response?.response.behavior ?? i.request?.subtype)).toEqual(['deny']);
+    });
+  });
+
   it('a prompt whose answer cannot be sent is still dismissed', async () => {
     const session = openSession();
     mountChat(session);
     await settle();
     // Never spawned: no process to send to.
-    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: ['Which?'] };
+    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: [] };
     await settle();
 
     const cancel = [...host!.querySelectorAll('button')].find((b) => /cancel/i.test(b.textContent ?? ''));
@@ -826,6 +1042,7 @@ describe('ClaudeChat start lifecycle', () => {
     deliver('process:error', { processId: 'proc-1', code: 'held-elsewhere', correlationId, error: 'held' });
     await settle();
     expect(session.status).toBe('Held by another window');
+    expect(session.agentMayRun).toBe(true);
   });
 });
 
@@ -917,6 +1134,82 @@ describe('ClaudeChat turn state', () => {
     expect(session.messages.at(-1)?.content)
       .toBe('May not have been sent. Open the transcript to check before sending it again.');
     expect(session.inputValue).toBe('maybe');
+  });
+
+  describe('a permission answer that was refused', () => {
+    async function answered(session: AiChatSession, requestId: string): Promise<string> {
+      output('proc-1', writePrompt(requestId));
+      await settle();
+      [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      return sent('process:input').at(-1)!.correlationId;
+    }
+    const refuse = (correlationId: string, code: string) => deliver('process:error', { processId: 'proc-1', correlationId, code, error: 'x' });
+
+    it('is asked again: the CLI still waits on it', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      refuse(id, 'link-down');
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r1');
+      expect(session.messages.at(-1)?.content).toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
+    });
+
+    it('can be dismissed when it cannot be answered from here, and says why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r0'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-dismiss"]')).toBeNull();
+      [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      await settle();
+      refuse(sent('process:input').at(-1)!.correlationId, 'held-elsewhere');
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')?.textContent)
+        .toBe('Your answer was not sent. This chat is attached in another window.');
+      const writes = sent('process:input').length;
+      host!.querySelector<HTMLButtonElement>('[data-testid="permission-dismiss"]')!.click();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(sent('process:input')).toHaveLength(writes);
+      // The next one is a question of its own.
+      output('proc-1', writePrompt('r1'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')).toBeNull();
+    });
+
+    it('stays closed after Stop', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      session.settleTurnLocally('Stopped.');
+      refuse(id, 'link-down');
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+    });
+
+    it('never covers a question asked since', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      output('proc-1', writePrompt('r2'));
+      await settle();
+      refuse(id, 'held-elsewhere');
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r2');
+    });
+
+    it('stays closed when the CLI withdrew it, may have it, or is gone', async () => {
+      const session = await liveChat('proc-1');
+      const withdrawn = await answered(session, 'r1');
+      output('proc-1', { type: 'control_cancel_request', request_id: 'r1' });
+      refuse(withdrawn, 'link-down');
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      for (const code of ['delivery-uncertain', 'process-exited']) {
+        refuse(await answered(session, code), code);
+        await settle();
+        expect(session.pendingPermission).toBeNull();
+      }
+    });
   });
 
   it('a refusal of someone else\'s write is not this chat\'s', async () => {
@@ -1118,9 +1411,9 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
   const queue = (...items: object[]) => ({ items, paused: null, heldForUpgrade: false, interrupting: null });
 
   /** A live chat whose host keeps a queue (`queues` on the spawn answer), mid-turn. */
-  async function queueChat(processId = 'proc-1') {
+  async function queueChat(processId = 'proc-1', props: Record<string, unknown> = {}) {
     const session = openSession();
-    mountChat(session);
+    mountChat(session, props);
     await settle();
     const spawn = sent('process:spawn')[0];
     deliver('process:spawned', { correlationId: spawn.correlationId, processId, pid: 1, sessionManagerId: 'sm-1', queues: true });
@@ -1229,6 +1522,52 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(session.isProcessing).toBe(true);
   });
 
+  it('what the judge does shows also when it was told before the chat had its process, however often other queues change', async () => {
+    const session = openSession();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    const [spawn] = sent('process:spawn');
+    const others = () => { for (let i = 0; i < 40; i++) deliver('process:queue', { processId: `other-${i % 20}`, queue: queue(item('x', 'not mine')) }); };
+    for (let i = 0; i < 10; i++) others();
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), judge: { mode: 'ask', restsUntil: null } } });
+    for (let i = 0; i < 10; i++) others();
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(host!.querySelector<HTMLSelectElement>('[data-testid="thread-mode"]')?.value).toBe('ask');
+    expect(host!.textContent).not.toContain('not mine');
+  });
+
+  it('a chat that remounts while its process starts keeps what was told early', async () => {
+    const session = openSession();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    const [spawn] = sent('process:spawn');
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), judge: { mode: 'ask', restsUntil: null } } });
+    await destroy();
+    host!.remove();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(host!.querySelector<HTMLSelectElement>('[data-testid="thread-mode"]')?.value).toBe('ask');
+  });
+
+  it('a thread answered before its process has a name shows the message above the answer, and is not left working', async () => {
+    const session = createAiChatSession();
+    session.open({ thread: { threadOf: 'proc-1', threadItem: 'a', title: 'other work' } });
+    mountChat(session);
+    await settle();
+    const [spawn] = sent('process:spawn');
+    deliver('process:queue', { processId: 'proc-2', queue: queue(), sent: { ...item('a', 'other work'), state: 'delivered' } });
+    output('proc-2', { type: 'system', subtype: 'init', session_id: 'cli-2', model: 'm' });
+    output('proc-2', { type: 'assistant', message: { content: [{ type: 'text', text: 'done it' }] } });
+    output('proc-2', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(session.messages.filter((m) => m.role !== 'system').map((m) => m.content)).toEqual(['other work', 'done it']);
+    expect(session.isProcessing).toBe(false);
+  });
+
   it('sends a message through the daemon while a result waits to go with it, and a slash command as typed', async () => {
     const session = await queueChat();
     output('proc-1', { type: 'result', subtype: 'success', is_error: false });
@@ -1281,6 +1620,52 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(host!.querySelector('[data-testid="chat-thread-diff"]')).toBeNull();
   });
 
+  describe('the hint while typing', () => {
+    const judged = (mode = 'ask') => ({ processId: 'proc-1', queue: { ...queue(), judge: { mode, restsUntil: null } } });
+    const hint = () => host!.querySelector('[data-testid="thread-hint"]')?.textContent;
+    async function typed(session: { inputValue: string }, text: string, pauseMs = 1000) {
+      session.inputValue = text;
+      await settle();
+      await vi.advanceTimersByTimeAsync(pauseMs);
+      await settle();
+    }
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => { settingsStore.setClaudeThreadHint(false); vi.useRealTimers(); });
+
+    it('asks once the typing pauses, and goes when the text changes', async () => {
+      settingsStore.setClaudeThreadHint(true);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged());
+      await typed(session, 'write a change', 900);
+      await typed(session, 'write a changelog ', 900);
+      expect(sent('process:thread-hint')).toEqual([]);
+      await typed(session, 'write a changelog', 100);
+      const [req] = sent('process:thread-hint');
+      expect(req).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1', text: 'write a changelog' });
+      deliver('process:thread-hint:result', { correlationId: req.correlationId, title: 'Changelog' });
+      await settle();
+      expect(hint()).toBe('Looks separate: Changelog. Alt+Enter runs it in its own thread.');
+
+      await typed(session, 'write a changelog for v2', 0);
+      expect(hint()).toBeUndefined();
+      await typed(session, 'write a changelog for v2');
+      const second = sent('process:thread-hint')[1];
+      await typed(session, '', 0);
+      expect(sent('rpc:cancel')).toEqual([expect.objectContaining({ correlationId: second.correlationId })]);
+      deliver('process:thread-hint:result', { correlationId: second.correlationId, title: 'Late' });
+      await settle();
+      expect(hint()).toBeUndefined();
+    });
+
+    it.each([['the setting is off', false, 'ask'], ['the project checks nothing', true, 'off']])('sends nothing when %s', async (_, on, mode) => {
+      settingsStore.setClaudeThreadHint(on);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged(mode));
+      await typed(session, 'write a changelog for the last release', 5000);
+      expect(sent('process:thread-hint')).toEqual([]);
+    });
+  });
+
   it('a host that keeps no queue (an older daemon) leaves Enter as it was', async () => {
     const session = await liveChat('proc-1');
     press('first', session);
@@ -1297,6 +1682,114 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     mountChat(session);
     await settle();
     expect(sent('process:spawn')[0]).toMatchObject({ adoptQueueOf: 'old-proc' });
+  });
+});
+
+/** The recovered chat a restart replaced is deleted once the CLI continues it, and never when the CLI refused it. */
+describe('ClaudeChat that replaced a recovered chat', () => {
+  const RESUME = ['claude', '--resume', 'cli-old'];
+  const forgotten = () => sent('process:transcript').filter((p) => p.forget).map((p) => p.processId);
+  const spawned = (n: number, processId: string) => deliver('process:spawned', {
+    correlationId: sent('process:spawn')[n].correlationId, processId, pid: 1, sessionManagerId: 'sm-1'
+  });
+  const init = (processId: string) => output(processId, { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+
+  async function restarted() {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    spawned(0, 'proc-1');
+    await settle();
+    return session;
+  }
+
+  it('deletes it once the CLI is up in the same conversation', async () => {
+    await restarted();
+    expect(forgotten()).toEqual([]);
+    init('proc-1');
+    await settle();
+    expect(forgotten()).toEqual(['old-proc']);
+  });
+
+  it('keeps it when the CLI refused the conversation, also after a remount and a close', async () => {
+    const session = await restarted();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+    expect(sent('process:spawn')).toHaveLength(2);
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+
+    // The CLI announces itself on every turn, so a remount must not bring the deletion back.
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+
+    // Only the refused spawn's own empty transcript went.
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+
+  it.each([
+    ['after the chat was remounted', false],
+    ['while no chat was mounted', true]
+  ])('keeps it and starts a fresh conversation when the CLI refuses %s', async (_, hidden) => {
+    const session = await restarted();
+    await destroy();
+    if (hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    if (!hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+
+    expect(session.resumeRefused).toBe(true);
+    expect(sent('process:spawn')).toHaveLength(2);
+    expect(sent('process:spawn')[1].args).not.toContain('--resume');
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+
+  it('a continuation held for the CLI survives a remount, and goes once the CLI is up', async () => {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    deliver('process:spawned', {
+      correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1',
+      continue: { text: 'Go on.' }
+    });
+    await settle();
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    const told = () => inputs('proc-1').filter((r) => r.type === 'user').length;
+    expect(told()).toBe(0);
+    init('proc-1');
+    await settle();
+    expect(told()).toBe(1);
+  });
+
+  it('says a CLI ended that exited while no chat was mounted', async () => {
+    const session = await restarted();
+    init('proc-1');
+    await settle();
+    await destroy();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 3 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    expect(session.isConnected).toBe(false);
+    expect(session.status).toBe('Exited (3)');
+    expect(sent('process:spawn')).toHaveLength(1);
   });
 });
 
@@ -1435,6 +1928,46 @@ describe('ClaudeChat handover to a terminal', () => {
     await settle();
     expect(session.messages.some((m) => /Continued in a terminal/.test(m.content))).toBe(true);
     expect(session.messages.some((m) => /could not resume/.test(m.content))).toBe(false);
+  });
+});
+
+describe('ClaudeChat whose connection was replaced under a running CLI', () => {
+  it('attaches again under the manager it has now, and stops nothing', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { onRestart });
+    mockSend.mockClear();
+    session.requestRecheck('sm-2');
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(onRestart.mock.calls[0]).toEqual([expect.objectContaining({ attachProcessId: 'proc-1' }), { quiet: true, sessionManagerId: 'sm-2' }]);
+    session.close();
+    await destroy();
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('waits for an attach that is still out, then attaches again: the answer may come from the connection that is gone', async () => {
+    const onRestart = vi.fn();
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    session.requestRecheck('sm-1');
+    await settle();
+    expect(onRestart).not.toHaveBeenCalled();
+    deliver('process:attached', { processId: 'proc-1', status: 'running' });
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(session.recheckPending).toBe(false);
+  });
+
+  it('does not wait for an attach under a manager that has been replaced', async () => {
+    const onRestart = vi.fn();
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    session.requestRecheck('sm-2');
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ attachProcessId: 'proc-1' }), { quiet: true, sessionManagerId: 'sm-2' });
   });
 });
 

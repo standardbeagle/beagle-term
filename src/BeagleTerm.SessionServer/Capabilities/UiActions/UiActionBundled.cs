@@ -8,12 +8,17 @@ namespace BeagleTerm.SessionServer.Capabilities.UiActions;
 /// </summary>
 internal static class UiActionBundled
 {
+    internal const string StartAgent = "start-agent";
     internal const string NewAgentHere = "new-agent-here";
     internal const string RemoveWorktree = "remove-worktree";
 
     /// <param name="bctl">The tool directory's bctl, or its bare name when this install has none beside the daemon.</param>
     internal static IReadOnlyList<UiAction> For(string bctl) =>
     [
+        new(StartAgent, "Start an agent…",
+            "Start a coding agent in a folder on this computer",
+            [UiActionRules.TargetHost, UiActionRules.TargetPalette],
+            UiActionRules.WhenAny, [bctl, "agent-here", "start"], UiActionRules.SourceBundled),
         new(NewAgentHere, "New agent here…",
             "Start an agent in a new git worktree of this folder",
             [UiActionRules.TargetFolder, UiActionRules.TargetProject, UiActionRules.TargetPalette],

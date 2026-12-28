@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CommandHelpAtCursor, ParameterHelp } from '$lib/types/command-help';
 import {
-  countBareWords, likelySet, parameterHints, shouldAutoStartTour, tipAt, TIPS, typedParameters, withParameter,
+  countBareWords, likelySet, parameterHints, tipAt, TIPS, typedParameters, withParameter,
 } from './assist-model';
 
 function param(name: string, extra: Partial<ParameterHelp> = {}): ParameterHelp {
@@ -53,7 +53,7 @@ describe('parameter hints', () => {
   });
 });
 
-describe('tips and tour', () => {
+describe('tips', () => {
   it('cycles tips in both directions', () => {
     expect(tipAt(0)).toBe(TIPS[0]);
     expect(tipAt(TIPS.length)).toBe(TIPS[0]);
@@ -62,14 +62,5 @@ describe('tips and tour', () => {
 
   it('one tip says where Settings and Exit are', () => {
     expect(TIPS.some((t) => t.includes('Settings') && t.includes('Ctrl+,') && t.includes('Exit'))).toBe(true);
-  });
-
-  it('opens the tour by itself only once, when on, loaded, and not automated', () => {
-    const base = { enabled: true, seen: false, loaded: true, automated: false };
-    expect(shouldAutoStartTour(base)).toBe(true);
-    expect(shouldAutoStartTour({ ...base, seen: true })).toBe(false);
-    expect(shouldAutoStartTour({ ...base, enabled: false })).toBe(false);
-    expect(shouldAutoStartTour({ ...base, loaded: false })).toBe(false);
-    expect(shouldAutoStartTour({ ...base, automated: true })).toBe(false);
   });
 });

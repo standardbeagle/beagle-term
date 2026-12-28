@@ -179,7 +179,6 @@
     gap: 6px;
   }
   .canvas {
-    overflow-x: auto;
     border: 1px solid var(--border-color);
     border-radius: 4px;
     background: var(--bg-secondary);

@@ -96,7 +96,11 @@ public class HostPreflightTests
     public void TheTerminal_NamesTheAliasOrTheDistro_AndNeverAnOption()
     {
         Assert.Equal(["ssh", "-t", "box"], HostTerminal.For(
-            new WorkspaceTransportConfig { Hostname = "10.0.0.9", HostAlias = "box", Port = 2200 }, "true")!.Take(3));
+            new WorkspaceTransportConfig { Hostname = "10.0.0.9", HostAlias = "box", PortIsDefaulted = true }, "true")!.Take(3));
+        // bob@box:2222 is not what the alias alone would reach: the same user, port and key as the connection's.
+        Assert.Equal(["ssh", "-t", "-p", "2222", "-i", "~/.ssh/bob", "-l", "bob", "box"], HostTerminal.Plain(new WorkspaceTransportConfig
+            { Hostname = "10.0.0.9", HostAlias = "box", Port = 2222, Username = "bob", IdentityFiles = ["~/.ssh/bob"] }));
+        Assert.Null(HostTerminal.Plain(new WorkspaceTransportConfig { Hostname = "-oProxyCommand=x", Username = "-x" }));
         Assert.Equal(["wsl.exe", "-d", "Ubuntu-26.04", "-e", "sh", "-c"],
             HostTerminal.For(new WslTransportConfig { Distro = "Ubuntu-26.04" }, "true")!.Take(6));
         Assert.Null(HostTerminal.For(new WorkspaceTransportConfig { Hostname = "-oProxyCommand=x", PortIsDefaulted = true }, "true"));

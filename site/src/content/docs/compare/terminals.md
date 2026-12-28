@@ -32,4 +32,4 @@ Terminal emulators mostly own the window and the rendering. BeagleTerm adds a se
 
 - Rendering speed, theming, and plugin ecosystems are more mature in WezTerm, kitty, and Ghostty.
 - Wave, WezTerm, and kitty already run on macOS, where BeagleTerm is an untested preview.
-- Wave's `wsh file` and kitty's `transfer` kitten cover file transfer in directions BeagleTerm does not, such as download.
+- Wave provides `wsh file`, and kitty provides the `transfer` kitten. BeagleTerm supports file and folder uploads and downloads through its session hosts.

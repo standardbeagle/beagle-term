@@ -1,0 +1,183 @@
+// The fleet's leases when another session server takes this one's socket path (SessionServer.Endpoint.cs, BecomeDisplacedAsync and
+// PathTakenDuringHandover; FleetRpcHandler.Displaced.cs; FleetLeaseNotes; docs/features/fleet-leases.md).
+//
+// The server that lost its path stays for the terminals it runs, and some of them hold leases. The other server has read the same
+// fleet-leases.json, so both have those leases in memory, and each used to write its whole table over the other's on every change.
+//
+// The protection: once a server knows that it has lost the path it never writes the table again, grants nothing and ends what still
+// waits in it, for nobody would tell that waiter of a machine the other server gives it. What its own terminals do with the leases
+// they hold (a renewal, a release, an exit) goes into a note beside the file, which the other server takes into its table on its sweep.
+//
+// Two machines. runner-a: t1 holds it in the first server (l1) and t2 may wait for it there (q1); a terminal of the other server asks
+// for it (x). runner-b: a terminal of the other server takes it (w).
+//
+// Left out: what the first server grants, ends or writes in the seconds before it notices. A lease it grants then is not known to
+// the other server, one that ends then stands there until its TTL, and its write can replace the file until the other server's next
+// one. Also left out: a note that cannot be written (FleetDisplacedTests), and an expiry, which is not sent: the other server's copy
+// runs out by itself.
+//
+// Safety: what the other server granted stays on file (`a-grant-stays`), a machine that a terminal of the first server still uses is
+// given to nobody else (`one-holder`), and an end reaches the other server (`an-end-arrives`).
+// Each protection has a variant without it, and together they are how it was before:
+//   variant `whole-table`   the first server writes its whole table when a lease of its own ends: otherTakes, notices, takesB, releases
+//   variant `lost-end`      a release in the first server is told to nobody: otherTakes, notices, releases
+//   variant `not-renewed`   nor is a renewal, and the lease runs out in the other server: otherTakes, notices, asksA, runsOut
+//
+// Driven over two FleetRpcHandler objects on one lease file, on one test clock.
+model "fleet-displaced"
+fixture "two-servers-one-lease-file"
+
+actor "old" role="old"
+actor "other" role="other"
+
+machine "Path" {
+    state "Own" initial=#true terminal=#true observe="the first server serves the path, alone"
+    state "Taken" terminal=#true observe="the other server serves it, and the first does not know"
+    state "Noticed" terminal=#true observe="the first server knows that it has lost the path"
+    instance "path"
+
+    action "otherTakes" environment=#true description="another server binds the path and reads the lease file" {
+        move from="Own" to="Taken"
+        roles "other"
+        effect instance="r1" from="Absent" to="Held"
+    }
+    action "notices" environment=#true description="the first server asks its path who answers there" {
+        move from="Taken" to="Noticed"
+        roles "old"
+        requires "q1 is Absent" bound=#true
+    }
+    action "noticesWithAWaiter" environment=#true description="the same, while a terminal of its own waits for runner-a: that wait ends" {
+        move from="Taken" to="Noticed"
+        roles "old"
+        requires "q1 is Waits" bound=#true
+        effect instance="q1" from="Waits" to="Ended"
+        effect instance="note" from="None" to="Written"
+    }
+}
+
+machine "OldLease" {
+    state "Held" initial=#true terminal=#true observe="the first server's fleet.status has l1 held on runner-a"
+    state "Ended" terminal=#true observe="it is gone from there"
+    instance "l1"
+
+    action "renews" environment=#true description="its holder renews it in the first server, and a minute and a half passes" {
+        move from="Held" to="Held"
+        roles "old"
+        clock by="PT1M30S"
+        requires "path is Noticed" bound=#true
+        effect instance="note" from="Written" to="None"
+    }
+    action "releases" environment=#true description="its holder releases it in the first server" {
+        move from="Held" to="Ended"
+        roles "old"
+        requires "path is Noticed" bound=#true
+        effect instance="note" from="None" to="Written"
+    }
+    action "exits" environment=#true description="its holder's terminal ends" {
+        move from="Held" to="Ended"
+        roles "old"
+        requires "path is Noticed" bound=#true
+        effect instance="note" from="None" to="Written"
+    }
+}
+
+machine "OldWaiter" {
+    state "Absent" initial=#true terminal=#true observe="the first server's fleet.status has no lease of t2's, and none ended"
+    state "Waits" terminal=#true observe="the first server's fleet.status has its lease queued"
+    state "Ended" terminal=#true observe="its lease has gone from there"
+    instance "q1"
+
+    action "waits" environment=#true description="t2 asks the first server for runner-a, which t1 holds" {
+        move from="Absent" to="Waits"
+        roles "old"
+        requires "path is Own" bound=#true
+    }
+    action "isRefused" environment=#true description="t2 asks a server that has lost its path for runner-b, and to add a machine: both are refused (displaced)" {
+        move from="Absent" to="Absent"
+        move from="Ended" to="Ended"
+        roles "old"
+        requires "path is Noticed" bound=#true
+    }
+}
+
+machine "Note" {
+    state "None" initial=#true terminal=#true observe="no note lies beside the lease file"
+    state "Written" observe="one does, and the other server has not swept since"
+    instance "note"
+
+    action "sweeps" environment=#true description="fifteen seconds pass: the other server takes the notes; runner-a is still held" {
+        move from="Written" to="None"
+        roles "other"
+        clock by="PT15S"
+        requires "l1 is Held" bound=#true
+    }
+    action "sweepsTheEnd" environment=#true description="the same after l1 has ended: runner-a passes to whoever waits for it in the other server" {
+        move from="Written" to="None"
+        roles "other"
+        clock by="PT15S"
+        requires "l1 is Ended" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+        effect instance="x" from="Waits" to="Holds"
+    }
+}
+
+machine "OtherCopy" {
+    state "Absent" initial=#true terminal=#true observe="there is no other server"
+    state "Held" terminal=#true observe="the other server's fleet.status has l1 held on runner-a"
+    state "Ended" terminal=#true observe="it is gone from there"
+    instance "r1"
+}
+
+machine "OtherAsk" {
+    state "Absent" initial=#true terminal=#true observe="nobody has asked the other server for runner-a"
+    state "Waits" terminal=#true observe="its fleet.status has the lease queued"
+    state "Holds" terminal=#true observe="its fleet.status has the lease held"
+    instance "x"
+
+    action "asksA" environment=#true description="a terminal of the other server asks for runner-a, which l1 holds there" {
+        move from="Absent" to="Waits"
+        roles "other"
+        requires "path is Noticed and r1 is Held" bound=#true
+    }
+    action "takesA" environment=#true description="the same once l1 has ended there" {
+        move from="Absent" to="Holds"
+        roles "other"
+        requires "path is Noticed and r1 is Ended" bound=#true
+    }
+}
+
+machine "OtherGrant" {
+    state "Absent" initial=#true terminal=#true observe="nobody has asked the other server for runner-b"
+    state "OnFile" terminal=#true observe="fleet-leases.json has the lease the other server granted"
+    state "Lost" terminal=#true observe="it was granted, and the file does not have it"
+    instance "w"
+
+    action "takesB" environment=#true description="a terminal of the other server asks for runner-b, which is free" {
+        move from="Absent" to="OnFile"
+        roles "other"
+        requires "path in (Taken, Noticed)" bound=#true
+    }
+}
+
+invariant "a-grant-stays" "not (w is Lost)"
+invariant "one-holder" "l1 is Held => not (x is Holds)"
+invariant "an-end-arrives" "(l1 is Ended and note is None) => r1 is Ended"
+
+variant "whole-table" expect="a-grant-stays" description="the first server writes its whole table into the file when a lease of its own ends" {
+    add "OldLease.releases" {
+        effect instance="w" from="OnFile" to="Lost"
+    }
+}
+variant "lost-end" expect="an-end-arrives" description="a lease that is released in the first server ends there only" {
+    remove "OldLease.releases" "effect" instance="note" from="None"
+}
+variant "not-renewed" expect="one-holder" description="a renewal in the first server stays there, so its lease runs out in the other one" {
+    add "OtherCopy" {
+        action "runsOut" environment=#true description="two minutes pass, and the other server has heard nothing of l1" {
+            move from="Held" to="Ended"
+            roles "other"
+            requires "path is Noticed and l1 is Held" bound=#true
+            effect instance="x" from="Waits" to="Holds"
+        }
+    }
+}

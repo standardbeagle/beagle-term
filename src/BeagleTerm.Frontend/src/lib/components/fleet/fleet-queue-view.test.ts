@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FleetAllocation, FleetMachine, FleetSnapshot } from '$lib/types/fleet';
 import {
-  bottleneckBadge, noticeProjects, noticeRuns, predictedText, priorityText, projectQueues, queueNoticeOf, startNowQuestion,
+  bottleneckBadge, noticeProjects, noticeRuns, predictedText, priorityText, projectQueues, queueNoticeOf, startNowOutcome, startNowQuestion,
   startNowStatus, stepPriority, trustModes, waitedText, NO_PROJECT
 } from './fleet-queue-view';
 
@@ -23,6 +23,15 @@ function snap(allocations: FleetAllocation[]): FleetSnapshot {
 }
 
 describe('the queue, by project', () => {
+  it('calls a folder a folder: it is no project, and no project of the same name', () => {
+    const allocations = [run('a1', { repo: 'proj-a' }), run('f1', { repo: 'proj-a', repoIsFolder: true })];
+    const groups = projectQueues(snap(allocations));
+    expect(groups.map((g) => [g.label, g.named])).toEqual([['folder proj-a', false], ['proj-a', true]]);
+    // A notice sends the user to lower a project's priority: a folder has none.
+    expect(noticeProjects(snap([allocations[1]]), 'build-a')).toEqual([]);
+    expect(noticeProjects(snap([allocations[0]]), 'build-a')).toEqual(['proj-a']);
+  });
+
   it('groups waiting tman runs by project, a project with a false bottleneck first, runs by priority then wait', () => {
     const groups = projectQueues(snap([
       run('a1', { repo: 'proj-a', priority: 0, queuedAt: NOW - 5 * min }),
@@ -70,6 +79,10 @@ describe('the queue, by project', () => {
     expect(startNowQuestion([run('a'), run('b')])).toContain('2 waiting runs');
     expect(startNowStatus(run('w', { startNowAt: NOW, waitingOn: 'memory pressure' }))).toBe('start-now asked · waiting on memory pressure');
     expect(startNowStatus(run('w'))).toBe('');
+    expect(startNowOutcome('it', null, null)).toBeNull();
+    expect(startNowOutcome('it', 'memory pressure', null)).toBe('it still waits on memory pressure.');
+    expect(startNowOutcome('it', 'memory pressure', 'Not signed.')).toBe('it still waits on memory pressure and may go back in line behind a protected run. Not signed.');
+    expect(startNowOutcome('it', null, 'Not signed.')).toBe('it may go back in line behind a protected run. Not signed.');
   });
 
   it('lists each machine’s trust switch, read only', () => {

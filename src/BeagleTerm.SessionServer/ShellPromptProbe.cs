@@ -97,7 +97,7 @@ internal static class ShellPromptProbe
     private static bool LooksLikeQuestion(string line) =>
         line.Length > 0 && (line[^1] is '?' or ':' or ']' || ActivityClassifier.IsQuestion(line));
 
-    private static bool EndsLikeAPrompt(string line) =>
+    internal static bool EndsLikeAPrompt(string line) =>
         line.Length > 0 && (line[^1] is '$' or '#' or '%' or '>' or '❯' or '➜' or 'λ' or '»' or '›' or (>= '\uE0A0' and <= '\uE0D7')
             || line[0] is '➜' or '❯');
 

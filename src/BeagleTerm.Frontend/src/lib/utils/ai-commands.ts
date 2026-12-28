@@ -29,14 +29,14 @@ const BUILTIN_SLASH_COMMANDS: { name: string; usage?: string; description: strin
 	{ name: '/ls', description: 'List PTY sessions' },
 	{ name: '/attach', usage: '<id>', description: 'Reattach to session' },
 	{ name: '/detach', description: 'Detach current session' },
-	{ name: '/bg', description: 'Background current session' },
+	{ name: '/bg', description: 'Say how to minimize an inline terminal' },
 	{ name: '/fg', usage: '<id>', description: 'Foreground a session' },
 	{ name: '/kill', usage: '<id>', description: 'Kill a session' },
 	{ name: '/rename', usage: '<name>', description: 'Rename current session' },
 	{ name: '/download', usage: '<path>', description: 'Download file from remote' },
 	{ name: '/upload', usage: '[path]', description: 'Upload a file to the remote (no path: choose files)' },
-	{ name: '/sync', usage: 'up [dir]', description: 'Upload a local folder to the remote CWD (no path: choose folders)' },
-	{ name: '/doctor', description: 'Run connection diagnostics' },
+	{ name: '/sync', usage: 'up [folder] [remote-dir] | down <remote-dir> [local-dir]', description: 'Copy a folder to the host (up; no path: choose folders) or from it to this computer (down)' },
+	{ name: '/doctor', usage: '[host]', description: 'Run connection diagnostics' },
 	{ name: '/report', description: 'Report a problem (local, nothing is sent)' },
 	{ name: '/feedback', description: 'Send feedback (you review it first; GitHub issue or BeagleTerm)' },
 	{ name: '/help', description: 'Show this help' },
@@ -90,6 +90,15 @@ function editDistance(a: string, b: string): number {
 export function isSlashCommandShape(input: string): boolean {
 	const first = input.trim().split(/\s+/)[0] ?? '';
 	return /^\/[a-zA-Z][\w-]*$/.test(first);
+}
+
+/** The slash commands that start something, or read or write a file, where the prompt is. The rest are the window's own. */
+const AT_PROMPT = new Set(['/x', '/claude', '/acp', '/edit', '/tile', '/task', '/ssh', '/docker', '/view', '/db',
+	'/upload', '/download', '/sync']);
+
+/** Whether `input` is a slash command that acts on the machine and folder the prompt names. */
+export function runsAtPrompt(input: string): boolean {
+	return AT_PROMPT.has(input.trim().split(/\s+/)[0]?.toLowerCase() ?? '');
 }
 
 /**

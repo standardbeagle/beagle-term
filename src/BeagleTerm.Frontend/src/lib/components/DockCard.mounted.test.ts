@@ -46,7 +46,7 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: 
 import { mount, unmount, tick } from 'svelte';
 import DockCard from './DockCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
-import { interviewPopup } from '$lib/stores/interview-popup.svelte';
+import { noticeColumn, surfaceItemKey } from '$lib/stores/notice-column.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -109,7 +109,7 @@ describe('DockCard interview button', () => {
 
   beforeEach(() => {
     surfaces.reset();
-    interviewPopup.reset();
+    noticeColumn.reset();
   });
 
   it("shows the docked agent's interview as a button in the card's row, outside the miniature, and opens the popup", async () => {
@@ -125,7 +125,7 @@ describe('DockCard interview button', () => {
     expect(chip!.closest('[data-testid="dock-interviews"]')).not.toBeNull();
     chip!.click();
     chip!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    expect(interviewPopup.target).toEqual({ ownerProcessId: 'd1', id: 'iv-1' });
+    expect(noticeColumn.otherKey).toBe(surfaceItemKey({ ownerProcessId: 'd1', id: 'iv-1' }));
     expect(onUndock).not.toHaveBeenCalled();
   });
 
@@ -163,13 +163,14 @@ describe('DockCard docked-app surface', () => {
     const card = host!.querySelector<HTMLElement>('[data-testid="dock-card"]')!;
     card.click();
     expect(onUndock).toHaveBeenCalledTimes(1);
-    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    // Enter and Space are the browser's own on a button: a click of it (dock.spec and dock-situations press the keys).
+    const button = card.querySelector<HTMLButtonElement>('.dock-open')!;
+    expect([button.tagName, button.type]).toEqual(['BUTTON', 'button']);
+    button.click();
     expect(onUndock).toHaveBeenCalledTimes(2);
-    card.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    expect(onUndock).toHaveBeenCalledTimes(3);
     // The ↗ does the card's act, and does not also bubble a second one.
     host!.querySelector<HTMLButtonElement>('.dock-restore')!.click();
-    expect(onUndock).toHaveBeenCalledTimes(4);
+    expect(onUndock).toHaveBeenCalledTimes(3);
   });
 
   it('shows Close instead of Shut down when there is something gone to clear', async () => {
@@ -378,9 +379,31 @@ describe('DockCard identity and details', () => {
     expect(host!.querySelector('.dock-name')?.textContent).toBe('alpha');
     expect(host!.querySelector('[data-testid="dock-branch"]')?.textContent).toBe('feat/alpha');
     expect(host!.querySelector('[data-testid="dock-mark"]')?.getAttribute('data-mark')).toBe('Cl');
-    expect(card.getAttribute('aria-label')).toBe('Claude Code: alpha, feat/alpha — Working; claude');
+    expect(card.querySelector<HTMLButtonElement>('.dock-open')!.getAttribute('aria-label')).toBe('Claude Code: alpha — working; claude, feat/alpha');
     // The native tooltip is gone; the hover card replaces it.
     expect(card.hasAttribute('title')).toBe(false);
+  });
+
+  it('is named by the words it shows, in the order it shows them', async () => {
+    h.activity.set('d2', { state: 'working', agent: 'claude', title: '✳ Fix the dock' });
+    render({ process: pty });
+    await settle();
+    const name = host!.querySelector('[aria-label^="Claude Code: "]')!.getAttribute('aria-label')!;
+    let from = 0;
+    for (const part of ['dock-lead', 'dock-state', 'dock-branch']) {
+      const shown = host!.querySelector(`[data-testid="${part}"]`)!.textContent!.trim();
+      const at = name.toLowerCase().indexOf(shown.toLowerCase(), from);
+      expect(at, `"${shown}" is not in "${name}" after what is shown before it`).toBeGreaterThanOrEqual(0);
+      from = at + shown.length;
+    }
+  });
+
+  it('has its own controls beside the button that brings it back, never inside one', async () => {
+    render({ process: pty, onShutdown: vi.fn(), menuItems: () => [] });
+    await settle();
+    const controls = [...host!.querySelectorAll('button')];
+    expect(controls.length).toBeGreaterThan(1);
+    expect(controls.filter((b) => b.parentElement!.closest('button, [role="button"]'))).toEqual([]);
   });
 
   it('opens the details after a short rest, keeps them while the pointer is on them, and never on a pass-over', async () => {
@@ -405,7 +428,7 @@ describe('DockCard identity and details', () => {
     const tip = document.querySelector('[data-testid="dock-hover"]') as HTMLElement;
     expect(tip).not.toBeNull();
     expect(tip.getAttribute('role')).toBe('tooltip');
-    expect(card.getAttribute('aria-describedby')).toBe(tip.id);
+    expect(card.querySelector<HTMLButtonElement>('.dock-open')!.getAttribute('aria-describedby')).toBe(tip.id);
     expect(tip.querySelector('[data-row="waiting"] .value')?.textContent).toBe('Allow edit?');
     expect(tip.querySelector('[data-row="desktop"] .value')?.textContent).toBe('Work');
     expect(tip.querySelector('[data-row="project"] .value')?.textContent).toBe('alpha · feat/alpha');

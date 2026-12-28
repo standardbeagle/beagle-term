@@ -24,6 +24,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     internal const string Cancel = "server.cancelShutdown";
     internal const string Status = "server.shutdownStatus";
     internal const string PreviewMethod = "server.shutdownPreview";
+    internal const string GoOn = "server.replaceWithoutText";
 
     private readonly ShutdownPlanner _planner;
 
@@ -35,9 +36,10 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
         Register("server.cancelShutdown", RpcWork.Plumbing, HandleCancel);
         Register("server.shutdownStatus", RpcWork.Plumbing, HandleStatus);
         Register("server.shutdownPreview", RpcWork.Plumbing, HandlePreview);
+        Register("server.replaceWithoutText", RpcWork.Plumbing, HandleGoOn);
     }
 
-    internal static bool Handles(string method) => method is Announce or Cancel or Status or PreviewMethod;
+    internal static bool Handles(string method) => method is Announce or Cancel or Status or PreviewMethod or GoOn;
 
     /// <summary>Why a request was refused, or null when it may act. Who the caller is comes from <see cref="CallerIdentity"/>, never from a claim.</summary>
     internal static string? WhyRefused(ServerClient client, JsonRpcRequest request, out string requestedBy)
@@ -84,7 +86,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
             Flag(request, "whenIdle"), Flag(request, "immediately"),
             request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle"),
-            LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request)), ct);
+            LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request), AskUnsaved: Flag(request, "askUnsaved"))
+            { RequesterGone = () => !client.IsLiveHolder, Resumes = Flag(request, "resumes") }, ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.
@@ -98,9 +101,33 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
             return;
         }
-        var (cancelled, why, id) = _planner.Cancel(request.GetStringParam("id"), by, request.GetStringParam("reason"));
+        var (cancelled, why, id) = _planner.Cancel(request.GetStringParam("id"), by, request.GetStringParam("reason"),
+            notComing: Flag(request, "notComing"));
         if (!request.IsNotification)
             await client.ReplyAsync(request, new { cancelled, reason = why, id, instanceId = SessionServer.InstanceId }, ct);
+    }
+
+    /// <summary>
+    /// The user's answer to a plan that asks (<c>plan.unsaved</c>): go on without the text of the shells in <c>processIds</c>, the ones
+    /// the question named. <c>accepted: false</c> when that plan no longer asks.
+    /// </summary>
+    private async Task HandleGoOn(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (WhyRefused(client, request, out _) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
+            return;
+        }
+        string[] shells = request.GetParam("processIds") is { ValueKind: JsonValueKind.Array } ids
+            ? [.. ids.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!)] : [];
+        if (request.GetStringParam("id") is not { Length: > 0 } id || shells.Length == 0)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "id and processIds name the plan and its unsaved terminals", new { reason = "bad-answer" }, ct);
+            return;
+        }
+        var accepted = await _planner.GoOnWithoutAsync(id, shells);
+        if (!request.IsNotification)
+            await client.ReplyAsync(request, new { accepted, plan = _planner.Current()?.Wire(), instanceId = SessionServer.InstanceId }, ct);
     }
 
     private async Task HandleStatus(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -121,7 +148,19 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         // `liveUpgrade`: the requester will try the replace live — answer what that would cut off (LiveUpgradeReadiness).
-        await client.ReplyAsync(request, _planner.Preview(Flag(request, "liveUpgrade")).Wire(), ct);
+        // `saveScreens`: also save what the shells it ends show, and say of each whether that is on disk. Not for a terminal's program:
+        // the work is the server's own of each minute, but it is up to ten seconds of it.
+        if (!Flag(request, "saveScreens"))
+        {
+            await client.ReplyAsync(request, _planner.Preview(Flag(request, "liveUpgrade")).Wire(), ct);
+            return;
+        }
+        if (WhyRefused(client, request, out _) is { } refused)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
+            return;
+        }
+        await client.ReplyAsync(request, (await _planner.PreviewAndSaveAsync(Flag(request, "liveUpgrade"))).Wire(), ct);
     }
 
     private static object WithFlags(ShutdownPlanView plan, bool alreadyPending) => new

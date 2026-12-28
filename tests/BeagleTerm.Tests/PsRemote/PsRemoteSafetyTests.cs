@@ -57,6 +57,38 @@ public class PsRemoteSafetyTests
         Assert.Null(PsRemoteTerminalPolicy.RefusalFor(command, "srv01"));
     }
 
+    [Theory]
+    [InlineData("vim notes.txt", "vim", "notes.txt")]
+    [InlineData("vim 'my notes.txt' +12", "vim", "my notes.txt", "+12")]
+    [InlineData(@"nano C:\work\a.txt", "nano", @"C:\work\a.txt")]
+    [InlineData("pwsh -NoExit", "pwsh", "-NoExit")]
+    [InlineData("cmd /k", "cmd", "/k")]
+    public void AProgramThatNeedsATerminal_IsNamedWithItsWords(string line, params string[] argv) =>
+        Assert.Equal(argv, PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
+    /// <summary>Without a shell between the line and the program, each of these would reach it as text.</summary>
+    [Theory]
+    [InlineData("vim $HOME/x")]
+    [InlineData("vim \"$HOME/x\"")]
+    [InlineData("vim (Get-Item x)")]
+    [InlineData("vim x | Out-Null")]
+    [InlineData("vim x; Get-Date")]
+    [InlineData("vim x > out.txt")]
+    [InlineData("vim x &")]
+    [InlineData("vim 'x")]
+    [InlineData("git status")]
+    [InlineData("")]
+    public void EveryOtherLine_RunsInTheSession(string line) => Assert.Null(PsRemoteTerminalPolicy.TerminalArgvFor(line));
+
+    /// <summary>Where a terminal is possible the refusal says how to get it, not that there is none.</summary>
+    [Fact]
+    public void ALineThatIsMoreThanOneProgram_IsToldHowItGetsATerminal()
+    {
+        var refusal = PsRemoteTerminalPolicy.RefusalFor("vim x | Out-Null", "srv01")!;
+        Assert.Contains("stands alone on the line", refusal);
+        Assert.DoesNotContain("stands alone", PsRemoteTerminalPolicy.RefusalFor("vim x", "srv01", explicitTerminal: true)!);
+    }
+
     [Fact]
     public void AnExplicitTerminal_IsAlwaysRefused()
     {
@@ -64,6 +96,61 @@ public class PsRemoteSafetyTests
         Assert.NotNull(refusal);
         Assert.Contains("'hostname'", refusal);
     }
+
+    [Theory]
+    [InlineData("", "FullLanguage", false, 26100, null)]
+    [InlineData("", "FullLanguage", false, 17763, null)]
+    [InlineData("", "FullLanguage", false, null, null)] // unknown is not held against the host
+    [InlineData("", null, false, 26100, null)]
+    [InlineData("", "ConstrainedLanguage", false, 26100, PsRemoteTerminalObstacle.LimitedLanguage)]
+    [InlineData("&configuration=Corp.Jea", "NoLanguage", true, 26100, PsRemoteTerminalObstacle.CommandsOnly)]
+    [InlineData("", "Restricted", true, null, PsRemoteTerminalObstacle.CommandsOnly)]
+    [InlineData("", "FullLanguage", false, 14393, PsRemoteTerminalObstacle.WindowsTooOld)]
+    public void WhatTheHostItselfRulesOut_IsNamed(string options, string? language, bool commandsOnly, int? build,
+        PsRemoteTerminalObstacle? expected)
+    {
+        var block = PsRemoteTerminalBlock.For(Wsman(options), language, commandsOnly, build);
+        Assert.Equal(expected, block?.Obstacle);
+        if (block is null) return;
+        Assert.Contains("srv01", block.Sentence);
+        Assert.Contains("go on working", block.Sentence);
+        if (options.Length > 0) Assert.Contains("endpoint Corp.Jea", block.Sentence);
+    }
+
+    [Fact]
+    public void RemotingOverSsh_IsAnObstacleOfItsOwn_WhateverTheHostAllows()
+    {
+        var ssh = (PsRemoteTransportConfig)TransportConfig.Parse("psremote://ops@srv01?transport=ssh")!;
+        Assert.Equal(PsRemoteTerminalObstacle.SshTransport,
+            PsRemoteTerminalBlock.For(ssh, "FullLanguage", false, 26100)?.Obstacle);
+    }
+
+    [Fact]
+    public void ARefusal_SaysWhatTheHostRulesOut_AndStillNamesTheWayToRunIt()
+    {
+        var block = PsRemoteTerminalBlock.For(Wsman(), "ConstrainedLanguage", false, 26100)!;
+        foreach (var refusal in new[]
+                 {
+                     PsRemoteTerminalPolicy.RefusalFor("vim x", "srv01", block: block),
+                     PsRemoteTerminalPolicy.RefusalFor("hostname", "srv01", explicitTerminal: true, block),
+                 })
+        {
+            Assert.Contains("needs a terminal", refusal);
+            Assert.Contains(block.Sentence, refusal);
+            Assert.EndsWith("An SSH session to the same host (workspace://srv01) has a terminal.", refusal);
+        }
+        // A block is about terminals only: what needs none still runs.
+        Assert.Null(PsRemoteTerminalPolicy.RefusalFor("ipconfig /all", "srv01", block: block));
+    }
+
+    [Theory]
+    [InlineData("10.0.17763.1", null, 17763)]                      // Windows PowerShell 5.1
+    [InlineData(null, "Microsoft Windows 10.0.26100", 26100)]      // PowerShell 7
+    [InlineData(null, "Ubuntu 24.04.1 LTS", null)]
+    [InlineData("not a version", null, null)]
+    [InlineData(null, null, null)]
+    public void TheWindowsBuild_IsReadFromEitherEdition(string? buildVersion, string? os, int? expected) =>
+        Assert.Equal(expected, PsRemoteTerminalBlock.WindowsBuild(buildVersion, os));
 
     [Fact]
     public void Refusal_ReachesTheClientVerbatim()
@@ -93,6 +180,7 @@ public class PsRemoteSafetyTests
             Assert.False(info.SkipCNCheck);
             Assert.False(info.SkipRevocationCheck);
             Assert.Equal(5986, info.Port);
+            Assert.Equal(86_400_000, info.IdleTimeout); // a day unless the connection says otherwise
             Assert.Equal(PsRemoteConnector.ShellUriPrefix + "Microsoft.PowerShell", info.ShellUri);
             return;
         }
@@ -107,7 +195,7 @@ public class PsRemoteSafetyTests
     {
         if (!OperatingSystem.IsWindows()) return; // WSManConnectionInfo is a Windows client
         var info = Assert.IsType<WSManConnectionInfo>(PsRemoteConnector.BuildConnectionInfo(
-            Wsman("&ssl=1&skipca=1&skipcn=1&configuration=JEA.Ops&auth=kerberos&opentimeout=12&operationtimeout=34&proxy=none"), null));
+            Wsman("&ssl=1&skipca=1&skipcn=1&configuration=JEA.Ops&auth=kerberos&opentimeout=12&operationtimeout=34&idletimeout=7200&proxy=none"), null));
         Assert.True(info.SkipCACheck);
         Assert.True(info.SkipCNCheck);
         Assert.False(info.SkipRevocationCheck);
@@ -115,6 +203,7 @@ public class PsRemoteSafetyTests
         Assert.Equal(AuthenticationMechanism.Kerberos, info.AuthenticationMechanism);
         Assert.Equal(12_000, info.OpenTimeout);
         Assert.Equal(34_000, info.OperationTimeout);
+        Assert.Equal(7_200_000, info.IdleTimeout);
         Assert.Equal(ProxyAccessType.NoProxyServer, info.ProxyAccessType);
     }
 

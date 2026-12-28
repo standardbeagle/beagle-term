@@ -31,6 +31,9 @@ internal static class RuntimeTempAdoption
     internal static void AtStartup(PathSettings settings)
     {
         var launched = RuntimeTempDirectory.TakeUserTempBack();
+        // Here, because every mode that starts terminals or git passes by.
+        if (DaemonLaunchEnvironment.LeaveGitRepository() is { Count: > 0 } left)
+            ServerLog.Log($"started from a git hook or alias; no longer in the environment: {string.Join(", ", left)}");
         var (dir, why) = Settle(settings, RuntimeTempDirectory.Ensure);
         Directory = dir;
         WhyNone = why;

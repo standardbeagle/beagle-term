@@ -151,6 +151,7 @@ const PAIRS: Pair[] = [
   { what: 'meta line', fg: '--text-subtle', bg: 'rail', min: 4.5 },
   { what: 'meta line on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
   { what: 'meta line on the open desktop', fg: '--text-subtle', bg: 'active', min: 4.5 },
+  { what: 'context line on the Inbox card under the pointer', fg: '--rail-meta-front', bg: 'hover', min: 4.5 },
   { what: 'meta line on the row in front', fg: '--rail-meta-front', bg: 'front', min: 4.5 },
   { what: 'host tag label', fg: '--text-muted', bg: 'rail', min: 4.5 },
   { what: 'host tag label on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
@@ -170,7 +171,16 @@ const PAIRS: Pair[] = [
   { what: 'the "×" on the failed orb', fg: '--on-attention', bg: 'err', min: 3 },
   { what: 'pip', fg: '--text-subtle', bg: 'rail', min: 3 },
   { what: 'focus ring', fg: '--focus-ring', bg: 'rail', min: 3 },
-  { what: 'link', fg: '--accent', darkFg: '--accent-hover', bg: 'rail', min: 4.5 }
+  { what: 'link', fg: '--accent', darkFg: '--accent-hover', bg: 'rail', min: 4.5 },
+  // The planning screens (components/plan): their marks and words, on the page and on a row under the pointer.
+  ...(['active', 'front'] as const).flatMap((bg): Pair[] => [
+    { what: `plan: work on ${bg}`, fg: '--plan-work', bg, min: 3 },
+    { what: `plan: waits for you on ${bg}`, fg: '--plan-need', bg, min: 3 },
+    { what: `plan: finding on ${bg}`, fg: '--plan-trouble', bg, min: 3 },
+    { what: `plan: reserved on ${bg}`, fg: '--plan-reserved', bg, min: 3 },
+    { what: `plan: finding word on ${bg}`, fg: '--tx-trouble', bg, min: 4.5 },
+    { what: `plan: reserved word on ${bg}`, fg: '--tx-reserved', bg, min: 4.5 }
+  ])
 ];
 
 describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (theme) => {

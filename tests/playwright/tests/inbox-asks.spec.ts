@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * A terminal no desktop shows stops at a question, as an agent the backlog started does. The Inbox raises it with the
  * daemon's words, its button brings the terminal here, and it leaves the Inbox once the user has answered.
@@ -6,7 +6,7 @@
  * No agent CLI may run here: the program is a script started by its absolute path. A backlog item is NOT used, since
  * the daemon finds `claude` / `agy` on the terminal's own PATH, where an installed one comes before any stand-in: a
  * real agent would start, and this test would answer its trust question. The Backlog's row is covered by
- * BacklogServiceTests and BacklogRpcTests (daemon) and BacklogLens.mounted.test.ts.
+ * BacklogServiceTests and BacklogRpcTests (daemon) and work-lists.mounted.svelte.test.ts.
  */
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';

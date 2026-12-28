@@ -1,0 +1,127 @@
+// One file dropped on or pasted into a terminal, from the drop until its path is at the prompt (terminal-files.svelte.ts;
+// docs/design/file-transfer.md). The terminal can be moved to another pane or go behind one meanwhile, which takes its component away
+// and makes another, and its program can end at any point.
+//
+// Safety: a file that is whole is typed at the prompt or kept until it can be (`a-whole-file-is-typed-or-kept`), it is typed once
+// (`typed-once`), and a program that ended leaves nothing on the host that it was not told of (`nothing-is-left-on-an-ended-program`).
+// Each protection has a variant without it, and statewalk check finds the break in each:
+//   variant `lost`      what arrives while the terminal is not drawn is dropped, as it was before terminal-files
+//   variant `again`     what is typed when the terminal is drawn again is still held, and would be typed the next time too
+//   variant `leftover`  the end of the program gives up nothing
+//
+// Driven against the window's own code by the window driver; the host is played. How a slice is lost and sent again is
+// chat-attachment's and file-upload's: this one has the same upload.
+//
+// Not modelled: several files (each that is whole is typed, one that failed waits alone); a drop on a terminal whose host is not known,
+// which sends nothing (terminal-files.test.ts).
+model "terminal-file"
+fixture "one-file-on-a-terminal"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="no file shown on the terminal"
+    state "Sending" observe="it is on its way"
+    state "Failed" terminal=#true observe="it says why, and offers Retry"
+    state "Ready" terminal=#true observe="it is whole, and waits for the terminal to be drawn"
+    instance "file"
+
+    action "drop" environment=#true description="the user drops or pastes a file" {
+        move from="None" to="Sending"
+        roles "daemon"
+        requires "copy is None" bound=#true
+        requires "place is Shown" bound=#true
+        effect instance="copy" from="None" to="Part"
+    }
+    action "arrives" environment=#true description="it is whole while the terminal is drawn: its path is typed" {
+        move from="Sending" to="None"
+        roles "daemon"
+        requires "place is Shown" bound=#true
+        effect instance="copy" from="Part" to="Given"
+    }
+    action "arrivesUnseen" environment=#true description="it is whole while the terminal is not drawn: it is kept" {
+        move from="Sending" to="Ready"
+        roles "daemon"
+        requires "place is Hidden" bound=#true
+        effect instance="copy" from="Part" to="Whole"
+    }
+    action "noRoom" environment=#true description="the host has no room, and gave the upload up" {
+        move from="Sending" to="Failed"
+        roles "daemon"
+        effect instance="copy" from="Part" to="None"
+    }
+    action "retry" environment=#true description="Retry" {
+        move from="Failed" to="Sending"
+        roles "daemon"
+        requires "place is Shown" bound=#true
+        effect instance="copy" from="None" to="Part"
+    }
+    action "remove" environment=#true description="the user cancels it, or takes the failed one away" {
+        move from="Sending" to="None"
+        move from="Failed" to="None"
+        roles "daemon"
+        requires "place is Shown" bound=#true
+        effect instance="copy" from="Part" to="None"
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="nothing on the host"
+    state "Part" terminal=#true observe="an unfinished upload"
+    state "Whole" terminal=#true observe="the file, and its path was not typed"
+    state "Given" terminal=#true observe="the file, and its path was typed once"
+    instance "copy"
+}
+
+machine "Place" {
+    state "Shown" initial=#true terminal=#true observe="the terminal is drawn"
+    state "Hidden" observe="its component is gone: it is being moved, or another pane is in front"
+    state "Ended" terminal=#true observe="its program ended"
+    instance "place"
+
+    action "hide" environment=#true description="the terminal's component goes" {
+        move from="Shown" to="Hidden"
+        roles "daemon"
+    }
+    action "show" environment=#true description="it is drawn again, and no file waits for it" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        requires "file in (None, Sending, Failed)" bound=#true
+    }
+    action "showWithFile" environment=#true description="it is drawn again, and the path of the file that waited is typed" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        requires "file is Ready" bound=#true
+        effect instance="file" from="Ready" to="None"
+        effect instance="copy" from="Whole" to="Given"
+    }
+    action "end" environment=#true description="the program ends: what was not typed is given up" {
+        move from="Shown" to="Ended"
+        move from="Hidden" to="Ended"
+        roles "daemon"
+        effect instance="file" from="Sending" to="None"
+        effect instance="file" from="Failed" to="None"
+        effect instance="file" from="Ready" to="None"
+        effect instance="copy" from="Part" to="None"
+        effect instance="copy" from="Whole" to="None"
+    }
+}
+
+invariant "a-whole-file-is-typed-or-kept" "copy is Whole => file is Ready"
+invariant "typed-once" "copy is Given => file is None"
+invariant "nothing-is-left-on-an-ended-program" "place is Ended => copy in (None, Given)"
+
+variant "lost" expect="a-whole-file-is-typed-or-kept" description="what arrives while the terminal is not drawn is dropped" {
+    change "File.arrivesUnseen" "move" from="Sending" to="None"
+}
+
+variant "again" expect="typed-once" description="what was typed on the way back is still held" {
+    remove "Place.showWithFile" "effect" instance="file" from="Ready"
+}
+
+variant "leftover" expect="nothing-is-left-on-an-ended-program" description="the end of the program gives up nothing" {
+    remove "Place.end" "effect" instance="file" from="Sending"
+    remove "Place.end" "effect" instance="file" from="Ready"
+    remove "Place.end" "effect" instance="copy" from="Part"
+    remove "Place.end" "effect" instance="copy" from="Whole"
+}

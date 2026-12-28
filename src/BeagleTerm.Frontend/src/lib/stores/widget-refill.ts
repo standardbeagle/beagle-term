@@ -44,7 +44,11 @@ export function panelArgs(kind: WidgetKind, data: Record<string, unknown>): Pane
     return { count: Math.min(count, 1000), all: data.All === true };
   }
   if (kind === 'gitHistory') {
-    return typeof data.requestedOnto === 'string' && data.requestedOnto ? { onto: data.requestedOnto } : null;
+    const args: PanelArgs = {};
+    if (typeof data.requestedOnto === 'string' && data.requestedOnto) args.onto = data.requestedOnto;
+    // A proposal that is on screen stays there through a refresh.
+    if (typeof data.requestedProposal === 'string' && data.requestedProposal) args.proposal = data.requestedProposal;
+    return Object.keys(args).length ? args : null;
   }
   if (kind === 'gitBlame') {
     if (typeof data.Path !== 'string' || !data.Path) return null;
@@ -68,7 +72,10 @@ export function refillRequest(kind: WidgetKind, args: PanelArgs | null | undefin
   }
   if (kind === 'gitHistory') {
     // Without a base the host picks the main branch.
-    return { method: 'git:historyPreview', params: typeof args?.onto === 'string' && args.onto ? { onto: args.onto } : {} };
+    const params: Record<string, unknown> = { remembers: true };
+    if (typeof args?.onto === 'string' && args.onto) params.onto = args.onto;
+    if (typeof args?.proposal === 'string' && args.proposal) params.proposal = args.proposal;
+    return { method: 'git:historyPreview', params };
   }
   if (kind === 'gitBlame') {
     if (!args || typeof args.path !== 'string' || !args.path) return null;
@@ -78,6 +85,11 @@ export function refillRequest(kind: WidgetKind, args: PanelArgs | null | undefin
     return { method: 'git:blame', params };
   }
   return null;
+}
+
+/** For a preview opened on a base: `pending` (`failed` when it could not be loaded) until `normalizeRefill` replaces it, and no proposal on screen. */
+export function pointHistory(args: PanelArgs | null): Record<string, unknown> {
+  return { requestedOnto: typeof args?.onto === 'string' ? args.onto : null, requestedProposal: null, pending: true };
 }
 
 /** `hash` → `Hash`: the RPC is camelCase, the widgets were written against the PowerShell object. */
@@ -105,7 +117,11 @@ export function normalizeRefill(kind: WidgetKind, value: Record<string, unknown>
       All: args?.all === true,
     };
   }
-  if (kind === 'gitHistory') return { ...value, requestedOnto: typeof args?.onto === 'string' ? args.onto : null };
+  if (kind === 'gitHistory') return {
+    ...value,
+    requestedOnto: typeof args?.onto === 'string' ? args.onto : null,
+    ...(typeof args?.proposal === 'string' ? { requestedProposal: args.proposal } : {}),
+  };
   if (kind === 'gitBlame') {
     const data: Record<string, unknown> = {
       Path: typeof value.path === 'string' ? value.path : (args?.path ?? ''),

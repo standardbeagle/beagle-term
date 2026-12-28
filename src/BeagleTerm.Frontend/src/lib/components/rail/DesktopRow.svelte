@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { SessionManagerState } from '$lib/types/session-models';
+  import type { EarlyBuild } from '$lib/utils/early-build';
   import type { LiveUpgradeStatus } from '$lib/utils/live-upgrade';
 
   /** Where a desktop runs, as its host tag shows it. Absent for a local desktop. */
@@ -11,6 +12,8 @@
     color?: string;
     /** The host's server being (or just) upgraded live: a status on the tag, never a message. */
     upgrade?: LiveUpgradeStatus | null;
+    /** The host keeps an early build of the session server for now. */
+    early?: EarlyBuild | null;
     /** The name adds nothing to the row (the desktop is named after it, or it is this computer): the tag is its dot. */
     quiet?: boolean;
   }
@@ -45,6 +48,7 @@
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
   import UpgradeNow from './UpgradeNow.svelte';
+  import { earlyBuildTooltip } from '$lib/utils/early-build';
   import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
@@ -257,7 +261,7 @@
   const wholeLine = $derived([
     ...phrases.slice(0, leadCount).map((p) => p.title ?? p.text),
     host?.title ?? home?.title,
-    upgrade ? upgradeTooltip(upgrade) : null,
+    upgrade ? upgradeTooltip(upgrade) : host?.early ? earlyBuildTooltip(host.early) : null,
     ...phrases.slice(leadCount).map((p) => p.title ?? p.text),
     ...badges.map(badgeText)
   ].filter(Boolean).join(' · '));
@@ -480,7 +484,7 @@
 
 {#snippet hostTail()}
   {#if host}
-    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} offered={narrow} />
+    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} early={host.early} quiet={host.quiet} offered={narrow} />
   {:else if home}
     <span class="home-host" title={home.title} data-testid="desktop-home-host">{home.label}</span>
   {/if}

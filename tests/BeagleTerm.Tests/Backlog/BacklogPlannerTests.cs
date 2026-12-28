@@ -1,0 +1,592 @@
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.StateSummary;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>Whose plan is written next and how often, and that a plan written by an agent is weighed like any other.</summary>
+public sealed class BacklogPlannerTests : IDisposable
+{
+    private static readonly string Head = new('a', 40);
+    private readonly TestTempDir _temp = TestTempDir.Create("backlog-planner");
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
+    private readonly Copies _copies;
+
+    public BacklogPlannerTests() => _copies = new Copies(_temp.Path);
+    public void Dispose() => _temp.Dispose();
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    private sealed class Copies(string root) : IBacklogWorktrees
+    {
+        public readonly List<string> Open = [];
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
+        {
+            var planned = new BacklogWorktree(Path.Combine(root, itemId), "plan/" + itemId, at!, checkout);
+            if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
+            Open.Add(planned.Path);
+            return Task.FromResult<BacklogWorktree?>(planned);
+        }
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
+        {
+            Open.Remove(worktree.Path);
+            return Task.FromResult("removed");
+        }
+    }
+
+    private sealed class Writer(Func<PlanRequest, PlanAnswer> write) : IPlanWriter
+    {
+        public readonly List<string> Asked = [];
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
+        {
+            Asked.Add(request.Item.Id);
+            return Task.FromResult(write(request));
+        }
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) =>
+            Task.FromResult(new OverviewAnswer(BacklogOverview.Read("""{"items":[]}""", request)));
+    }
+
+    private WorkPlan Plan(params string[] touches) => new() { Revision = 0, Summary = "x", Touches = touches, CheckedCommit = Head, CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now };
+
+    private BacklogService NewService(Writer writer, BacklogStore? store = null) => new(store ?? new BacklogStore(null), _time, 5, plansFirst: true)
+    {
+        NudgeOnChange = false,
+        PlanWriter = writer,
+        PlanFolders = _copies,
+        ReadMain = (_, _, _) => Task.FromResult(new MainNow(Head, [])),
+        ProjectRoot = _ => _temp.Path,
+    };
+
+    private string Add(BacklogService s, string priority = BacklogPriority.Normal)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", null, null, priority, null, null, null)).Item!.Id;
+    }
+
+    private static async Task Until(Func<bool> done)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (!done()) await Task.Delay(10, hang.Token);
+    }
+
+    [Fact]
+    public async Task Nothing_is_planned_unasked_while_the_AI_account_would_run_out()
+    {
+        var writer = new Writer(r => new(Plan("src/" + r.Item.Id)));
+        var s = NewService(writer);
+        var (isShort, asked, said) = (true, 0, 0);
+        s.AskAccountShort = _ => { asked++; return isShort ? Task.FromResult(true) : throw new IOException("away"); };
+        s.StateChanged += () => said++;
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(0, asked); // nothing to plan, so nobody is asked
+
+        var (one, two) = (Add(s), Add(s));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(s.AccountShort);
+        Assert.Equal(1, said);
+
+        // What the user asks for is planned all the same, without a look at the account.
+        s.AskForPlan(two);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([two], writer.Asked);
+        Assert.Equal(1, asked);
+
+        // One that cannot be asked leaves what it said last; one that has enough again lets planning go on.
+        isShort = false;
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        s.AskAccountShort = _ => Task.FromResult(false);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([two, one], writer.Asked);
+    }
+
+    [Fact]
+    public async Task While_the_AI_account_would_run_out_the_spare_planner_writes_unless_its_own_would_too()
+    {
+        var (usual, spare) = (new Writer(r => new(Plan("src/" + r.Item.Id))), new Writer(r => new(Plan("src/" + r.Item.Id))));
+        var s = NewService(usual);
+        s.SparePlanWriter = spare;
+        var (isShort, spareShort) = (true, true);
+        s.AskAccountShort = _ => Task.FromResult(isShort);
+        s.AskSpareShort = _ => Task.FromResult(spareShort);
+        var ids = Enumerable.Range(0, 4).Select(_ => Add(s)).ToList();
+
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(s.AccountShort);
+        s.AskForPlan(ids[3]); // neither has enough, and the user waits: the usual one
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([ids[3]], usual.Asked);
+
+        spareShort = false;
+        s.AskForPlan(ids[2]);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(s.AccountShort);
+        Assert.Equal([ids[2], ids[0]], spare.Asked);
+
+        isShort = false;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([ids[3], ids[1]], usual.Asked);
+    }
+
+    [Fact]
+    public async Task What_the_user_asked_for_is_written_by_the_usual_planner_when_the_spare_one_cannot_work_here()
+    {
+        var (usual, spare) = (new Writer(r => new(Plan("src/" + r.Item.Id))), new Writer(_ => new(null, "too old", Begun: false)));
+        var s = NewService(usual);
+        s.SparePlanWriter = spare;
+        s.AskAccountShort = _ => Task.FromResult(true);
+        s.AskSpareShort = _ => Task.FromResult(false);
+        var (asked, other) = (Add(s), Add(s));
+        s.AskForPlan(asked);
+
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([asked], spare.Asked);
+        Assert.Equal([asked], usual.Asked);
+        Assert.NotNull(s.Store.Get(asked)!.Plan);
+
+        // Nobody waits for this one: it is not worth the account that is short.
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal([asked], usual.Asked);
+        Assert.Null(s.Store.Get(other)!.Plan);
+    }
+
+    [Fact]
+    public async Task Entered_items_are_planned_one_after_the_other_and_become_ready_when_they_fit()
+    {
+        var n = 0;
+        var writer = new Writer(_ => new(Plan("src/" + n++)));
+        var s = NewService(writer);
+        var (low, urgent) = (Add(s, BacklogPriority.Low), Add(s, BacklogPriority.Urgent));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([urgent, low], writer.Asked);
+        Assert.All(s.List(), i => Assert.Equal(BacklogStates.Ready, i.State));
+        Assert.Empty(_copies.Open);
+        Assert.All(s.List(), i => Assert.Null(i.PlanWorktree));
+    }
+
+    [Fact]
+    public async Task A_failed_plan_says_why_and_is_tried_a_limited_number_of_times_but_always_when_asked()
+    {
+        var writer = new Writer(_ => new(null, "The planning agent gave no answer", new PlanUse(1, 2, 3, 4, 5, null)));
+        var s = NewService(writer);
+        var id = Add(s);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal("The planning agent gave no answer", s.Store.Get(id)!.PlanProblem);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // not at once again
+        for (var i = 0; i < 10; i++)
+        {
+            _time.Advance(s.PlanChecks.Apart);
+            await s.PlanNextAsync(CancellationToken.None);
+        }
+        Assert.Equal(s.PlanChecks.AtMost, writer.Asked.Count);
+        Assert.Equal((3, 15L), (s.Store.Get(id)!.PlanUse!.Tries, s.Store.Get(id)!.PlanUse!.OutputTokens));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.AskForPlan(id).Outcome);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_try_that_never_reached_the_planner_does_not_count_and_is_not_repeated_at_once()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        MainNow main = new(null, [], "The remote can't be reached");
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, PlanWriter = writer, PlanFolders = _copies, ProjectRoot = _ => _temp.Path,
+            ReadMain = (_, _, _) => Task.FromResult(main),
+        };
+        var id = Add(s);
+        for (var i = 0; i < 2 * s.PlanChecks.AtMost; i++)
+        {
+            Assert.True(await s.PlanNextAsync(CancellationToken.None));
+            Assert.Equal("The remote can't be reached", s.Store.Get(id)!.PlanProblem);
+            Assert.False(await s.PlanNextAsync(CancellationToken.None));
+            _time.Advance(BacklogService.PlanRetry);
+        }
+        Assert.Empty(writer.Asked);
+        main = new(Head, []);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanLooks!.Count));
+    }
+
+    [Fact]
+    public async Task An_agent_that_was_never_asked_costs_no_try()
+    {
+        var s = NewService(new Writer(_ => new(null, "too old", Begun: false)));
+        var id = Add(s);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal("too old", s.Store.Get(id)!.PlanProblem);
+        Assert.Empty(s.Store.Get(id)!.PlanLooks!);
+    }
+
+    [Fact]
+    public async Task A_session_server_that_is_stopping_begins_no_plan()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        var s = NewService(writer);
+        var id = Add(s);
+        s.AskForPlan(id);
+        var ends = true;
+        s.ServerEnds = () => ends;
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Empty(writer.Asked);
+        Assert.NotNull(s.Store.Get(id)!.PlanAskedAt);
+
+        ends = false;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id], writer.Asked);
+    }
+
+    [Fact]
+    public async Task A_plan_cut_short_by_the_end_of_the_daemon_costs_no_try_and_stays_asked_for()
+    {
+        using var stop = new CancellationTokenSource();
+        var s = NewService(new Writer(_ => { stop.Cancel(); throw new OperationCanceledException(stop.Token); }));
+        var id = Add(s);
+        s.AskForPlan(id);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.PlanNextAsync(stop.Token));
+        Assert.Empty(s.Store.Get(id)!.PlanLooks!);
+        Assert.NotNull(s.Store.Get(id)!.PlanAskedAt);
+        Assert.False(s.IsPlanning(id));
+    }
+
+    [Fact]
+    public void The_planner_ignores_the_projects_settings_and_hears_what_the_user_has_not_answered()
+    {
+        Assert.Contains("--restricted", ClaudeCliStateModel.Arguments("m", "s", bare: false, "Read", "json", restricted: true));
+        Assert.DoesNotContain("--restricted", ClaudeCliStateModel.Arguments("m", "s", bare: false));
+
+        var item = new BacklogItem
+        {
+            Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now,
+            Plan = Plan("src") with { Questions = ["which one?", "how many?"], DependsOn = ["gone"] }, PlanAnswers = [new PlanReply("how many?", "two")],
+        };
+        var asked = ClaudePlanWriter.Question(new PlanRequest(item, [], SharedFiles.For([])));
+        Assert.Contains("has not answered yet: which one?", asked);
+        Assert.DoesNotContain("has not answered yet: how many?", asked);
+        Assert.Contains("It waited for these items: gone", asked);
+    }
+
+    [Fact]
+    public async Task A_claude_that_cannot_be_restricted_plans_nothing()
+    {
+        // Prints its arguments and knows no such switch: nothing of the project may reach it.
+        var cli = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/c", "echo" }) : ("echo", []);
+        var writer = new ClaudePlanWriter(new ClaudeCliStateModel(cli.Item1, "m", () => null, leading: cli.Item2));
+        var item = new BacklogItem { Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now };
+        var answer = await writer.WriteAsync(new PlanRequest(item, [], SharedFiles.For([])), _temp.Path, Head, CancellationToken.None);
+        Assert.Null(answer.Plan);
+        Assert.Contains("update it", answer.Problem);
+        Assert.False(answer.Begun);
+    }
+
+    [Fact]
+    public async Task A_ready_item_planned_again_waits_for_the_new_plan_and_keeps_the_old_one_when_there_is_none()
+    {
+        PlanAnswer next = new(Plan("src/a"));
+        var s = NewService(new Writer(_ => next));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+
+        next = new(null, "The planning agent gave no answer");
+        Assert.Equal(BacklogStates.Entered, s.AskForPlan(id).Item!.State);
+        Assert.Equal(NotReady.PlannedAgain, s.NotReadyBecause(s.Store.Get(id)!)!.Why);
+        s.Settle();
+        Assert.Equal(BacklogStates.Entered, s.Store.Get(id)!.State);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanRevision));
+
+        next = new(Plan("src/b"));
+        s.SetHeld(id, true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // nobody plans what is held back
+        s.AskForPlan(id);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 2), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanRevision));
+    }
+
+    [Fact]
+    public async Task A_plan_the_rule_cannot_use_is_refused_and_the_item_stays_entered()
+    {
+        var s = NewService(new Writer(_ => new(Plan("../elsewhere"))));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        var item = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Entered, null), (item.State, item.Plan));
+        Assert.Contains("not a path in the repository", item.PlanProblem);
+    }
+
+    [Fact]
+    public async Task An_item_removed_while_it_is_planned_leaves_no_copy_behind_and_a_killed_daemons_copy_is_removed()
+    {
+        BacklogService? s = null;
+        s = NewService(new Writer(r => { s!.Remove(r.Item.Id); return new(Plan("src/x")); }));
+        Add(s);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Empty(s.List());
+        Assert.Empty(_copies.Open);
+
+        var store = new BacklogStore(Path.Combine(_temp.Path, "backlog.db"));
+        var before = NewService(new Writer(_ => new(null, "x")), store);
+        var id = Add(before);
+        var left = new BacklogWorktree(Path.Combine(_temp.Path, "left"), "plan/left", Head, _temp.Path);
+        _copies.Open.Add(left.Path);
+        store.Put(store.Get(id)! with { PlanWorktree = left });
+        before.NudgeOnChange = true;
+        before.AskForPlan(id); // looks at everything, on the pool
+        await Until(() => store.Get(id)!.PlanProblem is not null && _copies.Open.Count == 0);
+    }
+
+    [Fact]
+    public void The_next_to_start_are_planned_while_there_is_room_and_the_account_lasts_and_urgent_ones_go_first()
+    {
+        BacklogItem Item(string id, string state = BacklogStates.Entered, string priority = BacklogPriority.Normal) => new()
+        {
+            Id = id, Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = id, Priority = priority, State = state, CreatedAt = Now,
+        };
+        string? Next(IReadOnlyList<BacklogItem> items, bool onItsOwn = true, bool accountShort = false, bool room = true, string why = NotReady.NoPlan, int places = 0, string[]? planning = null, string? failed = null) =>
+            PlanTurn.Next(items, _ => new ReadyVerdict(why), i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, places, i => planning?.Contains(i.Id) == true, i => i.Id != failed, Now)?.Id;
+
+        var normal = Item("normal");
+        var urgent = Item("urgent", priority: BacklogPriority.Urgent);
+        var asked = Item("asked", priority: BacklogPriority.Low) with { PlanAskedAt = Now };
+        Assert.Equal("asked", Next([normal, urgent, asked]));
+        Assert.Equal("urgent", Next([normal, urgent]));
+
+        // Not more than the next few: two ahead of the free places, those being planned included.
+        BacklogItem[] Before(int n, string state = BacklogStates.Ready) =>
+            [.. Enumerable.Range(0, n).Select(k => Item("a" + k, state) with { Plan = state == BacklogStates.Ready ? null : Plan("src/a" + k) })];
+        Assert.Equal("normal", Next([normal, .. Before(1)]));
+        Assert.Null(Next([normal, .. Before(2)]));
+        Assert.Null(Next([normal, .. Before(1), Item("a8")], planning: ["a8"]));
+        Assert.Equal("normal", Next([normal, .. Before(1), Item("z8"), Item("z9")], planning: ["z8", "z9"])); // both behind it
+        // One the planner could not be asked about is ready all the same, so it counts, and is not tried again at once.
+        Assert.Null(Next([normal, .. Before(2)], failed: "a0"));
+        Assert.Null(Next([normal], failed: "normal"));
+        // One with an out-of-date plan keeps its files from the others until it is looked at, so it is looked at wherever it is in line.
+        Assert.Equal("normal", Next([normal, .. Before(9)], why: NotReady.CodeChanged));
+        Assert.Equal("normal", Next([normal, .. Before(2)], places: 1));
+        Assert.Equal("urgent", Next([urgent, .. Before(9)]));
+        // Projects take turns, so one with many ready items doesn't keep another's from being planned.
+        Assert.Equal("other", Next([normal, Item("other") with { Project = "b" }, .. Before(9)]));
+        // Those behind it in line, and those that can't start for now, don't keep it from being planned.
+        Assert.Equal("normal", Next([normal, .. Before(9).Select(i => i with { Priority = BacklogPriority.Low })]));
+        Assert.Equal("normal", Next([normal, .. Before(9).Select(i => i with { NotBefore = Now.AddMinutes(1) })]));
+        // Those with a plan that wait for another item count while no place is free, but only beside one that can start: a project with nothing
+        // that could would be passed by the others for ever.
+        BacklogItem[] waiting = [.. Before(2, BacklogStates.Entered)];
+        string? Behind(int places, params BacklogItem[] more) => PlanTurn.Next([normal, .. waiting, .. more], i => new ReadyVerdict(i.Plan is null ? NotReady.NoPlan : NotReady.Overlaps), i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None,
+            PlanSettings.Default, PlanChecks.Default, false, true, places, _ => false, _ => true, Now)?.Id;
+        Assert.Equal("normal", Behind(0));
+        Assert.Null(Behind(0, Item("a8", BacklogStates.Ready)));
+        Assert.Equal("normal", Behind(1, Item("a8", BacklogStates.Ready)));
+
+        // An urgent item whose plan is out of date is looked at when only ready ones are in its way: they give way to it.
+        var changed = urgent with { Plan = Plan("src") with { ChangedSince = ["src/x"] } };
+        string? Changed(string why, string other, string priority = BacklogPriority.Normal, DateTime? asked = null) => PlanTurn.Next([changed, Item("other", other, priority) with { StartAskedAt = asked }], i => new ReadyVerdict(i.Id == "urgent" ? why : NotReady.Held, "other"),
+            i => i.Plan is { ChangedSince.Count: > 0 }, BacklogPause.None, PlanSettings.Default, PlanChecks.Default, false, true, 0, _ => false, _ => true, Now)?.Id;
+        Assert.Equal("urgent", Changed(NotReady.Overlaps, BacklogStates.Ready));
+        Assert.Null(Changed(NotReady.Overlaps, BacklogStates.Running));
+        Assert.Null(Changed(NotReady.Overlaps, BacklogStates.Ready, BacklogPriority.Urgent));
+        Assert.Null(Changed(NotReady.Overlaps, BacklogStates.Ready, asked: Now));
+        Assert.Null(Changed(NotReady.WaitsFor, BacklogStates.Ready));
+        Assert.Null(Next([normal], room: false));
+        Assert.Equal("urgent", Next([normal, urgent], room: false));
+        Assert.Null(Next([normal, urgent], accountShort: true));
+        Assert.Null(Next([normal, urgent], onItsOwn: false));
+        Assert.Equal("asked", Next([normal, asked], onItsOwn: false, accountShort: true, room: false, why: NotReady.Question));
+        Assert.Null(Next([normal, urgent], why: NotReady.Question));
+        Assert.Null(Next([normal, urgent], why: NotReady.Overlaps));
+        Assert.Equal("urgent", Next([normal, urgent], why: NotReady.NeedsMissing));
+        // What the overview says it needs first keeps an item from being planned, but not an urgent one.
+        Assert.Null(Next([normal], why: NotReady.WaitsFor));
+        Assert.Equal("urgent", Next([normal, urgent], why: NotReady.WaitsFor));
+        Assert.Null(Next([urgent with { Plan = Plan("src") }], why: NotReady.WaitsFor));
+        Assert.Null(Next([normal with { PlanLooks = [Now] }]));
+    }
+
+    [Fact]
+    public async Task While_a_plan_is_looked_at_again_the_next_item_leaves_the_files_to_it_and_where_nobody_will_look_it_starts()
+    {
+        BacklogService? s = null;
+        string? first = null, second = null;
+        var seen = 0;
+        s = NewService(new Writer(r =>
+        {
+            if (r.Item.Plan is null) return new(Plan(r.Item.Id == first ? "src/one" : "src/two", "src/both"));
+            // The look goes on, and whatever happens elsewhere has everything weighed.
+            s!.Settle();
+            Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first!)!.State, s.Store.Get(second!)!.State));
+            Assert.Contains("src/one/x.cs", r.Item.Plan.ChangedSince);
+            seen++;
+            return new(Plan("src/one", "src/both"));
+        }));
+        (first, second) = (Add(s), Add(s));
+        await s.PlanNextAsync(CancellationToken.None);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/one/x.cs"]);
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(first)!)!.Why);
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, first, "src/both"), s.NotReadyBecause(s.Store.Get(second)!));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((1, BacklogStates.Ready, BacklogStates.Entered), (seen, s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('c', 40), _ => ["src/one/x.cs"]);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+        s.SetPlanSettings(onItsOwn: false);
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+        s.SetPlanSettings(onItsOwn: true);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+        s.AskAccountShort = _ => Task.FromResult(true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+        // Whoever asks for the look does not give the files away with it.
+        s.AskForPlan(first);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
+    }
+
+    [Fact]
+    public async Task A_ready_item_with_an_old_plan_is_looked_at_once_the_AI_account_has_enough_again()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        var s = NewService(writer);
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs"]);
+        s.AskAccountShort = _ => Task.FromResult(true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        s.AskAccountShort = _ => Task.FromResult(false);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id, id], writer.Asked);
+    }
+
+    [Fact]
+    public async Task The_planner_is_not_told_of_a_shared_file_that_changed()
+    {
+        var told = new List<string>();
+        var s = NewService(new Writer(r =>
+        {
+            told.AddRange(r.Item.Plan?.ChangedSince ?? []);
+            return new(Plan("src/a", "docs/DESIGN.md"));
+        }));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs", "docs/DESIGN.md"]);
+        s.SetPlanSettings(null, "a", [new SharedPath("docs/DESIGN.md", "Keep both changes.")]);
+        s.ReadMain = (_, _, _) => Task.FromResult(new MainNow(new string('b', 40), ["src/a/x.cs", "docs/DESIGN.md"]));
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(id)!)?.Why);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(["src/a/x.cs"], told);
+    }
+
+    [Fact]
+    public async Task An_item_that_starts_while_main_is_compared_keeps_the_commit_it_was_taken_with()
+    {
+        var s = NewService(new Writer(_ => new(Plan("src/a"))));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        s.MainMoved("a", new string('b', 40), _ =>
+        {
+            s.Store.Put(s.Store.Get(id)! with { State = BacklogStates.Starting });
+            return ["src/a/x.cs"];
+        });
+        Assert.Empty(s.Store.Get(id)!.Plan!.ChangedSince);
+    }
+
+    [Fact]
+    public async Task A_look_that_gives_no_plan_does_not_keep_the_item_waiting()
+    {
+        PlanAnswer next = new(Plan("src/a"));
+        var writer = new Writer(_ => next);
+        var s = NewService(writer);
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        // Too soon after the plan for another look: it stays ready, and its plan says what changed.
+        s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs"]);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        Assert.Equal(["src/a/x.cs"], s.Store.Get(id)!.Plan!.ChangedSince);
+
+        _time.Advance(s.PlanChecks.Apart);
+        s.Settle();
+        Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(id)!)?.Why);
+        next = new(null, "The planning agent gave no answer");
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(2, writer.Asked.Count);
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.Plan!.ChangedSince.Count));
+    }
+
+    [Fact]
+    public async Task An_urgent_item_whose_plan_is_out_of_date_is_looked_at_though_a_ready_one_has_its_files()
+    {
+        var s = NewService(new Writer(_ => new(Plan("src/a"))));
+        var urgent = Add(s, BacklogPriority.Urgent);
+        await s.PlanNextAsync(CancellationToken.None);
+        _time.Advance(s.PlanChecks.Apart);
+        s.SetHeld(urgent, true);
+        var normal = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(normal)!.State);
+        s.Store.Put(s.Store.Get(urgent)! with { Plan = s.Store.Get(urgent)!.Plan! with { ChangedSince = ["src/a/x.cs"] } });
+        s.SetHeld(urgent, false);
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (s.Store.Get(urgent)!.State, s.Store.Get(normal)!.State));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(urgent)!.State, s.Store.Get(normal)!.State));
+    }
+
+    [Fact]
+    public async Task An_answered_question_is_planned_again_with_the_answer_and_a_plan_written_without_it_is_not_taken()
+    {
+        BacklogService? s = null;
+        var id = "";
+        var round = 0;
+        var writer = new Writer(r =>
+        {
+            round++;
+            if (round == 1) return new(Plan("src/x") with { Questions = ["which?"] });
+            if (round == 2) s!.AnswerPlan(id, s.Store.Get(id)!.PlanRevision, [new PlanReply("which?", "that one")]); // while it is written
+            return new(Plan("src/" + (r.Item.PlanAnswers?[^1].Answer ?? "none")));
+        });
+        s = NewService(writer);
+        id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(NotReady.Question, s.NotReadyBecause(s.Store.Get(id)!)!.Why);
+        Assert.Equal(BacklogService.Outcome.Changed, s.AnswerPlan(id, 7, [new PlanReply("which?", "x")]).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, s.AnswerPlan(id, 1, [new PlanReply("which?", "this one")]).Outcome);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Entered, s.Store.Get(id)!.State);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        Assert.Equal(["src/that one"], s.Store.Get(id)!.Plan!.Touches);
+    }
+
+    [Fact]
+    public void What_the_cli_answers_says_what_the_plan_used()
+    {
+        var (text, use) = ClaudePlanWriter.Opened("{\"is_error\":false,\"result\":\"hi\",\"duration_ms\":1500,\"total_cost_usd\":0.25,\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":4,\"output_tokens\":8}}");
+        Assert.Equal(("hi", new PlanUse(1, 1.5, 3, 4, 8, 0.25)), (text, use));
+        Assert.Null(ClaudePlanWriter.Opened("{\"is_error\":true,\"result\":\"no\"}").Text);
+        Assert.Equal((null, null), ClaudePlanWriter.Opened("{\"result\":\"cut"));
+    }
+
+    [Fact]
+    public void An_answer_is_read_even_with_words_around_it_and_anything_else_is_no_plan()
+    {
+        var (plan, _) = ClaudePlanWriter.Read("Here: {\"summary\":\"s\",\"touches\":[\"a/b.cs\"],\"needs\":{\"cores\":4,\"memMb\":null,\"kind\":\"windows\"},\"questions\":[\"which?\"]} done", Head, Now, "m");
+        Assert.Equal(["a/b.cs"], plan!.Touches);
+        Assert.Equal(new WorkNeeds(4, null, "windows"), plan.Needs);
+        Assert.Equal(["which?"], plan.Questions);
+        foreach (var bad in new[] { "", "no", "{", "{\"touches\":[1]}", "[]" })
+            Assert.Null(ClaudePlanWriter.Read(bad, Head, Now, "m").Plan);
+    }
+}

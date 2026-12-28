@@ -76,6 +76,12 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     /// with no page of this window behind it (the web host, whose phones ask for themselves).
     /// </summary>
     public HostLinks? Links { get; init; }
+
+    /// <summary>
+    /// Offers another host this window's signing key once it is subscribed to as a window (<see cref="WindowKeyHandOver.OfferAsync"/>).
+    /// Null in a backend that does not sign.
+    /// </summary>
+    public Func<string, ISessionBridge, Task>? OfferKey { get; init; }
     private readonly EventSubscriptionTracker _connections = new();
 
     /// <summary>
@@ -224,6 +230,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
             }
             foreach (var key in names) Subscribed(key, bridge, at);
             ScheduleDirectory();
+            if (host is not null && host != LocalKey && OfferKey is { } offer) _ = offer(WindowHostKey(host) ?? host, bridge);   // answers for itself, and nothing here waits for it
             await ResendFormatsAsync(host ?? LocalKey, bridge).ConfigureAwait(false);
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
@@ -286,6 +293,12 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     /// <summary>The "Claude account is running out" notice was pressed, here or on a phone; set by the router.</summary>
     internal Action? ClaudeSwitchRequested { get; set; }
 
+    /// <summary>A host's daemon said that a task this window's person started there is done; set by the router.</summary>
+    internal Action? FirstTaskHappened { get; set; }
+
+    /// <summary>This computer's daemon has the first task on record now; set by the router.</summary>
+    internal Action? FirstTaskNoted { get; set; }
+
     /// <summary>Answers <c>bctl claude</c>; set by the router.</summary>
     internal Func<string, JsonElement?, Task<WindowHub.Answer>>? ClaudeCall { get; set; }
 
@@ -336,6 +349,13 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
                 // The notice is this computer's own daemon's, so its press is too: another host saying so is that host, not the user.
                 case BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested when host is null || host == LocalKey:
                     ClaudeSwitchRequested?.Invoke();
+                    break;
+                case "firstTask.happened":
+                    FirstTaskHappened?.Invoke();
+                    break;
+                // Only this computer's daemon decides whether the question may show here.
+                case "firstTask.noted" when host is null || host == LocalKey:
+                    FirstTaskNoted?.Invoke();
                     break;
                 case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _courier?.Changed(host == LocalKey ? null : host, p);

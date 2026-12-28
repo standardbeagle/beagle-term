@@ -30,7 +30,9 @@ namespace BeagleTerm.Web;
 /// <item><b>agents</b> ("Start agents"; off unless the user turns it on for the device in Settings): queue a new agent
 /// session (claude or agy) in a project through that project's host's backlog (<c>backlog:add</c>), which starts it in a
 /// terminal of its own when the host has room. The device names a project KEY, an agent, a prompt and a priority — never
-/// a folder, a command or a desktop (<see cref="Refuse"/>); the session server picks the checkout and the argv.</item>
+/// a folder, a command or a desktop (<see cref="Refuse"/>); the session server picks the checkout and the argv. It also covers
+/// the order that work starts in: moving an item of a host's backlog and undoing that move (<c>plan:move</c>, the page "Next
+/// days"), with the fields that page sends and no others. Reading the order is observe's.</item>
 /// <item><b>files</b> ("Transfer files"; off unless the user turns it on for the device in Settings): put a file on a
 /// terminal's host and save one from it (<c>files:*</c>). An upload lands where the host puts attached files and the host
 /// says its path; putting that path at a terminal's prompt is TYPING, judged as every other key the device sends
@@ -39,7 +41,8 @@ namespace BeagleTerm.Web;
 /// <c>files:read</c>) are reads of the same kind; SAVING an opened file (<c>files:write</c>, always against the version it
 /// read) needs <see cref="Terminal"/> as well. The replies carry file bytes and paths, so the hub sends them to the
 /// asking socket alone.</item>
-/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
+/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings, or on the device itself with a
+/// verified assertion when it has <see cref="Approve"/>, <c>WebApprovals.ScopeGrant</c>): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
 /// model or mode, its permission level (Allow all and reviews need <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
@@ -119,8 +122,11 @@ internal static partial class DeviceGate
     // --- Agents (the backlog, docs/design/backlog/DESIGN.md §6) ----------------------------------------------------
     // A project's queue of agent sessions on its host, addressed like every other read with the host's route id.
 
-    /// <summary>Observe: a host's backlog (what is queued, starting, running), and the pushes that keep it current.</summary>
-    private static readonly string[] BacklogReads = ["backlog:list"];
+    /// <summary>
+    /// Observe: a host's backlog (what is queued, starting, running), the pushes that keep it current, and the branches of a project whose
+    /// work is not on main. No scope lists <c>backlog:mergeBranch</c> or <c>backlog:dropBranch</c>: what becomes of them is said at the computer.
+    /// </summary>
+    private static readonly string[] BacklogReads = ["backlog:list", "backlog:branches"];
 
     /// <summary>
     /// Start agents (the <see cref="Agents"/> scope): queue a new agent session in a project. Starting an agent runs
@@ -131,25 +137,51 @@ internal static partial class DeviceGate
     /// </summary>
     private static readonly string[] AgentStart = ["backlog:add"];
 
+    /// <summary>
+    /// Start agents too: move an item of a host's backlog, and undo that. It decides which agent starts next, which queueing one
+    /// as urgent does already. The device cannot send <c>backlog:reorder</c> itself, nor remove, edit, pause or retry an item.
+    /// </summary>
+    private static readonly string[] BacklogMove = ["plan:move"];
+
+    /// <summary>
+    /// Start agents too: have an item planned now, start a ready one first or hold it back, answer a
+    /// plan's question. Each is about something that is in the backlog already.
+    /// </summary>
+    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold", "backlog:answerPlan"];
+
+    /// <summary>All that a device's <see cref="BacklogReady"/> may carry.</summary>
+    private static readonly FrozenSet<string> BacklogReadyFields =
+        new[] { "sessionManagerId", "sessionId", "id", "revision", "held", "answers", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
+
     /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
     private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];
 
     /// <summary>What a device's <c>backlog:add</c> may not carry: it names a project key, never a place or a desktop.</summary>
     private static readonly string[] AgentStartRefused = ["cwd", "desktop", "estimate", "source"];
 
+    /// <summary>
+    /// All a device's <c>plan:move</c> may carry: the host, the item, its new place or priority and the order it was looked at
+    /// on, or what an earlier move answered to undo it; and the request's own ids.
+    /// </summary>
+    private static readonly FrozenSet<string> MoveFields =
+        new[] { "hostKey", "id", "beforeId", "position", "priority", "order", "rank", "from", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>The place an undo's <c>from</c> names.</summary>
+    private static readonly FrozenSet<string> MoveFromFields = new[] { "priority", "rank" }.ToFrozenSet(StringComparer.Ordinal);
+
     // ------------------------------------------------------------------------------------------------------------
 
     // --- Add-ons (docs/features/addons.md, "On the phone") -----------------------------------------------------------
 
     /// <summary>Observe: what is hooked up to each host, how it is doing and why. Command lines come with credentials replaced.</summary>
-    private static readonly string[] AddonReads = ["addon:hooked"];
+    private static readonly string[] AddonReads = ["addon:hooked", "service:list"];
 
     /// <summary>
     /// Start agents, or Full terminal: turn something already hooked up on or off, or run it again. It starts a program as the
     /// user, as either scope does already, and can name none that is not on the host's own list. Adding, changing and
     /// removing are on no list, and the session server refuses them from a remote window as well.
     /// </summary>
-    private static readonly string[] AddonSwitch = ["addon:switch"];
+    private static readonly string[] AddonSwitch = ["addon:switch", "service:start", "service:stop", "service:restart"];
 
     // ------------------------------------------------------------------------------------------------------------
 
@@ -162,7 +194,10 @@ internal static partial class DeviceGate
     /// <c>filetree:*</c> and <c>transfer:*</c> stay on no list.
     /// </summary>
     internal static readonly string[] FileTransfer =
-        ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
+        ["files:uploadBegin", "files:uploadChunk", "files:uploadStatus", "files:uploadEnd", "files:uploadAbort", "files:download"];
+
+    /// <summary>The answers that can carry uploaded files.</summary>
+    private static readonly string[] AnswerTypes = ["post:answer", "notice:answer", "surface:action"];
 
     /// <summary>
     /// The phone's file browser and viewer (the <see cref="Files"/> scope): where a terminal stands, one directory's
@@ -211,7 +246,7 @@ internal static partial class DeviceGate
     /// </summary>
     public static bool IsPrivateReply(string type) =>
         type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("process:messages", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
-        || type.StartsWith("addon:", StringComparison.Ordinal)
+        || type.StartsWith("addon:", StringComparison.Ordinal) || type.StartsWith("service:", StringComparison.Ordinal)
         || (type.StartsWith("chat:", StringComparison.Ordinal)
             && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 
@@ -234,10 +269,15 @@ internal static partial class DeviceGate
             "process:listActivity",
             // What waits unread in a terminal's mailbox, to look at; it cannot take one (the daemon's msg.waiting).
             "process:messages",
-            "surface:list", "surface:listArchive", "surface:getArchived",
+            "surface:list", "surface:listArchive", "surface:getArchived", "page:read",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
+            // The planning pages' reads. Making a move (plan:move) is the agents scope's.
+            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog", "plan:fit",
+            // The user's goals to look at. No scope lists a change of one (goal:create, edit, delete, restore, link, unlink, take, refuse):
+            // those are made in the window on the user's computer, and the daemon takes them from no other.
+            "goal:list", "goal:history",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)
@@ -246,7 +286,7 @@ internal static partial class DeviceGate
         {
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
-            "post:answer", "post:action", "post:dismiss", "post:read",
+            "post:answer", "post:action", "post:dismiss", "post:read", "post:snooze",
             // One choice of the question an agent's own screen shows (process.answerPrompt): less than screen:input, which can
             // type it. The session server checks that the same question still stands there.
             "project:answerPrompt",
@@ -256,12 +296,14 @@ internal static partial class DeviceGate
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
+            // A localhost link a terminal printed: the phone cannot reach it, the window at the computer opens it (RefuseOpenUrl).
+            "process:open-url",
             // Clearing a terminal's ask, or ignoring the terminal, as the desktop window does. It answers and changes no terminal.
             "process:set-attention",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
-        [Agents] = AgentStart.Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
+        [Agents] = AgentStart.Concat(BacklogMove).Concat(BacklogReady).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
         [Files] = FileTransfer.Concat(FileBrowse).Concat(FileEdit).ToFrozenSet(StringComparer.Ordinal),
         [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -269,10 +311,14 @@ internal static partial class DeviceGate
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>
     public static MessageGate RouterGate { get; } = MessageGate.Allow(Scopes.Values.SelectMany(s => s));
 
+    /// <summary>Whether one of <paramref name="scopes"/> lists this type. <see cref="Refuse"/> judges the message itself.</summary>
+    public static bool Lists(IReadOnlyCollection<string> scopes, string type) =>
+        scopes.Any(s => Scopes.TryGetValue(s, out var types) && types.Contains(type));
+
     /// <summary>Why a device with <paramref name="scopes"/> may not send this message, or null when it may.</summary>
     public static string? Refuse(IReadOnlyCollection<string> scopes, string type, JsonElement payload)
     {
-        if (!scopes.Any(s => Scopes.TryGetValue(s, out var types) && types.Contains(type))) return "scope";
+        if (!Lists(scopes, type)) return "scope";
         // An action on a session-server question (consent, overuse, auto-continue) is not an answer to an agent. A
         // consent card is approve's, and approve answers only with a verified assertion over /api/consent — never a
         // frame, so this refuses whatever the scopes. Dismissing one declines it, which stays allowed.
@@ -282,11 +328,32 @@ internal static partial class DeviceGate
                 && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
+        // Files on an answer are files sent to a host, whoever may answer.
+        if (AnswerTypes.Contains(type) && payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("files", out var files)
+            && files.ValueKind != JsonValueKind.Null && !scopes.Contains(Files)) return "scope";
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type == "process:open-url") return RefuseOpenUrl(payload);
+        if (type == "plan:move") return RefuseMove(payload);
+        if (BacklogReady.Contains(type))
+            return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
         if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
+    }
+
+    /// <summary>
+    /// A device's <c>process:open-url</c> names the terminal the link is from and a page on that terminal's own computer: any other
+    /// page the device opens itself.
+    /// </summary>
+    private static string? RefuseOpenUrl(JsonElement payload)
+    {
+        static string? Str(JsonElement o, string name) =>
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return Str(payload, "processId") is { Length: > 0 } && Str(payload, "url") is { Length: <= 2048 } url
+            && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0
+            && uri.Host.ToLowerInvariant() is var host
+            && (host is "localhost" or "127.0.0.1" or "[::1]" or "0.0.0.0" || host.EndsWith(".localhost", StringComparison.Ordinal)) ? null : "address";
     }
 
     /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>
@@ -307,6 +374,22 @@ internal static partial class DeviceGate
             if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "agents";
         var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
         return project is not null && ProjectKey().IsMatch(project) ? null : "agents";
+    }
+
+    /// <summary>
+    /// A device's <c>plan:move</c> carries nothing but <see cref="MoveFields"/>. Whether they make a move, and whether it may be
+    /// made on the line as it is, the host judges as it does for the window.
+    /// </summary>
+    private static string? RefuseMove(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return "agents";
+        foreach (var field in payload.EnumerateObject())
+        {
+            if (!MoveFields.Contains(field.Name)) return "agents";
+            if (field.Name == "from" && (field.Value.ValueKind != JsonValueKind.Object
+                || field.Value.EnumerateObject().Any(f => !MoveFromFields.Contains(f.Name)))) return "agents";
+        }
+        return null;
     }
 
     /// <summary>

@@ -31,6 +31,7 @@ const desktop = vi.hoisted(() => ({
   activeDesktop: { id: 'd1', foregroundProcessId: 'tab-1' },
   activeForegroundProcess: null,
   captureExecutionTarget: () => null,
+  placeOfSession: () => null,
   createPtyProcess: vi.fn(() => 'tile-1'),
   setActiveDesktop: vi.fn(),
   foregroundProcess: vi.fn()
@@ -155,7 +156,7 @@ describe('Serve in the file listing', { timeout: 20_000 }, () => {
     await settle();
 
     expect(desktop.createPtyProcess).toHaveBeenCalledWith('d1', 'python3', ['-m', 'http.server', '8123', '--bind', '127.0.0.1'], undefined,
-      { name: 'static · me', byUser: true, cwd: '/home/me' });
+      { name: 'static · me', byUser: true, cwd: '/home/me', rerun: true });
     expect(tryRequest).toHaveBeenCalledWith('serve:waitListening',
       expect.objectContaining({ sessionManagerId: 'sm-1', path: '/home/me/index.html', entryId: 'static', port: 8123 }), expect.anything());
   });

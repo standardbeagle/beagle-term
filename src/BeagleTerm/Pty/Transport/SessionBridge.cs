@@ -75,6 +75,10 @@ internal sealed class SessionBridge : ISessionBridge
     /// <inheritdoc />
     public string? ClientId { get; private set; }
 
+    /// <summary>The parameter that asks for a window's place. It claims no authority: <c>WindowDeclaration</c> does that.</summary>
+    internal static readonly IReadOnlyDictionary<string, object?> WindowPlace =
+        new Dictionary<string, object?>(StringComparer.Ordinal) { ["place"] = "window" };
+
     /// <summary>
     /// Records our daemon-side client id from a <c>health</c> reply. Every bridge is health-probed
     /// on verify, so the id is known before any session is attached through it.
@@ -216,6 +220,10 @@ internal sealed class SessionBridge : ISessionBridge
             // (e.g. a half-open bridge) is cancelled, not left hanging until the read loop
             // tears everything down. Both the write and the response await observe effectiveCt.
             using var registration = effectiveCt.Register(() => tcs.TrySetCanceled(effectiveCt));
+
+            // Every bridge is a window's. It says so in the requests a connection starts with, so that the daemon gives
+            // it one of the places kept for windows (ClientPlaces): agents can fill all the others.
+            if (@params is null && method is ("health" or "server.capabilities")) @params = WindowPlace;
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
             if (line.Length > _maxSendChars)

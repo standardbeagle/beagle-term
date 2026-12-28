@@ -64,6 +64,70 @@ public sealed class WslHealthTests : IDisposable
         Assert.Equal(before + 1, WslHealth.ProbeCount);
     }
 
+    /// <summary>
+    /// A working answer was believed for <see cref="WslHealth.GoodFor"/> (30s) by everyone, the connection picker and
+    /// a connect's own check included: WSL hung a few seconds after a good probe was listed as available, and a connect
+    /// went on into it, until the 10s-quiet watchdog noticed. What a user sees or acts on asks again once a working
+    /// answer is older than <see cref="WslHealth.FreshFor"/>.
+    /// </summary>
+    [Fact]
+    public async Task AWorkingAnswer_OlderThanFreshFor_IsAskedAgain_ForWhatAUserSees()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        WslHealth.Clock = clock;
+        WslHealth.ProbeTimeout = TimeSpan.FromMilliseconds(200);
+        var hung = false;
+        WslHealth.Runner = (_, timeout, ct) => hung ? Hang(timeout, ct) : Task.FromResult(Run(0, "Ubuntu\r\n"));
+
+        Assert.Equal(WslHealthState.Available, (await WslHealth.GetAsync().WaitAsync(TestTimeouts.Hang)).State);
+        hung = true;
+        clock.Advance(WslHealth.FreshFor + TimeSpan.FromSeconds(2));
+
+        // Background callers still share the cached answer for GoodFor.
+        Assert.Equal(WslHealthState.Available, (await WslHealth.GetAsync().WaitAsync(TestTimeouts.Hang)).State);
+        // The picker and a connect do not.
+        Assert.Equal(WslHealthState.NotResponding, (await WslHealth.GetFreshAsync().WaitAsync(TestTimeouts.Hang)).State);
+    }
+
+    [Fact]
+    public async Task AConnectsCheck_AsksAgain_WhenTheWorkingAnswerIsNotFresh()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        WslHealth.Clock = clock;
+        WslHealth.ProbeTimeout = TimeSpan.FromMilliseconds(200);
+        var hung = false;
+        WslHealth.Runner = (_, timeout, ct) => hung ? Hang(timeout, ct) : Task.FromResult(Run(0, "Ubuntu\r\n"));
+
+        Assert.True((await WslHealth.CheckDistroAsync("Ubuntu", fresh: true).WaitAsync(TestTimeouts.Hang)).IsUsable);
+        hung = true;
+        clock.Advance(WslHealth.FreshFor + TimeSpan.FromSeconds(2));
+
+        var report = await WslHealth.CheckDistroAsync("Ubuntu", fresh: true).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(WslHealthState.NotResponding, report.State);
+        Assert.Equal("Ubuntu", report.Distro);
+    }
+
+    /// <summary>Fresh shortens only a WORKING answer: a broken one keeps BadFor, so a hung service is not asked per call.</summary>
+    [Fact]
+    public async Task ABrokenAnswer_KeepsItsCache_EvenForWhatAUserSees()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        WslHealth.Clock = clock;
+        var exit = 1;
+        WslHealth.Runner = (_, _, _) => Task.FromResult(exit == 0
+            ? Run(0, "Ubuntu\r\n")
+            : Run(exit, stderr: "Error code: Wsl/Service/0x8007274c"));
+
+        Assert.Equal(WslHealthState.ServiceError, (await WslHealth.GetFreshAsync()).State);
+        var probes = WslHealth.ProbeCount;
+        exit = 0;
+        clock.Advance(WslHealth.FreshFor + TimeSpan.FromSeconds(1));
+        Assert.True(WslHealth.FreshFor + TimeSpan.FromSeconds(1) < WslHealth.BadFor);
+
+        Assert.Equal(WslHealthState.ServiceError, (await WslHealth.GetFreshAsync()).State);
+        Assert.Equal(probes, WslHealth.ProbeCount);
+    }
+
     [Fact]
     public async Task BrokenWsl_IsAskedAgainSoonerThanAWorkingOne()
     {

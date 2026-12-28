@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { base64UrlEncode, createDeviceKey, endSession, fingerprintOf, sessionMessage } from './device-auth';
+import { ANSWER_MS, base64UrlEncode, createDeviceKey, currentSession, endSession, pairDevice, fingerprintOf, sessionMessage } from './device-auth';
 
 // The P-256 base point: the same vector `DeviceKeyTests` holds the host to, so phone and desktop show one code.
 const G = { kty: 'EC', crv: 'P-256', x: 'axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY', y: 'T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU' };
@@ -31,6 +31,34 @@ describe('device-auth', () => {
       vi.unstubAllGlobals();
     }
     expect(asked).toEqual(['GET /api/session', 'POST /api/session/end']);
+  });
+
+  it('gives up on a host that takes the request and never answers', async () => {
+    const limits: AbortController[] = [];
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const c = new AbortController();
+      limits.push(c);
+      return c.signal;
+    });
+    vi.stubGlobal('fetch', (_: string, init?: RequestInit) => new Promise((_ok, fail) => {
+      init?.signal?.addEventListener('abort', () => fail(init.signal!.reason));
+    }));
+    const runOut = async () => {
+      await vi.waitFor(() => expect(limits).toHaveLength(1));
+      limits.pop()!.abort(new DOMException('timed out', 'TimeoutError'));
+    };
+    try {
+      const session = currentSession();
+      await runOut();
+      expect(await session).toBeNull();
+      const paired = pairDevice('123456', 'phone').then(() => 'paired', (e) => e.code);
+      await runOut();
+      expect(await paired).toBe('offline');
+      expect(timeout).toHaveBeenCalledWith(ANSWER_MS);
+    } finally {
+      timeout.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('encodes base64url without padding', () => {

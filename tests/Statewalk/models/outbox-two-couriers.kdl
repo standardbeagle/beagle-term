@@ -67,3 +67,9 @@ machine "Mate" {
 
 invariant "arrives-once" "count(Mate, Two) == 0"
 invariant "delivered-is-true" "m is Delivered => mate is One"
+
+variant "unprotected" expect="arrives-once delivered-is-true" description="the receiving daemon does not remember what it was handed" {
+    add "Courier.handRepeat" {
+        effect machine="Mate" from="One" to="Two"
+    }
+}

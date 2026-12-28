@@ -25,6 +25,26 @@ public class TerminalNamingTests
     }
 
     [Fact]
+    public void ACommandWithAWholePromptAsAnArgument_IsShortenedAsBefore_AndKeptWholeAsDetail()
+    {
+        var prompt = string.Join(' ', Enumerable.Repeat("read the notes", 500));
+        var n = Name(command: "/usr/bin/mytool", args: ["--run", prompt, "--last"]);
+
+        Assert.Equal(TerminalNaming.SourceCommand, n.Source);
+        Assert.Equal("mytool --run \"read the notes read the notes rea…", n.Name);
+        Assert.Equal($"/usr/bin/mytool --run \"{prompt}\" --last", n.CommandLine);
+    }
+
+    [Fact]
+    public void ACommandLineTheCallerHas_IsUsedAsItIs()
+    {
+        var line = TerminalNaming.CommandLine("mytool", ["a b"]);
+        var n = TerminalNaming.Resolve(new TerminalNaming.Facts(null, null, null, null, null, null, "mytool", ["a b"], CommandLine: line));
+        Assert.Same(line, n.CommandLine);
+        Assert.Equal("mytool \"a b\"", n.Name);
+    }
+
+    [Fact]
     public void AnAgentsSessionTitle_ComesNext()
     {
         var n = Name(title: "ok, deploy to the tablet once both land", agent: "claude", project: "beagle-term", command: "claude", args: ["-c"]);
@@ -89,6 +109,17 @@ public class TerminalNamingTests
     {
         Assert.Equal((expected, TerminalNaming.SourceShell), (Name(command: command).Name, Name(command: command).Source));
         Assert.Equal(expected, Name(command: command, args: ["-NoLogo"]).Name);
+    }
+
+    [Fact]
+    public void APowerShellThatStaysOpen_OrRunsAnEncodedCommand_IsTheShell()
+    {
+        Assert.Equal("PowerShell", Name(command: "pwsh", args: ["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", new string('A', 400)]).Name);
+        Assert.Equal("PowerShell", Name(command: "powershell.exe", args: ["-enc", "ZQBjAGgAbwA="]).Name);
+        Assert.Equal("PowerShell", Name(command: "pwsh", args: ["-noexit", "-File", "setup.ps1"]).Name);
+        Assert.Equal("pwsh -NoProfile -File build.ps1", Name(command: "pwsh", args: ["-NoProfile", "-File", "build.ps1"]).Name);
+        Assert.Equal("pwsh -File build.ps1 -e", Name(command: "pwsh", args: ["-File", "build.ps1", "-e"]).Name);
+        Assert.Equal("pwsh -ExecutionPolicy Bypass -File build.ps1", Name(command: "pwsh", args: ["-ExecutionPolicy", "Bypass", "-File", "build.ps1"]).Name);
     }
 
     [Theory]

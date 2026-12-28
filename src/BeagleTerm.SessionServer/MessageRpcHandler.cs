@@ -57,6 +57,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         _desktops = desktops;
         _processes.ExitReported = DeliverExitReport;
         _processes.AttentionNoted = DeliverAttentionNote;
+        _processes.CameBack = DeliverKept;
         Ping = new MailboxPing(Mailboxes, processes);
         // Arrived or read: the count every window shows is pushed at the next (nudged) activity tick.
         _processes.UnreadMailOf = process => Mailboxes.Waiting(AddressesOf(PeerOf(process)), 0).Unread;
@@ -82,16 +83,25 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     // ---- peers --------------------------------------------------------------------------------
 
     /// <summary>A live process as an addressee. Its address is its pane id, else its process id.</summary>
-    /// <param name="Name">What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.</param>
-    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane, string Name)
+    internal sealed class Peer(ManagedProcess process, PaneRegistry.Pane? pane, Func<ManagedProcess, string> nameOf)
     {
+        public ManagedProcess Process { get; } = process;
+        public PaneRegistry.Pane? Pane { get; } = pane;
+
+        /// <summary>
+        /// What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.
+        /// Worked out when it is asked for: the activity tick needs every terminal's address and none of their names.
+        /// </summary>
+        public string Name => _name ??= nameOf(Process);
+        private string? _name;
+
         public string Id => Process.Model.Id;
         public string? PaneId => Pane is { } p ? PaneRegistry.PaneId(p.Number) : null;
         public string Address => PaneId ?? Id;
     }
 
     private Peer PeerOf(ManagedProcess m) =>
-        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, _processes.TerminalNameOf(m).Name);
+        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, p => _processes.TerminalNameOf(p).Name);
 
     private List<Peer> Peers() => _processes.LiveProcesses().Select(PeerOf).ToList();
 
@@ -180,7 +190,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                                          || string.Equals(p.Pane?.Title, t, StringComparison.OrdinalIgnoreCase)
                                          || string.Equals(p.Process.Model.Name, t, StringComparison.OrdinalIgnoreCase)).ToList();
             if (named.Count == 0)
-                return ([], NotHere(new("No such recipient", new { reason = "no-recipient", target = t })));
+                return ([], NotHere(NoSuchRecipient(t)));
             if (named.Count > 1)
                 return ([], new("Recipient name is ambiguous", new
                 {
@@ -214,6 +224,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     private static string? ReasonIn(object data) => Str(JsonSerializer.SerializeToElement(data), "reason");
+
+    private static Refusal NoSuchRecipient(string target) => new("No such recipient", new { reason = "no-recipient", target });
+
+    /// <summary>What the user types for a terminal that may still be taken over waits here. The daemon shares it with the posts.</summary>
+    internal TakeOverHold Hold { get; set; } = new();
 
     /// <summary>Nothing was sent: who is meant cannot be known, or cannot be typed to, until this daemon has its terminals. bctl asks again by itself.</summary>
     private static Refusal StillStarting(IReadOnlyList<string> targets) => new(
@@ -504,10 +519,20 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { chatDelivery } }, ct);
             return;
         }
-        var takingOver = new TakingOver(Settled(), StillRunning());
-        var (peers, error) = ResolveRecipients(targets, senderPeer, takingOver);
-        // Typing needs the program on the line.
-        if (error is null && mode == "typed" && peers.Count == 0 && takingOver.Recipients.Count > 0) error = StillStarting(targets);
+        (TakingOver TakingOver, List<Peer> Peers, Refusal? Error) Look(bool held)
+        {
+            var toTake = new TakingOver(Settled(), StillRunning());
+            var (found, refused) = ResolveRecipients(targets, senderPeer, toTake);
+            // Typing needs the program on the line.
+            if (refused is null && mode == "typed" && found.Count == 0 && toTake.Recipients.Count > 0) refused = StillStarting(targets);
+            // Held for the terminal with that id, never for another one that has it as a name.
+            if (held && refused is null && found.Any(p => p.Id != targets[0])) refused = NoSuchRecipient(targets[0]);
+            return (toTake, found, refused);
+        }
+        // What the user types on a phone is held until its terminal is here. bctl and the MCP tools ask again by themselves.
+        var (takingOver, peers, error) = device && targets.Count == 1
+            ? await Hold.TryAsync(client, (targets[0], text), held => Task.FromResult(Look(held)), l => l.Error is { } e && ReasonIn(e.Data) == "starting", ct)
+            : Look(false);
         if (error is not null)
         {
             await RefuseAsync(client, request, error, ct);
@@ -712,6 +737,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
+            ProcessMailboxes.EnqueueResult.BeingGiven => new(address, processId, false, "mailbox", "being-given"),
             _ => new(address, processId, false, "mailbox", "store-full",
                 Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
@@ -763,7 +789,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             InputOutcome.ReadOnly => new(peer.Address, peer.Id, false, mode, InputOutcome.ReadOnly),
             InputOutcome.Busy => new(peer.Address, peer.Id, false, mode, "busy", o.State, WaitedForDraftMs: waitedMs),
             InputOutcome.Held => new(peer.Address, peer.Id, false, mode, "held", o.State, o.HolderClientId),
-            InputOutcome.UserHeld or "user-declined" or "user-no-answer" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
+            InputOutcome.UserHeld or "user-declined" or "user-no-answer" or "user-no-window" or "user-not-asked" => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.NotAnAgent or InputOutcome.SecretPrompt => new(peer.Address, peer.Id, false, mode, o.Reason, o.State),
             InputOutcome.TimedOut or InputOutcome.DraftPresent =>
                 new(peer.Address, peer.Id, false, mode, o.Reason, o.State, WaitedForDraftMs: waitedMs),
@@ -828,7 +854,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Behind another message for the same terminal: queued already.
         if (!previous.IsCompleted)
             reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State,
-                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.AttachedClientId, client)));
+                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.GuardedBy, client)));
         return await reply.Task.ConfigureAwait(false);
     }
 
@@ -939,9 +965,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             : "the user has an unsent line in it",
         "held" => $"another client holds it ({d.HolderClientId}); --force {d.HolderClientId} to type anyway",
         "user-held" => $"the user's window holds {to}; resend with force \"user\" to ask the user to allow it (they are asked " +
-                       "in the window, and have 60s to answer), or send it to the mailbox",
+                       "in the window, and have 10 minutes to answer), or send it to the mailbox",
         "user-declined" => "the user declined",
         "user-no-answer" => "the user did not answer the Allow question in time",
+        "user-not-asked" => "the user could not be asked: too many questions are open; try later, or send it to the mailbox",
+        "user-no-window" => "no BeagleTerm window is open to ask the user in; send it to the mailbox",
         "no-terminal" => "it has no terminal to type into; send it to the mailbox",
         InputOutcome.NotAnAgent => "it is not running an agent (a paired device types into a shell only with the Full terminal scope)",
         InputOutcome.SecretPrompt => "it is asking for a password or secret, which is answered at the computer",
@@ -1016,12 +1044,25 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The daemon's mail on a child's behalf (exit report, attention note): from the child's address,
-    /// to the parent's mailbox. A parent that is gone gets nothing; the child's own exit is unaffected.
+    /// to the parent's mailbox. A parent that is gone gets nothing; the child's own exit is unaffected. One a server stop cut
+    /// off that may still come back has it kept (<see cref="DeliverKept"/>).
     /// </summary>
     private void MailParentFromChild(string what, string childId, string? childPane, string childName, string parentRef, string text)
     {
+        var asked = parentRef;
+        if (_processes.SuccessorOf(asked) is { } successor) parentRef = successor;
         if (Resolve(parentRef) is not { } parent || parent.Id == childId)
         {
+            var kept = parentRef != childId && Keep(parentRef, new KeptReport(what, childId, childPane, childName, text));
+            // It may have come back between the two looks: what was kept for it then went out before this was, and nothing else sends it.
+            var back = _processes.SuccessorOf(asked) ?? asked;
+            if (back != childId && Resolve(back) is { } now && now.Id != childId)
+            {
+                if (kept) DeliverKept(parentRef, back);
+                else MailParentFromChild(what, childId, childPane, childName, back, text);
+                return;
+            }
+            if (kept) return;
             ServerLog.Log($"msg.{what}: {childId} -> {parentRef}: no such live parent");
             return;
         }
@@ -1036,6 +1077,38 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             Arrived(parent, ping: true);
         }
         ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}{ReasonSuffix(delivery)}");
+    }
+
+    private sealed record KeptReport(string What, string ChildId, string? ChildPane, string ChildName, string Text);
+    internal const int MaxKeptPerParent = 32;
+    internal const int MaxKeptParents = 128;
+
+    /// <summary>Reports for parents a server stop cut off, by the parent's id then. In memory: another stop before the parent is back loses them.</summary>
+    private readonly Dictionary<string, List<KeptReport>> _keptReports = new(StringComparer.Ordinal);
+
+    private bool Keep(string parentRef, KeptReport report)
+    {
+        if (!_processes.MayComeBack(parentRef)) return false;
+        lock (_keptReports)
+        {
+            if (!_keptReports.TryGetValue(parentRef, out var kept))
+            {
+                if (_keptReports.Count >= MaxKeptParents) return false;
+                _keptReports[parentRef] = kept = [];
+            }
+            if (kept.Count >= MaxKeptPerParent) return false;
+            kept.Add(report);
+        }
+        ServerLog.Log($"msg.{report.What}: {report.ChildId} -> {parentRef}: kept until that terminal is back");
+        return true;
+    }
+
+    /// <summary>A terminal of the server before this one is back, as <paramref name="successor"/>: what was kept for it is delivered.</summary>
+    private void DeliverKept(string processId, string successor)
+    {
+        List<KeptReport>? kept;
+        lock (_keptReports) _keptReports.Remove(processId, out kept);
+        foreach (var r in kept ?? []) MailParentFromChild(r.What, r.ChildId, r.ChildPane, r.ChildName, successor, r.Text);
     }
 
     /// <summary>
@@ -1096,8 +1169,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>
     internal static string ExitReportText(ProcessRpcHandler.ExitReport report)
     {
-        var head = $"[op {report.ProcessId} exited {report.ExitCode}] {report.Command}";
-        var tail = report.Tail?.TrimEnd();
+        var how = report.CutOff is not null ? "cut off" : report.NeverRan ? "never started"
+            : report.ExitCode is { } code ? $"exited {code}" : "ended, result not known";
+        var head = $"[op {report.ProcessId} {how}] {report.Command}";
+        var tail = (report.CutOff ?? report.Tail)?.TrimEnd();
         if (string.IsNullOrEmpty(tail)) return head.Length > ProcessMailboxes.MaxTextChars ? head[..ProcessMailboxes.MaxTextChars] : head;
         var room = ProcessMailboxes.MaxTextChars - head.Length - 1;
         if (room <= 0) return head[..ProcessMailboxes.MaxTextChars];
@@ -1291,7 +1366,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } handed && handed.GetArrayLength() <= MaxAckIds)
         {
             var had = Mailboxes.AckHeld(client.Id, handed.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
-                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : "ack");
+                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : ProcessMailboxes.ByName);
             if (had > 0)
             {
                 await client.ReplyAsync(request, new { address = (string?)null, acked = had, remaining = 0 }, ct);
@@ -1316,7 +1391,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             return;
         }
         Mailboxes.Prune(CurrentAddress);
-        var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : "ack";
+        var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : ProcessMailboxes.ByName;
         var acked = Mailboxes.Ack(peer.Address, ids, via);
         if (acked > 0) Bus?.Emit(MessageReadEvent, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
             new { address = peer.Address, ids = ids?.Take(32).ToArray(), all = ids is null, acked, via });

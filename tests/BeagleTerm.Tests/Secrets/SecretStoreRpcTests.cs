@@ -114,6 +114,30 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         Assert.DoesNotContain(Canary, _caller.Text());
     }
 
+    /// <summary>A window names what its user saw replaced; one that came into the vault since refuses the whole store.</summary>
+    [Fact]
+    public async Task WithAVault_OnlyTheNamedSecretsAreReplaced_OrNothingIsStored()
+    {
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        vault.Put("SEEN", Canary);
+        vault.Put("UNSEEN", Canary);
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(vault, cache);
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("SEEN", Canary + "x"), Item("UNSEEN", Canary + "x"), Item("NEW", Canary) },
+            replace = true, mayReplace = new[] { "SEEN" } }).WaitAsync(Bound);
+        var refused = Last(_caller).GetProperty("error").GetProperty("data");
+        Assert.Equal("exists", refused.GetProperty("reason").GetString());
+        Assert.Equal(["UNSEEN"], refused.GetProperty("names").EnumerateArray().Select(n => n.GetString()));
+        Assert.Equal(["SEEN", "UNSEEN"], vault.List().Select(m => m.Name));
+        Assert.All(vault.List(), m => Assert.Null(m.RotatedAt));
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("SEEN", Canary + "x"), Item("NEW", Canary) },
+            replace = true, mayReplace = new[] { "SEEN" } }).WaitAsync(Bound);
+        Assert.Equal(["NEW", "SEEN", "UNSEEN"], vault.List().Select(m => m.Name));
+        Assert.Equal(Canary + "x", cache.AutoEnvironment()["SEEN"]);
+    }
+
     [Fact]
     public async Task BadInput_IsRefused_BeforeAnythingIsStored()
     {
@@ -321,6 +345,33 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         await store.WaitAsync(Bound);
         Assert.Equal("window-gone", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         Assert.Equal(0, handler.PendingStoreCount);
+    }
+
+    /// <summary>
+    /// The user said Store in the last seconds. The caller was told "nobody answered; nothing was stored" while the
+    /// window stored it. The orders of taking, declining and the deadline are secret-store-race.kdl's.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithoutAVault_ADeadlineAfterTheValuesWereTaken_IsNeverNothingWasStored(bool reports)
+    {
+        var time = new ArmedTime();
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), time, clients: Clients());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        await time.UntilArmedAsync(1);
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+        await Send(handler, _window, "secret.takeStore", new { storeId = id });
+
+        time.Advance(SecretRpcHandler.StoreAnswerTimeout);
+        await time.UntilArmedAsync(2);
+        Assert.False(store.IsCompleted);
+        if (reports) await Send(handler, _window, "secret.answerStore", new { storeId = id, stored = new[] { "B2_KEY" } });
+        else time.Advance(SecretRpcHandler.TakenAnswerTimeout);
+
+        await store.WaitAsync(Bound);
+        if (reports) Assert.Equal("B2_KEY", Last(_caller).GetProperty("result").GetProperty("stored")[0].GetString());
+        else Assert.Equal("unconfirmed", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
 
     [Fact]

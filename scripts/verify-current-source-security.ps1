@@ -30,6 +30,9 @@ New-Item -ItemType Directory -Path $verificationRoot | Out-Null
 try {
     $previousPackagesRoot = $env:NUGET_PACKAGES
     $env:NUGET_PACKAGES = $packagesRoot
+    # The tests are built outside the checkout, so one that reads source files is told where it is (Helpers/SourceTree).
+    $previousCheckout = $env:BEAGLE_CHECKOUT
+    $env:BEAGLE_CHECKOUT = $repoRoot
 
     Push-Location $repoRoot
     try {
@@ -46,6 +49,7 @@ try {
     finally {
         Pop-Location
         $env:NUGET_PACKAGES = $previousPackagesRoot
+        $env:BEAGLE_CHECKOUT = $previousCheckout
     }
 }
 finally {

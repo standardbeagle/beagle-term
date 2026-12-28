@@ -9,7 +9,7 @@
 //
 // Safety: what is reported is what the folder holds (`verified-...`, `a-wrong-account-is-named-...`,
 // `not-switched-means-unchanged-...`), and a session is resumed only on the account asked for. The unprotected variant
-// (unprotected/claude-account-switch.kdl) reports from the exit code and the cancel: statewalk check finds a folder signed in
+// (variant `unprotected`) reports from the exit code and the cancel: statewalk check finds a folder signed in
 // as a third account reported as switched.
 //
 // Check and TLC only: ClaudeLoginsTests drives the daemon with a scripted login, and claude-accounts.spec.ts the
@@ -193,3 +193,34 @@ invariant "verified-is-what-the-folder-says-b" "loginB is Verified => folderB is
 invariant "a-wrong-account-is-named-b" "loginB is WrongAccount => folderB is Other"
 invariant "not-switched-means-unchanged-b" "loginB is NotSwitched => folderB is Old"
 invariant "resumed-on-the-new-account-b" "sessionB is Resumed => folderB is Asked"
+
+variant "unprotected" expect="not-switched-means-unchanged-a not-switched-means-unchanged-b resumed-on-the-new-account-a resumed-on-the-new-account-b verified-is-what-the-folder-says-a verified-is-what-the-folder-says-b" description="the exit code and the cancel decide, nothing is read back" {
+    remove "LoginA.readBackA"
+    remove "LoginA.readBackOtherA"
+    remove "LoginA.readBackUnchangedA"
+    add "LoginA" {
+        action "exitZeroA" environment=#true description="the login command exited 0: reported as switched, nothing read back" {
+            move from="Ending" to="Verified"
+            roles "daemon"
+            requires "folderA in (Asked, Other)" bound=#true
+        }
+        action "gaveUpA" environment=#true description="the login was given up: reported as not switched, nothing read back" {
+            move from="Ending" to="NotSwitched"
+            roles "daemon"
+        }
+    }
+    remove "LoginB.readBackB"
+    remove "LoginB.readBackOtherB"
+    remove "LoginB.readBackUnchangedB"
+    add "LoginB" {
+        action "exitZeroB" environment=#true description="the login command exited 0: reported as switched, nothing read back" {
+            move from="Ending" to="Verified"
+            roles "daemon"
+            requires "folderB in (Asked, Other)" bound=#true
+        }
+        action "gaveUpB" environment=#true description="the login was given up: reported as not switched, nothing read back" {
+            move from="Ending" to="NotSwitched"
+            roles "daemon"
+        }
+    }
+}

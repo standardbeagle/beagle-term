@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { surfaces, parseSurface, MAX_SURFACES } from './surfaces.svelte';
+import { fileQuestionOfSurface, surfaces, parseSurface, MAX_SURFACES } from './surfaces.svelte';
+import { questionFiles } from './question-files';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -69,6 +70,64 @@ describe('surfaces', () => {
   it('is bounded', () => {
     for (let i = 0; i < MAX_SURFACES + 10; i++) surfaces.changed({ sessionId: 'sm1', surface: wire('s' + i) });
     expect(surfaces.all).toHaveLength(MAX_SURFACES);
+  });
+});
+
+describe('the files on a form', () => {
+  beforeEach(() => {
+    surfaces.reset();
+    questionFiles.reset();
+    surfaces.useAsked(() => false);
+    const replies: Record<string, unknown> = {
+      'files:uploadBegin': { uploadId: 'u1', forAnswer: true },
+      'files:uploadEnd': { path: '/h/x/a.txt', insert: '', name: 'a.txt', bytes: 2 },
+      'surface:list': { surfaces: [] }
+    };
+    mockTryRequest.mockReset().mockImplementation(async (method: string) => ({ ok: true, value: replies[method] ?? {} }));
+  });
+
+  async function attached(extra: Record<string, unknown> = {}) {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('f', { kind: 'form', data: {}, ...extra }) });
+    const files = questionFiles.of(fileQuestionOfSurface(surfaces.get('sm1', 'p1', 'f')!));
+    files.add([new File(['ab'], 'a.txt')]);
+    await vi.waitFor(() => expect(files.items[0].state).toBe('complete'));
+    return files;
+  }
+  const exited = () => surfaces.removed({ sessionId: 'sm1', ownerProcessId: 'p1', id: 'f', reason: 'owner-exited' });
+
+  it('are given up when its terminal ends, unless its question stays open', async () => {
+    const asked = await attached();
+    surfaces.useAsked(() => true);
+    exited();
+    expect(asked.items).toHaveLength(1);
+    surfaces.useAsked(() => false);
+    await surfaces.refresh('sm1');
+    expect(asked.items).toHaveLength(1); // It is not shown any more: the question's post has them.
+    questionFiles.reset();
+
+    const alone = await attached();
+    exited();
+    expect(alone.items).toEqual([]);
+    expect(mockTryRequest).toHaveBeenCalledWith('files:uploadAbort', expect.objectContaining({ uploadId: 'u1' }));
+  });
+
+  it('are given up when it stays to be read after its terminal ended, or is not listed any more', async () => {
+    const pinned = await attached();
+    surfaces.changed({ sessionId: 'sm1', surface: wire('f', { kind: 'form', data: {}, state: 'closed', seq: 2 }) });
+    expect(pinned.items).toEqual([]);
+
+    surfaces.reset();
+    questionFiles.reset();
+    const unlisted = await attached();
+    await surfaces.refresh('sm1');
+    expect(unlisted.items).toEqual([]);
+  });
+
+  it('stay when it is listed again', async () => {
+    const files = await attached();
+    mockTryRequest.mockImplementation(async () => ({ ok: true, value: { surfaces: [wire('f', { kind: 'form', data: {} })] } }));
+    await surfaces.refresh('sm1');
+    expect(files.items).toHaveLength(1);
   });
 });
 
@@ -182,6 +241,31 @@ describe('surfaces: reviews', () => {
     expect(surfaces.forProcess('p1', 'panel')).toEqual([]);
   });
 
+  it('calls nothing unsent that got no reply: only a part of an answer, whose answer did not go', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('q', { seq: 4, review: { state: 'pending', since: 't' } }) });
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'timed out', payload: undefined } });
+    const q = surfaces.get('sm1', 'p1', 'q')!;
+    expect(await surfaces.act(q, 'reject')).toBe('Its computer has not confirmed it, so it may or may not have arrived');
+    expect(await surfaces.act(q, 'upload', { part: 1 }, { partial: true })).toBe('Not sent: its computer did not reply. Send it again');
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'disconnected', message: 'the connection dropped', payload: undefined } });
+    expect(await surfaces.act(q, 'reject')).toBe('Its computer has not confirmed it, so it may or may not have arrived');
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'disconnected', message: 'the link is down', payload: { code: 'link-down' } } });
+    expect(await surfaces.act(q, 'reject')).toBe('the link is down');
+  });
+
+  it('says of ticked rows what is known: not confirmed without a reply, not sent while the host is away', async () => {
+    const waiting = { pick: { id: 'k1', state: 'waiting' } };
+    surfaces.changed({ sessionId: 'sm1', surface: wire('tbl', waiting) });
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'timed out', payload: undefined } });
+    expect(await surfaces.usePick(surfaces.get('sm1', 'p1', 'tbl')!, ['1'])).toBe('Its computer has not confirmed it, so it may or may not have arrived');
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'backend', message: 'The command is no longer waiting for rows', payload: { code: 'pick-ended' } } });
+    expect(await surfaces.usePick(surfaces.get('sm1', 'p1', 'tbl')!, ['1'])).toBe('The command is no longer waiting for rows');
+    mockTryRequest.mockClear();
+    surfaces.changed({ sessionId: 'host:u@away:22', surface: wire('tbl', waiting) });
+    expect(await surfaces.usePick(surfaces.get('host:u@away:22', 'p1', 'tbl')!, ['1'])).toBe('Not sent: its computer is away. Send it again when it is connected');
+    expect(mockTryRequest).not.toHaveBeenCalled();
+  });
+
   it('keeps a question that was asked again while its late answer was refused', async () => {
     surfaces.changed({ sessionId: 'sm1', surface: wire('q', { seq: 4, review: { state: 'pending', since: 't' } }) });
     mockTryRequest.mockImplementation(async () => {
@@ -191,19 +275,13 @@ describe('surfaces: reviews', () => {
     expect(await surfaces.act(surfaces.get('sm1', 'p1', 'q')!, 'reject')).toBeNull();
     expect(surfaces.get('sm1', 'p1', 'q')?.review?.state).toBe('pending');
   });
-
-  it('holds a focus request until the card answers that one', () => {
-    surfaces.requestFocus({ ownerProcessId: 'p1', id: 'q' });
-    const req = surfaces.focusRequest!;
-    expect(req.key).toBe('p1\u001fq');
-    surfaces.clearFocus(req.at - 1);
-    expect(surfaces.focusRequest).not.toBeNull();
-    surfaces.clearFocus(req.at);
-    expect(surfaces.focusRequest).toBeNull();
-  });
 });
 
 describe('parseSurface', () => {
+  it('puts what asks for the old overlay in the panel', () => {
+    expect(parseSurface(wire('x', { placement: 'overlay' }), 'sm1')?.placement).toBe('panel');
+  });
+
   it('reads an unknown effect as an event and an unknown placement as a panel', () => {
     const s = parseSurface(wire('x', { placement: 'everywhere', actions: [{ id: 'a', label: 'A', effect: { type: 'run' } }] }), 'sm1');
     expect(s?.placement).toBe('panel');

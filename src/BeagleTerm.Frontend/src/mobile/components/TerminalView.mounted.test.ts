@@ -28,6 +28,10 @@ const COMMANDS = {
   truncated: false
 };
 
+/** What a send waits for before it is answered (null: nothing). */
+let held: Promise<void> | null = null;
+/** The window that holds the terminal: a line without its name is refused. */
+let heldBy: string | null = null;
 const payloads: Array<{ method: string; payload: Record<string, unknown> }> = [];
 
 function fakeTransport(sent: string[]) {
@@ -41,6 +45,10 @@ function fakeTransport(sent: string[]) {
       sent.push(method);
       payloads.push({ method, payload: (payload ?? {}) as Record<string, unknown> });
       if (method === 'screen:commands') return { ok: true, value: COMMANDS as T };
+      if (held && method !== 'screen:watch') await held;
+      if (method === 'msg:send' && heldBy && !(payload as { force?: string })?.force)
+        return { ok: true, value: { status: 'refused', reason: 'held', holderClientId: heldBy } as T };
+      if (method === 'msg:send') return { ok: true, value: { status: 'delivered' } as T };
       return { ok: true, value: (method === 'screen:watch' ? { watchId: 'w-1' } : {}) as T };
     },
     on: <T,>(type: string, h: (p: T) => void) => {
@@ -61,6 +69,8 @@ let emit: ReturnType<typeof fakeTransport>['emit'];
 beforeEach(() => {
   localStorage.clear();
   payloads.length = 0;
+  held = null;
+  heldBy = null;
 });
 afterEach(() => {
   if (mounted) unmount(mounted);
@@ -405,21 +415,21 @@ describe('a drag on the phone terminal', () => {
   });
 });
 
+async function openCommands(host: HTMLElement) {
+  button(host, 'terminal-keys-toggle').click();
+  await tick();
+  const slash = host.querySelector('[data-testid="terminal-keys-more"] [data-key="slash"]') as HTMLButtonElement;
+  expect(slash).not.toBeNull();
+  slash.click();
+  await vi.waitFor(async () => {
+    await tick();
+    if (!host.querySelector('[data-testid="terminal-command"]')) throw new Error('no commands yet');
+  });
+  return host.querySelector('[data-testid="terminal-commands"]') as HTMLElement;
+}
+
 describe('the / commands sheet', () => {
   const typed = () => payloads.filter((p) => p.method === 'screen:input').map((p) => atob(String(p.payload.data)));
-
-  async function openCommands(host: HTMLElement) {
-    button(host, 'terminal-keys-toggle').click();
-    await tick();
-    const slash = host.querySelector('[data-testid="terminal-keys-more"] [data-key="slash"]') as HTMLButtonElement;
-    expect(slash).not.toBeNull();
-    slash.click();
-    await vi.waitFor(async () => {
-      await tick();
-      if (!host.querySelector('[data-testid="terminal-command"]')) throw new Error('no commands yet');
-    });
-    return host.querySelector('[data-testid="terminal-commands"]') as HTMLElement;
-  }
 
   it('/ opens the agent’s commands, read on open: common first; a tap types “/name ” and sends nothing', async () => {
     const sent: string[] = [];
@@ -512,5 +522,96 @@ describe('when, in the header', () => {
     expect(line(host)).not.toBeNull();
     emit('screen:event', { watchId: 'w-1', event: { type: 'exit', exitCode: 0, seq: 2 } });
     await vi.waitFor(() => expect(line(host)).toBeNull());
+  });
+});
+
+describe('the phone terminal’s compose box while a line is on its way', () => {
+  const box = (host: HTMLElement) => host.querySelector('[data-testid="terminal-compose"]') as HTMLTextAreaElement;
+  const write = async (host: HTMLElement, text: string) => {
+    box(host).value = text;
+    box(host).dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+  };
+  const enter = async (host: HTMLElement) => {
+    box(host).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await tick();
+  };
+  const lines = (sent: string[]) => sent.filter((m) => m !== 'screen:watch' && m !== 'screen:commands' && m !== 'screen:unwatch');
+
+  it('keeps what was typed since, and a second Enter does not send the line again', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    let answer!: () => void;
+    held = new Promise((r) => (answer = r));
+    await write(host, 'run the tests');
+    await enter(host);
+    expect(lines(sent)).toHaveLength(1);
+    await enter(host);
+    expect(lines(sent)).toHaveLength(1);
+    await write(host, 'then open a pull request');
+    answer();
+    await vi.waitFor(() => expect(button(host, 'terminal-send').disabled).toBe(false));
+    expect(box(host).value).toBe('then open a pull request');
+  });
+
+  it('is empty once the line it holds was taken', async () => {
+    const host = await render([]);
+    await write(host, 'run the tests');
+    await enter(host);
+    await vi.waitFor(() => expect(box(host).value).toBe(''));
+  });
+
+  it('“Type anyway” takes the line out of the box once it went in', async () => {
+    heldBy = 'win-1';
+    const sent: string[] = [];
+    const host = await render(sent);
+    await write(host, 'run the tests');
+    await enter(host);
+    await vi.waitFor(() => expect(button(host, 'terminal-type-anyway')?.disabled).toBe(false));
+    expect(box(host).value).toBe('run the tests');
+    button(host, 'terminal-type-anyway').click();
+    await vi.waitFor(() => expect(box(host).value).toBe(''));
+    expect(lines(sent)).toHaveLength(2);
+  });
+
+  const pick = async (host: HTMLElement, name: string, open?: HTMLElement) => {
+    const sheet = open ?? (await openCommands(host));
+    (sheet.querySelector(`[data-testid="terminal-command"][data-name="${name}"]`) as HTMLButtonElement).click();
+    await tick();
+  };
+
+  it('picking a command keeps what was typed, as its arguments, and sends nothing', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    await write(host, 'keep the failing test in mind');
+    await pick(host, 'compact');
+    expect(box(host).value).toBe('/compact keep the failing test in mind');
+    expect(lines(sent)).toEqual([]);
+  });
+
+  it('a command picked while the line is on its way stays, and the line goes once it is typed', async () => {
+    const host = await render([]);
+    let answer!: () => void;
+    held = new Promise((r) => (answer = r));
+    await write(host, 'run the tests');
+    // The `/` key waits while a line is on its way; a list that is already open does not.
+    const sheet = await openCommands(host);
+    await enter(host);
+    await pick(host, 'compact', sheet);
+    expect(box(host).value).toBe('/compact run the tests');
+    answer();
+    await vi.waitFor(() => expect(box(host).value).toBe('/compact '));
+  });
+
+  it('a command picked while the line waits for “Type anyway” stays, and the line goes once it is typed', async () => {
+    heldBy = 'win-1';
+    const host = await render([]);
+    await write(host, 'run the tests');
+    await enter(host);
+    await vi.waitFor(() => expect(button(host, 'terminal-type-anyway')?.disabled).toBe(false));
+    await pick(host, 'compact');
+    expect(box(host).value).toBe('/compact run the tests');
+    button(host, 'terminal-type-anyway').click();
+    await vi.waitFor(() => expect(box(host).value).toBe('/compact '));
   });
 });

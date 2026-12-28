@@ -66,8 +66,10 @@ gh run download <run-id> -n package-manifests-<version> -D packaging
 
 ## What the workflow does
 
-- `windows` job (stable tags): writes the winget manifests, uploads them and `release-sums` (the release's
-  `SHA256SUMS`), publishes the release, then **Submit to winget** runs `wingetcreate submit` with `WINGET_TOKEN`.
+- `windows` job (stable tags): writes the winget manifests and uploads them with `release-sums` (the release's
+  `SHA256SUMS`).
+- `publish` job (after smoke): publishes the release.
+- `winget` job (stable tags): **Submit to winget** runs `wingetcreate submit` with `WINGET_TOKEN`.
 - `package-managers` job (stable tags, after the release is public): `scripts/package-manifests.sh` writes the Scoop
   manifest and the Homebrew formula from `SHA256SUMS`; `scripts/push-package-manifest.sh` commits each one into its
   repository with its token. A repository that does not exist yet, or a token that cannot clone it, is a notice too.

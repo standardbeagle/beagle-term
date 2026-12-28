@@ -18,7 +18,7 @@ import (
 const addonUsage = `bctl addon — programs that start with this host's session server
 
   bctl addon list [--all] [--json]
-        Each add-on: on or off, its state (running, backoff, crash-loop, missing, disabled …), its process,
+        Each add-on: on or off, its state (running, backoff, crash-loop, missing, unsure, disabled …), its process,
         and its last error. --all lists everything hooked up on this host, as Settings > Add-ons does: status-bar
         commands and items, and the agents given BeagleTerm's tools.
   bctl addon add <name> [--off] [--direct] [--cores N] [--mem MB] [--on <machine>] [--secret NAME]...
@@ -34,7 +34,7 @@ const addonUsage = `bctl addon — programs that start with this host's session 
   bctl addon restart <name>           End the running copy and start it again now.
 A crashed add-on is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it,
 the Inbox says so once with its last output, and the status bar marks it. What runs with your server is yours to
-choose: add, remove, enable and disable ask you in the BeagleTerm window (60 s; anything but Allow declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
+choose: add, remove, enable and disable ask you in the BeagleTerm window (for up to 10 minutes; anything but Allow declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
 
 func init() {
 	callerTokenMethods = append(callerTokenMethods, "addon.") // the daemon asks the user on the calling terminal
@@ -195,8 +195,7 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 
 func runAddon(c caller, sub string, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	var method string
 	var params map[string]any

@@ -4,7 +4,7 @@
 //
 // Safety: a host shows the items of one server at a time (`a-host-shows-one-servers-items`): hearing the new server on the
 // host's session managers drops the old one's items.
-// The unprotected variant (unprotected/status-items-replaced.kdl) only adds the new ones, as before: statewalk check finds
+// The unprotected variant only adds the new ones, as before: statewalk check finds
 // hear alone, and the bar shows the same item twice, one of them never updated again.
 //
 // Not covered: an answer the old server sent before it was replaced and the window reads after the new one's. It puts the
@@ -35,3 +35,7 @@ machine "NewItems" {
 }
 
 invariant "a-host-shows-one-servers-items" "not (old is Shown and new is Shown)"
+
+variant "unprotected" expect="a-host-shows-one-servers-items" description="the new items are added beside the old ones" {
+    remove "NewItems.hear" "effect" instance="old" from="Shown"
+}

@@ -159,7 +159,7 @@ public sealed class HandoverSlotTests
         Assert.Equal("t00000000001", slot.TmanId);
         Assert.Equal(hold.Label, slot.HoldLabel);
 
-        Assert.Equal(1, await alloc.TransferHandedOverAsync(["p-agent"], 777, CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal(1, await alloc.TransferHandedOverAsync(["t00000000001"], 777, CancellationToken.None).WaitAsync(Bound));
         var transfer = Assert.Single(Snapshot(calls));
         Assert.Equal(new[] { "hold", "transfer", "t00000000001", "--from", alloc.Holds.OwnerPid.ToString(), "--to", "777" }, transfer);
         Assert.Empty(alloc.Holds.List());
@@ -180,7 +180,7 @@ public sealed class HandoverSlotTests
         using var scope = alloc;
         await AdmittedDetached(alloc, launcher, "p-agent", "t00000000002");
 
-        Assert.Equal(0, await alloc.TransferHandedOverAsync(["p-agent"], 777, CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal(0, await alloc.TransferHandedOverAsync(["t00000000002"], 777, CancellationToken.None).WaitAsync(Bound));
         Assert.Single(alloc.Holds.List());
         alloc.ReleaseHandedOver(["p-agent"]);
         await UntilAsync(() => Snapshot(calls).Any(c => c is ["release", "t00000000002"]));
@@ -195,7 +195,7 @@ public sealed class HandoverSlotTests
         await AdmittedDetached(alloc, launcher, "p-agent", "t00000000003");
         Assert.False(alloc.Poller(alloc.LocalMachine)!.Last.Caps.HoldTransfer);
 
-        Assert.Equal(0, await alloc.TransferHandedOverAsync(["p-agent"], 777, CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal(0, await alloc.TransferHandedOverAsync(["t00000000003"], 777, CancellationToken.None).WaitAsync(Bound));
         Assert.DoesNotContain(Snapshot(calls), c => c[0] == "hold");
     }
 

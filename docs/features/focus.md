@@ -1,13 +1,13 @@
 # Keyboard focus
 
-Where the keyboard goes, and who decides it. Every rule below has one owner,
-`centerFocus` (`src/BeagleTerm.Frontend/src/lib/stores/center-focus.svelte.ts`). Components never
-call `.focus()` on their own initiative: they report a fact ("the user submitted", "this block
-spawned", "this layer was opened by the user", "this dialog appeared") and the owner decides.
+`centerFocus` (`src/BeagleTerm.Frontend/src/lib/stores/center-focus.svelte.ts`) owns the focus rules
+below, except for chat focus requests. Components report what happened and let the owner decide
+where focus goes. `AiChat` handles its own focus requests as described in rule d.
 
-Tests: `center-focus.contract.svelte.test.ts` (one `describe` per rule) and
-`tests/playwright/tests/focus.spec.ts` (each rule in the real app, using a typed sentinel that must
-appear in the right place and nowhere else).
+Tests cover the rules only partly: `center-focus.contract.svelte.test.ts` (no `describe` for rules
+e, f or g; b/c share one and h has two) and `tests/playwright/tests/focus.spec.ts` (in the real
+app, using a typed sentinel that must appear in the right place and nowhere else; no test for rule
+i or for rule e's user-split, kill or dock focus).
 
 ## Vocabulary
 
@@ -46,11 +46,12 @@ keyboard. A dialog that appears while the user types is shown without focus
 (`claimDialog` defers it); "jump to blocked" brings it forward (`takeDeferredDialog`). The one
 exception is an explicit request to be shown something: `desktop focus`, "Go to source".
 
-**d. Overlays and dialogs.** A layer the user opens (editor, viewer, database, chat) takes focus
-when it mounts (`noteOpen` → `claimOpen`). Closing or Esc returns focus to exactly the element it
-came from if it still exists (`focus-return.ts`), else rule a. That return happens only when focus
-was in a layer or lost: an agent closing an editor while the user types elsewhere moves nothing.
-Focus traps release on close.
+**d. Overlays and dialogs.** A layer the user opens (editor, viewer, database) takes focus when it
+mounts (`noteOpen` → `claimOpen`). Chats use their own `session.focusRequest`, checked with
+`focusIsLost`/`focusMovedSince`, and `AiChat` calls `.focus()` itself. Closing or Esc returns focus
+to exactly the element it came from if it still exists (`focus-return.ts`), else rule a. That return
+happens only when focus was in a layer or lost: an agent closing an editor while the user types
+elsewhere moves nothing. Focus traps release on close.
 
 An editor, viewer or database layer hides the terminal layer under it (`visibility: hidden`), which
 blurs whatever the user was typing in, whoever opened the layer. The keyboard then goes to the
@@ -103,5 +104,5 @@ Do not call `.focus()`. Decide which fact you have:
 | The user asked for one terminal of a console | `centerFocus.request(desktopId, { executionId })` |
 | Something finished or appeared on its own | `centerFocus.offer(desktopId, ...)` |
 | A layer the user opened is mounting | `noteOpen` where it is opened, `claimOpen` where it mounts |
-| A dialog appeared | `claimDialog(el)`, `releaseDialog()` on destroy |
+| A dialog appeared | `claimDialog(el)`, `releaseDialog(el)` on destroy |
 | A terminal spawned / exited | `claimSpawn` / `handBack` |

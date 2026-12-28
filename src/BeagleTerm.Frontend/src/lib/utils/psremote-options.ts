@@ -24,6 +24,8 @@ export interface PsRemoteOptions {
   skipRevocation: boolean;
   openTimeout: string;
   operationTimeout: string;
+  /** Seconds the host should keep the session after a lost connection; empty for BeagleTerm's 24 hours. */
+  idleTimeout: string;
   proxy: PsRemoteProxyChoice;
   keyFile: string;
 }
@@ -41,9 +43,29 @@ export function defaultPsRemoteOptions(): PsRemoteOptions {
     skipRevocation: false,
     openTimeout: '',
     operationTimeout: '',
+    idleTimeout: '',
     proxy: 'default',
     keyFile: ''
   };
+}
+
+/** How long to ask a host to keep a session, as the form offers it. A length set in the URI by hand is added by the form. */
+export const IDLE_TIMEOUT_CHOICES: { value: string; label: string }[] = [
+  { value: '', label: '24 hours (default)' },
+  { value: '7200', label: '2 hours' },
+  { value: '28800', label: '8 hours' },
+  { value: '259200', label: '3 days' },
+  { value: '604800', label: '7 days' }
+];
+
+/**
+ * Whether two connection keys (`psremote:<transport>:<user>@<host>:<port>[/<endpoint>]`, both from the backend) are
+ * the same endpoint of the same computer. A connection typed by hand and a saved one differ in their URIs and not in
+ * this. Windows reads all of it without regard to case, and Microsoft.PowerShell is the endpoint of a key naming none.
+ */
+export function sameRemoteEndpoint(a: string | undefined | null, b: string | undefined | null): boolean {
+  const normal = (key: string) => key.toLowerCase().replace(/\/microsoft\.powershell$/, '');
+  return !!a && !!b && normal(a) === normal(b);
 }
 
 /** True when the options turn off any certificate check: the form labels this insecure. */
@@ -73,6 +95,7 @@ export function parsePsRemoteOptions(query: string | undefined | null): PsRemote
   o.skipRevocation = flag('skiprevocation');
   o.openTimeout = params.get('opentimeout') ?? '';
   o.operationTimeout = params.get('operationtimeout') ?? '';
+  o.idleTimeout = params.get('idletimeout') ?? '';
   const proxy = params.get('proxy')?.toLowerCase();
   if (proxy === 'none' || proxy === 'ie' || proxy === 'winhttp' || proxy === 'auto') o.proxy = proxy;
   o.keyFile = params.get('keyfile') ?? '';
@@ -98,6 +121,7 @@ export function buildPsRemoteOptions(o: PsRemoteOptions): string {
     if (o.credential === 'secret' && o.secretName.trim()) params.set('credential', `secret:${o.secretName.trim()}`);
     if (o.openTimeout.trim()) params.set('opentimeout', o.openTimeout.trim());
     if (o.operationTimeout.trim()) params.set('operationtimeout', o.operationTimeout.trim());
+    if (o.idleTimeout.trim()) params.set('idletimeout', o.idleTimeout.trim());
     if (o.proxy !== 'default') params.set('proxy', o.proxy);
   }
   if (o.transport === 'ssh' && o.keyFile.trim()) params.set('keyfile', o.keyFile.trim());

@@ -146,7 +146,8 @@ public partial class MessageRpcTests
         Assert.True(feed.HasWindow);
         await using var phone = new PhoneCourier(Near, () => Key, near.Time);
         var (phoneNear, phoneFar) = Phone(phone, near, far);
-        await Eventually(() => phoneNear.Calls.Contains("delivery.pending"), "the phone service is there");
+        // It may ask what waits for the far host a moment before it has told the near one of it.
+        await Eventually(() => phoneNear.Calls.Contains("delivery.pending") && near.Store.PeerOf(far.Id) is not null, "the phone service is there");
         Assert.True(First(await SendFarAsync(near, "past the window")).GetProperty("delivered").GetBoolean());
         Assert.Equal(1, phoneFar.Calls.Count(c => c == "delivery.accept"));
 

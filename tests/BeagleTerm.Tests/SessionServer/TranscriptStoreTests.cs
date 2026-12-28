@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.PtyHost;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -83,6 +84,31 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         var loaded = await _store.LoadAsync("pipes", "new");
         Assert.NotNull(loaded);
         Assert.Equal(chunks, loaded!.Lines.Select(Convert.FromBase64String).ToArray());
+    }
+
+    /// <summary>
+    /// A mark says that the file has all output up to it. What a disk refused is said in front of the next one, and what it
+    /// took of the refused record is not left there.
+    /// </summary>
+    [Fact]
+    public async Task OutputTheDiskRefused_IsSaidToBeMissing_BeforeTheNextMark()
+    {
+        _store.Begin("pipes", "p1", new TranscriptHeader { Command = "claude" });
+        _store.AppendBase64("pipes", "p1", "one\n"u8, PipeStreamMark.Of(4));
+        await _store.FlushAsync();
+        _store.AppendingForTests = _ => throw new IOException("There is not enough space on the disk");
+        _store.AppendBase64("pipes", "p1", "two\n"u8, PipeStreamMark.Of(8));
+        await _store.FlushAsync();
+        _store.AppendingForTests = null;
+        _store.AppendBase64("pipes", "p1", "three\n"u8, PipeStreamMark.Of(14));
+
+        var lines = (await _store.LoadAsync("pipes", "p1"))!.Lines;
+        Assert.Equal((lines.Count, 14L), PipeStreamMark.End(lines));
+        string[] chunks = [.. lines.Where(l => !PipeStreamMark.Is(l)).Select(l => Encoding.UTF8.GetString(Convert.FromBase64String(l)))];
+        Assert.Equal(["one\n", Encoding.UTF8.GetString(PipeStreamMark.Gap(4)), "three\n"], chunks);
+
+        _store.AppendBase64("pipes", "p1", "four\n"u8, PipeStreamMark.Of(19)); // said once
+        Assert.Equal(lines.Count + 2, (await _store.LoadAsync("pipes", "p1"))!.Lines.Count);
     }
 
     /// <summary>
@@ -183,6 +209,32 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
     public void LoadAll_MissingDirectory_IsEmpty()
     {
         Assert.Empty(_store.LoadAll("acp", TestTimeouts.Hang));
+    }
+
+    /// <summary>A line that begins with the character the store marks an escaped line with comes back whole.</summary>
+    [Theory]
+    [InlineData("\u0001plain")]
+    [InlineData("\u0001a\\nb")]
+    [InlineData("\u0001a\nb")]
+    public async Task ALineThatBeginsWithTheEscapeMark_ComesBackAsItWas(string line)
+    {
+        _store.Begin("console", "marked", new TranscriptHeader());
+        _store.Append("console", "marked", line);
+        Assert.Equal([line], (await _store.LoadAsync("console", "marked"))!.Lines);
+    }
+
+    /// <summary>A line the store refuses leaves a hole in the replay: the log says so, and why.</summary>
+    [Fact]
+    public async Task ALineThatIsNotKept_IsSaidInTheLog()
+    {
+        var root = Path.Combine(_root, "says-so");
+        await using var store = new TranscriptStore(root);
+        store.Begin("console", "too-long", new TranscriptHeader());
+        store.Append("console", "too-long", new string('x', TranscriptStore.MaxLineBytes + 1));
+        Assert.Equal(1, store.DroppedWrites);
+        ServerLog.Flush(TestTimeouts.Hang);
+        var name = Path.GetFileNameWithoutExtension(store.PathFor("console", "too-long"));
+        Assert.Contains($"transcript console/{name}: a line was not kept, it is over the size limit", ServerLog.ReadAllForTests());
     }
 
     [Fact]

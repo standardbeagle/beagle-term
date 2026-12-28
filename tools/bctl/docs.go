@@ -260,8 +260,7 @@ type docsApp struct {
 }
 
 func (d *docsApp) fail(format string, a ...any) int {
-	fmt.Fprintf(d.errOut, "bctl: "+format+"\n", a...)
-	return 1
+	return failSaid(d.errOut, "bctl: ", format, a...)
 }
 
 func (d *docsApp) post(params map[string]any) error {

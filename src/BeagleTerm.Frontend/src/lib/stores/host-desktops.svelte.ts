@@ -25,6 +25,7 @@
 import { flushSync } from 'svelte';
 import { dayTime } from '$lib/utils/formats.svelte';
 import { userOpened } from './user-open';
+import { ownEditId } from './layout-commands';
 import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -374,7 +375,7 @@ function createHostDesktopsStore() {
     try {
       let records: unknown[] = [entry.record];
       if (entry.detachedAt) {
-        const outcome = await tryRequest<{ desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
+        const outcome = await tryRequest<{ desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened(), originRequestId: ownEditId() }, {
           resultTypes: ['desktop:reattached'],
           errorTypes: ['desktop:reattach:error']
         });

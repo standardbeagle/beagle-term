@@ -90,3 +90,8 @@ machine "Phone" {
 }
 
 invariant "no-view-fills-the-gap" "agent in (Working, Idle) or (desktop in (NotTold, NoStatus) and phone in (NotTold, NoStatus))"
+
+variant "unprotected" expect="no-view-fills-the-gap" description="each view has its own word for an agent nothing is known of" {
+    change "Desktop.hears-nothing-known" "move" from="NotTold" to="Working"
+    change "Phone.hears-nothing-known" "move" from="NotTold" to="Idle"
+}

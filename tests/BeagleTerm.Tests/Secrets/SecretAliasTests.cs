@@ -61,6 +61,29 @@ public sealed class SecretAliasTests : IAsyncDisposable
 
     // --- delivery -------------------------------------------------------------------------------
 
+    /// <summary>
+    /// A server that starts anew holds nothing: output with secrets in it is not read before each can be replaced. A window
+    /// that lends all it may, without one of them, has not made that one's value safe to show.
+    /// </summary>
+    [Fact]
+    public async Task OutputWaits_UntilEachOfItsSecretsIsHeld()
+    {
+        var cache = new SecretLeaseCache();
+        SecretLease Of(string name) => new(name, [], "value-of-" + name, SecretDelivery.Auto, DateTimeOffset.MaxValue);
+        Assert.True(cache.CanReplaceAsync([], default).IsCompletedSuccessfully);
+        var ready = cache.CanReplaceAsync(["A", "B"], default);
+        cache.Lease([Of("A")], replace: true);
+        Assert.False(cache.CanReplaceAsync(["B"], default).IsCompleted);
+        Assert.False(ready.IsCompleted);
+        cache.Lease([Of("B")], replace: false);
+        await ready.WaitAsync(BeagleTerm.Tests.Helpers.TestTimeouts.Hang);
+
+        using var stop = new CancellationTokenSource();
+        var never = new SecretLeaseCache().CanReplaceAsync(["A"], stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => never.WaitAsync(BeagleTerm.Tests.Helpers.TestTimeouts.Hang));
+    }
+
     [Fact]
     public void Delivery_SetsTheName_AndEveryAlias()
     {

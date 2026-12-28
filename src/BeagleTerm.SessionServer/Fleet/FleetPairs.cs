@@ -288,7 +288,7 @@ internal static class FleetPairs
     }
 
     /// <summary>What a surface measurably uses beyond everything its queues booked.</summary>
-    private static FleetCostWire Unbooked(FleetUsageSample sample, TmanQueueReport report) =>
+    internal static FleetCostWire Unbooked(FleetUsageSample sample, TmanQueueReport report) =>
         new(Math.Max(0, sample.Cores - report.Queues.Sum(q => q.Booked.Cores)), Math.Max(0, sample.MemMb - report.Queues.Sum(q => q.Booked.MemMb)));
 
     private static string StateText(string state) => state switch

@@ -53,6 +53,12 @@ public sealed record HostFileSlice
     internal static object Request(string path, string? sessionManagerId, long offset, long length)
         => length == WholeLength ? new { path, sessionManagerId } : new { path, sessionManagerId, offset, length };
 
+    /// <summary>
+    /// A slice of a path that is already resolved, asked through a session without being read in that session's folder.
+    /// </summary>
+    internal static object RequestThrough(string path, string? throughSessionManagerId, long offset, long length)
+        => length == WholeLength ? new { path, throughSessionManagerId } : new { path, throughSessionManagerId, offset, length };
+
     public static HostFileSlice Failed(string error, string? code = null) => new() { Error = error, ErrorCode = code };
 
     internal static HostFileSlice From(JsonRpcResponse response, long offset)

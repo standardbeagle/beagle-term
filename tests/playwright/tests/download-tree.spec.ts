@@ -15,7 +15,6 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { execSync } from 'child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, symlinkSync, lstatSync } from 'fs';
 import { join } from 'path';
 import {
@@ -29,10 +28,10 @@ import {
 } from '../fixtures';
 import { installDbSocketCapture } from '../fixtures/database-capability';
 import { e2eTmpdir } from '../fixtures/temp';
+import { containerScript, shellWord, wslScript } from '../fixtures/host-script';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const SSH_CONTAINER = 'beagleterm-ssh-fixture';
-const docker = process.platform === 'win32' ? 'wsl docker' : 'docker';
 
 /** The shell commands that build the same tree on a POSIX host. */
 const SEED_POSIX = (dir: string) =>
@@ -162,18 +161,12 @@ test.describe('folder download lands on this computer', () => {
     const distro = wslOk ? await getDefaultWslDistro() : null;
     test.skip(!wslOk || !serverOk || !distro, 'WSL fixture or session server not available');
 
-    const wslExec = (cmd: string) => {
-      try {
-        return execSync(`wsl -d ${distro} -- sh -c ${JSON.stringify(cmd)}`, { encoding: 'utf8', stdio: 'pipe' }).trim();
-      } catch { return ''; }
-    };
-
     const context = await browser.newContext();
     const page = await context.newPage();
     const remote = `/tmp/beagle-dltree-${Date.now()}/proj`;
     const dest = mkdtempSync(join(e2eTmpdir(), 'beagle-dltree-wsl-'));
     try {
-      wslExec(SEED_POSIX(remote));
+      wslScript(distro!, SEED_POSIX(remote));
       await installDbSocketCapture(page);
       await gotoAppWithConnection(page, `wsl://${distro}`);
       const sessionManagerId = await activeSessionManagerId(page);
@@ -183,11 +176,12 @@ test.describe('folder download lands on this computer', () => {
       expect(done.type, `download failed: ${JSON.stringify(done.payload)}`).toBe('transfer:complete');
       expect(['rsync', 'cp']).toContain(done.payload.method);
       expectTree(join(dest, 'proj'));
-      const linkOnHost = wslExec(`L="$(wslpath -u '${join(dest, 'proj', 'nested', 'link')}')"; test -L "$L" && readlink "$L"`);
+      // readlink fails on anything but a link, and says nothing: `|| true` leaves that to the assertion.
+      const linkOnHost = wslScript(distro!, `D=$(wslpath -u ${shellWord(dest)})\nreadlink "$D/proj/nested/link" || true`);
       expect(linkOnHost, 'the symbolic link did not arrive as a link').toBe('../a.txt');
     } finally {
       await context.close();
-      wslExec(`rm -rf '${remote.replace(/\/proj$/, '')}'`);
+      try { wslScript(distro!, `rm -rf '${remote.replace(/\/proj$/, '')}'`); } catch { /* best-effort: never hides the test's own failure */ }
       rmSync(dest, { recursive: true, force: true });
     }
   });
@@ -196,19 +190,13 @@ test.describe('folder download lands on this computer', () => {
     const sshOk = await checkSshFixture();
     test.skip(!sshOk, 'SSH fixture not available');
 
-    const dockerExec = (cmd: string) => {
-      try {
-        return execSync(`${docker} exec ${SSH_CONTAINER} sh -c ${JSON.stringify(cmd)}`, { encoding: 'utf8', stdio: 'pipe' }).trim();
-      } catch { return ''; }
-    };
-
     const context = await browser.newContext();
     const page = await context.newPage();
     const remote = `/tmp/beagle-dltree-${Date.now()}/proj`;
     const dest = mkdtempSync(join(e2eTmpdir(), 'beagle-dltree-ssh-'));
     try {
       // As the SSH user, so the session can read it.
-      dockerExec(`su testuser -c ${JSON.stringify(SEED_POSIX(remote))} || (${SEED_POSIX(remote)}; chmod -R a+rX '${remote}/..')`);
+      containerScript(SSH_CONTAINER, 'testuser', SEED_POSIX(remote));
       await installDbSocketCapture(page);
       await gotoAppWithConnection(page, SSH_URI);
       const sessionManagerId = await activeSessionManagerId(page);
@@ -224,7 +212,7 @@ test.describe('folder download lands on this computer', () => {
       expect(existsSync(join(dest, 'proj', 'nested', 'link'))).toBe(false);
     } finally {
       await context.close();
-      dockerExec(`rm -rf '${remote.replace(/\/proj$/, '')}'`);
+      try { containerScript(SSH_CONTAINER, 'testuser', `rm -rf '${remote.replace(/\/proj$/, '')}'`); } catch { /* best-effort, as above */ }
       rmSync(dest, { recursive: true, force: true });
     }
   });

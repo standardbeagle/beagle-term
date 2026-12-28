@@ -10,7 +10,9 @@
  * pairing screen.
  */
 import { currentSession, ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { downloadToDevice } from './device-download';
+import { showOnDevice } from './file-show';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
 export const UNPAIRED_MESSAGE =
@@ -31,6 +33,7 @@ export function gateOf(session: DeviceSession): 'connect' | 'wait' | 'stop' {
 }
 
 export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ensureDeviceSession()): MobileTransport {
+  planAccess.unasked();
   const lost = new Set<(state: SessionState) => void>();
   const report = (session: DeviceSession) => {
     if (session === 'unpaired') for (const l of lost) l(sessionStateOf(session));
@@ -40,22 +43,26 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
   const base = wireTransport('paired', async (load) => {
     const state = sessionStateOf(await ensure());
     if (state.kind !== 'ready' || gated) return state;
-    gated = true;
     const wire = await load();
     wire.messageBridge.setConnectGate(async () => {
       const session = await ensure();
       report(session);
       return gateOf(session);
     });
+    // Only now: a wire that did not load is loaded by the next start, not taken for one that is there.
+    gated = true;
     return state;
   });
 
   return {
     ...base,
     async scopes() {
-      return (await currentSession())?.scopes ?? ['observe'];
+      const session = await currentSession();
+      if (session) planAccess.ofDevice(session.mayMovePlan === true, session.mayAnswerPrompt ?? null);
+      return session?.scopes ?? ['observe'];
     },
     saveFile: downloadToDevice,
+    showFile: showOnDevice,
     onSessionLost(handler) {
       lost.add(handler);
       return () => lost.delete(handler);

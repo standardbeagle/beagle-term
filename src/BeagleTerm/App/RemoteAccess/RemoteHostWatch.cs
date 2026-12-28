@@ -14,8 +14,8 @@ namespace BeagleTerm.App.RemoteAccess;
 ///
 /// <para>
 /// <b>Attach, never set up.</b> The hosts are the ones the user already has — first the hosts this computer's
-/// desktops run work on, which is where the desktop window's host rows come from, then recent connections and
-/// saved connection profiles (<see cref="SavedHosts"/>) — and each is reached through the process's own bridge
+/// desktops run work on, which is where the desktop window's host rows come from, then recent connections,
+/// saved connection profiles and the hosts with desktops of their own (<see cref="SavedHosts"/>) — and each is reached through the process's own bridge
 /// managers, which the web host restricts to <see cref="RemoteConnectPolicy.AttachOnly"/> at start. This class
 /// also refuses any manager that is not attach-only, so no path through it can deploy, start a daemon, take a
 /// deploy lock, ask a replace-server question or prompt for a credential. A host with nothing running, or a
@@ -155,12 +155,13 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     /// <summary>
     /// The remote hosts the user already has: the hosts this computer's desktops run work on
     /// (<see cref="RecordedHostUris"/> — what the desktop window lists in its host rows), then recent connections,
-    /// then saved profiles. Only hosts with a session server of their own (WSL, SSH workspace) — never this
+    /// then saved profiles, then <paramref name="remembered"/>: the hosts that had desktops of their own when the window
+    /// last listed them (<see cref="RememberedHosts"/>), which no other source names. Only hosts with a session server of their own (WSL, SSH workspace) — never this
     /// computer, never a transport with no daemon. One per connection key, at most <see cref="MaxHosts"/>. A record
     /// that does not parse is skipped. <paramref name="unread"/> names a source that could not be read.
     /// </summary>
     public static HostCandidates SavedHosts(IEnumerable<string?> desktopUris, IEnumerable<string?> recentUris,
-        IEnumerable<ConnectionProfile> profiles, IReadOnlyList<string>? unread = null)
+        IEnumerable<ConnectionProfile> profiles, IReadOnlyList<string>? unread = null, IEnumerable<string>? remembered = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var hosts = new List<TransportConfig>();
@@ -190,7 +191,8 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
             try { if (Add(TransportConfigProfileFactory.FromProfile(profile))) fromProfiles++; }
             catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException or IOException) { }
         }
-        return new HostCandidates(hosts, fromDesktops, fromRecent, fromProfiles, unread ?? []);
+        var fromRemembered = AddUris(remembered ?? []);
+        return new HostCandidates(hosts, fromDesktops, fromRecent, fromProfiles, unread ?? [], fromRemembered);
     }
 
     /// <summary>The offline word for a failed attach. Walks the inner exceptions: managers wrap.</summary>
@@ -353,8 +355,8 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         var keys = string.Join(", ", found.Hosts.Select(h => h.ConnectionKey));
         var unread = found.Unread.Count > 0 ? $"; could not read: {string.Join(", ", found.Unread)}" : "";
         var line = found.Hosts.Count == 0
-            ? $"no remote hosts on this computer's desktops, in recent connections or in saved profiles{unread}"
-            : $"{found.Hosts.Count} candidate(s) (desktops {found.FromDesktops}, recent {found.FromRecent}, profiles {found.FromProfiles}): {keys}{unread}";
+            ? $"no remote hosts on this computer's desktops, in recent connections, in saved profiles or remembered{unread}"
+            : $"{found.Hosts.Count} candidate(s) (desktops {found.FromDesktops}, recent {found.FromRecent}, profiles {found.FromProfiles}, remembered {found.FromRemembered}): {keys}{unread}";
         lock (_gate)
         {
             if (line == _lastLogged) return;
@@ -557,4 +559,5 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
 /// contributed and which sources could not be read — for the watch's log and <c>hosts:list</c>'s <c>scan</c>.
 /// </summary>
 internal sealed record HostCandidates(
-    IReadOnlyList<TransportConfig> Hosts, int FromDesktops, int FromRecent, int FromProfiles, IReadOnlyList<string> Unread);
+    IReadOnlyList<TransportConfig> Hosts, int FromDesktops, int FromRecent, int FromProfiles, IReadOnlyList<string> Unread,
+    int FromRemembered = 0);

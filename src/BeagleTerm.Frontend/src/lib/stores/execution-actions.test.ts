@@ -60,6 +60,7 @@ import { CLI_TAB, widgetTabKey } from '$lib/utils/pane-tabs';
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { launchConfirms } from './launch-confirm.svelte';
+import { unsentLines } from './unsent-lines';
 import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
@@ -69,6 +70,7 @@ import { processStore } from './process.svelte';
 import { environmentStore } from './environment.svelte';
 import { notificationStore } from './notifications.svelte';
 import { consolePrompts } from './console-prompts.svelte';
+import { forgetPayload } from './continued-terminals';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -120,6 +122,8 @@ function createMockContext(): DesktopContext & {
     clearDesktopUnread: () => {},
     incrementDesktopUnread: () => {},
     getForegroundProcessId: () => null,
+    shellAt: () => undefined,
+    shellRow: () => undefined,
     getActiveSessionId: () => null,
     getExecutionProcess: (id) => executionProcessMap.get(id),
     setExecutionProcess: (execId, procId) => executionProcessMap.set(execId, procId),
@@ -157,6 +161,38 @@ function createMockContext(): DesktopContext & {
     renderReattachedDesktop: () => {}
   };
 }
+
+describe('the target captured at the keypress', () => {
+  const box = { hostKey: 'dev@box:22', processId: 'm2' };
+  function atPrompt(shell?: ReturnType<DesktopContext['shellAt']>) {
+    const ctx = createMockContext();
+    ctx.setDesktops([{ id: 'd1', processes: [{ id: 'p1', type: 'powershell', cliRole: 'cli', sessionId: 's-1', sessionManagerId: 'sm-home' }] }] as never);
+    ctx.processStates.set('p1', createDefaultTabState());
+    ctx.getForegroundProcessId = () => 'p1';
+    ctx.shellAt = () => shell;
+    return createExecutionActions(ctx);
+  }
+  beforeEach(() => { vi.mocked(send).mockClear(); });
+
+  it('is the tab alone while the prompt is on its own machine', () => {
+    expect(atPrompt().captureTarget()).toEqual({ desktopId: 'd1', processId: 'p1' });
+  });
+
+  it('names the machine the console jumped to, and a command runs there', () => {
+    const actions = atPrompt({ ...box, sessionManagerId: 'sm-box' });
+    expect(actions.captureTarget()).toEqual({
+      desktopId: 'd1', processId: 'p1', shell: { hostKey: 'dev@box:22', processId: 'm2', sessionManagerId: 'sm-box' }
+    });
+    actions.execute('Get-Location');
+    expect(send).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-box' }));
+  });
+
+  it('while that machine is not connected, a command is dropped and never runs in the tab\'s own shell', () => {
+    const actions = atPrompt(box);
+    expect(actions.executeOn(actions.captureTarget()!, 'Get-Location')).toBe(false);
+    expect(send).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+  });
+});
 
 describe('sm:* execution pipeline handlers', () => {
   let ctx: ReturnType<typeof createMockContext>;
@@ -762,6 +798,53 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
   });
 
   /**
+   * The refused command has not run, and the rebind can take as long as a connect does. What the user does with the
+   * command in that time decides whether it is sent again. The rebind is held open here to put each act in between.
+   */
+  describe('while the rebind of a refused command is out', () => {
+    function refused() {
+      const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-old' });
+      let settle!: (id: string | null) => void;
+      ctx.rebindProcess = vi.fn(() => new Promise<string | null>((resolve) => { settle = resolve; }));
+      actions.execute('Remove-Item ./build -Recurse', false);
+      const executionId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId as string;
+      mockSend.mockClear();
+      emit('sm:exec:error', { sessionId: 'sm-old', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+      const rebound = async (id: string | null) => { settle(id); await Promise.resolve(); await Promise.resolve(); };
+      const block = () => ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId);
+      return { ctx, actions, executionId, rebound, block };
+    }
+
+    it.each([['comes back', 'sm-new'], ['fails', null]])('a command the user stopped is not sent, and ends as cancelled, when the session %s', async (_, id) => {
+      const { ctx, actions, executionId, rebound, block } = refused();
+      actions.stopExecution(executionId);
+
+      await rebound(id);
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toMatchObject({ cancelled: true, endTime: expect.any(Date) });
+      expect(ctx.processStates.get(processId)!.pendingCommandQueue).toEqual([]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a command whose block was removed is not sent', async () => {
+      const { actions, rebound, block } = refused();
+      actions.removeExecutions(processId, () => false);
+
+      await rebound('sm-new');
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toBeUndefined();
+    });
+
+    it('a command the user left alone is sent', async () => {
+      const { executionId, rebound } = refused();
+      await rebound('sm-new');
+      expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-new', executionId }));
+    });
+  });
+
+  /**
    * pendingExecRequests existed to answer "what did this in-flight sm:exec ask for". Its entries
    * were removed only by an exec:started echoing clientExecutionId or by an error — a dropped
    * reply, or an older backend that never echoes the id, leaked the entry for the page's life.
@@ -848,6 +931,40 @@ describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () 
     subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
+
+  it('takes back a line that was not sent, and shows it cancelled with ArrowUp to bring it back', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.activeExecutionIds = [];
+    unsentLines.open(processId, () => actions.addWithdrawn({ desktopId, processId }, ' Start-Sleep 60 '));
+    expect(actions.cancel()).toBe(true);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(state.executions.at(-1)).toMatchObject({ command: 'Start-Sleep 60', cancelled: true, endTime: expect.any(Date) });
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(state.history.at(-1)?.command).toBe('Start-Sleep 60');
+    // Nothing left to stop: the key is the entry's again (it copies).
+    expect(actions.cancel()).toBe(false);
+  });
+
+  it('a line taken back for another machine is not recalled at home without its @machine', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.history = [];
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box');
+    expect(state.executions.at(-1)).toMatchObject({ command: 'rm x', hostKey: 'box' });
+    expect(state.history).toEqual([]);
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box', '@box rm x');
+    expect(state.history.map((h) => h.command)).toEqual(['@box rm x']);
+  });
+
+  it('a running command goes before a line not sent yet', () => {
+    const { actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const told = vi.fn();
+    const later = unsentLines.open(processId, told);
+    expect(actions.cancel()).toBe(true);
+    expect(told).not.toHaveBeenCalled();
+    later.close();
+  });
 
   it('sends sm:cancel with sessionManagerId and executionId', () => {
     const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
@@ -1325,6 +1442,31 @@ describe('widget panel spawning', () => {
     expect(front()).toBe(key);
   });
 
+  it('a rebase preview fetches what the object only names, and one already open keeps its contents meanwhile', () => {
+    const open = (onto: string) => {
+      ctx.executionProcessMap.set(`exec-${onto}`, processId);
+      ctx.processStates.get(processId)!.executions.push({
+        id: `exec-${onto}`, command: `git rebase ${onto}`, sessionId: 'sm-1', startTime: new Date(), outputs: [], enhanced: { title: 'Rebase preview' }
+      } as Execution);
+      emit('sm:object', { sessionId: 'sm-1', executionId: `exec-${onto}`, data: {
+        id: 'obj-1', typeName: 'BeagleGitHistory', displayName: 'Rebase preview', kind: 'gitHistory', widget: 'gitHistory',
+        properties: { RepoPath: '/home/jdoe/api', requestedOnto: onto }
+      } });
+      pumpAnimationFrame();
+      return widgetPanelStore.panelsFor(desktopId);
+    };
+
+    const [panel] = open('main');
+    expect(panel.args).toEqual({ onto: 'main' });
+    expect(paneTabs.see(desktopId, processId, [CLI_TAB, widgetTabKey(panel.id)])).toBe(widgetTabKey(panel.id));
+
+    widgetPanelStore.applyData(desktopId, panel.id, { rows: [], requestedOnto: 'main' });
+    const again = open('release');
+    expect(again).toHaveLength(1);
+    expect(again[0].args).toEqual({ onto: 'release' });
+    expect(again[0].data.rows).toEqual([]);
+  });
+
   it('does not spawn for objects with no widget kind', () => {
     const executionId = 'exec-plain';
     ctx.executionProcessMap.set(executionId, processId);
@@ -1551,6 +1693,9 @@ describe('a restart of a cut-off terminal spawns now, not when its block is firs
     expect(spawnInlineNow).toHaveBeenCalledWith(restart, {
       sessionManagerId: 'sm-1', command: 'claude', args: ['--dangerously-skip-permissions', '-c'], cwd: '/w', continueOf: 'old-1'
     });
+
+    // Its record goes with the tombstone; the server must hear that it was reopened, not dismissed.
+    expect(forgetPayload('old-1')).toEqual({ id: 'old-1', reason: 'continued' });
 
     // A typed command, and an attach, still spawn (or attach) from their terminal as before.
     actions.createPtyExecutionForProcess('tab-on-hidden-desktop', 'htop', { command: 'htop', args: [], sessionManagerId: 'sm-1' });
@@ -2289,7 +2434,7 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
-  it('dismissing a terminal block kills its inline PTY and retires its restore record', () => {
+  it('dismissing a terminal block kills its inline PTY and retires its restore record', async () => {
     const { ctx, actions, unsubs } = setup();
     ctx.executionProcessMap.set('pty-1', processId);
     ctx.processStates.get(processId)!.executions.push({
@@ -2306,6 +2451,8 @@ describe('Stop / Dismiss on a running block', () => {
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');
     expect(exec(ctx, 'pty-1')!.dismissed).toBe('user');
+    emit('process:killed', { processId: 'proc-daemon-7' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
     expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
     unsubs.forEach((u) => u());
@@ -2332,6 +2479,8 @@ describe('Stop / Dismiss on a running block', () => {
     expect(exec(ctx, 'pty-9')!.dismissed).toBe('user');
     expect(mockSend).toHaveBeenCalledWith('process:kill',
       expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+    emit('process:killed', { processId: 'proc-unseen' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-unseen' });
     unsubs.forEach((u) => u());
   });
@@ -2596,6 +2745,52 @@ describe('sm:exec with PTY routing', () => {
       expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
       expect(sentExec()).toHaveLength(1);
       expect(spawned).toEqual([]);
+    });
+  });
+
+  describe('answered only after the link had dropped and come back', () => {
+    function dropped() {
+      const env = setup();
+      env.actions.executeOn(target, 'htop', false, undefined, env.routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      env.actions.settleUnanswered();
+      expect(state(env.ctx).executions[0].endTime).toBeDefined();
+      return { ...env, pendingId };
+    }
+
+    it('a command that needs a terminal gets it, in its block\'s place', () => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(spawned).toEqual([null]);
+      expect(state(ctx).executions).toHaveLength(1);
+      expect(state(ctx).executions[0].outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'htop' })]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+      expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+    });
+
+    it.each(['start', 'cancel'] as const)('a launch asked about first is still asked about (%s)', (how) => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:confirm', { sessionId: 'sm-1', route: 'confirm', reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev', clientExecutionId: pendingId });
+      expect(launchConfirms.of('sm-1')).toMatchObject({ executionId: pendingId });
+      if (how === 'cancel') {
+        actions.cancelLaunch(pendingId);
+        expect(state(ctx).executions).toEqual([]);
+      } else {
+        expect(actions.confirmLaunch(pendingId)).toBe(true);
+        emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+        expect(spawned).toEqual([null]);
+        expect(state(ctx).executions).toHaveLength(1);
+      }
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a second drop says it once, and clearing the block forgets the request', () => {
+      const { ctx, actions } = dropped();
+      const said = state(ctx).executions[0].outputs.length;
+      actions.settleUnanswered();
+      expect(state(ctx).executions[0].outputs).toHaveLength(said);
+      actions.clear();
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
     });
   });
 

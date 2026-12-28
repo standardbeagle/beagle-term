@@ -187,10 +187,11 @@ public class InProcessDaemonIsolationTests
     }
 
     /// <summary>
-    /// The seeded socket lives in the per-USER socket directory, so the same seed in two test
+    /// The seeded socket lived in the per-USER socket directory, so the same seed in two test
     /// processes — another worktree's run, say — named the same socket, and whichever started
-    /// second failed with <c>SocketInUseException</c>. The production name (port 0,
-    /// <c>local-server</c>) is what discovery reconnects to and is untouched.
+    /// second failed with <c>SocketInUseException</c>. The name still carries the pid, for a host that
+    /// sets no socket root. The production name (port 0, <c>local-server</c>) is what discovery
+    /// reconnects to and is untouched.
     /// </summary>
     [Fact]
     public async Task ASeededDaemonsSocketNameIsPrivateToThisProcess()
@@ -202,7 +203,7 @@ public class InProcessDaemonIsolationTests
             // Compared through the builder, so a long socket directory (which hashes the name to
             // fit sun_path) is judged by the same rule rather than by string shape.
             Assert.Equal(
-                BeagleTerm.Utilities.SocketPathBuilder.Build($"local-server-{seed}-{Environment.ProcessId}"),
+                InRunsSocketRoot($"local-server-{seed}-{Environment.ProcessId}"),
                 server.SocketPath);
             Assert.NotEqual(BeagleTerm.Utilities.SocketPathBuilder.Build("local-server"), server.SocketPath);
         }
@@ -211,4 +212,40 @@ public class InProcessDaemonIsolationTests
             await server.DisposeAsync();
         }
     }
+
+    /// <summary>
+    /// A daemon leaves its bind lock (<c>&lt;socket&gt;.bind</c>) beside its socket, on purpose. Every test daemon has a
+    /// socket name of its own, so in the user's shared socket directory each one left a file for good. Judged by these
+    /// daemons' own names, not by a count: other runs on the machine use the shared directory too.
+    /// </summary>
+    [Fact]
+    public async Task TestDaemonsLeaveNoBindLockInTheSharedSocketDirectory()
+    {
+        var shared = Path.GetDirectoryName(BeagleTerm.Utilities.SocketPathBuilder.Build("session-server"))!;
+        var seeded = new BeagleTerm.SessionServer.SessionServer(Seed());
+        var remote = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        try
+        {
+            await seeded.StartLocalAsync();
+            await remote.StartAsync();
+
+            foreach (var socket in new[] { seeded.SocketPath, remote.SocketPath })
+            {
+                Assert.Equal(Path.GetDirectoryName(InRunsSocketRoot("x")), Path.GetDirectoryName(socket));
+                Assert.True(File.Exists(socket + ".bind"), $"no bind lock beside {socket}: this test checks the wrong file");
+                Assert.False(File.Exists(Path.Combine(shared, Path.GetFileName(socket) + ".bind")),
+                    $"a test daemon left its bind lock in the shared socket directory {shared}");
+            }
+        }
+        finally
+        {
+            await seeded.DisposeAsync();
+            await remote.DisposeAsync();
+        }
+    }
+
+    /// <summary>The path the product's own rule gives a socket under this run's socket root.</summary>
+    private static string InRunsSocketRoot(string name) => BeagleTerm.Utilities.SocketPathBuilder.Build(name,
+        BeagleTerm.Utilities.SocketPathBuilder.CurrentInputs(BeagleTerm.Utilities.PathSettings.Current)
+            with { RuntimeRoot = TestDaemonStateIsolation.SocketRoot });
 }

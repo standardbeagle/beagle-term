@@ -7,7 +7,7 @@
  */
 import type { FleetMachine, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { alertLevel, finishGroup, shareAlerts, sumTotal, type HostGroupView, type HostRowView, type MeasureView } from '$lib/components/hosts/host-rows';
-import { groupHosts, machineCapacity, offlineShort, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
+import { groupHosts, isSilent, machineCapacity, offlineShort, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
 
 /** A work target's tag: its OS, and its surface when it is not the machine itself (a WSL distro, a container). */
 function surfaceTag(m: FleetMachine): string {
@@ -38,6 +38,7 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
       tag: surfaceTag(m),
       state: String(m.state),
       stateText: offlineShort(m, now) ?? undefined,
+      silent: m.state === 'asleep' || isSilent(m),
       // Off by design is no error; its card says which mode it waits for.
       error: m.state === 'asleep' ? undefined : (m.error ?? undefined),
       measured: side ? { ...side.measured } : aloneMeasure(m, usage.get(m.name)),

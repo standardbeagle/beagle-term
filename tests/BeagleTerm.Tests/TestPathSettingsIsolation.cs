@@ -16,7 +16,7 @@ internal static class TestPathSettingsIsolation
 {
     /// <summary>The settings a test host points at its own run root: everything but runtime (see below) and the two exact files.</summary>
     internal static readonly PathSetting[] Redirected =
-        [PathSetting.Data, PathSetting.State, PathSetting.Logs, PathSetting.Crash, PathSetting.Plugins];
+        [PathSetting.Data, PathSetting.State, PathSetting.Logs, PathSetting.Crash, PathSetting.Plugins, PathSetting.Screens];
 
     /// <summary>
     /// The settings of a machine that configures nothing: what a test pinning the DEFAULT locations asks,

@@ -6,6 +6,7 @@
 import { projectPath } from '$lib/stores/code-intel.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import type { SearchActivate, SearchProject } from './search-sources';
 
@@ -20,6 +21,8 @@ export function activateSearchHit(
     return;
   }
   if (!project) return;
+  // What it opens is on the desktop, and a planning page would lie over it.
+  planView.close();
   desktopStore.setActiveDesktop(project.desktopId);
   if (activate.to === 'file') {
     const overlay = overlays.getOrCreateOverlay(project.desktopId);

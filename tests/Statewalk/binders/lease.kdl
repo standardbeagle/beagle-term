@@ -1,0 +1,17 @@
+// The ways into the fleet's leases, cheapest first, for models/lease.kdl. What each checks, and what nobody checks:
+//   statewalk place tests/Statewalk/models/lease.kdl --binders tests/Statewalk/binders/lease.kdl
+//   testwalk --tier models-domain
+//
+// domain: the lease table itself (Driver/Fleet/LeaseTableDriver.cs).
+// api:    the daemon's handler over that table, with the requests bctl sends (Driver/Fleet/LeaseDriver.cs).
+binder "domain" driver="dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll domain" {
+    performs "Lease.*"
+    observes "Lease" "Box"
+}
+binder "api" driver="dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" adapter="rpc" {
+    performs "Lease.*"
+    observes "Lease" "Box"
+}
+
+// Who is asking is proven by a token, and tokens are the handler's: the table is told its holder and knows of no other.
+place "refusal" code="no-identity" at="api"

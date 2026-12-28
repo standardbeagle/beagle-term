@@ -23,10 +23,18 @@
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import PostMarker from './posts/PostMarker.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
+  import ChatAttachmentList from './ai/ChatAttachmentList.svelte';
+  import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
+  import AgentIcon from './AgentIcon.svelte';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { agentFace } from '$lib/utils/dock-identity';
+  import { agentAccent } from '$lib/utils/agent-accent';
+  import { themeStore } from '$lib/theme/theme.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { whereWords } from '$lib/stores/launch-confirm.svelte';
@@ -36,13 +44,15 @@
   import { createPacer } from '$lib/utils/paced-value';
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
+  import { splitBrief, type ProjectBrief } from '$lib/utils/project-brief';
+  import ProjectBriefLine from './ProjectBrief.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
     title: string;
-    icon: string;
+    /** The agent this chat really connects to, by its `agentFace` name: its icon and colours follow from it. */
+    agent: string;
     assistantLabel: string;
-    accentColor: string;
     emptyStateText: string;
   }
 
@@ -111,6 +121,10 @@
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
      */
     surfaceOwner?: string | null;
+    /** What the agent was told about the project outside the conversation. One told in a message is shown there. */
+    brief?: ProjectBrief | null;
+    /** The session manager the agent runs under: attached files go to its host. */
+    sessionManagerId?: string;
     /** Extra content in header-left (model selector). */
     headerExtra?: Snippet;
     /** Extra content in header-right before background/close buttons (abort button). */
@@ -163,13 +177,16 @@
   }
 
   let {
-    session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
+    session, surfaceOwner = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
+
+  /** The chat's colours, from its agent's one colour, readable on the current theme. */
+  const accent = $derived(agentAccent(agentFace(provider.agent).color, themeStore.current.tokens));
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
@@ -476,15 +493,40 @@
 
   function compact() {
     if (session.isProcessing || !session.isConnected) return;
+    const draft = session.inputValue;
     session.inputValue = '/compact';
-    void sendMessage();
+    void sendMessage(false, false, false);
+    // The button borrowed the composer: what was being typed there is still the user's.
+    session.inputValue = draft;
   }
 
-  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. @param newThread Alt held: its own thread. */
-  async function sendMessage(modifier = false, newThread = false) {
-    const content = session.inputValue.trim();
-    if (content && runLocalCommand(content)) return;
-    if (!content || !session.sessionId) return;
+  // --- Attached files (chat-attachments.svelte.ts) ---------------------------------------------
+  const attachments = $derived(session.attachments);
+  $effect.pre(() => { session.attachments.sessionManagerId = sessionManagerId ?? null; });
+  let filePicker: HTMLInputElement;
+
+  function attach(files: readonly File[], folders = 0) {
+    attachToChat(session, files, folders);
+  }
+
+  const intake = createFileIntake({ takes: () => true, attach, offer: (files) => attachments.offer(files) });
+
+  /**
+   * @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue.
+   * @param newThread Alt held: its own thread.
+   * @param withFiles False for a command the shell sends itself: the attached files are the user's next message's.
+   */
+  async function sendMessage(modifier = false, newThread = false, withFiles = true) {
+    const typed = session.inputValue.trim();
+    if (typed && runLocalCommand(typed)) return;
+    const hasFiles = withFiles && attachments.items.length > 0;
+    if ((!typed && !hasFiles) || !session.sessionId) return;
+    if (session.isProcessing && !openDuringTurn) return;
+    if (hasFiles && attachments.blocked) {
+      attachments.note = attachments.blocked;
+      return;
+    }
+    const content = hasFiles ? messageWithFiles(typed, attachments.take() ?? []) : typed;
     if (onQueueMessage) {
       const action = composerSendAction(session.isProcessing, modifier, newThread && onNewThread != null);
       if (action === 'thread') {
@@ -709,7 +751,7 @@
   );
 
   const sendDisabled = $derived(
-    !session.inputValue.trim() || inputDisabled
+    (!session.inputValue.trim() && !attachments.items.length) || inputDisabled || attachments.blocked !== null
   );
 
   // --- slash command autocomplete -------------------------------------------------------------
@@ -756,8 +798,12 @@
         e.preventDefault();
         slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
       case 'Tab':
-      case 'Enter':
-        e.preventDefault(); applySlash(slashMatches[slashIndex]); return true;
+      case 'Enter': {
+        const command = slashMatches[slashIndex];
+        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
+        if (e.key === 'Enter' && !command.input && session.inputValue === '/' + command.name) return false;
+        e.preventDefault(); applySlash(command); return true;
+      }
       case 'Escape':
         e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
       default:
@@ -767,16 +813,18 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
+<div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: {accent.ink}; --provider-fill: {accent.fill}; --provider-fill-hover: {accent.fillHover}; --provider-on-fill: {accent.onFill}" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
   onkeydown={handleChatKeydown}
+  {...intake.on}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
   <StateRing state={panelState} still seen={!highlightsQuestion(panelState, userInChat)} />
   <div class="chat-header">
     <div class="header-left">
-      <span class="provider-icon">{provider.icon}</span>
+      <AgentIcon agent={provider.agent} />
       <span class="title">{provider.title}</span>
+      {#if surfaceOwner}<PostMarker owners={[surfaceOwner]} inTitle />{/if}
       {#if queuedCount > 0}
         <span class="queued-count" data-testid="chat-queued-count"
           title="{queuedCount} prompt{queuedCount === 1 ? '' : 's'} queued">{queuedCount} queued</span>
@@ -872,6 +920,7 @@
        the transcript, which keeps the rest of the height. -->
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
+  {#if brief}<ProjectBriefLine {brief} />{/if}
   <div class="messages" bind:this={messagesRef}>
     <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
          The daemon reduced the turns; layoutTranscript only places what it sent. -->
@@ -916,7 +965,8 @@
               <span class="markdown-pending">{message.content}</span>
             {/if}
           {:else}
-            {message.content}
+            {@const told = message.role === 'user' ? splitBrief(message.content) : null}
+            {told?.before ?? message.content}{#if told}<ProjectBriefLine brief={told.brief} />{/if}
           {/if}
           {#if message.isStreaming}
             <span class="cursor">&#9610;</span>
@@ -1018,7 +1068,23 @@
   {#if ctrlCArmed}
     <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
   {/if}
+  <ChatAttachmentList {attachments} />
   <div class="input-area">
+    <input bind:this={filePicker} type="file" multiple hidden data-testid="chat-attach-input"
+      onchange={() => { attach([...(filePicker.files ?? [])]); filePicker.value = ''; inputRef?.focus(); }} />
+    <button
+      type="button"
+      class="attach-btn"
+      data-testid="chat-attach"
+      aria-label="Attach files"
+      title="Attach files (or paste or drop them here)"
+      disabled={!session.isConnected}
+      onclick={() => filePicker.click()}
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 11.5l-8.8 8.8a5.6 5.6 0 0 1-8-8l9-9a3.8 3.8 0 0 1 5.4 5.4l-9 9a1.9 1.9 0 0 1-2.7-2.7l8.2-8.2" />
+      </svg>
+    </button>
     <textarea
       bind:this={inputRef}
       bind:value={session.inputValue}
@@ -1037,7 +1103,7 @@
       aria-label={session.isProcessing && onQueueMessage ? 'Queue the message' : 'Send the message'}
       onclick={() => sendMessage()}
       disabled={sendDisabled}
-      title={(session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
+      title={attachments.blocked ?? (session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
         + (onNewThread ? ' · New thread (Alt+Enter)' : '')}
     >
       {#if session.isProcessing && !openDuringTurn}
@@ -1047,6 +1113,10 @@
       {/if}
     </button>
   </div>
+
+  {#if intake.dropping}
+    <div class="drop-files" data-testid="chat-drop">Drop to attach to your message</div>
+  {/if}
 
   {#if overlays}
     {@render overlays()}
@@ -1123,10 +1193,6 @@
     gap: var(--spacing-sm);
     /* The place chip shrinks (ellipsis) before the header's controls do. */
     min-width: 0;
-  }
-
-  .provider-icon {
-    font-size: 1.2em;
   }
 
   .title {
@@ -1261,8 +1327,8 @@
 
   .message.user {
     align-self: flex-end;
-    background: var(--provider-accent);
-    color: white;
+    background: var(--provider-fill);
+    color: var(--provider-on-fill);
     border-bottom-right-radius: 4px;
   }
 
@@ -1319,7 +1385,7 @@
   }
 
   .message.user .message-header {
-    color: var(--text-muted);
+    color: inherit;
   }
 
   .message.assistant .message-header {
@@ -1720,13 +1786,58 @@
     color: var(--fg-muted);
   }
 
+  .attach-btn {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    align-self: flex-end;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--fg-secondary);
+    cursor: pointer;
+  }
+
+  .attach-btn:hover:not(:disabled) {
+    color: var(--fg-primary);
+    border-color: var(--provider-accent);
+  }
+
+  .attach-btn:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--provider-accent));
+    outline-offset: 1px;
+  }
+
+  .attach-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* Over the whole chat, and never in the way of the drag it announces. */
+  .drop-files {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--bg-primary) 80%, transparent);
+    border: 2px dashed var(--provider-accent);
+    border-radius: 8px;
+    color: var(--fg-primary);
+    font-weight: 600;
+  }
+
   .send-btn {
     width: 40px;
     height: 40px;
-    background: var(--provider-accent);
+    background: var(--provider-fill);
     border: none;
     border-radius: 8px;
-    color: white;
+    color: var(--provider-on-fill);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -1738,7 +1849,12 @@
   }
 
   .send-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--provider-accent) 85%, white);
+    background: var(--provider-fill-hover);
+  }
+
+  .send-btn .spinner {
+    border-color: color-mix(in srgb, var(--provider-on-fill) 30%, transparent);
+    border-top-color: var(--provider-on-fill);
   }
 
   .send-btn:disabled {

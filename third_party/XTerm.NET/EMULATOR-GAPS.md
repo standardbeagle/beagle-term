@@ -40,6 +40,13 @@ stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set
   `rgb:R/G/B` with 1-4 hex digits per channel, or `#RRGGBB`; anything else is ignored. Covered by
   `tests/BeagleTerm.Tests/SessionServer/TerminalColorTests.cs`.
 
+- Height change (2026-12-25). Making the terminal lower cut the newest lines when the scrollback was full, and otherwise
+  left the cursor on another line than xterm.js; so did making it taller. See `README.md`, "Local modifications".
+
+- ED 3 (2026-12-25). `CSI 3 J` blanked the screen and kept the scrollback, the opposite of xterm.js. It now drops the lines
+  above the screen and leaves the screen and the cursor; on the alternate screen, which has none, it does nothing. See
+  `README.md`, "Local modifications". Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenEraseScrollbackTests.cs`.
+
 - Insert mode (`CSI 4 h`) and ICH (`CSI n @`) shifted a line with a forward overlapping copy and
   smeared the line (`abcdef` + `XY` read `XYaaaaaaaa`). Fixed 2026-10-16; see `README.md`, "Local
   modifications".

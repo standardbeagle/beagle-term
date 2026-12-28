@@ -11,9 +11,31 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="Text">The text content, joined; a refusal's message.</param>
 internal sealed record McpToolResult(bool IsError, JsonElement? Structured, string Text)
 {
+    /// <summary>The answer as JSON: what the tool sent as structured content, or its text when that is a JSON value. Null: neither.</summary>
+    public JsonElement? Body
+    {
+        get
+        {
+            if (Structured is { } sent) return sent;
+            if (Text.AsSpan().TrimStart() is not ['{' or '[', ..]) return null;
+            try
+            {
+                using var doc = JsonDocument.Parse(Text);
+                return doc.RootElement.Clone();
+            }
+            catch (JsonException) { return null; }
+        }
+    }
+
+    /// <summary>What a refusal says to a person: the message of <c>{"problem":{"code","path","message"}}</c>, else the text as sent.</summary>
+    public string Reason =>
+        IsError && Body is { ValueKind: JsonValueKind.Object } b && b.TryGetProperty("problem", out var p) && p.ValueKind == JsonValueKind.Object
+        && p.TryGetProperty("message", out var m) && m.GetString() is { Length: > 0 } said ? said : Text;
+
     /// <summary>
     /// A refusal's code: the leading <c>snake_case</c> word of its text (<c>lease_held: …</c>, <c>lease_lost</c>), or the
-    /// <c>error</c> field of a JSON body (<c>{"error":"invalid_request",…}</c>). Empty when there is none.
+    /// <c>problem.code</c> or <c>error</c> field of a JSON body (<c>{"problem":{"code":"leased",…}}</c>,
+    /// <c>{"error":"invalid_request",…}</c>). Empty when there is none.
     /// </summary>
     public string Code
     {
@@ -25,6 +47,8 @@ internal sealed record McpToolResult(bool IsError, JsonElement? Structured, stri
                 try
                 {
                     using var doc = JsonDocument.Parse(t);
+                    if (doc.RootElement.TryGetProperty("problem", out var p) && p.ValueKind == JsonValueKind.Object
+                        && p.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String) return c.GetString() ?? "";
                     if (doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String) return e.GetString() ?? "";
                 }
                 catch (JsonException) { }
@@ -145,21 +169,49 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
             throw new SourceUnreachableException($"{serverName} could not be started ({psi.FileName} is not installed here, or not runnable)", ex);
         }
         // Its log lines: read and dropped, so a full stderr pipe never stalls it. The last few go to the daemon log on exit.
-        var tail = new Queue<string>();
         _ = Task.Run(async () =>
         {
-            try
-            {
-                while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
-                {
-                    if (tail.Count == 5) tail.Dequeue();
-                    tail.Enqueue(line.Length > 300 ? line[..300] : line);
-                }
-            }
-            catch (Exception) { /* the process is gone */ }
+            var tail = await StderrTailAsync(process.StandardError).ConfigureAwait(false);
             ServerLog.Log($"backlog: {serverName} MCP server ended{(tail.Count > 0 ? ": " + string.Join(" | ", tail) : "")}");
         });
         return new Connection(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, process);
+    }
+
+    /// <summary>The last <see cref="StderrTailLines"/> lines of <paramref name="stderr"/>, each cut to <see cref="StderrLineChars"/>.</summary>
+    internal const int StderrTailLines = 5;
+    internal const int StderrLineChars = 300;
+
+    /// <summary>
+    /// Reads <paramref name="stderr"/> to its end in fixed chunks and keeps its last lines, each cut short. Never a whole
+    /// line at a time: a server that writes without newlines would grow one string until the daemon ran out of memory.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> StderrTailAsync(TextReader stderr)
+    {
+        var tail = new Queue<string>();
+        var line = new StringBuilder(StderrLineChars);
+        void EndLine()
+        {
+            if (tail.Count == StderrTailLines) tail.Dequeue();
+            tail.Enqueue(line.ToString());
+            line.Clear();
+        }
+        var buffer = new char[4096];
+        try
+        {
+            int n;
+            while ((n = await stderr.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
+            {
+                for (var i = 0; i < n; i++)
+                {
+                    var c = buffer[i];
+                    if (c == '\n') EndLine();
+                    else if (c != '\r' && line.Length < StderrLineChars) line.Append(c);
+                }
+            }
+        }
+        catch (Exception) { /* the process is gone */ }
+        if (line.Length > 0) EndLine();
+        return [.. tail];
     }
 
     public async Task<McpToolResult> CallToolAsync(string name, object arguments, CancellationToken ct)
@@ -213,7 +265,7 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
             }
             catch
             {
-                connection.DeathReason = $"{_serverName} did not start its MCP session";
+                connection.DeathReason = $"{_serverName} did not start its MCP session; the session server's log has what it said";
                 connection.Dispose();
                 throw;
             }

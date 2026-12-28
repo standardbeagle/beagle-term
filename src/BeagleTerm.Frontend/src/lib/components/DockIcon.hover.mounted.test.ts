@@ -92,7 +92,7 @@ describe('DockIcon hover', () => {
     h.activity.set('d1', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });
     const icon = render();
     await settle();
-    expect(icon.getAttribute('aria-label')).toContain('Claude Code');
+    expect(icon.querySelector('.dock-open')!.getAttribute('aria-label')).toContain('Claude Code');
     expect(icon.hasAttribute('title')).toBe(false);
     expect(icon.querySelectorAll('[title]')).toHaveLength(0);
 

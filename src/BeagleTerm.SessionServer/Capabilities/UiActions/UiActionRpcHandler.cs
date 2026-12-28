@@ -45,10 +45,10 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
 
     /// <summary>
     /// Asks the user, on the calling terminal (client id, process id, title, markdown), to allow something only the user
-    /// may do: install an action, replace or remove an installed one, hide a bundled one. True only on Allow; wired to
+    /// may do: install an action, replace or remove an installed one, hide a bundled one. Only Allowed allows; wired to
     /// <see cref="UserConsent.AskOnceAsync"/>. Null: nobody can be asked, so it is refused.
     /// </summary>
-    internal Func<string, string, string, string, CancellationToken, Task<bool>>? AskUser { get; init; }
+    internal Func<string, string, string, string, CancellationToken, Task<UserConsent.Outcome>>? AskUser { get; init; }
 
     /// <summary>Whether there is a session manager to start a run's command in; wired.</summary>
     internal Func<bool> CanStart { get; init; } = () => true;
@@ -57,7 +57,7 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
     {
         Store = store;
         Runner = runner;
-        Store.Changed = Broadcast;
+        Store.Changed = () => Announcements.Say(Broadcast);
         Runner.Notify = NotifyRun;
         Register("action.register", RpcWork.Plumbing, HandleRegister);
         Register("action.remove", RpcWork.Plumbing, HandleRemove);
@@ -69,10 +69,22 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
 
     internal int SubscriberCountForTest => _subscribers.Count;
 
+    /// <summary>One list at a time: two read together could reach a window with the older one last.</summary>
+    internal Announcements Announcements { get; } = new("actions");
+
     public void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 
     /// <summary>A terminal left: its own actions go. Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
     public void OnProcessGone(string processId) => Store.OwnerGone(processId);
+
+    /// <summary>A terminal's change to the user's own actions waits for the user, so a live upgrade has it asked again rather than wait with it.</summary>
+    internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request)
+    {
+        if (request.GetStringParam(ProcessTokens.Param) is null || request.Method is not ("action.register" or "action.remove")) return null;
+        var asks = request.GetParam("install") is { ValueKind: JsonValueKind.True }
+            || request.GetStringParam("id") is { } id && Store.Get(id) is { Source: not UiActionRules.SourceTerminal };
+        return asks ? LiveUpgrade.HandoverRule.AskAgain : null;
+    }
 
     private object ListPayload(IEnumerable<UiActionWire>? actions = null) => new
     {
@@ -102,14 +114,14 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
         _ = target.WriteLineAsync(line, CancellationToken.None);
     }
 
-    private async Task<bool> AskUserAsync(ServerClient client, string processId, string title, string markdown, CancellationToken ct)
+    private async Task<UserConsent.Outcome> AskUserAsync(ServerClient client, string processId, string title, string markdown, CancellationToken ct)
     {
-        if (AskUser is not { } ask) return false;
+        if (AskUser is not { } ask) return UserConsent.Outcome.NotAsked;
         try { return await ask(client.Id, processId, title, markdown, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"actions: consent question failed ({ex.GetType().Name})");
-            return false;
+            return UserConsent.Outcome.NotAsked;
         }
     }
 
@@ -156,9 +168,10 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
                      (UiActionText.IsFolderRelative(spec.Command[0])
                          ? "\n\nThe program is named relative to the folder you choose it on, so it runs that folder's own copy."
                          : "");
-            if (!await AskUserAsync(client, owner, "Add an action to your menus?", md, ct))
+            var answer = await AskUserAsync(client, owner, "Add an action to your menus?", md, ct);
+            if (answer != UserConsent.Outcome.Allowed)
             {
-                await Refuse(client, request, "The user did not allow installing this action", "user-declined", ct);
+                await Refuse(client, request, "The action was not installed: " + UserConsent.Why(answer), UserConsent.ReasonOf(answer), ct);
                 return;
             }
         }
@@ -190,10 +203,11 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
             var md = $"**{UserConsent.Clean(NameOf(asker) ?? "This terminal")}** wants to " +
                      $"{(shared.Source == UiActionRules.SourceBundled ? "hide" : "remove")} the action **{UserConsent.Clean(shared.Title)}** " +
                      "from your menus, for good.";
-            userApproved = await AskUserAsync(client, asker, "Remove an action from your menus?", md, ct);
+            var answer = await AskUserAsync(client, asker, "Remove an action from your menus?", md, ct);
+            userApproved = answer == UserConsent.Outcome.Allowed;
             if (!userApproved)
             {
-                await Refuse(client, request, "The user did not allow removing this action", "user-declined", ct, "id");
+                await Refuse(client, request, "The action was not removed: " + UserConsent.Why(answer), UserConsent.ReasonOf(answer), ct, "id");
                 return;
             }
         }

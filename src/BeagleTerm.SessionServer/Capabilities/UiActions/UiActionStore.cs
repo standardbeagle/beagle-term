@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.SessionServer.Capabilities.UiActions;
 
@@ -110,13 +111,7 @@ internal sealed class UiActionStore
             if (!install)
             {
                 if (existing is { Source: UiActionRules.SourceInstalled }) return "taken";
-                var replacing = existing is not null;
-                if (!replacing)
-                {
-                    var mine = _actions.Values.Count(a => a.Source == UiActionRules.SourceTerminal && a.OwnerProcessId == owner);
-                    var all = _actions.Values.Count(a => a.Source == UiActionRules.SourceTerminal);
-                    if (mine >= UiActionRules.MaxPerTerminal || all >= UiActionRules.MaxTerminalActions) return "too-many";
-                }
+                if (existing is null && !HasRoomFor(owner)) return "too-many";
                 action = FromSpec(spec, UiActionRules.SourceTerminal, owner, ownerName, null);
             }
             else
@@ -165,6 +160,43 @@ internal sealed class UiActionStore
         }
         Changed?.Invoke();
         return null;
+    }
+
+    /// <summary>Whether one more action of terminal <paramref name="owner"/> is within both limits. Under the lock.</summary>
+    private bool HasRoomFor(string owner) =>
+        _actions.Values.Count(a => a.Source == UiActionRules.SourceTerminal && a.OwnerProcessId == owner) < UiActionRules.MaxPerTerminal
+        && _actions.Values.Count(a => a.Source == UiActionRules.SourceTerminal) < UiActionRules.MaxTerminalActions;
+
+    /// <summary>The actions <paramref name="owners"/> registered for themselves, for the daemon a live upgrade hands those terminals to.</summary>
+    internal List<HandedUiAction> ExportTerminal(IReadOnlySet<string> owners)
+    {
+        lock (_gate)
+        {
+            return _actions.Values
+                .Where(a => a.Source == UiActionRules.SourceTerminal && a.OwnerProcessId is { } o && owners.Contains(o))
+                .Select(a => new HandedUiAction(a.OwnerProcessId!, a.OwnerName, new UiActionSpec(a.Id, a.Title, a.Description, a.Targets, a.When, a.Command)))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Takes over the terminals' actions a donor handed on. Dropped: one whose owner is not in <paramref name="owners"/> (it
+    /// did not come over), one whose id is taken here (a newer build may ship it), and what is past the limits.
+    /// </summary>
+    internal void ImportTerminal(IEnumerable<HandedUiAction> handed, IReadOnlySet<string> owners)
+    {
+        var any = false;
+        lock (_gate)
+        {
+            foreach (var h in handed)
+            {
+                var id = h.Spec.Id;
+                if (!owners.Contains(h.OwnerProcessId) || _bundled.ContainsKey(id) || _actions.ContainsKey(id) || !HasRoomFor(h.OwnerProcessId)) continue;
+                _actions[id] = FromSpec(h.Spec, UiActionRules.SourceTerminal, h.OwnerProcessId, h.OwnerName, null);
+                any = true;
+            }
+        }
+        if (any) Changed?.Invoke();
     }
 
     /// <summary>A terminal ended: its own actions go with it. Installed ones stay.</summary>

@@ -2,7 +2,7 @@
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { createGivenList } from './given-list.svelte';
-import { hostLinks } from './host-links.svelte';
+import { hostRoutes } from './host-routes';
 
 export const given = createGivenList((method, payload) => tryRequest(method, payload));
 
@@ -10,7 +10,7 @@ export const given = createGivenList((method, payload) => tryRequest(method, pay
 export function followGiven(): Array<() => void> {
   return [
     on<Parameters<typeof given.apply>[0]>('delivery:givenChanged', given.apply),
-    hostLinks.onLinked((l) => {
+    hostRoutes.onLinked((l) => {
       if (l.connectionKey === 'local') void given.refresh();
     })
   ];

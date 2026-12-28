@@ -1,0 +1,161 @@
+// The wait of `tbl -PassThru` (docs/features/tbl.md): a command at the user's own prompt shows a table and waits for the rows
+// the user ticks there. The daemon alone decides whether the wait stands (SurfacePick, SurfaceStore.Picks.cs); the
+// program asks surface.waitPick again and again, the window offers "Use ticked rows" for as long as the table's record says so.
+//
+// Three can end it — the user in the window, the program with Ctrl+C, the daemon when nobody has waited for 45 s — and
+// any of them can be away: the window closes and comes back, the program's connection drops or it is killed, the daemon is
+// upgraded in place or restarts. The first end wins and is remembered, so a program that was away hears the true one.
+//
+// Safety:
+// - `offered-only-while-it-waits`: the window never offers to send rows to a command that no longer waits. Where the
+//   program alone ends its wait and the daemon is not told (variant `unprotected`), statewalk check finds: cancel.
+// - `rows-only-by-the-users-press`: the program is given rows only when the user pressed the button.
+// - `nobody-waits-on-an-ended-one`: once it has ended a program that waits has heard so.
+//
+// Driven (tests/Statewalk/Driver/Durable/TblPickDriver.cs): the surface handler of a daemon with one terminal, a window that
+// subscribes, and the program's surface.waitPick always in flight while it waits, as `bctl widget pick` keeps it. Observed:
+// how the daemon says the wait stands, what the table's record offers a window, whether the program was told of the
+// window, how its own loop ended and the rows it got. What a terminal's exit does is in SurfaceRpcTests.Picks.cs.
+model "tbl-pick"
+fixture "a-table-that-waits-for-ticks"
+
+actor "user" role="user"
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Wait" {
+    state "Waiting" initial=#true observe="surface.list: the table's pick is waiting"
+    state "Returned" terminal=#true observe="surface.waitPick: returned"
+    state "ReturnedThenClosed" terminal=#true observe="surface.waitPick: returned, and the table is gone"
+    state "Cancelled" terminal=#true observe="surface.waitPick: cancelled"
+    state "Abandoned" terminal=#true observe="surface.waitPick: cancelled, reason abandoned"
+    state "Dismissed" terminal=#true observe="surface.waitPick: closed, reason dismissed"
+    state "DesktopClosed" terminal=#true observe="surface.waitPick: closed, reason desktop-closed; the table stays, without ticks"
+    state "Lost" terminal=#true observe="surface.waitPick: unknown, from the daemon that came after"
+    instance "w"
+
+    action "use" description="surface.usePick {rows}: the user presses Use ticked rows" {
+        move from="Waiting" to="Returned"
+        roles "user"
+        no-route "program" "daemon"
+        effect instance="b" from="Offered" to="Withdrawn"
+        effect instance="r" from="None" to="Kept"
+        effect instance="p" from="Waits" to="Heard"
+        refusal "pick-ended" from="Returned,Cancelled,Abandoned,DesktopClosed" reason="state" text="The command is no longer waiting for rows"
+        refusal "no-surface" from="ReturnedThenClosed,Dismissed,Lost" reason="state" text="No such surface"
+    }
+    action "dismiss" environment=#true description="surface.close {by: user}: the table's X, one press" {
+        move from="Waiting" to="Dismissed"
+        roles "user"
+        effect instance="b" from="Offered" to="Withdrawn"
+        effect instance="p" from="Waits" to="Heard"
+    }
+    action "dismissAfter" environment=#true description="the same once the rows went back" {
+        move from="Returned" to="ReturnedThenClosed"
+        roles "user"
+    }
+    action "closeDesktop" environment=#true description="the desktop that shows the terminal is closed (SurfaceStore.ClosePicksOf)" {
+        move from="Waiting" to="DesktopClosed"
+        roles "user"
+        effect instance="b" from="Offered" to="Withdrawn"
+        effect instance="p" from="Waits" to="Heard"
+    }
+    action "cancel" environment=#true description="surface.cancelPick: Ctrl+C at the prompt" {
+        move from="Waiting" to="Cancelled"
+        roles "program"
+        requires "p is Waits" bound=#true
+        effect instance="b" from="Offered" to="Withdrawn"
+        effect instance="p" from="Waits" to="Heard"
+    }
+    action "hour" environment=#true description="an hour passes while the program waits: the wait stands" {
+        move from="Waiting" to="Waiting"
+        roles "daemon"
+        requires "p is Waits" bound=#true
+        clock by="PT1H"
+    }
+    action "lapse" environment=#true description="46 s pass with nobody waiting: the wait ends" {
+        move from="Waiting" to="Abandoned"
+        roles "daemon"
+        requires "p is Away" bound=#true
+        clock by="PT46S"
+        effect instance="b" from="Offered" to="Withdrawn"
+    }
+    action "upgrade" environment=#true description="a live upgrade: the next daemon takes over the table, its wait or how that ended, and the program asks it" {
+        move from="Waiting" to="Waiting"
+        move from="Returned" to="Returned"
+        move from="ReturnedThenClosed" to="ReturnedThenClosed"
+        move from="Cancelled" to="Cancelled"
+        move from="Abandoned" to="Abandoned"
+        move from="Dismissed" to="Dismissed"
+        move from="DesktopClosed" to="DesktopClosed"
+        roles "daemon"
+    }
+    action "restart" environment=#true description="the daemon ends and another starts: it never held the wait, and says so" {
+        move from="Waiting" to="Lost"
+        roles "daemon"
+        effect instance="b" from="Offered" to="Withdrawn"
+        effect instance="p" from="Waits" to="Heard"
+    }
+}
+
+machine "Button" {
+    state "Offered" initial=#true observe="the table's record says its command waits"
+    state "Withdrawn" terminal=#true observe="it does not, or there is no table"
+    instance "b"
+}
+
+machine "Rows" {
+    state "None" initial=#true terminal=#true observe="surface.waitPick names no rows"
+    state "Kept" terminal=#true observe="surface.waitPick names the ticked rows, in the table's order"
+    instance "r"
+}
+
+machine "Window" {
+    state "Open" initial=#true terminal=#true observe="surface.waitPick: window true"
+    state "Gone" terminal=#true observe="surface.waitPick: window false"
+    instance "win"
+
+    action "windowCloses" environment=#true description="the window's connection ends: the program is told, and waits on" {
+        move from="Open" to="Gone"
+        roles "user"
+    }
+    action "windowOpens" environment=#true description="a window subscribes: the program is told" {
+        move from="Gone" to="Open"
+        roles "user"
+    }
+}
+
+machine "Program" {
+    state "Waits" initial=#true observe="its surface.waitPick is in flight"
+    state "Away" terminal=#true observe="(its connection dropped, or it was killed)"
+    state "Heard" terminal=#true observe="surface.waitPick told it how the wait ended"
+    instance "p"
+
+    action "dropped" environment=#true description="its connection drops, or it is killed" {
+        move from="Waits" to="Away"
+        roles "program"
+    }
+    action "asksAgain" environment=#true description="surface.waitPick again, in time: the wait still stands" {
+        move from="Away" to="Waits"
+        roles "program"
+        requires "w is Waiting" bound=#true
+    }
+    action "hearsRows" environment=#true description="the same after the user's press: it is given the rows" {
+        move from="Away" to="Heard"
+        roles "program"
+        requires "w in (Returned, ReturnedThenClosed)" bound=#true
+    }
+    action "hearsTheEnd" environment=#true description="the same after any other end: it is told which" {
+        move from="Away" to="Heard"
+        roles "program"
+        requires "w in (Cancelled, Abandoned, Dismissed, DesktopClosed, Lost)" bound=#true
+    }
+}
+
+invariant "offered-only-while-it-waits" "b is Offered => w is Waiting"
+invariant "rows-only-by-the-users-press" "r is Kept => w in (Returned, ReturnedThenClosed)"
+invariant "nobody-waits-on-an-ended-one" "p is Waits => w is Waiting"
+
+variant "unprotected" expect="offered-only-while-it-waits" description="Ctrl+C ends the wait in the program alone, and the daemon is not told (no surface.cancelPick), so the table goes on offering its button" {
+    remove "Wait.cancel" "effect" instance="b" from="Offered"
+}

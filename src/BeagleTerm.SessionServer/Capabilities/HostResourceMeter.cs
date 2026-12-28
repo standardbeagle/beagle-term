@@ -26,12 +26,12 @@ internal sealed class HostResourceMeter
     internal const int MaxProcesses = 4000;
 
     private readonly HostContainerReader _containers;
-    private readonly HostHealthThresholds _thresholds;
+    private readonly HostHealthThresholds? _given;
 
     public HostResourceMeter(HostContainerReader? containers = null, HostHealthThresholds? thresholds = null)
     {
         _containers = containers ?? new HostContainerReader();
-        _thresholds = thresholds ?? HostHealthThresholds.FromEnvironment();
+        _given = thresholds;
     }
 
     public async Task<HostResourcesResponse> MeasureAsync(bool withContainers, CancellationToken ct)
@@ -52,8 +52,9 @@ internal sealed class HostResourceMeter
             : null;
         var (total, used) = Memory();
         var top = TopOf(procs0, procs1, elapsed);
-        var (pressure, disks, volumes) = signals.End(_thresholds);
-        var alerts = HostHealth.Evaluate(cores, busy, total, used, pressure, disks, volumes, _thresholds);
+        var thresholds = _given ?? Settings.ServerSettings.Current.Health;
+        var (pressure, disks, volumes) = signals.End(thresholds);
+        var alerts = HostHealth.Evaluate(cores, busy, total, used, pressure, disks, volumes, thresholds);
         return new HostResourcesResponse(
             Environment.MachineName.ToLowerInvariant(),
             OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",

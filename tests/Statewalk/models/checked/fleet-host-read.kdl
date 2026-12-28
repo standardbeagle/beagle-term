@@ -4,7 +4,7 @@
 //
 // Safety: the machine is asked over ssh only when the held connection did not give the report, every poll ends with the machine read or
 // known to be unreachable, and an answer that comes after its poll went on to ssh is not taken. If a held connection that does not answer were
-// final, a machine that ssh still reaches would be drawn as unreachable (unprotected/fleet-host-read.kdl).
+// final, a machine that ssh still reaches would be drawn as unreachable (variant `unprotected`).
 //
 // Check and TLC only: driven by FleetHostReadTests and FleetAllocationRpcTests (the daemon) and DaemonDesktopLiveTests (the window).
 model "fleet-host-read"
@@ -89,3 +89,10 @@ machine "Answer" {
 
 invariant "a-machine-ssh-reaches-is-not-lost" "p is Lost => m is Away"
 invariant "a-late-answer-is-not-taken" "count(Answer, Taken) == 0"
+
+variant "unprotected" expect="a-machine-ssh-reaches-is-not-lost" description="a held connection that does not answer is the last word on the machine" {
+    change "Poll.goesBySsh" {
+        description "no answer in ten seconds: the machine is unreachable"
+    }
+    change "Poll.goesBySsh" "move" from="Window" to="Lost"
+}

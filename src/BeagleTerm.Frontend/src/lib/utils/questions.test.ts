@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { questionsFrom, questionCountText, isQuestionEntry } from './questions';
+import { questionsFrom, isQuestionEntry } from './questions';
 import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
@@ -61,6 +61,43 @@ describe('questionsFrom', () => {
     expect(questionsFrom({ posts: [asked], surfaces: [], needs: [waiting], now: 0 }).map((q) => q.kind)).toEqual(['post']);
   });
 
+  it('counts a terminal another window holds, on no desktop here, once with the question it asked', () => {
+    const held = entry({ key: 'return:i', item: { kind: 'return', key: 'return:i', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 'dp-7' } });
+    const from = { processId: 'dp-7', name: 'claude', agent: 'claude' };
+    const kinds = (posts: Post[], evidence?: string) => questionsFrom({ posts, surfaces: [], needs: [held], whyWaits: () => evidence, now: 0 }).map((q) => q.kind).sort();
+    expect(kinds([])).toEqual(['thread']);
+    expect(kinds([post({ id: 'a', from })])).toEqual(['post']);
+    expect(kinds([post({ id: 'a', from })], 'Do you want to run rm?')).toEqual(['post', 'thread']);
+    expect(kinds([post({ id: 'a', from: { ...from, processId: 'dp-8' } })])).toEqual(['post', 'thread']);
+    // The question was put away; the terminal is still held.
+    expect(kinds([post({ id: 'a', from, cleared: true })])).toEqual(['thread']);
+    expect(kinds([post({ id: 'a', from, cleared: true }), post({ id: 'b', from })])).toEqual(['post']);
+  });
+
+  it('leaves out a question the user put away, and does not count its waiting terminal in its place', () => {
+    const away = post({ id: 'a', cleared: true, from: { processId: 'dp-1', name: 'claude', agent: 'claude' } });
+    expect(questionsFrom({ posts: [away], surfaces: [], needs: [thread('t1', 'dp-1'), thread('t2', 'dp-2')], now: 0 }).map((q) => q.key)).toEqual(['t2']);
+  });
+
+  it('counts the prompt of a terminal beside its card, put away or not, unless it waits for that card alone', () => {
+    const from = { processId: 'dp-1', name: 'claude', agent: 'claude' };
+    const keys = (cleared: boolean, evidence?: string) => questionsFrom({
+      posts: [post({ id: 'a', cleared, from })], surfaces: [], needs: [thread('t1', 'dp-1')], whyWaits: () => evidence, now: 0
+    }).map((q) => q.key).sort();
+    expect(keys(false, 'Do you want to run rm?')).toEqual(['post:local:a', 't1']);
+    expect(keys(true, 'Do you want to run rm?')).toEqual(['t1']);
+    for (const said of ['Waiting for your answer: post a', 'Waiting for your answer: post a · 2 shells running', 'a question', 'a question · 2 shells running', undefined]) {
+      expect(keys(false, said)).toEqual(['post:local:a']);
+      expect(keys(true, said)).toEqual([]);
+    }
+  });
+
+  it('counts a terminal another window holds although no desktop here shows it; other things that came to an end do not ask', () => {
+    const came = (reason: string) => entry({ key: `return:${reason}`, item: { kind: 'return', key: `return:${reason}`, interruptionId: 'i', reason } as never });
+    expect(isQuestionEntry(came('held-elsewhere'))).toBe(true);
+    expect(isQuestionEntry(came('daemon-restarted'))).toBe(false);
+  });
+
   it('drops the needs-input row of a terminal whose question is already listed', () => {
     // An agent that asked through notice_post or an interview also waits at its prompt: one question.
     const items = questionsFrom({
@@ -72,15 +109,19 @@ describe('questionsFrom', () => {
     expect(items.map((q) => q.key).sort()).toEqual(['post:local:a', 'surface:dp-2:s2', 't3']);
   });
 
+  it('counts a task once whose worker asked', () => {
+    const task = (workerActivityId?: string) => entry({ key: 'task:1', item: { kind: 'thread', key: 'task:1', node: { kind: 'task', taskId: '1', workerActivityId } as never } });
+    const asked = post({ id: 'a', from: { processId: 'dp-1', name: 'claude', agent: 'claude' } });
+    const kinds = (e: InboxEntry) => questionsFrom({ posts: [asked], surfaces: [], needs: [e], now: 0 }).map((q) => q.kind).sort();
+    expect(kinds(task('dp-1'))).toEqual(['post']);
+    expect(kinds(task('dp-2'))).toEqual(['post', 'thread']);
+    expect(kinds(task())).toEqual(['post', 'thread']);
+  });
+
   it('leaves out Needs-you entries that do not ask: host outages, notices, threads not blocked', () => {
     expect(isQuestionEntry(entry({ key: 'h', item: { kind: 'host', key: 'h', hostKey: 'x' } }))).toBe(false);
     expect(isQuestionEntry(entry({ key: 'n', item: { kind: 'notice', key: 'n', notice: 'older-server', hostKey: 'x' } }))).toBe(false);
     expect(isQuestionEntry(thread('t', 'dp', 'working'))).toBe(false);
     expect(isQuestionEntry(thread('t', 'dp'))).toBe(true);
-  });
-
-  it('says the count', () => {
-    expect(questionCountText(1)).toBe('1 question');
-    expect(questionCountText(3)).toBe('3 questions');
   });
 });

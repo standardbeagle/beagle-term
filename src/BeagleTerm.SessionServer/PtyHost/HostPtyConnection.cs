@@ -41,6 +41,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     private long _lost;
     private long _queued;
     private bool _overfullSaid;
+    private bool _reading;
     private bool _taken;
     private bool _released;
     private bool _eof;
@@ -93,6 +94,22 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     internal Func<bool>? Overfull { get; set; }
 
     /// <summary>
+    /// Nothing reads now, and nobody knows for how long: a chat waits for its secrets. Past <see cref="MostQueued"/> what waits
+    /// is given up and counts as lost, as a host that knows acknowledgements does itself.
+    /// </summary>
+    internal bool ReadingWaits { get => Volatile.Read(ref _readingWaits); set => Volatile.Write(ref _readingWaits, value); }
+    private bool _readingWaits;
+
+    /// <summary>
+    /// Output is here that the screen does not show yet: it waits to be read (behind a slow window, for as long as that takes),
+    /// or was read a moment ago. A gap is not output: nothing comes to draw for it.
+    /// </summary>
+    internal bool HoldsUndrawn => DrawnUpTo is null;
+
+    /// <summary>How much output the screen shows, when it shows all there is; null while it does not (<see cref="HoldsUndrawn"/>).</summary>
+    internal long? DrawnUpTo { get { lock (_lock) return _reading || _queued > 0 ? null : _consumed; } }
+
+    /// <summary>
     /// Everything the reads so far returned is in the screen and in the buffer for the window: the host need not keep it any
     /// longer, and reads on. Called after every read, whether a window is attached or not.
     /// A possible start of a secret counts too: the redactor holds it for 150 ms, and a server that goes in that time leaves it to
@@ -100,10 +117,11 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     /// </summary>
     internal void Stored()
     {
-        if (!_client.Has(PtyHostProtocol.Features.Ack)) return;
         long upTo;
         lock (_lock)
         {
+            _reading = false;
+            if (!_client.Has(PtyHostProtocol.Features.Ack)) return;
             if (_taken || _released) return; // the next holder says it now
             upTo = _consumed;
         }
@@ -183,6 +201,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         }
         _client.Forget(Session, this, detach: false);
         _signal.Release();
+        _client.GivenBack();
     }
 
     /// <summary>Lets go of a terminal this server took but cannot keep: the host has it again, unheld and running.</summary>
@@ -195,6 +214,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         }
         _client.Forget(Session, this, detach: true);
         _signal.Release();
+        _client.GivenBack();
     }
 
     public void Dispose()
@@ -213,6 +233,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         // Ends the terminal if it still runs, and lets the host forget it either way.
         try { _client.SendControl(new JsonObject { ["op"] = "close", ["session"] = Session }); }
         catch (IOException) { /* the host is gone, and the terminal with it */ }
+        _client.GivenBack();
     }
 
     // ── called by the client's reader ──
@@ -231,6 +252,11 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             _queued += data.Length - skip;
             _received = end;
             full = _queued > MostQueued;
+            if (full && ReadingWaits)
+            {
+                GiveUpWaitingLocked();
+                full = false;
+            }
         }
         _signal.Release();
         if (full && Overfull?.Invoke() == true && !_overfullSaid)
@@ -239,6 +265,16 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             ServerLog.Log($"ptyhost: session {Session} has {MostQueued / (1024 * 1024)} MiB waiting for a window that reads slowly; " +
                 "reading on without it, which may leave a gap there");
         }
+    }
+
+    private void GiveUpWaitingLocked()
+    {
+        var lost = _pending.Sum(p => p.Lost + p.Data.Length) + (_head?.Length - _headAt ?? 0);
+        _pending.Clear();
+        _head = null;
+        _queued = 0;
+        _pending.Enqueue(([], lost));
+        ServerLog.Log($"ptyhost: session {Session} gave up {lost} bytes nobody may read yet");
     }
 
     internal void OnTaken()
@@ -285,6 +321,20 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         catch (Exception ex) { ServerLog.Log($"ptyhost: session {Session} exit handler threw {ex.GetType().Name}"); }
     }
 
+    /// <summary>What a terminal on another computer says beside its output (RemoteTerminalState); null for one of this computer.</summary>
+    internal JsonObject? State => Volatile.Read(ref _state);
+    private JsonObject? _state;
+
+    /// <summary>Raised on the host connection's reader after <see cref="State"/> has changed.</summary>
+    internal event Action? StateChanged;
+
+    internal void OnState(JsonObject state)
+    {
+        Volatile.Write(ref _state, state);
+        try { StateChanged?.Invoke(); }
+        catch (Exception ex) { ServerLog.Log($"ptyhost: session {Session} state handler threw {ex.GetType().Name}"); }
+    }
+
     internal void OnHostLost()
     {
         if (_exited.IsSet || _released) return;
@@ -318,6 +368,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
                         if (_headAt == head.Length) _head = null;
                         _consumed += n;
                         _queued -= n;
+                        _reading = true;
                         if (_queued == 0) _overfullSaid = false;
                         return n;
                     }

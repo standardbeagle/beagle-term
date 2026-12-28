@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, clearedCommandsOf, clearedExecutionsOf, type HistoryEntryWire } from './transcript-restore';
+import { CUT_OFF_NOTE, rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, clearedCommandsOf, clearedExecutionsOf, type HistoryEntryWire } from './transcript-restore';
 
 /**
  * Rebuilding a PowerShell tab's transcript from the daemon's console history. The daemon
@@ -157,8 +157,8 @@ describe('rebuildExecutionsFromHistory', () => {
   });
 
   it('closes a recovered execution the previous daemon died under as cancelled', () => {
-    // The daemon appends an Error entry naming the restart and no Complete; the rebuild keeps
-    // the error visible and the outcome honest.
+    // The daemon appends an Error entry naming the restart and no Complete. Nothing failed, so the block
+    // says it as information, and that the command was not run again.
     const cmd = entry('command', 'sleep 999', 'x');
     const err = entry('error', 'Interrupted: the session server restarted before this command finished.', 'x');
     const rebuilt = rebuildExecutionsFromHistory([cmd, err], 'sm-1', 'sm-1', { throughSeq: err.seq });
@@ -167,7 +167,23 @@ describe('rebuildExecutionsFromHistory', () => {
     expect(rebuilt[0].cancelled).toBe(true);
     // Newest and without a Complete, but the daemon that ran it is gone: never "still running".
     expect(isStillRunning(rebuilt[0])).toBe(false);
-    expect(rebuilt[0].outputs).toEqual([{ type: 'error', message: err.data }]);
+    expect(rebuilt[0].cutOff).toBe(true);
+    expect(rebuilt[0].outputs).toEqual([{ type: 'info', message: CUT_OFF_NOTE }]);
+  });
+
+  it('keeps what a cut-off command printed, its own errors included', () => {
+    const cmd = entry('command', 'npm run build', 'x');
+    const own = entry('error', 'Interrupted: my own words', 'x');
+    const err = entry('error', 'Interrupted: the session server restarted before this command finished.', 'x');
+    const [exec] = rebuildExecutionsFromHistory([cmd, own, err], 'sm-1', 'sm-1', { throughSeq: err.seq });
+    expect(exec.outputs).toEqual([{ type: 'error', message: own.data }, { type: 'info', message: CUT_OFF_NOTE }]);
+  });
+
+  it('a command that ended before the restart is not cut off', () => {
+    const rebuilt = rebuildExecutionsFromHistory(
+      [entry('command', 'ls', 'x'), entry('complete', 0, 'x')], 'sm-1', 'sm-1', { throughSeq: 99_999 });
+    expect(rebuilt[0].recovered).toBe(true);
+    expect(rebuilt[0].cutOff).toBeUndefined();
   });
 });
 

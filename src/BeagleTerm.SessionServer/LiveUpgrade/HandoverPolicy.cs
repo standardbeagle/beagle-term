@@ -14,6 +14,24 @@ internal enum HandoverRule
     /// </summary>
     Here,
 
+    /// <summary>
+    /// Acts on a terminal, or reads the list of them: served by this daemon while it has them, so that typing never waits for an
+    /// upgrade, and sent to the successor once that one has them. This daemon would say the terminal is not there.
+    /// </summary>
+    HereThenPassOn,
+
+    /// <summary>
+    /// The same for one that ties a terminal to the client's own connection, or is about a PowerShell session, which the successor
+    /// serves only when this daemon has gone: left unanswered once the successor has the terminals, as <see cref="HangUp"/>.
+    /// </summary>
+    HereThenHangUp,
+
+    /// <summary>
+    /// A key with a number (<see cref="TypedKeys"/>): served by this daemon until the terminals are described, for the record of the
+    /// numbers taken goes with them, then held, and typed by whichever daemon serves next.
+    /// </summary>
+    HereUntilDescribed,
+
     /// <summary>Changes what is handed over: waited for before the hand-over, held during it, then sent to the successor, whose answer the client gets.</summary>
     PassOn,
 
@@ -53,9 +71,10 @@ internal static class HandoverPolicy
         // one back (posts.db, in memory). The same item again is the same item.
         "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
-        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw",
-        "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
+        "notice.post", "notice.read", "notice.snooze", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
+        "post.post", "post.read", "post.snooze", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
+        "surface.usePick", "surface.cancelPick",
         // Desktops (desktops.db, the whole layout in memory).
         "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost",
         "desktop.reorder", "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
@@ -70,20 +89,24 @@ internal static class HandoverPolicy
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
-        // the window asked the user before. Where there is no vault a restore asks the user (SecretRpcHandler says so).
-        "secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke", "secret.restore",
+        // the window asked the user before. Where there is no vault a store, a delivery change and a restore ask the user (SecretRpcHandler says so).
+        "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
-        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
-        "backlog.clear", "backlog.addSource", "backlog.removeSource",
-        "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
-        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
+        "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
+        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.dropBranch",
+        "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
+        // A terminal's status-bar items (in memory; in the manifest).
+        "status.set", "status.clear",
+        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory and is in the manifest.
         "action.register", "action.remove",
-        Leftovers.LeftoverRpcHandler.ModeMethod,
+        Leftovers.LeftoverRpcHandler.ModeMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
-        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
+        "service.add", "service.remove", "service.start", "service.stop", "service.restart", "service.attach",
+        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsSaveRequest, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
 
@@ -97,25 +120,43 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
     {
-        // A message is offered to a connection; a store request waits for the user and is answered on the one that asked.
-        "msg.recv", "secret.store",
+        // A message is offered to a connection.
+        "msg.recv",
     };
 
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
     {
         // A long poll that carries what was heard (ack), repeated by every client that loses the connection.
-        "surface.waitEvent",
+        "surface.waitEvent", "surface.waitPick",
+    };
+
+    private static readonly HashSet<string> ServedThenPassed = new(StringComparer.Ordinal)
+    {
+        // Acts on the program in a terminal.
+        "process.input", "process.answerPrompt", "process.takeUnread", ProcessRpcHandler.TypingMethod, "process.resize", "session.input", "session.resize",
+        // Reads what this daemon forgets with the terminals: a list without them says that they ended.
+        "process.list", "process.listActivity", "process.preview", "process.unplaced", "process.describeWork",
+        "process.threadDiff", "process.threadHint", "process.resolvePath", "pane.list", "pane.windows", "session.list", "msg.directory",
+        "operation.get", "operation.list",
+    };
+
+    private static readonly HashSet<string> ServedThenHungUp = new(StringComparer.Ordinal)
+    {
+        // A terminal's stream belongs to the connection it was asked for on.
+        "process.attach", "process.detach", "process.foreground", "process.background", "process.resume", "process.watch", "process.unwatch",
+        "process.createReadonly", "process.feed", "process.openUrl", "process.followUrl", "session.attach", "session.detach",
+        // The successor answers for a chat this daemon cut off only once it has exited, so it can't wait for that answer.
+        "process.transcript",
     };
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
     {
-        // The daemon's own, and the plan of a stop or replace, which is this daemon's.
+        // The daemon's own, and the plan of a stop or replace, which is this daemon's: a successor has never heard of its id. That
+        // holds for the answer to its question (GoOn) too. It can save for ten seconds first, and no hand-over waits for that.
         "health", "auth", "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod, ServerCapabilities.Method,
-        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
-        // Terminals as streams: what is typed, resized or attached acts on the program or on this connection.
-        "process.input", "process.answerPrompt", "process.takeUnread", "process.resize", "process.ackOutput", "process.attach", "process.detach", "process.foreground", "process.background",
-        "process.resume", "process.watch", "process.unwatch", "process.createReadonly", "process.feed", "process.openUrl",
-        "session.attach", "session.detach", "session.resize", "session.input",
+        Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.GoOn, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
+        // What this connection has taken of a terminal's output: nothing to take back once the terminal has moved.
+        "process.ackOutput",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.
         "acp.input", "acp.close", "acp.abort", "acp.permissionResponse", "acp.setConfigOption", "acp.setPermission", "acp.attach",
         "acp.detach", "acp.watch", "acp.unwatch", "acp.terminalKill", "ai.input", "ai.close", "ai.attach", "ai.detach",
@@ -125,6 +166,8 @@ internal static class HandoverPolicy
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
+        // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
+        "page.begin", "page.part", "page.read",
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",
@@ -135,31 +178,38 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.Ask, WebDeviceRpcHandler.Pending, WebDeviceRpcHandler.Answer,
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
-        "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
+        "file.write", "file.place", "file.placeTree", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
-        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork", "process.threadDiff", "process.resolvePath",
-        "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
+        "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
-        "msg.directory", "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
+        "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
-        "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
-        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook",
+        "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources", "backlog.branches",
+        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
+        "project.goals", "goal.records", "goal.history", "project.talk.options", "project.talk.launch",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
-        "addon.list", "addon.hooked", "addon.offers", Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", "service.list", "addon.hooked", "addon.offers", Leftovers.LeftoverRpcHandler.ListMethod, Shutdown.SavedScreensRpcHandler.GetMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,
     };
 
     /// <summary>
-    /// Families served here throughout: <c>sm.*</c> and <c>ps.*</c> (a PowerShell session is rebuilt by the successor, which
-    /// makes such requests wait until the old daemon has gone), and the capabilities that act on the host alone.
+    /// Families served here throughout: <c>ps.*</c> (a PowerShell session is rebuilt by the successor), and the capabilities that act
+    /// on the host alone.
     /// </summary>
-    private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "claudeacct.", "capabilities."];
+    private static readonly string[] ServedFamilies = ["ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "start.", "firstTask.", "claudeacct.", "capabilities."];
+
+    /// <summary>
+    /// <see cref="HandoverRule.HereThenHangUp"/>: a session manager's list of its terminals, and its stop, are wrong once those have
+    /// moved, and the successor makes such a request wait until this daemon has gone.
+    /// </summary>
+    private const string SessionManagers = "sm.";
 
     /// <summary>
     /// The rule for <paramref name="request"/>. <paramref name="declared"/>: what the handler that serves it says
@@ -168,9 +218,10 @@ internal static class HandoverPolicy
     public static HandoverRule RuleFor(JsonRpcRequest request, RpcWork? work, HandoverRule? declared = null)
     {
         if (declared is { } said) return said;
-        var rule = RuleFor(request.Method, work);
+        var rule = request.Method == "process.input" && request.GetParam("typed") is { ValueKind: JsonValueKind.Object }
+            ? HandoverRule.HereUntilDescribed : RuleFor(request.Method, work);
         // Asks the user before anything is done, and waits for the answer (OwnershipGuard, UserConsent).
-        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited && ForcesUser(request)) return HandoverRule.AskAgain;
+        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited or HandoverRule.HereUntilDescribed && ForcesUser(request)) return HandoverRule.AskAgain;
         return request.Method switch
         {
             // Looking takes nothing.
@@ -191,13 +242,16 @@ internal static class HandoverPolicy
         : HungUp.Contains(method) ? HandoverRule.HangUp
         : PassedUnwaited.Contains(method) ? HandoverRule.PassOnUnwaited
         : Passed.Contains(method) ? HandoverRule.PassOn
+        : ServedThenPassed.Contains(method) ? HandoverRule.HereThenPassOn
+        : ServedThenHungUp.Contains(method) || method.StartsWith(SessionManagers, StringComparison.Ordinal) ? HandoverRule.HereThenHangUp
         : IsServed(method) ? HandoverRule.Here
         : HandoverRule.PassOn;
 
     private static bool IsServed(string method) =>
         Served.Contains(method) || ServedFamilies.Any(f => method.StartsWith(f, StringComparison.Ordinal));
 
-    private static bool ForcesUser(JsonRpcRequest request) => request.GetParam("force") is { } force && (force.ValueKind == JsonValueKind.Array
+    /// <summary>Asks the user before anything is done, and answers the connection that asked.</summary>
+    internal static bool ForcesUser(JsonRpcRequest request) => request.GetParam("force") is { } force && (force.ValueKind == JsonValueKind.Array
         ? force.EnumerateArray().Any(IsUser) : IsUser(force));
 
     private static bool IsUser(JsonElement e) => e.ValueKind == JsonValueKind.String && e.GetString() == OwnershipGuard.ForceUser;
@@ -205,9 +259,9 @@ internal static class HandoverPolicy
     private static bool IsTrue(JsonRpcRequest request, string name) => request.GetParam(name) is { ValueKind: JsonValueKind.True };
 
     /// <summary>Whether somebody has said which rule <paramref name="method"/> falls under (new work says so where it is registered).</summary>
-    internal static bool IsListed(string method, RpcWork work) => work == RpcWork.NewWork || Named.Contains(method) || IsServed(method)
+    internal static bool IsListed(string method, RpcWork work) => work == RpcWork.NewWork || Named.Contains(method) || IsServed(method) || method.StartsWith(SessionManagers, StringComparison.Ordinal)
         || (method.StartsWith("desktop.", StringComparison.Ordinal) && ConsoleOps.All.Contains(method["desktop.".Length..]));
 
     /// <summary>Every method named in a list, with duplicates: a method is in one.</summary>
-    internal static IEnumerable<string> Named => Passed.Concat(PassedUnwaited).Concat(AskedAgain).Concat(HungUp).Concat(Served);
+    internal static IEnumerable<string> Named => Passed.Concat(PassedUnwaited).Concat(AskedAgain).Concat(HungUp).Concat(ServedThenPassed).Concat(ServedThenHungUp).Concat(Served);
 }

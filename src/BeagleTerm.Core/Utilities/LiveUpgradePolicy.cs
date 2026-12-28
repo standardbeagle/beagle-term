@@ -130,6 +130,12 @@ public sealed record UpgradeImpact(
     public bool Defer { get; init; }
 
     /// <summary>
+    /// What the daemon could not save yet (<c>notSaved</c>): it would refuse the upgrade now, and take it once that is saved.
+    /// Null from a daemon that has nothing unsaved, or that cannot say.
+    /// </summary>
+    public string? NotSaved { get; init; }
+
+    /// <summary>
     /// Nothing is cut off. The daemon's own stamp when it gave one; else <see cref="LiveUpgradePolicy.IsNoImpact"/> over
     /// its counts (an older daemon) — the same rule either way.
     /// </summary>
@@ -165,6 +171,7 @@ public sealed record UpgradeImpact(
             Commands: Int(p, "commands"), Chats: Int(p, "chats"), Shells: Int(p, "shells"), Cuts: cuts, StampedNoImpact: stamped)
         {
             ChatClasses = classes,
+            NotSaved = Str(p, "notSaved") is { } ns ? ns.Length <= 200 ? ns : ns[..200] : null,
             Defer = p.TryGetProperty("defer", out var d) && d.ValueKind == JsonValueKind.True,
         };
     }

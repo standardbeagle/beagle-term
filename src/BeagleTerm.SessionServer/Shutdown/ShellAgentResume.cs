@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.SessionServer.Capabilities;
 
 namespace BeagleTerm.SessionServer.Shutdown;
 
@@ -6,7 +7,7 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// A Claude started INSIDE a shell terminal (the user typed <c>claude</c> at a bash prompt) has no resume record of its
 /// own unless its SessionStart hook reported one (OSC 7577): its terminal's command is the shell, and restarting that
 /// gives a fresh shell. When the replace is announced, the daemon that is going finds the Claude under the shell and the
-/// conversation it was in — its argv when that names one, else the newest conversation of the directory it runs in —
+/// conversation it was in — the one its hook reported, else the one its argv names, else the newest of the directory it runs in —
 /// and records <c>claude … --resume &lt;id&gt;</c> (<see cref="ClaudeResumeArgv"/>, the one resume rule). The daemon
 /// that comes next types that into the restarted shell once it is proven to be at its prompt (<see cref="HeldShellResume"/>),
 /// then the continuation follows as for any agent. No conversation found: the shell comes back as it is, and the log
@@ -16,20 +17,33 @@ internal static class ShellAgentResume
 {
     /// <summary>
     /// The resume command for the Claude running under <paramref name="rootPid"/>, or null and the reason. Pure over its
-    /// inputs: the process table, Claude's projects directory, and where a process runs (<paramref name="cwdOf"/>).
+    /// inputs: the process table, Claude's projects directory, where a process runs (<paramref name="cwdOf"/>),
+    /// and what a Claude's own hook said it is in (<paramref name="reported"/>, with the process that said it): that comes
+    /// first, as its argv goes on naming the conversation a <c>/clear</c> has left. It counts only for that process, whose
+    /// flags go along: a shell can hold two Claudes, and one's permissions never go with the other's conversation. Only
+    /// Linux can take such reports, so a Claude that names nothing is still looked for by directory, unless another one
+    /// runs there or may do so: the newest file may be that one's, and the wrong conversation would be told to continue.
+    /// <paramref name="rootToo"/>: the terminal was spawned as Claude, so its first process may be the one.
     /// </summary>
     internal static (IReadOnlyList<string>? Argv, string? Why) Find(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table,
-        string projectsRoot, Func<int, string?> cwdOf, DateTime nowUtc)
+        string projectsRoot, Func<int, string?> cwdOf, DateTime nowUtc,
+        (int Pid, IReadOnlyList<string> Argv)? reported = null, bool rootToo = false)
     {
         if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
-        if (FindClaude(rootPid, table) is not { } claude) return (null, "no-claude-process");
+        var reporter = reported is { } r ? FindAgent(rootPid, table, "claude", rootToo, r.Pid) : null;
+        if ((reporter ?? FindAgent(rootPid, table, "claude", rootToo)) is not { } claude) return (null, "no-claude-process");
         var argv = ClaudeArgv(claude);
-        var sessionId = ClaudeResumeArgv.OwnSessionId(argv);
+        var sessionId = (reporter is null ? null : ClaudeResumeArgv.OwnSessionId(reported!.Value.Argv)) ?? ClaudeResumeArgv.OwnSessionId(argv);
         if (sessionId is null)
         {
             // A plain `claude`, `claude --continue` or a copy without an id given: the conversation is the newest one of the directory it runs in.
             var cwd = cwdOf(claude.Pid);
             if (string.IsNullOrEmpty(cwd)) return (null, "claude-cwd-unknown");
+            // Its own launcher, or the program it launched, is no other one.
+            if (table.Any(p => p.Pid != claude.Pid && p.ParentPid != claude.Pid && p.Pid != claude.ParentPid
+                    && AgentProcessDetector.Match(p) == "claude" && (cwdOf(p.Pid) is not { Length: > 0 } theirs
+                    || string.Equals(ClaudeSessionDirectory.Encode(theirs), ClaudeSessionDirectory.Encode(cwd), StringComparison.OrdinalIgnoreCase))))
+                return (null, "another-claude-here");
             ClaudeTurnTail.Read(projectsRoot, new ClaudeTurnTail.SessionRef(null, true), cwd, nowUtc, out sessionId);
             if (sessionId is null) return (null, "no-conversation-found");
         }
@@ -43,10 +57,10 @@ internal static class ShellAgentResume
     /// plugin's hooks), so the directory is what names it, as for <c>claude --continue</c>. A one-shot
     /// (<c>-p</c>/<c>--print</c>/<c>--prompt</c>) has nothing to continue. Pure over its inputs.
     /// </summary>
-    internal static (IReadOnlyList<string>? Argv, string? Why) FindAgy(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
+    internal static (IReadOnlyList<string>? Argv, string? Why) FindAgy(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, bool rootToo = false)
     {
         if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
-        if (FindAgent(rootPid, table, "agy") is not { } agy) return (null, "no-agy-process");
+        if (FindAgent(rootPid, table, "agy", rootToo) is not { } agy) return (null, "no-agy-process");
         return AgyResumeArgv(agy.Args) is { } argv ? (argv, null) : (null, "not-resumable");
     }
 
@@ -87,8 +101,11 @@ internal static class ShellAgentResume
     internal static int? AgentPid(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent) =>
         rootPid > 0 && table.Count > 0 ? FindAgent(rootPid, table, agent)?.Pid : null;
 
-    /// <summary>The nearest process of <paramref name="agent"/> under the shell, breadth first.</summary>
-    private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent)
+    /// <summary>
+    /// The nearest process of <paramref name="agent"/> under the shell, breadth first (as <see cref="AgentProcessDetector.Find"/>
+    /// walks); with <paramref name="only"/>, that one process or null.
+    /// </summary>
+    private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent, bool rootToo = false, int? only = null)
     {
         var byParent = table.ToLookup(p => p.ParentPid);
         var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>();
@@ -99,26 +116,7 @@ internal static class ShellAgentResume
         while (queue.Count > 0 && seen.Count < 4096)
         {
             var pid = queue.Dequeue();
-            if (pid != rootPid && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == agent) return info;
-            foreach (var child in byParent[pid])
-                if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
-        }
-        return null;
-    }
-
-    /// <summary>The nearest Claude under the shell, breadth first (as <see cref="AgentProcessDetector.Find"/> walks).</summary>
-    private static AgentProcessDetector.ProcInfo? FindClaude(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
-    {
-        var byParent = table.ToLookup(p => p.ParentPid);
-        var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>();
-        foreach (var p in table) byPid[p.Pid] = p;
-        var seen = new HashSet<int> { rootPid };
-        var queue = new Queue<int>();
-        queue.Enqueue(rootPid);
-        while (queue.Count > 0 && seen.Count < 4096)
-        {
-            var pid = queue.Dequeue();
-            if (pid != rootPid && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == "claude") return info;
+            if ((rootToo || pid != rootPid) && (only is null || pid == only) && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == agent) return info;
             foreach (var child in byParent[pid])
                 if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
         }
@@ -133,7 +131,7 @@ internal static class ShellAgentResume
     {
         if (rootPid <= 0 || table.Count == 0) return false;
         if (ClaudeTurnTail.FromArgv(resume) is { SessionId: { } id })
-            return FindClaude(rootPid, table) is { } claude && ClaudeResumeArgv.OwnSessionId(ClaudeArgv(claude)) == id;
+            return FindAgent(rootPid, table, "claude") is { } claude && ClaudeResumeArgv.OwnSessionId(ClaudeArgv(claude)) == id;
         return resume is ["agy", ..] && FindAgent(rootPid, table, "agy") is { } agy && agy.Args.SequenceEqual(resume.Skip(1));
     }
 
@@ -167,7 +165,7 @@ internal static class ShellAgentResume
         foreach (var word in argv)
         {
             if (sb.Length > 0) sb.Append(' ');
-            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' or ','))
+            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' || c == ',' && !pwsh)) // a comma makes a list there
                 sb.Append(word);
             else if (pwsh) sb.Append('\'').Append(word.Replace("'", "''")).Append('\'');
             else sb.Append('\'').Append(word.Replace("'", "'\\''")).Append('\'');

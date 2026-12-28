@@ -21,6 +21,7 @@ import { openHttpPanel } from './http-panel';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
+import { editRounds } from './edit-rounds.svelte';
 import { chatActivityState } from './ai-chat.svelte';
 import type { DesktopOverlayState } from './desktop-overlay.svelte';
 import type { OverlayManager } from './overlay-manager.svelte';
@@ -42,6 +43,7 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       return info?.repo?.state === 'repo' && info.repo.root ? info.repo.root : info?.cwd || null;
     },
     overlayOf: (desktopId) => overlays.overlayStates.get(desktopId),
+    answersRound: (desktopId, path) => editRounds.answers(desktopId, path),
     ensureOverlay: (desktopId) => overlays.getOrCreateOverlay(desktopId),
     overlays: {
       openEditor: (o, path, opts) => overlays.openEditor(real(o), path, opts),

@@ -70,7 +70,7 @@ internal static class FleetHostRead
         var args = Commands.FirstOrDefault(c => c.What == what).Args;
         if (args is null && what != Disk) return null;
         var running = RunningBy.GetValue(local, _ => new ConcurrentDictionary<string, Lazy<Task<object>>>(StringComparer.Ordinal));
-        var read = running.GetOrAdd(what, _ => new Lazy<Task<object>>(() => args is null ? Task.FromResult(DiskHere()) : TmanHereAsync(local, args)));
+        var read = running.GetOrAdd(what, _ => new Lazy<Task<object>>(() => args is null ? DiskHereAsync() : TmanHereAsync(local, args)));
         try { return await read.Value.ConfigureAwait(false); }
         finally { running.TryRemove(KeyValuePair.Create(what, read)); }
     }
@@ -84,10 +84,11 @@ internal static class FleetHostRead
             : new { exit = r.ExitCode, stdout = r.Stdout, stderr = r.Stderr.Length > 2000 ? r.Stderr[^2000..] : r.Stderr, timedOut = r.TimedOut };
     }
 
-    private static object DiskHere() =>
-        FleetDisk.Local(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) is { } d
-            ? new { mount = (string?)d.Mount, totalMb = d.TotalMb, freeMb = d.FreeMb }
-            : new { mount = (string?)null, totalMb = 0L, freeMb = 0L };
+    private static async Task<object> DiskHereAsync() =>
+        await FleetDisk.HereAsync(CancellationToken.None).ConfigureAwait(false) is { } d ? DiskWire(d) : new { mount = (string?)null, totalMb = 0L, freeMb = 0L };
+
+    internal static object DiskWire(FleetDiskReading d) =>
+        new { mount = d.Mount, totalMb = d.TotalMb, freeMb = d.FreeMb, files = d.Files, filesFree = d.FilesFree, inMemory = d.InMemory, temp = d.Temp is { } t ? DiskWire(t) : null, tempRead = d.TempRead };
 
     /// <summary>What <see cref="HereAsync"/> answered on the other host, as the result the same command gives over ssh; null when it is not one.</summary>
     public static TmanResult? TmanResultOf(JsonElement r) =>
@@ -104,8 +105,14 @@ internal static class FleetHostRead
         && r.TryGetProperty("mount", out var mount) && mount.ValueKind == JsonValueKind.String
         && r.TryGetProperty("totalMb", out var total) && total.ValueKind == JsonValueKind.Number && total.TryGetInt64(out var totalMb) && totalMb > 0
         && r.TryGetProperty("freeMb", out var free) && free.ValueKind == JsonValueKind.Number && free.TryGetInt64(out var freeMb)
-            ? new FleetDiskReading(mount.GetString()!, totalMb, freeMb)
+            ? new FleetDiskReading(mount.GetString()!, totalMb, freeMb, CountOf(r, "files"), CountOf(r, "filesFree"),
+                r.TryGetProperty("inMemory", out var memory) && memory.ValueKind == JsonValueKind.True,
+                r.TryGetProperty("temp", out var temp) ? DiskOf(temp) : null,
+                r.TryGetProperty("tempRead", out var tempRead) && tempRead.ValueKind == JsonValueKind.True)
             : null;
+
+    private static long? CountOf(JsonElement r, string name) =>
+        r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) && n >= 0 ? n : null;
 }
 
 /// <summary>

@@ -28,6 +28,16 @@ export function tempRoots(): string[] {
 }
 
 /**
+ * The folder the start page's sources read in place of the computer (BEAGLE_E2E_START_FOLDER). A fixed name in the shared
+ * temp directory, not the run's root: the backend is told of it when it starts, which may be before this run, and
+ * scripts/start-backend-e2e.ps1 spells the same path. Under a temp root, so the agent guard lets fake CLIs in it be found.
+ * Whoever writes it takes it through {@link ensureOwnedPrivateDir}.
+ */
+export function startPageFolder(): string {
+  return join(tmpdir(), `beagleterm-${process.env.BEAGLE_E2E_INSTANCE || 'e2e'}-start`);
+}
+
+/**
  * The parent's name. Outside the runner it sits in the shared temp directory, so it is the user's own
  * (`beagle-e2e-tmp-<uid>`) and checked before use (see {@link ensureOwnedPrivateDir}).
  */
@@ -57,6 +67,24 @@ export function ensureOwnedPrivateDir(dir: string): string {
     if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
   }
   return dir;
+}
+
+/**
+ * Removes a directory and everything in it, trying again for about 3 seconds while Windows says something is in use: a
+ * process that was just ended may hold its working folder a moment longer. `rmSync`'s own `maxRetries` does not do this
+ * for a folder below the one named: it threw EBUSY after 11 ms with 5 retries of 200 ms asked for.
+ */
+function removeTree(path: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt > 5 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 200);
+    }
+  }
 }
 
 /** A spec's own directory: see {@link testTempDir}. */
@@ -89,7 +117,7 @@ export function testTempDir(prefix = 't'): TestTempDir {
     dispose() {
       if (disposed) return;
       disposed = true;
-      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      removeTree(path);
     },
   };
 }

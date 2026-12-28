@@ -12,6 +12,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { addDesktop, clearBackgroundWork, resetAppState, sidebar as dock, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
+import { dockOpen } from '../fixtures/dock';
 
 const columns = (page: Page) => dock(page).locator('[data-testid="dock-column"]');
 const mini = (page: Page) => dock(page).locator('[data-testid="dock-column"][data-column-type="preview"]');
@@ -152,7 +153,7 @@ test.describe('what the dock shows', () => {
 
       // The keyboard opens the column its card is in, and only that one.
       await page.keyboard.press('Control+Shift+F');
-      await expect(cards(page).and(page.locator(':focus'))).toHaveCount(1, { timeout: 5_000 });
+      await expect(dockOpen(cards(page)).and(page.locator(':focus'))).toHaveCount(1, { timeout: 5_000 });
       await expect(columns(page)).toHaveCount(1);
       await chip(page).click();
       await expect(columns(page)).toHaveCount(2);

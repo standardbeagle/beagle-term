@@ -1,11 +1,12 @@
-// e2e: linux
+// e2e: linux and windows: runs bctl.exe there
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { textarea, isWindows } from '../fixtures';
+import { closeAllSessions, textarea, isWindows } from '../fixtures';
+import { putAllAway } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -63,7 +64,12 @@ test.describe('fleet queue controls (fake tman)', () => {
     fs.writeFileSync(scenario, JSON.stringify({ queueControls: true }));
   });
 
-  test.afterAll(() => {
+  // The notice outlives its tile: left unread, it would open in place of the next spec's "All caught up".
+  test.afterEach(async ({ localPage }) => { await putAllAway(localPage); });
+
+  test.afterAll(async () => {
+    // The tile the notice was posted from: left in its tab, the next spec's reset cannot clear it.
+    await closeAllSessions();
     // Back to "no tman", so the next spec's claude is not gated.
     for (const f of [scenario, commandsLog, queueState, path.join(stateDir, 'ended.json')]) fs.rmSync(f, { force: true });
   });

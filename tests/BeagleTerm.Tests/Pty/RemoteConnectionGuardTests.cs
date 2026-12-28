@@ -302,6 +302,21 @@ public class RemoteConnectionGuardTests
         Assert.Equal(BridgeVerifyFailureKind.None, connection.LastVerifyFailureKind);
     }
 
+    /// <summary>
+    /// What <c>client.supersede</c> and a pane's takeover name after a drop. Read through the interface, as they do:
+    /// its default is null, and a remote connection answered with it, so a WSL or SSH host was never told.
+    /// </summary>
+    [Fact]
+    public async Task AVerifiedRemoteConnection_KnowsTheIdItsHostGaveIt()
+    {
+        using var daemon = new ScriptedDaemon((_, req) => Reply(req, new { status = "ok", clientId = "client-7" }));
+        using var connection = ConnectionWith(daemon);
+
+        await connection.VerifyBridgeAliveAsync(CancellationToken.None);
+
+        Assert.Equal("client-7", ((ISessionBridge)connection).ClientId);
+    }
+
     [Fact]
     public async Task Verify_HealthReplyWithoutStatus_IsUnknown_NotAPass()
     {
@@ -545,7 +560,8 @@ public class RemoteConnectionGuardTests
             socketAlive: true,
             reattach: c => { c.Adopt(daemon); return true; })
         {
-            ReplacementConfirmer = confirmer
+            ReplacementConfirmer = confirmer,
+            VerifyTimeoutOverrideMs = AnsweredBudgetMs,
         };
 
         var restartReason = await connection.VerifyBridgeWithRetryAsync(CancellationToken.None);
@@ -587,6 +603,7 @@ public class RemoteConnectionGuardTests
         {
             ReplacementConfirmer = confirmer,
             SuccessorGrace = TimeSpan.FromSeconds(30),
+            VerifyTimeoutOverrideMs = AnsweredBudgetMs,
             SocketAt = probe => probe switch { 1 => false, 2 => null, _ => true },
         };
 

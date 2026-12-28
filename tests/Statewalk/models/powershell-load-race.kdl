@@ -58,3 +58,10 @@ machine "Session" {
 }
 
 invariant "an-open-session-has-its-files" "count(Session, Open) > 0 => load is Loaded"
+
+variant "unprotected" expect="an-open-session-has-its-files" description="a session that asks while the load is halfway does not wait" {
+    change "Session.askMeanwhile" {
+        description "asked while another session's load is halfway: it takes the load for done"
+    }
+    change "Session.askMeanwhile" "move" from="NotAsked" to="Open"
+}

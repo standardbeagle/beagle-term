@@ -81,8 +81,7 @@ type msgPeers struct {
 // runMsgBridge handles deliver / status / peers; ok is false for a sub it does not know.
 func runMsgBridge(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) (int, bool) {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	switch sub {
 	case "deliver":
@@ -261,7 +260,12 @@ func msgHook(args []string, in io.Reader, out, errOut io.Writer, getenv func(str
 	var input struct {
 		AgentID string `json:"agent_id"`
 	}
-	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
+	raw, err := readHookInput(in, hookInputLimit)
+	if err != nil {
+		// Without the input this cannot tell a subagent's call from the main agent's, so it hands nothing over.
+		fmt.Fprintf(errOut, "bctl: msg hook: %v; no mail handed over\n", err)
+		return 0
+	}
 	_ = json.Unmarshal(raw, &input)
 	if getenv(ProcessTokenEnv) == "" || input.AgentID != "" {
 		return 0
@@ -279,7 +283,7 @@ func msgHook(args []string, in io.Reader, out, errOut io.Writer, getenv func(str
 		}
 	}
 	// hook: where the agent's turn is. An answer to its own question it is shown counts as heard when a turn ends, and is
-	// shown again at the next prompt or session start when the turn did not (an interrupt, a crash, a compaction).
+	// shown again at the next session start when the turn did not (a crash, a resume, a compaction), never at a prompt.
 	reply, err := c.Call("msg.recv", map[string]any{"render": "agent", "peek": true, "max": 50, "hook": event})
 	if err != nil {
 		return 0

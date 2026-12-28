@@ -259,7 +259,7 @@ One `hello` serves every protocol on the endpoint:
 
 ```
 → {"jsonrpc":"2.0","id":1,"method":"hello","params":{"token":"…"}}
-← {"jsonrpc":"2.0","id":1,"result":{"terminal":"BeagleTerm","protocols":{"question":{"revision":"0.1","kinds":["choice","multi","text","confirm","beagleterm.scale","beagleterm.rank"],"limits":{"message":65536,"body":16384,"questions":8,"options":8,"open":16,"expires":604800}},"edit":{"revision":"0.1","views":["file","diff"],"diffAgainst":["path","git"],"limits":{"editBytes":1048576,"inlineBytes":1048576,"open":8}}}}}
+← {"jsonrpc":"2.0","id":1,"result":{"terminal":"BeagleTerm","protocols":{"question":{"revision":"0.1","kinds":["choice","multi","text","confirm","beagleterm.scale","beagleterm.rank"],"limits":{"message":1048576,"body":16384,"questions":8,"options":8,"open":4,"expires":604800}},"edit":{"revision":"0.1","views":["file","diff"],"diffAgainst":["path","git"],"limits":{"editBytes":1048576,"inlineBytes":262144,"open":8}}}}}
 ```
 
 - `protocols`: one entry for each protocol the endpoint implements,
@@ -366,8 +366,8 @@ Each element of `questions`:
 
 The kinds:
 
-- **`choice`**: one option. With `freeText`, the user can choose an option
-  or write their own answer instead.
+- **`choice`**: one option. With `freeText`, the user can choose an option,
+  write their own answer instead, or add text to the option they choose.
 - **`multi`**: any number of options between `min` and `max`. With
   `freeText`, the user can add text as well.
 - **`text`**: free text only.
@@ -445,6 +445,10 @@ Every reply that describes a round uses this object:
 `id` is assigned by the terminal. It is 16–64 characters of
 `[A-Za-z0-9_-]` and MUST contain at least 96 random bits, so one
 terminal's programs cannot guess another terminal's ids.
+
+An `open` round MAY carry `snoozedUntil`, a timestamp: the user put it off
+until then. It still waits, and it can still be answered before that time. A
+program can go on with other work meanwhile.
 
 `answer.questions` has one entry for each question the user answered.
 Every entry has the same shape whatever the kind, so a program can parse
@@ -933,7 +937,8 @@ cover.
   from a phone, MUST protect them in transit and at rest as it would the
   terminal's own contents, and SHOULD let the user turn this off.
 - Rendering the body never fetches anything, so a program cannot learn
-  when the user looked at the round. It only learns the outcome.
+  when the user looked at the round. It only learns the outcome, and
+  the time the user put the round off to, if they did.
 
 ## Extending
 
@@ -1251,9 +1256,13 @@ The draft's open questions were settled on review as follows:
 
 ## Appendix A: BeagleTerm reference implementation
 
-This appendix is informative. It describes how BeagleTerm will implement
-the protocol on top of the post model (PR #63) and what has to change.
-None of it is required of other terminals.
+This appendix is informative. It describes how BeagleTerm implements the
+protocol using posts. Each daemon provides a separate listener for
+`question.*` and `edit.*`, authenticated with a per-process token.
+BeagleTerm ships `program-ask` and `bctl ask` and sets
+`PROGRAM_QUESTION_SOCKET`, `PROGRAM_QUESTION_TOKEN` and
+`PROGRAM_QUESTION_ASK` in daemon-managed terminals. Other terminals need
+not use this implementation.
 
 ### Where it lives
 
@@ -1271,7 +1280,9 @@ so they get no variables and fall back as described in
 
 ### Mapping
 
-| Protocol | BeagleTerm today | Change needed |
+The last column states the design BeagleTerm implements, not open work: the listener, the second token, rounds, and expiry are shipped. One difference: rounds use their own `PostRound` record beside `PostAsk`, and `PostAsk` holds a single question.
+
+| Protocol | Baseline | Design |
 | --- | --- | --- |
 | Endpoint | The daemon socket speaks the full RPC behind a `.key` handshake. | A **separate listener** per daemon that speaks only `hello`, `question.*` and `edit.*`, and authenticates by token alone. It refuses peers it can identify as forwarders. Its path comes from `BeagleTermPaths` / `SocketPathBuilder` (per instance, within the `sun_path` limits). The Windows local daemon uses a named pipe. The full RPC never becomes reachable with only a question token. |
 | Token | `BEAGLE_PROCESS_TOKEN`, per process (`ProcessTokens`), redacted live from output. | A **second token per process**, `PROGRAM_QUESTION_TOKEN`, issued and revoked together with the process token, and added to the same redaction. It is separate because the process token carries far more authority: mailbox, typing into terminals, surfaces. `PtyEnvironment` sets both variables. |
@@ -1279,7 +1290,7 @@ so they get no variables and fall back as described in
 | `app` | `PostFrom.Agent` (the agent BeagleTerm detects in the terminal). | Keep `Agent` as BeagleTerm's own observation, and add the program's claimed `app`. The card shows both and marks which is which. |
 | Answer | `AnswerDelivery.Deliver` records the answer, raises the surface event under the post's thread, and wakes waiters (`Settled`). | Unchanged. `question.wait` is one more waiter on `Settled`, as `notice.waitAction` is. The wire answer is mapped to `{questions: {id: {choices, text}}}`. |
 | Dismiss / withdraw / owner gone | `AnswerDelivery.Dismiss`, `Withdrawn`, `OwnerGone` (`poster-gone`). | Unchanged. `owner-gone` is `poster-gone` on the wire. Closing a connection-bound round's connection calls `Withdrawn` with reason `owner-gone`. A pid-bound round uses the process index the daemon already has. |
-| Presentation | `PostCard` in the post column, the Inbox and the rail. A marker counts posts on the owner's terminal. Nothing takes focus (`post-placement.ts`). | Already meets "outside the grid", "no focus stealing", "never out of reach" (detached desktops keep their posts in the column and the Inbox) and "Show terminal". Add: a multi-question round as one card, an expiry countdown with the default, an arming delay, and attribution that separates verified terminal and host from the claimed app. |
+| Presentation | `PostCard` in the panel, the Inbox and the rail. A marker counts posts on the owner's terminal. Nothing takes focus (`post-placement.ts`). | Already meets "outside the grid", "no focus stealing", "never out of reach" (detached desktops keep their posts in the column and the Inbox) and "Show terminal". Add: a multi-question round as one card, an expiry countdown with the default, an arming delay, and attribution that separates verified terminal and host from the claimed app. |
 | Body | `RichBody`: markdown with mermaid, charts and math, plus `https:` and `data:` images. | Rounds from this protocol render without fetching: `https:` images become click-to-load placeholders. Other posts keep loading them, as they do today. |
 | Who answers | `post.answer` and `notice.answer` are window-only methods. The window claim is unverified (AGENTS.md, security item 6). | The question listener has no answering method. The window-only rule stays, and its known limit (a same-user process that claims to be a window) is the "drives the terminal's own interface" exclusion in the [Threat model](#threat-model). |
 | OSC 7501 | `OscSignals` parses `blocked`. The OSC 7501 work in progress turns `blocked:kind=question` records into posts. | A post made from OSC 7501 is report-only: it says "waiting for your answer in the terminal" and offers Show terminal, with no reply box, because a reply would have to be typed into the program's input. When the same terminal has an open protocol round, the OSC 7501 record is folded into it and does not become a second post. |

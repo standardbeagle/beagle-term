@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The fleet allocation mirror: asked on start, pushed by fleet:allocationChanged, newer rev wins,
@@ -23,6 +24,7 @@ vi.mock('./rpc', () => ({
 }));
 
 const { fleetAllocationStore, fleetPanel } = await import('./fleet-allocation.svelte');
+const { pageUse, UNUSED_AFTER_MS } = await import('./page-use');
 const { fixtureSnapshot } = await import('$lib/components/fleet/fleet-fixtures');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -66,6 +68,61 @@ describe('fleetAllocationStore', () => {
     await fleetAllocationStore.refresh();
     expect(reads().at(-1)).toBe(false);
     stopLines();
+  });
+
+  it('lines in a window nobody uses ask once a minute and count for nobody; the open fleet and the first touch count again', async () => {
+    vi.useFakeTimers();
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => a.payload.looking !== false);
+    const stopUse = pageUse.start();
+    const stopLines = fleetAllocationStore.start();
+    try {
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(reads()).toEqual(Array(10).fill(false));
+      push(9);   // what the daemon pushes is still taken
+      expect(fleetAllocationStore.snapshot?.rev).toBe(9);
+
+      const stopPanel = fleetAllocationStore.start({ watching: true });
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(reads()).toEqual([true, true, true]);
+      stopPanel();
+
+      asked.length = 0;
+      window.dispatchEvent(new Event('pointermove'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads()).toEqual([true]);
+    } finally {
+      stopLines();
+      stopUse();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a first touch while an ask for nobody is on its way is followed by one that counts', async () => {
+    vi.useFakeTimers();
+    const stopUse = pageUse.start();
+    const stopLines = fleetAllocationStore.start();
+    try {
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      let answer!: () => void;
+      answers['fleet:allocation'] = () => new Promise((r) => { answer = () => r({ ok: true, value: fixtureSnapshot({ rev: 3 }) }); });
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(asked.map((a) => a.payload.looking)).toEqual([false]);
+      window.dispatchEvent(new Event('pointermove'));
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked.map((a) => a.payload.looking)).toEqual([false, undefined]);
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toHaveLength(2);
+    } finally {
+      stopLines();
+      stopUse();
+      vi.useRealTimers();
+    }
   });
 
   it('says since when it could not be asked, until it can', async () => {

@@ -41,7 +41,7 @@ watch any live terminal. Refusals, each with `data.reason`:
 | `not-found` | no live terminal by that id (unknown, or already exited) |
 | `no-screen` | a pipes process (`process.spawn` with `usePty: false`, e.g. `/claude`) |
 | `self`      | the caller's token (`BEAGLE_PROCESS_TOKEN`) proves it IS that terminal: each line it printed would redraw the screen it watches, forever |
-| `limit`     | 16 watches per connection, 256 per daemon |
+| `limit`     | 16 watches per connection (64 for a window connection), 256 per daemon |
 | `bad-params`| no `processId` |
 
 A screen can show a process token (a program that prints its environment). Every live token is

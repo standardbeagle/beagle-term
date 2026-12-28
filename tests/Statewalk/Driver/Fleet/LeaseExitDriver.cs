@@ -67,18 +67,13 @@ sealed class LeaseExitDriver : IScenarioDriver
                 if (_flight is not null) return Reply.Unsupported("q1 is one request and was sent");
                 _flight = Flight.Send(Actor, _handler, new Peer(), "fleet.lease",
                     new JsonObject { ["target"] = Resource, ["reason"] = "statewalk q1", ["callerToken"] = _token });
-                await _seams.SettleAsync(Actor, _flight.Reply);
+                await _seams.ParkedOrEndedAsync(Actor, _flight.Reply);
                 return Reply.Done();
             case "insert":
             case "answerHeld" or "answerWithdrawn":
                 if (_flight is null) return Reply.Fault("q1 was never sent");
                 if (!_seams.Go(Actor)) return Reply.Fault("q1 was not parked");
-                await _seams.SettleAsync(Actor, _flight.Reply);
-                if (r.Action != "insert")
-                {
-                    try { await _flight.Reply.WaitAsync(TimeSpan.FromSeconds(20)); }
-                    catch (TimeoutException) { return Reply.Fault("q1 was not answered"); }
-                }
+                await _seams.ParkedOrEndedAsync(Actor, _flight.Reply);
                 return Reply.Done();
             case "leave":
                 lock (_live) _live.Remove(_pid);

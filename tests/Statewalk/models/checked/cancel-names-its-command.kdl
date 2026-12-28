@@ -5,7 +5,7 @@
 //
 // Safety: a cancel stops the command it was sent for or nothing (`the-next-command-is-left-alone`). It carries the
 // command's execution id, and the daemon stops that execution only. The unprotected variant
-// (unprotected/cancel-names-its-command.kdl) is the old rule, a cancel stops whatever runs: statewalk check finds the next
+// (variant `unprotected`) is the old rule, a cancel stops whatever runs: statewalk check finds the next
 // command stopped, which its caller saw as a Set-Location that finished and moved nowhere.
 //
 // Check and TLC only: the commands are pipelines on a runspace. PsCancelNamesItsCommandTests drives the daemon's side and
@@ -71,3 +71,12 @@ machine "Cancel" {
 }
 
 invariant "the-next-command-is-left-alone" "not (n is Stopped)"
+
+variant "unprotected" expect="the-next-command-is-left-alone" description="a cancel names no command and stops whatever runs" {
+    change "Cancel.tooLate" {
+        description "the command it was sent for has ended: the daemon stops the one that runs now"
+    }
+    add "Cancel.tooLate" {
+        effect instance="n" from="Running" to="Stopped"
+    }
+}

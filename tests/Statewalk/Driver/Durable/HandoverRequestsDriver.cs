@@ -13,7 +13,7 @@ namespace BeagleTerm.Statewalk;
 /// (the surfaces exported, the mailboxes frozen); adopt = SessionServer.AdoptHandover's order on the second daemon, then
 /// <c>HandoverGate.PassOn</c>; giveUp = the first daemon's thaw and <c>HandoverGate.Reopen</c>. A request goes through the
 /// gate as SessionServer.DispatchAsync sends it, its passing on being the same request to the second daemon (the socket
-/// between them is LiveUpgradeRequestTests'). Observed on the daemon that serves: msg.recv {peek: true} for the
+/// between them is LiveUpgradeRequestTests'). One parked at <c>handover.admitted</c> has been let in and has not started. Observed on the daemon that serves: msg.recv {peek: true} for the
 /// acknowledgement and the message, post.get for the answer.
 /// </summary>
 sealed class HandoverRequestsDriver : IScenarioDriver
@@ -146,7 +146,8 @@ sealed class HandoverRequestsDriver : IScenarioDriver
                     catch (Exception ex) { reply.TrySetException(ex); }
                 });
                 if (r.Action == "sendAfter") return await AnsweredAsync(reply.Task);
-                await _seams.SettleAsync(actor, reply.Task);
+                if (r.Action == "sendDuring") await _seams.SettleAsync(actor, reply.Task);
+                else await _seams.ParkedOrEndedAsync(actor, reply.Task);
                 return Reply.Done();
             }
             case "finish":

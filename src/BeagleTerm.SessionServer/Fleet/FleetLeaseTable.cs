@@ -27,12 +27,12 @@ internal sealed record FleetHolder(string Host, string ProcessId, string? Name)
         && (string.Equals(Host, other.Host, StringComparison.Ordinal) || (HostId is not null && HostId == other.HostId));
 
     /// <summary>
-    /// Whether this is the terminal on another host that <paramref name="origin"/> names: the same process on the same host, both as the
-    /// window knows them. The hosts' ids decide when both are known; else the window's name for each. An origin nobody found is nobody's.
+    /// Whether this is the terminal on another host that <paramref name="origin"/> names, or one that provably started it there (an agent's
+    /// <c>op start</c> is a process of its own): the same process on the same host, both as the window knows them. The hosts' ids decide when both are known; else the window's name for each. An origin nobody found is nobody's.
     /// </summary>
     public bool Started(FleetOriginWire? origin) =>
         Host != LocalHost && origin is { HostKey: { } hostKey, ProcessId: { } started }
-        && string.Equals(started, ProcessId, StringComparison.Ordinal)
+        && (string.Equals(started, ProcessId, StringComparison.Ordinal) || origin.StartedBy?.Contains(ProcessId, StringComparer.Ordinal) == true)
         && (HostId is not null && origin.HostId is not null ? HostId == origin.HostId : string.Equals(hostKey, Address, StringComparison.Ordinal));
 }
 
@@ -53,16 +53,30 @@ internal sealed class FleetLease
     public DateTimeOffset? GrantedAt { get; set; }
     public DateTimeOffset LastSeenAt { get; set; }
     public TimeSpan Ttl { get; set; }
+    /// <summary>Its holder spoke to this daemon, rather than to the one whose file it was restored from.</summary>
+    public bool Heard { get; set; }
+    /// <summary>When the command holding it was last seen doing something; null while its holder reports nothing about it.</summary>
+    public DateTimeOffset? ActiveAt { get; set; }
+    /// <summary>Its silence has been announced (<see cref="FleetLeaseTable.QuietAfter"/>).</summary>
+    public bool Quiet { get; set; }
     public DateTimeOffset ExpiresAt => LastSeenAt + Ttl;
 }
 
 /// <summary>A copy of a lease as it stood, safe to hand outside the lock.</summary>
 internal sealed record FleetLeaseView(string Id, FleetHolder Holder, string Target, string? Reason, string State,
-    string? Resource, string? Kind, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset ExpiresAt, int? Position);
+    string? Resource, string? Kind, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset ExpiresAt, int? Position)
+{
+    /// <summary>Whether its holder reports what the command holding it does (<c>bctl fleet lease … -- command</c> on Linux).</summary>
+    public bool Measured { get; init; }
+
+    /// <summary>Since when that command has used no CPU and read or written nothing; null while it works, or before <see cref="FleetLeaseTable.QuietAfter"/>.</summary>
+    public DateTimeOffset? QuietSince { get; init; }
+}
 
 /// <summary>A lease as the owner writes it down to survive its own restart (<see cref="FleetLeaseTable.Export"/>).</summary>
 internal sealed record FleetLeaseRecord(string Id, string Host, string ProcessId, string? Name, string Target, string? Reason,
-    string State, string? Resource, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset LastSeenAt, TimeSpan? Ttl);
+    string State, string? Resource, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset LastSeenAt, TimeSpan? Ttl,
+    DateTimeOffset? ActiveAt = null);
 
 /// <summary>What happened to a lease, for the event stream and the window.</summary>
 internal sealed record FleetChange(string Type, FleetLeaseView Lease, string? Why);
@@ -112,6 +126,14 @@ internal sealed class FleetLeaseTable
     public static readonly TimeSpan MaxTtl = TimeSpan.FromHours(12);
     /// <summary>The least time a restored lease has to be renewed: its holder could not renew while the owner was down.</summary>
     public static readonly TimeSpan RestoreGrace = TimeSpan.FromMinutes(2);
+    /// <summary>How long the command holding a lease does nothing before the table says so (<see cref="ActivityEvent"/>).</summary>
+    public static readonly TimeSpan QuietAfter = TimeSpan.FromMinutes(10);
+    /// <summary>The change raised when a lease's command is first measured, goes quiet, or works again; never once per renewal.</summary>
+    [Events.DaemonEventType]
+    internal const string ActivityEvent = "fleet.activity";
+
+    /// <summary>The refusal of a table that gives out nothing any more (<see cref="StopGranting"/>).</summary>
+    internal const string Displaced = "displaced";
 
     private static readonly Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$", RegexOptions.CultureInvariant);
 
@@ -121,6 +143,9 @@ internal sealed class FleetLeaseTable
     private readonly Dictionary<string, FleetLease> _leases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource> _waiters = new(StringComparer.Ordinal);
     private long _seq;
+    private volatile bool _stopped;
+    /// <summary>It gives out nothing any more (<see cref="StopGranting"/>); true before a waiter hears that its lease ended.</summary>
+    public bool Stopped => _stopped;
 
     /// <summary>Every change, raised outside the lock in the order it happened. Must not throw.</summary>
     public Action<FleetChange>? Changed { get; set; }
@@ -161,6 +186,7 @@ internal sealed class FleetLeaseTable
         List<FleetChange> changes;
         lock (_lock)
         {
+            if (_stopped) return Displaced;
             var i = _resources.FindIndex(x => Same(x.Name, resource.Name));
             if (i < 0 && _resources.Count >= MaxResources) return $"At most {MaxResources} resources";
             if (i >= 0)
@@ -177,11 +203,12 @@ internal sealed class FleetLeaseTable
         return null;
     }
 
-    /// <summary>Removes a resource. Refused while it is held or something waits for it by name.</summary>
+    /// <summary>Removes a resource. Refused while it is held or something waits for it by name (<c>in-use</c>), or with <see cref="Displaced"/>.</summary>
     public (bool Removed, string? Problem) RemoveResource(string name)
     {
         lock (_lock)
         {
+            if (_stopped) return (false, Displaced);
             var i = _resources.FindIndex(x => Same(x.Name, name));
             if (i < 0) return (false, null);
             var r = _resources[i];
@@ -204,7 +231,7 @@ internal sealed class FleetLeaseTable
 
     /// <summary>
     /// Asks for <paramref name="target"/> (a resource name, else a kind). The lease is held at once when
-    /// something matching is free and nobody asked before, else queued. Errors: <c>unknown</c>, <c>busy</c>.
+    /// something matching is free and nobody asked before, else queued. Errors: <c>unknown</c>, <c>busy</c>, <see cref="Displaced"/>.
     /// </summary>
     public (FleetLeaseView? Lease, string? Error) Request(FleetHolder holder, string target, string? reason, TimeSpan? ttl = null)
     {
@@ -212,6 +239,7 @@ internal sealed class FleetLeaseTable
         FleetLeaseView view;
         lock (_lock)
         {
+            if (_stopped) return (null, Displaced);
             if (!Known(target)) return (null, "unknown");
             if (_leases.Count >= MaxLeases || _leases.Values.Count(l => l.Holder.SameAs(holder)) >= MaxLeasesPerHolder)
                 return (null, "busy");
@@ -219,6 +247,7 @@ internal sealed class FleetLeaseTable
             var lease = new FleetLease
             {
                 Id = "lease-" + Guid.NewGuid().ToString("N")[..12],
+                Heard = true,
                 Seq = ++_seq,
                 Holder = holder,
                 Target = target,
@@ -240,25 +269,45 @@ internal sealed class FleetLeaseTable
 
     /// <summary>
     /// The holder says it is alive: the lease's TTL restarts (and is changed when <paramref name="ttl"/>
-    /// is given). Errors: <c>not-found</c> (ended, expired, or a restarted daemon), <c>not-yours</c>.
+    /// is given). <paramref name="active"/>: whether the command holding it did anything since the last renewal, when the
+    /// holder can tell. The table only keeps the fact; what it means is <see cref="StuckLeaseRule"/>'s.
+    /// <paramref name="at"/>: when the holder said so, if not now; it never takes time from a lease.
+    /// Errors: <c>not-found</c> (ended, expired, or a restarted daemon), <c>not-yours</c>.
     /// </summary>
-    public (FleetLeaseView? Lease, string? Error) Renew(string leaseId, FleetHolder holder, TimeSpan? ttl = null)
+    public (FleetLeaseView? Lease, string? Error) Renew(string leaseId, FleetHolder holder, TimeSpan? ttl = null, bool? active = null, DateTimeOffset? at = null)
     {
+        List<FleetChange> changes = [];
+        FleetLeaseView view;
         lock (_lock)
         {
             if (!_leases.TryGetValue(leaseId, out var lease)) return (null, "not-found");
             if (!lease.Holder.SameAs(holder)) return (null, "not-yours");
-            lease.LastSeenAt = _time.GetUtcNow();
+            var now = _time.GetUtcNow();
+            if (at is null) lease.Heard = true;
+            lease.LastSeenAt = at is not { } said ? now : said > now ? now : said > lease.LastSeenAt ? said : lease.LastSeenAt;
             if (ttl is not null) lease.Ttl = ClampTtl(ttl);
-            return (ViewLocked(lease), null);
+            if (active is { } worked && lease.State == FleetLeaseState.Held)
+            {
+                var first = lease.ActiveAt is null;
+                // The first report starts the count, whatever it says: what came before it nobody measured.
+                if (worked || first) lease.ActiveAt = lease.LastSeenAt;
+                var quiet = lease.LastSeenAt - lease.ActiveAt >= QuietAfter;
+                var turned = quiet != lease.Quiet;
+                lease.Quiet = quiet;
+                if (first || turned) changes.Add(new FleetChange(ActivityEvent, ViewLocked(lease), quiet ? "quiet" : "active"));
+            }
+            view = ViewLocked(lease);
         }
+        Raise(changes);
+        return (view, null);
     }
 
     /// <summary>
     /// Ends one lease. Only its holder may, or the user (<paramref name="byUser"/>, from the window).
+    /// <paramref name="unlessHeard"/>: not when its holder has spoken to this daemon itself (<c>in-use</c>).
     /// Errors: <c>not-found</c>, <c>not-yours</c>.
     /// </summary>
-    public (FleetLeaseView? Lease, string? Error) Release(string leaseId, FleetHolder? holder, bool byUser)
+    public (FleetLeaseView? Lease, string? Error) Release(string leaseId, FleetHolder? holder, bool byUser, bool unlessHeard = false)
     {
         List<FleetChange> changes;
         FleetLeaseView view;
@@ -266,6 +315,7 @@ internal sealed class FleetLeaseTable
         {
             if (!_leases.TryGetValue(leaseId, out var lease)) return (null, "not-found");
             if (!byUser && (holder is null || !lease.Holder.SameAs(holder))) return (null, "not-yours");
+            if (unlessHeard && lease.Heard) return (null, "in-use");
             view = ViewLocked(lease);
             changes = [];
             EndLocked(lease, byUser ? "released-by-user" : "released", changes);
@@ -317,6 +367,22 @@ internal sealed class FleetLeaseTable
         return (released, []);
     }
 
+    /// <summary>
+    /// The table is another daemon's now: nothing is granted here any more, no resource changes, and what waits ends. What is
+    /// held stays until its holder ends it or stops renewing it.
+    /// </summary>
+    public void StopGranting(string why)
+    {
+        List<FleetChange> changes = [];
+        lock (_lock)
+        {
+            _stopped = true;
+            foreach (var lease in _leases.Values.Where(l => l.State == FleetLeaseState.Queued).OrderBy(l => l.Seq).ToList())
+                EndLocked(lease, why, changes);
+        }
+        Raise(changes);
+    }
+
     /// <summary>Ends every lease, held or waiting, whose holder has not renewed it within its TTL.</summary>
     public IReadOnlyList<FleetLeaseView> ExpireStale()
     {
@@ -358,7 +424,7 @@ internal sealed class FleetLeaseTable
         lock (_lock)
             return _leases.Values.OrderBy(l => l.Seq).Select(l => new FleetLeaseRecord(l.Id, l.Holder.Host, l.Holder.ProcessId,
                 l.Holder.Name, l.Target, l.Reason, l.State == FleetLeaseState.Held ? "held" : "queued", l.Resource,
-                l.RequestedAt, l.GrantedAt, l.LastSeenAt, l.Ttl)).ToList();
+                l.RequestedAt, l.GrantedAt, l.LastSeenAt, l.Ttl, l.Quiet ? l.ActiveAt : null)).ToList();
     }
 
     /// <summary>
@@ -402,6 +468,9 @@ internal sealed class FleetLeaseTable
                     lease.State = FleetLeaseState.Held;
                     lease.Resource = res.Name;
                     lease.GrantedAt = r.GrantedAt ?? now;
+                    // Only a silence is kept over a restart: of a command that worked, nobody recorded since when it has not.
+                    lease.ActiveAt = r.ActiveAt;
+                    lease.Quiet = r.ActiveAt is not null;
                 }
                 _leases[lease.Id] = lease;
                 taken++;
@@ -462,6 +531,7 @@ internal sealed class FleetLeaseTable
     private List<FleetChange> GrantLocked()
     {
         var changes = new List<FleetChange>();
+        if (_stopped) return changes;
         var used = _resources.ToDictionary(r => r.Name, r => HeldOn(r.Name), StringComparer.OrdinalIgnoreCase);
         var now = _time.GetUtcNow();
         foreach (var lease in _leases.Values.Where(l => l.State == FleetLeaseState.Queued).OrderBy(l => l.Seq).ToList())
@@ -490,7 +560,11 @@ internal sealed class FleetLeaseTable
         var kind = l.Resource is { } res ? _resources.FirstOrDefault(r => Same(r.Name, res))?.Kind
             : _resources.FirstOrDefault(r => Same(r.Name, l.Target))?.Kind ?? (_resources.Any(r => Same(r.Kind, l.Target)) ? l.Target : null);
         return new FleetLeaseView(l.Id, l.Holder, l.Target, l.Reason, l.State == FleetLeaseState.Held ? "held" : "queued",
-            l.Resource, kind, l.RequestedAt, l.GrantedAt, l.ExpiresAt, position);
+            l.Resource, kind, l.RequestedAt, l.GrantedAt, l.ExpiresAt, position)
+        {
+            Measured = l.ActiveAt is not null,
+            QuietSince = l.Quiet ? l.ActiveAt : null,
+        };
     }
 
     /// <summary>Whether two targets could be served by the same resource (they compete in one queue).</summary>

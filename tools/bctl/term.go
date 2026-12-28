@@ -355,6 +355,23 @@ func takeStringFlag(args []string, name string) (string, []string) {
 	return val, rest
 }
 
+// takeStringFlags is takeStringFlag for a flag that may be given more than once: every value, in order.
+func takeStringFlags(args []string, name string) ([]string, []string) {
+	var vals, rest []string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == name && i+1 < len(args):
+			i++
+			vals = append(vals, args[i])
+		case strings.HasPrefix(args[i], name+"="):
+			vals = append(vals, strings.TrimPrefix(args[i], name+"="))
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return vals, rest
+}
+
 // dropFlag removes a boolean flag wherever it appears.
 func dropFlag(args []string, flag string) []string {
 	var rest []string

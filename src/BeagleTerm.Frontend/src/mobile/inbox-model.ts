@@ -7,7 +7,7 @@
  * outcome it keeps for an agent that finished while nobody was looking), the redacted prompt lines of a
  * terminal that waits (`process:preview`), and whether the computer can be reached at all.
  *
- * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, Done, Working, Idle; and the hosts
+ * Sections, in the desktop Inbox's order (`buildInbox`): Needs you, To review, Done, Working, Idle; and the hosts
  * that cannot be reached. The desktop's `buildInbox` itself is not reused: it projects the window's
  * desktops (rail nodes), and the phone must never load desktop state — restoring it attaches every PTY.
  *
@@ -19,11 +19,12 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, isCurrent, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, errandWaits, isCurrent, needsYou, onlyInforms, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
 import { withLocalTimes } from '$lib/utils/time-link';
+import { waitsForAnswerTo } from '$lib/utils/ask-text';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -63,6 +64,8 @@ export interface TerminalActivity {
   why?: ActivityWhy;
   /** What the user put away of its asks (`ask-attention.ts`): `state` and `why` already say so. */
   attention?: AskAttention;
+  /** It does wait for the user, who put that away: `state` says idle, and `stateSince` is when the wait began. */
+  waitPutAway?: boolean;
   /** The window title the program set: for Claude Code, what the session is about. */
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
@@ -76,8 +79,10 @@ export interface TerminalActivity {
   quiet?: Quiet | null;
   /** Its last turn ended and nobody has read it (the daemon keeps it). */
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
-  /** When this state began, as this page saw it (epoch ms). */
+  /** When this state began (epoch ms): `stateSince` when the daemon knows it, else when this page first saw it. */
   since: number;
+  /** When the daemon says this state began; null when it does not know, or is too old to say. */
+  stateSince?: number | null;
   /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
   project: { key: string; name: string; branch?: string | null } | null;
   /** Where a terminal in no project works, as its daemon labels the folder (`~/notes`, `scratch/notes`); listing only. */
@@ -100,6 +105,8 @@ export interface TerminalActivity {
   turnStartedAt?: number | null;
   /** The program's own one-line status. */
   status?: string | null;
+  /** A service's terminal: the Background line lists it (`MobileServices.svelte`). Absent for any other, and from an older daemon. */
+  service?: boolean;
   /** Messages its agent has not read, as its daemon counts them; 0 from a daemon too old to push the count. */
   unread?: number;
 }
@@ -117,11 +124,11 @@ export interface InboxHost {
 }
 
 /**
- * `notice` is a project's own message that only informs — a status update, a direct answer, a call to act already
- * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
- * the user or finished, and the project queue is everything the project's agents posted, read or not.
+ * `notice` is a message that asks the user nothing — a status update, a direct answer, something to be done. It is on
+ * its project's sheet (Messages), read or not; the inbox lists one only under To review ({@link postIsToReview}).
+ * `snoozed` is what the user put off, wherever it was listed.
  */
-export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice';
+export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice' | 'snoozed';
 
 /** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
 export const CONSENT_PREFIX = 'beagle-consent-';
@@ -173,11 +180,15 @@ export type InboxRow =
 
 export interface MobileInbox {
   needs: InboxRow[];
+  /** Messages that ask nothing and that the user should still see here ({@link postIsToReview}). */
+  review: InboxRow[];
   done: InboxRow[];
   working: InboxRow[];
   /** Agents whose state the daemon does not know. */
   noStatus: InboxRow[];
   idle: InboxRow[];
+  /** What the user put off, the one that comes back first on top. */
+  snoozed: InboxRow[];
   /** Hosts the page cannot reach: their rows above are what was last heard. */
   unreachable: InboxHost[];
 }
@@ -215,16 +226,11 @@ function promptWaits(p: Post): boolean {
 }
 
 /**
- * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, the dock, this list, the push): a question
- * cleared in one leaves them all, and stays answerable in its project's messages ({@link postIsNotice}).
+ * A post that is waiting on the user now, by the one rule the window's Inbox lists and counts by. Opening one anywhere takes it
+ * off nowhere; put away on one device it leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and
+ * its terminal stays marked until it is dealt with (`waits`).
  */
-export function postNeedsYou(p: Post): boolean {
-  if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
-  if (promptWaits(p)) return p.readAt === null;
-  if (asks(p)) return p.answerable && p.readAt === null;
-  return p.kind === 'action' && p.readAt === null;
-}
+export const postNeedsYou = needsYou;
 
 /**
  * A post the user has dealt with: a question answered, or a call to act that was pressed or resolved — and not yet
@@ -240,11 +246,25 @@ export function postIsDone(p: Post): boolean {
 
 /**
  * A post in its project's queue that is neither waiting on the user nor done: what the desktop's project queue
- * (`notices.forProject`) lists: what only informs, and a question that was read or cleared and still takes an answer.
+ * (`notices.forProject`) lists: what only informs, and a question that was cleared and still takes an answer.
  * Read or unread is the daemon's `readAt`, nothing here.
  */
 export function postIsNotice(p: Post): boolean {
   return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && (!asks(p) || questionWaits(p));
+}
+
+/** The project key of a message that belongs to no project: it is in its host's own queue (`Post.HostProjectKey`). */
+const HOST_QUEUE = 'host:';
+
+/**
+ * A message the inbox lists under To review until it is put away: one that wants something done and asks nothing, and, of a
+ * host's own queue, what only informs too, because no project's sheet on the phone shows that queue. The window lists every
+ * project's unread news there as well; here that stays on its project's sheet.
+ */
+export function postIsToReview(p: Post): boolean {
+  if (!postIsNotice(p) || p.cleared || p.answerWaits) return false;
+  const section = postSection(p);
+  return section === 'needs' || (section === 'review' && p.projectKey === HOST_QUEUE);
 }
 
 /**
@@ -289,36 +309,47 @@ const postAt = (p: Post, section: InboxSection): number =>
 export function buildMobileInbox(input: InboxInput): MobileInbox {
   const { now } = input;
   const needs: InboxRow[] = [];
+  const review: InboxRow[] = [];
   const done: InboxRow[] = [];
   const working: InboxRow[] = [];
   const noStatus: InboxRow[] = [];
   const idle: InboxRow[] = [];
 
-  // Processes that have a question listed for them already.
+  // Terminals the session server asks about here: the card stands for the terminal's wait.
+  const held = new Set<string>();
+  // Terminals with a question listed: a turn that ended on a question too asked the same thing twice.
   const asking = new Set<string>();
+  // Every question still open, put away or not: its terminal's wait for the answer is the same ask. What the terminal asks
+  // besides keeps its own row, and so does the wait of an agent whose post asks nothing: that post does not say it.
+  const open = input.posts.filter((p) => p.waits !== 'none' && p.dismissedAt === null && !p.errand && (postNeedsYou(p) || asksUser(p) || p.answerWaits));
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
-    asking.add(c.ownerProcessId);
+    held.add(c.ownerProcessId);
   }
   for (const p of input.posts) {
+    // Put off, its terminal's question is put off with it (the daemon's `NeedsYou.Decide`).
+    if (p.snoozedUntil && p.from.processId && !p.errand && asksUser(p)) asking.add(p.from.processId);
     if (postNeedsYou(p)) {
-      // Its terminal's own wait is the same ask: one row, and clearing it puts both away (`waitOf`).
-      if (p.from.processId) asking.add(p.from.processId);
+      // An errand is no question of its terminal's.
+      if (p.from.processId && !p.errand) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
       if (now - at <= DONE_WINDOW_MS) done.push({ kind: 'post', key: `post:${p.id}`, section: 'done', at, post: p });
+    } else if (postIsToReview(p)) {
+      review.push({ kind: 'post', key: `post:${p.id}`, section: 'notice', at: postAt(p, 'notice'), post: p });
     }
   }
 
   for (const a of input.activity) {
+    if (inBackground(a)) continue;
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
-      if (!asking.has(a.processId)) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
+      if (!held.has(a.processId) && !open.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
     } else if (a.outcome && a.state !== 'working' && !(a.outcome.kind === 'asked' && a.attention?.ignored)) {
       // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
-      if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
-        needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
+      if (a.outcome.kind === 'asked') {
+        if (!asking.has(a.processId) && !held.has(a.processId)) needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
       } else if (a.outcome.kind === 'finished' && now - a.outcome.at <= DONE_WINDOW_MS) {
         done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
       }
@@ -333,8 +364,9 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     }
   }
 
-  // Needs you: longest waiting first. Done: newest first, bounded. Working and Idle: longest first.
+  // Needs you: longest waiting first. To review: newest first. Done: newest first, bounded. Working and Idle: longest first.
   needs.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  review.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   done.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   working.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
   noStatus.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
@@ -342,10 +374,12 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
   return {
     needs,
+    review,
     done: done.slice(0, DONE_LIMIT),
     working,
     noStatus,
     idle,
+    snoozed: snoozedOf(input.posts).map((p) => ({ kind: 'post', key: `post:${p.id}`, section: 'snoozed', at: time(p.updatedAt), post: p })),
     unreachable: input.hosts.filter((h) => !h.reachable)
   };
 }
@@ -355,11 +389,28 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
  * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), a question that still waits is only
  * read ({@link clearsByReading}), an agent's ended turn is read (`process:settle-outcome`), a waiting terminal's ask is
  * cleared (`process:set-attention`; the terminal is not touched). A consent card is not the user's to clear: its caller
- * waits for Allow or Deny. A waiting question already read has nothing left to clear.
+ * waits for Allow or Deny. A waiting question already cleared has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
-  if (row.kind === 'post') return !clearsByReading(row) || row.post.readAt === null;
+  if (row.kind === 'post' && errandWaits(row.post)) return false;
+  if (row.kind === 'post') return !clearsByReading(row) || !row.post.cleared;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
+}
+
+/** Whether "Dismiss all" takes a row: a message that only wants to be read. */
+export const rowInforms = (row: InboxRow): boolean => row.kind === 'post' && onlyInforms(row.post);
+
+/**
+ * Whether "Clear all" takes a row: one that can be cleared, except a question that ended without the user (its terminal ended,
+ * it was taken back). They have not seen it close, and would look for it: it goes with its own ✕.
+ */
+export function clearsWithAll(row: InboxRow): boolean {
+  // `replyable` goes when a notice closes: one that only wrote its question into the text is known by its kind.
+  if (row.kind === 'post' && row.section === 'done' && (asks(row.post) || (row.post.kind === 'action' && row.post.actions.length === 0))) {
+    const p = row.post;
+    if (!p.answer && p.state !== 'answered' && !p.pressed && p.resolved?.reason !== 'answered') return false;
+  }
+  return dismissible(row);
 }
 
 /**
@@ -371,19 +422,18 @@ export function clearsByReading(row: InboxRow): boolean {
   return row.kind === 'post' && (questionWaits(row.post) || promptWaits(row.post));
 }
 
-/** How a session server words the wait of a terminal for one of its own posts (`PostRpcHandler`, `SurfaceRpcHandler`). */
-const waitWords = (p: Post): string => `Waiting for your answer: ${p.title ?? p.surface?.id ?? p.summary ?? 'a notice'}`;
+/** Whether what a post's terminal waits on is the post's own question. */
+function isWaitFor(p: Post, activity: TerminalActivity): boolean {
+  if (activity.processId !== p.from.processId || activity.state !== 'needs-input') return false;
+  return waitsForAnswerTo(activity.evidence, waitedForAs(p));
+}
 
 /**
  * The ask of a post's terminal that is the post's own question, or null: the row stood for both, so clearing it clears
  * both. A terminal that waits on something else keeps that: the question did not say it, and it gets its own row.
  */
 export function waitOf(p: Post, activity: TerminalActivity | undefined): number | null {
-  if (!activity || activity.processId !== p.from.processId || activity.state !== 'needs-input') return null;
-  const said = activity.evidence ?? '';
-  const words = waitWords(p);
-  // "· 2 shells running" may follow.
-  return said === words || said.startsWith(`${words} · `) ? activity.attention?.ask ?? null : null;
+  return activity && isWaitFor(p, activity) ? activity.attention?.ask ?? null : null;
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
@@ -411,7 +461,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   const p = raw as Record<string, unknown>;
   if (typeof p.processId !== 'string' || !p.processId) return null;
   const attention = readAttention(p.attention);
-  const state = shownState(KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown', attention);
+  const told = KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown';
+  const state = shownState(told, attention);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const o = p.outcome && typeof p.outcome === 'object' ? (p.outcome as Record<string, unknown>) : null;
   const said = o ? str(o.said) : null;
@@ -420,6 +471,9 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
       ? { at: o.at, said, kind: o.kind === 'asked' || o.kind === 'finished' ? o.kind : said?.trimEnd().endsWith('?') ? ('asked' as const) : ('finished' as const) }
       : null;
   const last = str(p.lastOutputAt);
+  // A daemon that lost the time (restarted, or updated from one that did not say) sends null: what it said before stands.
+  const held = prev && prev.state === state ? prev : null;
+  const stateSince = typeof p.stateSince === 'number' && p.stateSince > 0 ? p.stateSince : held?.stateSince ?? null;
   return {
     processId: p.processId,
     sessionManagerId: str(p.sessionManagerId),
@@ -430,12 +484,15 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     evidence: str(p.evidence),
     why: shownWhy(readWhy(p.why), attention),
     ...(attention ? { attention } : {}),
+    ...(told === 'needs-input' && state !== told ? { waitPutAway: true } : {}),
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
     quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
-    since: prev && prev.state === state ? prev.since : now,
+    // Nothing reads a plain shell's state: `unknown` began when it started, whatever it has run since. Its output is newer.
+    since: (state === 'unknown' && !str(p.agent) && last ? time(last) || null : null) ?? stateSince ?? (held ? held.since : now),
+    stateSince,
     // Only the listing says it; a push keeps what the listing said.
     project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,
     folder: str(p.folder) ?? prev?.folder ?? null,
@@ -448,9 +505,14 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     commandLine: str(p.commandLine) ?? prev?.commandLine ?? null,
     turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
     status: str(p.status),
-    unread: unreadOf(p.mail) ?? 0
+    unread: unreadOf(p.mail) ?? 0,
+    // Absent: an older daemon, or a push that does not say; false takes it back.
+    ...((typeof p.service === 'boolean' ? p.service : prev?.service) ? { service: true } : {})
   };
 }
+
+/** A service that asks nothing of the user: one of the Background line's, never a row or a card of its own. */
+export const inBackground = (a: Pick<TerminalActivity, 'service' | 'state'>): boolean => !!a.service && a.state !== 'needs-input';
 
 function projectOf(v: unknown): { key: string; name: string; branch: string | null } | null {
   if (!v || typeof v !== 'object') return null;
@@ -508,7 +570,7 @@ export function ago(at: number, now: number): string {
  */
 export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | null {
   if (!ref) return null;
-  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
+  const rows = [...inbox.needs, ...inbox.review, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
   if (rows.some((r) => r.key === ref)) return ref;
   if (ref.startsWith('term:')) {
     const pid = ref.slice('term:'.length);

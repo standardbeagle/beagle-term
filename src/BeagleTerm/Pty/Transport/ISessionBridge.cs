@@ -40,6 +40,13 @@ public interface ISessionBridge : IDisposable
     /// behind. The default, for a bridge that never reports it, raises nothing.
     /// </summary>
     event EventHandler? Closed { add { } remove { } }
+
+    /// <summary>
+    /// True once no request can be answered any more. <see cref="Disconnected"/> is raised once and not again for a
+    /// listener that comes later, so whoever takes a new bridge asks this after it listens. The default is for a bridge
+    /// that cannot tell.
+    /// </summary>
+    bool IsClosed => false;
 }
 
 /// <summary>
@@ -119,6 +126,20 @@ public interface ISessionBridgeManager
     /// </summary>
     Utilities.IServerReplacementConfirmer? ReplacementConfirmer { get => null; set { } }
 
+    /// <summary>
+    /// Records whether the session server may be sent to the key's host, which has none
+    /// (<see cref="HostSetupKind.FirstInstall"/>). A yes holds until a connect to the host succeeds, the user
+    /// disconnects it, or it is taken back; afterwards the installed server is what answers the question.
+    /// False when this manager has no such host.
+    /// </summary>
+    bool SetInstallAllowed(string connectionKey, bool allowed) => false;
+
+    /// <summary>The command line of the key's host in a plain <c>ssh</c>, or null when this manager has none for it.</summary>
+    IReadOnlyList<string>? PlainTerminal(string connectionKey) => null;
+
+    /// <summary>Lets every connect of this manager install without asking: for a backend nobody sits at (tests).</summary>
+    bool InstallWithoutAsking { get => false; set { } }
+
     /// <summary>Cancels an in-progress connect for the key. True when one was in flight.</summary>
     bool CancelConnect(string connectionKey) => false;
 
@@ -160,6 +181,12 @@ public interface ISessionBridgeManager
     /// </summary>
     bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects) => false;
 
+    /// <summary>
+    /// Told the connection key of every host the user opens something on (<see cref="OpenedByUser"/>), whether or not a
+    /// disconnect held it. Must not block. Assigned once, by the composition root.
+    /// </summary>
+    Action<string>? HostOpened { get => null; set { } }
+
     /// <summary>The hosts the user disconnected and has not come back to: connection key → the id of the disconnect.</summary>
     IReadOnlyDictionary<string, string> DisconnectedByUser => System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
 
@@ -178,6 +205,16 @@ public interface ISessionBridgeManager
     event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached { add { } remove { } }
 
     /// <summary>
+    /// Fired when a connection comes up on a host that serves an early build it is marked to keep for now
+    /// (<see cref="Utilities.EarlyBuildMark"/>). Raised after the connection's <c>Connected</c> state; it holds until the
+    /// key's next state change. A status for the host's tag, never a message.
+    /// </summary>
+    event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached { add { } remove { } }
+
+    /// <summary>The connected hosts that keep an early build, by key: what <see cref="EarlyBuildAttached"/> said, for a page that was not there to hear it.</summary>
+    IReadOnlyDictionary<string, Utilities.EarlyBuildMark> EarlyBuilds => System.Collections.Immutable.ImmutableDictionary<string, Utilities.EarlyBuildMark>.Empty;
+
+    /// <summary>
     /// The user's replace for a connection that kept an older server: reconnects the key as a
     /// replacement with the version question approved for that one connect — the click IS the
     /// approval, so it is not asked again. WHEN is the daemon's (<see cref="ServerReplaceMode"/>):
@@ -192,7 +229,8 @@ public interface ISessionBridgeManager
     /// ends, the daemon's plan is cancelled, and the key is reported on its older server again.
     /// False when this manager does not own the key.
     /// </summary>
-    bool CancelPendingReplace(string connectionKey) => false;
+    /// <param name="planId">The plan the user was shown: no other one that waits there is cancelled. Null: whichever waits.</param>
+    bool CancelPendingReplace(string connectionKey, string? planId = null) => false;
 
     /// <summary>
     /// What replacing the key's server would end, from its daemon (<c>server.shutdownPreview</c>):
@@ -275,6 +313,12 @@ public enum LiveUpgradePhase
     /// "upgrade pending" and the detail what it waits for. Ended by Upgrading, or by Failed when it did not go ahead.
     /// </summary>
     Pending,
+
+    /// <summary>
+    /// The server refused it because something could not be saved (the detail says what), and it is tried again by itself once that
+    /// works. Said again every <see cref="AutoLiveUpgrade.SavePoll"/> while it lasts. Ended by Upgrading, Pending or Failed.
+    /// </summary>
+    WaitingForSave,
 }
 
 /// <summary>An automatic live upgrade's progress for one key, with the version change for the badge's tooltip.</summary>
@@ -294,6 +338,7 @@ public sealed class LiveUpgradeStatusEventArgs(string connectionKey, LiveUpgrade
         LiveUpgradePhase.Upgrading => "upgrading",
         LiveUpgradePhase.Upgraded => "upgraded",
         LiveUpgradePhase.Pending => "pending",
+        LiveUpgradePhase.WaitingForSave => "waitingForSave",
         _ => "failed",
     };
 }
@@ -302,6 +347,13 @@ public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities
 {
     public string ConnectionKey { get; } = connectionKey;
     public Utilities.OlderServerNotice Notice { get; } = notice;
+}
+
+/// <summary>A connection that came up on a host keeping an early build (<see cref="ISessionBridgeManager.EarlyBuildAttached"/>).</summary>
+public sealed class EarlyBuildAttachedEventArgs(string connectionKey, Utilities.EarlyBuildMark mark) : EventArgs
+{
+    public string ConnectionKey { get; } = connectionKey;
+    public Utilities.EarlyBuildMark Mark { get; } = mark;
 }
 
 /// <summary>A connection was made (<see cref="ISessionBridgeManager.BridgeConnected"/>).</summary>

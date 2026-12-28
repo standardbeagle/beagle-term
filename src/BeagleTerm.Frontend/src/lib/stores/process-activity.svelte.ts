@@ -121,6 +121,11 @@ export interface ProcessActivity {
   project?: { key: string; name: string };
   /** Epoch ms its current turn began (the daemon's `turnStartedAt`): what "time on task" is measured from. */
   turnStartedAt?: number;
+  /**
+   * Epoch ms this state began: the daemon's `stateSince`, absent when it does not know or is too old to say; for a
+   * question the window itself holds here, when that question was raised.
+   */
+  stateSince?: number;
 }
 
 /**
@@ -193,6 +198,7 @@ interface ActivityPayload {
   nameSource?: string | null;
   commandLine?: string | null;
   turnStartedAt?: number | null;
+  stateSince?: number | null;
   /** Unread messages in its mailbox (`process-messages` reads it). */
   mail?: unknown;
 }
@@ -267,7 +273,10 @@ interface ListActivityResult {
  */
 export interface StatusCell {
   state: DaemonActivity;
-  /** When this state began — carried across updates that do not change the state. */
+  /**
+   * When this state began: the daemon's `stateSince` when it gave one, so a reload does not start the age again; else when
+   * this page first saw the state, carried across updates that do not change it.
+   */
   since: number;
   /**
    * Working but gone quiet (the daemon's `quiet`), carried here as well as on the telemetry so the rail's derivations
@@ -276,8 +285,8 @@ export interface StatusCell {
   quiet?: Quiet;
 }
 
-/** The leaf telemetry: what one row shows and nothing derives from. */
-export type TelemetryCell = Omit<ProcessActivity, 'state'>;
+/** The leaf telemetry: what one row shows and nothing derives from. The state and its time are the state cell's. */
+export type TelemetryCell = Omit<ProcessActivity, 'state' | 'stateSince'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && sameAttention(a.attention, b.attention) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
@@ -332,6 +341,12 @@ export function createProcessActivityStore() {
   /** The question behind each hold, by the id its asker gave it: what a clear names (`cleared-asks.svelte.ts`). */
   const heldAsks = new Map<string, string>();
 
+  /**
+   * When this page first saw each terminal's current daemon state: its age when the daemon gives none. Kept apart from
+   * the state cell, which shows the window's own question and that question's time while one is held.
+   */
+  const daemonSeen = new Map<string, { state: DaemonActivity; since: number }>();
+
   const holdKey = (id: string) => `hold:${heldAsks.get(id)}`;
 
   /**
@@ -349,15 +364,19 @@ export function createProcessActivityStore() {
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
 
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
-  function writeCells(id: string, next: ProcessActivity, now: number) {
+  function writeCells(id: string, next: ProcessActivity, since: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state || status.quiet?.since !== next.quiet?.since) {
-      const since = status && status.state === next.state ? status.since : now;
+    if (!status || status.state !== next.state || status.since !== since || status.quiet?.since !== next.quiet?.since) {
       statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
     }
-    const { state: _state, ...telemetry } = next;
+    const { state: _state, stateSince: _stateSince, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
+  }
+
+  /** Shows the daemon's word, with its time, or the page's own when it gave none. */
+  function writeDaemonCells(id: string, daemon: ProcessActivity) {
+    writeCells(id, daemon, daemon.stateSince ?? daemonSeen.get(id)?.since ?? Date.now());
   }
 
   function dropCells(id: string) {
@@ -450,8 +469,15 @@ export function createProcessActivityStore() {
       return;
     }
     const why = shownWhy(readWhy(payload.why), attention);
+    const state = known ? shownState(payload.state as DaemonActivity, attention) : 'unknown';
+    // A daemon that lost the time sends null: what it said before of the same state stands.
+    const was = untrack(() => byProcess.get(id));
+    const stateSince = typeof payload.stateSince === 'number' && payload.stateSince > 0
+      ? payload.stateSince
+      : was?.state === state ? was.stateSince : undefined;
     const next: ProcessActivity = {
-      state: known ? shownState(payload.state as DaemonActivity, attention) : 'unknown',
+      state,
+      ...(stateSince !== undefined ? { stateSince } : {}),
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
@@ -471,21 +497,26 @@ export function createProcessActivityStore() {
       inferred: readInferred(payload.inferred),
       // A push that settles the place (a folder: it is in no project now) replaces it; one silent on the place keeps it.
       // Surfaces read the place (`placeOf`), which a listing also refreshes for a terminal already known.
-      project: projectOf(payload) ?? ('folder' in payload ? undefined : untrack(() => byProcess.get(id))?.project),
+      project: projectOf(payload) ?? ('folder' in payload ? undefined : was?.project),
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess.set(id, next);
+    if (daemonSeen.get(id)?.state !== state) daemonSeen.set(id, { state, since: Date.now() });
     if (raised(id)) return;
-    writeCells(id, next, Date.now());
+    writeDaemonCells(id, next);
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
 
-  /** `ask` names the question: another one with the same words is held anew, and shows although the last was cleared. */
+  /**
+   * `ask` names the question: another one with the same words is held anew, from now, and shows although the last was
+   * cleared. The same one delivered again keeps its time, also with other words.
+   */
   function hold(id: string, evidence: string, ask: string) {
-    const next: ProcessActivity = { state: 'needs-input', evidence };
-    const was = held[id];
-    if (was && was.evidence === evidence && heldAsks.get(id) === ask) return;
+    const was = heldAsks.get(id) === ask ? held[id] : undefined;
+    if (was?.evidence === evidence) return;
+    const since = was?.stateSince ?? Date.now();
+    const next: ProcessActivity = { state: 'needs-input', evidence, stateSince: since };
     const showed = raised(id);
     heldAsks.set(id, ask);
     held = { ...held, [id]: next };
@@ -494,7 +525,7 @@ export function createProcessActivityStore() {
       if (showed) showDaemons(id);
       return;
     }
-    writeCells(id, next, Date.now());
+    writeCells(id, next, since);
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
@@ -517,7 +548,7 @@ export function createProcessActivityStore() {
   /** The window's wait no longer shows: the daemon's latest word does. */
   function showDaemons(id: string) {
     const daemon = byProcess.get(id);
-    if (daemon) writeCells(id, daemon, Date.now());
+    if (daemon) writeDaemonCells(id, daemon);
     else dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, daemon);
@@ -552,6 +583,7 @@ export function createProcessActivityStore() {
     touch(id);
     if (!byProcess.has(id)) return;
     byProcess.delete(id);
+    daemonSeen.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
     if (raised(id)) return;
     dropCells(id);
@@ -603,6 +635,10 @@ export function createProcessActivityStore() {
     all(): Array<[string, ProcessActivity]> {
       return [...byProcess.keys()].map((id) => [id, effective(id)!] as [string, ProcessActivity]).filter(([, a]) => !!a);
     },
+    /** The terminals at a prompt by their daemon's own word, those too on which the window's own question shows (`hold`). Reactive. */
+    atPrompt(): string[] {
+      return [...byProcess].flatMap(([id, a]) => (a.state === 'needs-input' ? [id] : []));
+    },
     /** The session manager a terminal's daemon names it under, when it said: how to reach its host. */
     sessionManagerOf(processId: string | undefined | null): string | undefined {
       return processId ? sessionManagers.get(processId) : undefined;
@@ -642,6 +678,8 @@ export function createProcessActivityStore() {
     release,
     clearHold,
     holdCleared,
+    /** The window's own question this terminal waits on (`hold`), by its id; its daemon does not know. */
+    holds: (id: string): string | null => (raised(id) ? heldAsks.get(id) ?? id : null),
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);
@@ -676,7 +714,9 @@ export function createProcessActivityStore() {
     /** Test seam. */
     reset() {
       byProcess.clear();
+      daemonSeen.clear();
       held = {};
+      heldAsks.clear();
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();

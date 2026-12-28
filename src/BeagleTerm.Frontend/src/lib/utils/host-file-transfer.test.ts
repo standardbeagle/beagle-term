@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachToHost,
   base64ToBytes,
@@ -7,7 +7,6 @@ import {
   droppedFiles,
   insertTextFor,
   isClaimedDrop,
-  MAX_TRANSFER_BYTES,
   TransferError,
   UPLOAD_CHUNK_BYTES,
   type TryRequest
@@ -58,19 +57,143 @@ describe('attachToHost', () => {
     expect(joined).toEqual(bytes);
   });
 
-  it('refuses a file over the cap before sending anything', async () => {
-    const h = host();
-    const big = { size: MAX_TRANSFER_BYTES + 1, slice: () => new Blob() } as unknown as Blob;
-    await expect(attachToHost(big, 'x', {}, h.tryRequest)).rejects.toMatchObject({ code: 'too-large' });
-    expect(h.calls).toEqual([]);
-  });
-
   it("passes on the host's refusal with its code, and gives up the upload", async () => {
-    const h = host({ refuse: { 'files:uploadChunk': { message: 'out of order', code: 'out-of-step' } } });
+    const h = host({ refuse: { 'files:uploadChunk': { message: 'out of order', code: 'disk-full' } } });
     const err = await attachToHost(new Blob([new Uint8Array(5)]), 'a', {}, h.tryRequest).catch((e) => e);
     expect(err).toBeInstanceOf(TransferError);
-    expect(err.code).toBe('out-of-step');
+    expect(err.code).toBe('disk-full');
     expect(h.calls.at(-1)).toMatchObject({ method: 'files:uploadAbort', payload: { uploadId: 'u1' } });
+  });
+});
+
+describe('attachToHost over a lost connection', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const lost = { ok: false, error: { message: 'no answer', code: 'timeout' } };
+  const refused = (code: string) => ({ ok: false, error: { message: code, code: 'backend', payload: { code } } });
+
+  /** A host that keeps the bytes it took. `fault` may answer in its place, before or after it did the work. */
+  function flaky(fault: (method: string, nth: number, work: () => unknown) => unknown) {
+    const uploads = new Map<string, Uint8Array[]>();
+    const seen: string[] = [];
+    let ids = 0;
+    const has = (id: unknown) => (uploads.get(id as string) ?? []).reduce((n, b) => n + b.length, 0);
+    const tryRequest = (async (method: string, p: Record<string, unknown> = {}) => {
+      const name = method.replace('files:upload', '');
+      seen.push(name);
+      const work = () => {
+        if (name === 'Begin') {
+          uploads.set(`u${++ids}`, []);
+          return { ok: true, value: { uploadId: `u${ids}` } };
+        }
+        if (!uploads.has(p.uploadId as string)) return refused('unknown-upload');
+        if (name === 'Status') return { ok: true, value: { received: has(p.uploadId) } };
+        if (name === 'Chunk') {
+          if (p.offset !== has(p.uploadId)) return refused('out-of-step');
+          uploads.get(p.uploadId as string)!.push(base64ToBytes(p.data as string));
+          return { ok: true, value: {} };
+        }
+        if (name === 'End') return { ok: true, value: { path: `/h/${p.uploadId}`, insert: `/h/${p.uploadId}` } };
+        uploads.delete(p.uploadId as string);
+        return { ok: true, value: {} };
+      };
+      return fault(name, seen.filter((m) => m === name).length, work) ?? work();
+    }) as unknown as TryRequest;
+    return { uploads, seen, has, tryRequest };
+  }
+
+  const file = new Blob([new Uint8Array(UPLOAD_CHUNK_BYTES * 2 + 1)]);
+  const settle = async <T>(p: Promise<T>) => {
+    const out = p.then((value) => ({ value, error: null }), (error) => ({ value: null, error }));
+    // Reading a slice of a Blob is real I/O, which mock time does not move.
+    let done = false;
+    void out.then(() => { done = true; });
+    while (!done) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await new Promise((r) => setImmediate(r));
+    }
+    return out;
+  };
+  const mockTime = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+  it('asks how far it is and goes on, when a chunk never arrived and when only its answer was lost', async () => {
+    mockTime();
+    for (const arrived of [false, true]) {
+      const h = flaky((m, nth, work) => {
+        if (m !== 'Chunk' || nth !== 2) return null;
+        if (arrived) work();
+        return lost;
+      });
+      const waiting: boolean[] = [];
+      const { value } = await settle(attachToHost(file, 'a', {}, h.tryRequest, { onWaiting: (w) => waiting.push(w) }));
+      expect(value?.path).toBe('/h/u1');
+      expect(h.has('u1')).toBe(file.size);
+      expect(waiting).toEqual([true, false]);
+      expect(h.seen.filter((m) => m === 'Chunk')).toHaveLength(arrived ? 3 : 4);
+    }
+  });
+
+  it('starts again on a host that has forgotten the upload', async () => {
+    mockTime();
+    let h!: ReturnType<typeof flaky>;
+    h = flaky((m, nth) => {
+      if (m === 'Chunk' && nth === 2) h.uploads.clear();
+      return null;
+    });
+    const { value } = await settle(attachToHost(file, 'a', {}, h.tryRequest));
+    expect(value?.path).toBe('/h/u2');
+    expect(h.has('u2')).toBe(file.size);
+  });
+
+  it('says the connection was lost after a while, and goes on from there when asked again', async () => {
+    mockTime();
+    let down = false;
+    let healed = false;
+    const h = flaky((m, nth) => {
+      if (!healed && m === 'Chunk' && nth === 2) down = true;
+      return down ? lost : null;
+    });
+    const resume = { uploadId: null as string | null };
+    const { error } = await settle(attachToHost(file, 'a', {}, h.tryRequest, { resume }));
+    expect(error).toMatchObject({ code: 'connection-lost' });
+    expect(resume.uploadId).toBe('u1');
+    expect(h.seen).not.toContain('Abort');
+
+    down = false;
+    healed = true;
+    h.seen.length = 0;
+    const { value } = await settle(attachToHost(file, 'a', {}, h.tryRequest, { resume }));
+    expect(value?.path).toBe('/h/u1');
+    expect(h.seen).toEqual(['Status', 'Chunk', 'Chunk', 'End']);
+  });
+
+  it('stops when the file changed under it, and takes what arrived off the host', async () => {
+    const h = flaky(() => null);
+    const changed = { size: 5, slice: () => ({ arrayBuffer: () => Promise.reject(new DOMException('', 'NotReadableError')) }) } as unknown as Blob;
+    await expect(attachToHost(changed, 'a', {}, h.tryRequest)).rejects.toMatchObject({ code: 'changed' });
+    expect(h.uploads.size).toBe(0);
+  });
+
+  it('gives up an upload the host opened as it was cancelled', async () => {
+    const stop = new AbortController();
+    const h = flaky((m, _nth, work) => {
+      if (m !== 'Begin') return null;
+      stop.abort();
+      return work();
+    });
+    await expect(attachToHost(file, 'a', {}, h.tryRequest, { signal: stop.signal })).rejects.toMatchObject({ code: 'cancelled' });
+    expect(h.uploads.size).toBe(0);
+  });
+
+  it('stops at a cancel, also while it waits for the host', async () => {
+    mockTime();
+    const h = flaky((m) => (m === 'Chunk' ? lost : null));
+    const stop = new AbortController();
+    const { error } = await settle(attachToHost(file, 'a', {}, h.tryRequest, {
+      signal: stop.signal, onWaiting: () => stop.abort(), resume: { uploadId: null }
+    }));
+    expect(error).toMatchObject({ code: 'cancelled' });
+    expect(h.uploads.size).toBe(0);
   });
 });
 

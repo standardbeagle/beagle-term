@@ -29,8 +29,9 @@ What the object table does today:
 - Watch a process list update live.
 - Drop files onto a listing to upload them.
 
-The object table has **no column sorting and no filtering**. The grid widgets
-(`fileGrid`, `processGrid`, ...) do sort by column header; see [Widgets](/features/widgets).
+Click a column header to sort the object table; its toolbar filters, sorts and groups rows.
+The grid widgets (`fileGrid`, `processGrid`, ...) also sort by column header; see
+[Widgets](/features/widgets).
 
 ## PTY
 

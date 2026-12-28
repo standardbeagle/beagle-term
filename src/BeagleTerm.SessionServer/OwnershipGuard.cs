@@ -45,11 +45,19 @@ internal static class OwnershipGuard
     public const string ForceUser = "user";
 
     /// <summary>
+    /// The holder of a terminal that came over in a live upgrade and is kept for the user's window until that has attached again
+    /// (<see cref="PtyOutputPump.KeepForWindow"/>). No client has this id; <see cref="CallerDirectory.IsWindow"/> knows it as a
+    /// window, the local window may act on what it holds, and a remote one names it as it names any holder.
+    /// </summary>
+    public const string ReturningWindow = "returning-window";
+
+    /// <summary>
     /// Whether the user's window holds what <paramref name="holder"/> names and the caller is not a
     /// window. Then a holder id is not enough: only the user's consent overrides.
     /// </summary>
     public static bool IsUserHeld(string? holder, ServerClient caller) =>
         !string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow
+        && !(holder == ReturningWindow && caller.IsReturningWindow)
         && caller.Callers?.IsWindow(holder) == true;
 
     /// <summary>
@@ -61,6 +69,8 @@ internal static class OwnershipGuard
     public static bool MayAct(string? holder, ServerClient caller, JsonRpcRequest request)
     {
         if (string.IsNullOrEmpty(holder)) return true;
+        if (holder == ReturningWindow && caller.IsLocalWindow) return true;
+        if (holder == ReturningWindow && caller.IsReturningWindow) return true;
         if (string.Equals(holder, caller.Id, StringComparison.Ordinal)) return true;
         if (IsUserHeld(holder, caller)) return false;
         return string.Equals(ParseForce(request), holder, StringComparison.Ordinal);
@@ -112,7 +122,7 @@ internal static class OwnershipGuard
         {
             var outcome = await AskUserAsync(client, request, holder!, subject, ct).ConfigureAwait(false);
             if (outcome == UserConsent.Outcome.Allowed) return false;
-            await WriteRefusalAsync(client, request, holder, ConsentReason(outcome), ct).ConfigureAwait(false);
+            await WriteRefusalAsync(client, request, holder, UserConsent.ReasonOf(outcome), ct).ConfigureAwait(false);
             return true;
         }
 
@@ -123,7 +133,7 @@ internal static class OwnershipGuard
 
     /// <summary>
     /// The standard refusal for <paramref name="reason"/> — <c>held</c>, <c>user-held</c>,
-    /// <c>user-declined</c> or <c>user-no-answer</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
+    /// <c>user-declined</c>, <c>user-no-answer</c>, <c>user-no-window</c> or <c>user-not-asked</c> — as <see cref="RefuseIfForeignAsync"/> writes it.
     /// Nothing for a notification.
     /// </summary>
     public static Task WriteRefusalAsync(ServerClient client, JsonRpcRequest request, string? holder, string reason,
@@ -136,6 +146,10 @@ internal static class OwnershipGuard
                 DeclinedMessage(UserConsent.Outcome.Declined), HolderData(holder, client, reason), ct),
             "user-no-answer" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 DeclinedMessage(UserConsent.Outcome.NoAnswer), HolderData(holder, client, reason), ct),
+            "user-no-window" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                DeclinedMessage(UserConsent.Outcome.NoWindow), HolderData(holder, client, reason), ct),
+            "user-not-asked" => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                DeclinedMessage(UserConsent.Outcome.NotAsked), HolderData(holder, client, reason), ct),
             _ => client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 IsUserHeld(holder, client) ? UserHeldMessage : RefusedMessage, HolderData(holder, client), ct),
         };
@@ -153,17 +167,13 @@ internal static class OwnershipGuard
         var who = caller.ProcessId is { } pid && client.Callers.NameOf?.Invoke(pid) is { } name
             ? $"The terminal \"{name}\""
             : "A client outside BeagleTerm's terminals";
-        return await consent.AskAsync(client.Id, holder, subject.ProcessId, who, VerbOf(request.Method), subject.Name, ct)
+        return await consent.AskAsync(client.Id, holder, subject.ProcessId, who, VerbOf(request.Method), subject.Name, ct,
+            // A message waits for its terminal, and for the user, after its sender has gone.
+            outlivesCaller: request.Method == "msg.send")
             .ConfigureAwait(false);
     }
 
-    internal static string ConsentReason(UserConsent.Outcome outcome) =>
-        outcome == UserConsent.Outcome.Declined ? "user-declined" : "user-no-answer";
-
-    internal static string DeclinedMessage(UserConsent.Outcome outcome) =>
-        outcome == UserConsent.Outcome.Declined
-            ? "Refused: the user declined in the window"
-            : "Refused: the user did not allow it in the window";
+    internal static string DeclinedMessage(UserConsent.Outcome outcome) => "Refused: " + UserConsent.Why(outcome);
 
     private static string VerbOf(string method) => method switch
     {

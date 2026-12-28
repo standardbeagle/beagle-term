@@ -28,6 +28,9 @@ is. Keys after the leader are physical positions, labelled with your layout's ch
 Three groups reach these views without the mouse. A command opens its view when it is not showing, acts on
 the selected item, and leaves the selection on it, so commands can follow one another. In the view itself
 the arrows, `Home` and `End` move, `Enter` opens, and `Esc` puts the keyboard back where it was.
+The project commands open the project's page. Next and previous project keep the section the keyboard is on.
+The backlog's commands open **Next days**, or stay on a project's page when one is open; add opens its form over
+whatever is in front.
 
 | Group (first key) | Commands |
 |---|---|
@@ -35,7 +38,11 @@ the arrows, `Home` and `End` move, `Enter` opens, and `Esc` puts the keyboard ba
 | `+backlog` (`C`) | open, next, previous, go to its terminal, move up, move down, retry, add, pause or resume its project, pause or resume the whole backlog, remove (asks first) |
 | `+projects` (`T`) | open the active terminal's project, next, previous, next section, previous section, go to its terminal, the list of projects |
 
-The same commands are in **Go to**, by name. An action that does not apply (retry on a running item, any of
+`+browser` has your browser's profiles (Chrome, Edge, Brave, Chromium on this computer) and the system default: pick one and web
+and sign-in pages open there from then on. The same choice is in **Settings › General › Browser**. Without such a browser the group
+is not there.
+
+The commands in the table are in **Go to** too, by name. An action that does not apply (retry on a running item, any of
 them on an empty list) says so and changes nothing.
 
 ## Settings
@@ -77,7 +84,7 @@ group "pane" {
 
 ## The tree and the key sheet
 
-**All keys** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
+**Key sheet** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
 as the menu. `F1` lists them too.
 
 A source outside the built-in tree adds a group with `contributeLeaderGroup` (`lib/leader/tree.ts`).

@@ -1,6 +1,6 @@
 /**
- * Files to and from a terminal's host, the one mechanism the desktop window and the phone share
- * (docs/design/web-client/DESIGN.md, "Files"; the backend's `FileTransferHandler`).
+ * Files to and from an agent's or a terminal's host, the one mechanism the desktop window and the phone share
+ * (docs/design/file-transfer.md; the backend's `FileTransferHandler`).
  *
  * ATTACH: a file dropped or pasted into a terminal on the desktop, or chosen with the phone's attach button, is
  * written on the terminal's HOST — where the program in it runs and reads files — and the host answers with its path
@@ -17,11 +17,18 @@
  */
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 
-/** The daemon's cap on a file attached (`FileRpcHandler.MaxFileBytes`), checked here to fail at once. Saving a file has none. */
-export const MAX_TRANSFER_BYTES = 50 * 1024 * 1024;
+/** What is sent: a file, or something that is read like one (`dropped-tree.ts`). */
+export interface ByteSource {
+  readonly size: number;
+  readonly type?: string;
+  slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
 
 /** Raw bytes per upload chunk: its base64 and the frame around it stay well under a phone's 256 KB frame bound. */
 export const UPLOAD_CHUNK_BYTES = 160 * 1024;
+
+/** Names the host: `sessionManagerId`, or nothing for the window's own. A function when the session can get another id during the upload. */
+type Route = Record<string, unknown>;
 
 /** A correlated request, `rpc.ts`'s `tryRequest` shape (the desktop's own, or a phone transport's). */
 export type TryRequest = <T = unknown>(
@@ -47,6 +54,18 @@ export class TransferError extends Error {
     this.name = 'TransferError';
   }
 }
+
+/** The code of an upload whose host stayed out of reach. It can go on later (`UploadOptions.resume`). */
+export const CONNECTION_LOST = 'connection-lost';
+
+/** The waits between tries while the host does not answer: about two minutes in all, counted anew once a chunk is taken. */
+export const RETRY_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
+
+/** Times an upload the host no longer knows is started again. */
+const MAX_RESTARTS = 3;
+
+/** A request that got no answer: it may have arrived. Also a session server that is being replaced. */
+const NO_ANSWER: ReadonlySet<string> = new Set(['timeout', 'disconnected', 'link-down', 'unreachable', 'upgrading']);
 
 function failure(outcome: Extract<RpcOutcome<unknown>, { ok: false }>): TransferError {
   const p = outcome.error.payload;
@@ -74,45 +93,235 @@ export function base64ToBytes(data: string): Uint8Array {
 export interface UploadOptions {
   /** Told after each chunk the host has taken. */
   onProgress?: (sent: number, total: number) => void;
+  /** Told when the host stops answering (true) and when it answers again (false). */
+  onWaiting?: (waiting: boolean) => void;
   signal?: AbortSignal;
+  /**
+   * The upload this file has on the host. Kept by the caller, a later call with the same object goes on where the last one
+   * lost the connection. Without it the upload is given up when it fails.
+   */
+  resume?: { uploadId: string | null };
+  /** The question it is attached to (`question-files.svelte.ts`): only an answer to that one takes it. */
+  forQuestion?: string;
+  /** It is a copy on its way into a folder (`placeOnHost`): nobody works with it, and the host clears it away sooner. */
+  toPlace?: boolean;
+}
+
+/** `ms` later, or at once when `signal` is aborted. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
+}
+
+async function readSlice(file: ByteSource, offset: number): Promise<Uint8Array> {
+  const end = Math.min(file.size, offset + UPLOAD_CHUNK_BYTES);
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+  } catch {
+    throw new TransferError('The file changed or can no longer be read. Attach it again.', 'changed');
+  }
+  if (bytes.length !== end - offset) throw new TransferError('The file changed while it was sent. Attach it again.', 'changed');
+  return bytes;
 }
 
 /**
- * Puts `file` on the host `route` names, in chunks, and returns where it went. A failure part-way gives the upload
- * up on the host (best effort: an abandoned one is removed there after ten idle minutes anyway).
+ * Puts `file` on the host `route` names, in chunks, and returns where it went. While the host does not answer it waits, asks how
+ * far the upload is and goes on from there. An upload the host has forgotten (its session server was replaced) starts again.
  */
 export async function attachToHost(
-  file: Blob,
+  file: ByteSource,
   name: string,
-  route: Record<string, unknown>,
+  route: Route | (() => Route),
   tryRequest: TryRequest,
   options: UploadOptions = {}
 ): Promise<AttachedFile> {
-  if (file.size > MAX_TRANSFER_BYTES) {
-    throw new TransferError(`It is larger than ${MAX_TRANSFER_BYTES / (1024 * 1024)} MB.`, 'too-large');
-  }
-  const begun = await tryRequest<{ uploadId?: string }>('files:uploadBegin', { ...route, name: name || 'file', size: file.size });
-  if (!begun.ok) throw failure(begun);
-  const uploadId = begun.value.uploadId;
-  if (!uploadId) throw new TransferError('The host did not open the upload.');
+  const upload = options.resume ?? { uploadId: null };
+  const routeNow = () => (typeof route === 'function' ? route() : route);
+  let offset = 0;
+  // Whether `offset` is only what this side thinks: the host is asked before anything more is sent.
+  let unsure = upload.uploadId !== null;
+  let misses = 0;
+  let restarts = 0;
+  let waiting = false;
+  const setWaiting = (now: boolean) => {
+    if (waiting !== now) options.onWaiting?.((waiting = now));
+  };
+
+  const stopIfCancelled = () => {
+    if (options.signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
+  };
+  /** One request. Null when nothing came of it and the upload's place must be asked for. */
+  const ask = async <T>(method: string, payload: Record<string, unknown>): Promise<T | null> => {
+    stopIfCancelled();
+    const outcome = await tryRequest<T>(method, { ...routeNow(), ...payload });
+    // Kept before the cancel is looked at, so that an upload the host opened meanwhile is given up too.
+    if (method === 'files:uploadBegin' && outcome.ok) upload.uploadId = (outcome.value as { uploadId?: string } | null)?.uploadId ?? null;
+    stopIfCancelled();
+    if (outcome.ok) {
+      setWaiting(false);
+      // Only what brings the upload on ends the count: a host that says how far it is and then takes nothing is no help.
+      if (method !== 'files:uploadStatus') misses = 0;
+      return outcome.value;
+    }
+    const error = failure(outcome);
+    unsure = true;
+    if (error.code === 'unknown-upload' || (method === 'files:uploadStatus' && error.code === 'too-old')) {
+      if (++restarts > MAX_RESTARTS) throw error;
+      upload.uploadId = null;
+      return null;
+    }
+    // Out of step: a chunk whose answer was lost is still being written, or did arrive.
+    if (!NO_ANSWER.has(error.code ?? '') && error.code !== 'out-of-step') throw error;
+    if (misses >= RETRY_WAITS_MS.length) {
+      throw new TransferError('The connection was lost. Retry goes on where it stopped.', CONNECTION_LOST);
+    }
+    setWaiting(true);
+    await pause(RETRY_WAITS_MS[misses++], options.signal);
+    return null;
+  };
 
   try {
-    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
-      if (options.signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
-      const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
-      const sent = await tryRequest('files:uploadChunk', { ...route, uploadId, offset, data: bytesToBase64(bytes) });
-      if (!sent.ok) throw failure(sent);
-      options.onProgress?.(Math.min(file.size, offset + bytes.length), file.size);
+    for (;;) {
+      if (!upload.uploadId) {
+        const begun = await ask<{ forAnswer?: boolean }>('files:uploadBegin', {
+          name: name || 'file', size: file.size,
+          ...(options.toPlace ? { toPlace: true } : {}),
+          ...(options.forQuestion ? { for: options.forQuestion, ...(file.type ? { type: file.type } : {}) } : {})
+        });
+        if (!begun) continue;
+        if (!upload.uploadId) throw new TransferError('The host did not open the upload.');
+        // An older session server takes the file, and then the answer without it.
+        if (options.forQuestion && begun.forAnswer !== true) {
+          throw new TransferError('BeagleTerm on that computer is older and takes no files with an answer. Update it to attach some.', 'too-old');
+        }
+        offset = 0;
+        unsure = false;
+        continue;
+      }
+      const uploadId = upload.uploadId;
+      if (unsure) {
+        const status = await ask<{ received?: number }>('files:uploadStatus', { uploadId });
+        if (!status) continue;
+        if (typeof status.received !== 'number' || status.received > file.size) throw new TransferError('The host did not say how far the upload is.');
+        offset = status.received;
+        unsure = false;
+        options.onProgress?.(offset, file.size);
+        continue;
+      }
+      if (offset < file.size) {
+        const bytes = await readSlice(file, offset);
+        const sent = await ask('files:uploadChunk', { uploadId, offset, data: bytesToBase64(bytes) });
+        if (!sent) continue;
+        offset += bytes.length;
+        options.onProgress?.(offset, file.size);
+        continue;
+      }
+      const ended = await ask<Partial<AttachedFile>>('files:uploadEnd', { uploadId });
+      if (!ended) continue;
+      if (!ended.path) throw new TransferError('The host did not say where the file went.');
+      return { path: ended.path, insert: ended.insert || ended.path, name: ended.name || name, bytes: ended.bytes ?? file.size };
     }
-    const ended = await tryRequest<Partial<AttachedFile>>('files:uploadEnd', { ...route, uploadId });
-    if (!ended.ok) throw failure(ended);
-    const v = ended.value;
-    if (!v.path) throw new TransferError('The host did not say where the file went.');
-    return { path: v.path, insert: v.insert || v.path, name: v.name || name, bytes: v.bytes ?? file.size };
   } catch (err) {
-    void tryRequest('files:uploadAbort', { ...route, uploadId }).catch(() => {});
-    throw err instanceof TransferError ? err : new TransferError(err instanceof Error ? err.message : String(err));
+    const error = err instanceof TransferError ? err : new TransferError(err instanceof Error ? err.message : String(err));
+    if (upload.uploadId && !(options.resume && error.code === CONNECTION_LOST)) {
+      giveUpUpload(upload.uploadId, routeNow(), tryRequest);
+      upload.uploadId = null;
+    }
+    throw error;
   }
+}
+
+export interface PlaceOptions extends Pick<UploadOptions, 'onProgress' | 'signal'> {
+  /** As for {@link attachToHost}: with the same object a later call goes on, also in the middle of the unpacking. */
+  resume: PlaceResume;
+  /** Called right before the host is asked to unpack: from then on files may be in place. */
+  onUnpack?: () => void;
+}
+
+export interface PlaceResume {
+  uploadId: string | null;
+  /** The host was asked to unpack it. While this is set it is not sent again: a file that is in place may have been edited. */
+  unpacking: boolean;
+}
+
+/** The host will never unpack it, or did all it could: Retry has nothing to go on with, and reads the files anew. */
+const UPLOAD_USELESS: ReadonlySet<string> = new Set(['cancelled', 'unknown', 'unknown-upload', 'bad-archive', 'bad-name', 'same-name', 'too-many']);
+
+export interface PlacedOnHost {
+  /** The folder, as the host names it. */
+  path: string;
+  files: number;
+  bytes: number;
+}
+
+/** One request takes as long as the disk does; the host is silent meanwhile. */
+const PLACE_TIMEOUT_MS = 120_000;
+
+/** Whether files can go into `targetDir`, asked before anything is read or sent: the folder as the host names it. */
+export async function askForPlace(targetDir: string, size: number, route: Route, tryRequest: TryRequest): Promise<string> {
+  const outcome = await tryRequest<Partial<PlacedOnHost>>('files:placeTree', { ...route, targetDir, size });
+  if (!outcome.ok) throw failure(outcome);
+  if (!outcome.value?.path) throw new TransferError('The host did not say where the files go.');
+  return outcome.value.path;
+}
+
+/**
+ * Unpacks `tar` into `folder` on the host. The host holds it whole before the first file is written. A lost answer is asked for again:
+ * the host goes on after the last file it placed.
+ */
+export async function placeOnHost(tar: ByteSource, folder: string, route: () => Route, tryRequest: TryRequest, options: PlaceOptions): Promise<PlacedOnHost> {
+  const { resume, signal } = options;
+  let keep = false;
+  // Whether a request to unpack may have arrived without an answer.
+  let asked = resume.unpacking;
+  try {
+    if (!resume.unpacking) await attachToHost(tar, 'dropped.tar', route, tryRequest, { ...options, toPlace: true });
+    if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
+    resume.unpacking = true;
+    options.onUnpack?.();
+    for (let misses = 0; ; misses++) {
+      const outcome = await tryRequest<Partial<PlacedOnHost>>('files:placeTree', { ...route(), targetDir: folder, uploadId: resume.uploadId },
+        { timeoutMs: PLACE_TIMEOUT_MS, signal });
+      if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
+      if (outcome.ok) return { path: outcome.value?.path ?? folder, files: outcome.value?.files ?? 0, bytes: outcome.value?.bytes ?? 0 };
+      const error = failure(outcome);
+      if (asked && error.code === 'unknown-upload') {
+        throw new TransferError(`BeagleTerm on that computer was restarted while it put the files into ${folder}. Look there before you send them again.`, 'unknown');
+      }
+      if (!NO_ANSWER.has(error.code ?? '')) throw error;
+      asked = true;
+      if (misses >= RETRY_WAITS_MS.length) throw new TransferError('The connection was lost. Retry goes on where it stopped.', CONNECTION_LOST);
+      await pause(RETRY_WAITS_MS[misses], signal);
+      if (signal?.aborted) throw new TransferError('Cancelled', 'cancelled');
+    }
+  } catch (err) {
+    const code = err instanceof TransferError ? err.code ?? '' : '';
+    keep = code === CONNECTION_LOST || (resume.unpacking && !UPLOAD_USELESS.has(code));
+    if (err instanceof TransferError && err.code === 'changed') {
+      throw new TransferError('One of the files changed or can no longer be read. Nothing was written; drop them again.', 'changed');
+    }
+    throw err;
+  } finally {
+    if (!keep && resume.uploadId) {
+      giveUpUpload(resume.uploadId, route(), tryRequest);
+      resume.uploadId = null;
+    }
+    if (!keep) resume.unpacking = false;
+  }
+}
+
+/** Takes an upload, or the file it became, off the host. Best effort: the host clears away what is left. */
+export function giveUpUpload(uploadId: string, route: Record<string, unknown>, tryRequest: TryRequest): void {
+  void tryRequest('files:uploadAbort', { ...route, uploadId }).catch(() => {});
 }
 
 /**
@@ -188,8 +397,8 @@ export async function downloadFromHost(
 }
 
 /**
- * The files a drop or paste carries as FILES (not folders — a folder cannot be read in the page; it goes onto a
- * file listing, which copies whole trees). `folders` counts what was left out, so the caller can say so.
+ * The files a drop or paste carries as FILES (not folders: those go onto a file listing or a console, which copy
+ * whole trees, `dropped-tree.ts`). `folders` counts what was left out, so the caller can say so.
  */
 export function droppedFiles(data: DataTransfer | null | undefined): { files: File[]; folders: number } {
   const files: File[] = [];

@@ -77,3 +77,18 @@ func TestCallLeavesOtherRefusalsAlone(t *testing.T) {
 		t.Fatalf("got %v after %v", err, asked)
 	}
 }
+
+// Given up while it was asking again: the newer daemon must not get a request nobody waits for.
+func TestAnAbandonedCallDoesNotAskAgain(t *testing.T) {
+	var old, next []string
+	c := answering(t, `"error":{"code":-32602,"message":"handing over","data":{"reason":"upgrading"}}`, &old)
+	c.redial = func() (*Client, error) {
+		done := make(chan struct{})
+		go func() { c.Abandon(); close(done) }()
+		<-done
+		return answering(t, `"result":{"done":true}`, &next), nil
+	}
+	if _, err := c.Call("git.history.requestapply", map[string]any{}); !errors.Is(err, errAbandoned) || len(next) != 0 {
+		t.Fatalf("got %v; the newer daemon was asked %v", err, next)
+	}
+}

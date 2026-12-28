@@ -1,13 +1,16 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Terminal;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Sessions;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -62,6 +65,7 @@ public class HandoverTurnTests
             Handler = new ProcessRpcHandler(new(), Clients) { ActivityClock = clock };
             Publisher = new ActivityPublisher(Handler) { Ledger = Ledger };
             Handler.TurnStartedAt = Publisher.TurnStartedAt;
+            Handler.StateSince = Publisher.StateSince;
             Process = new ManagedProcess(new ProcessModel
             {
                 Id = Id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
@@ -98,6 +102,55 @@ public class HandoverTurnTests
     {
         h.Process.ReportLifecycle(state, hook, said, at);
         h.Publisher.Poll(at);
+    }
+
+    /// <summary>What a client is told of the terminal: its last push and its listing row.</summary>
+    private static async Task<(JsonElement Push, JsonElement Row)> ToldAsync(Holder h, DateTime tick)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        Assert.True(client.TryDeclareWindow());
+        h.Clients[client.Id] = client;
+        List<JsonElement> Lines() => [.. Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone())];
+        h.Publisher.Poll(tick);
+        await EventWaiters.WaitForConditionAsync(() => Lines().Any(l => l.TryGetProperty("method", out var m) && m.GetString() == "process.activity"),
+            TestTimeouts.Hang, "the push of the terminal's state", TimeSpan.FromMilliseconds(10));
+        await h.Handler.HandleAsync("process.listActivity", client,
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "process.listActivity", new { }))!, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        var lines = Lines();
+        return (lines.Last(l => l.TryGetProperty("method", out var m) && m.GetString() == "process.activity").GetProperty("params"),
+            lines.Single(l => l.TryGetProperty("result", out _)).GetProperty("result").GetProperty("processes")[0]);
+    }
+
+    [Fact]
+    public async Task ClientsAreToldSinceWhenItStandsAsItDoes_AlsoByTheDaemonThatTookItOver()
+    {
+        var clock = new FakeTimeProvider(T0);
+        using var donor = Start(clock);
+        Report(donor, ActivityClassifier.NeedsInput, "hook:Notification", "Allow?", T0);
+        Report(donor, ActivityClassifier.NeedsInput, "hook:Notification", "Allow it now?", T0.AddMinutes(5));
+        clock.SetUtcNow(T0.AddHours(3));
+        var since = ActivityPublisher.WireMs(T0);
+
+        using var adopter = Adopt(OverTheWire(donor.Handler.DescribeForHandover(donor.Process, 0, -1, null)), clock);
+        var (push, row) = await ToldAsync(adopter, T0.AddHours(3));
+        foreach (var told in new[] { push, row })
+        {
+            Assert.Equal(ActivityClassifier.NeedsInput, told.GetProperty("state").GetString());
+            Assert.Equal(since, told.GetProperty("stateSince").GetInt64());
+        }
+    }
+
+    [Fact]
+    public void AStateTheTickHasNotSeen_HasNoTimeYet()
+    {
+        var clock = new FakeTimeProvider(T0);
+        using var h = Start(clock);
+        Report(h, ActivityClassifier.Working, "hook:UserPromptSubmit", null, T0);
+        Assert.Equal(ActivityPublisher.WireMs(T0), h.Publisher.StateSince(Holder.Id, ActivityClassifier.Working));
+        Assert.Null(h.Publisher.StateSince(Holder.Id, ActivityClassifier.NeedsInput));
+        Assert.Null(h.Publisher.StateSince("no-such", ActivityClassifier.Working));
     }
 
     [Fact]
@@ -269,5 +322,15 @@ public class HandoverTurnTests
         Report(adopter, ActivityClassifier.Working, "hook:PreToolUse", null, T0.AddMinutes(2));
         Report(adopter, ActivityClassifier.NeedsInput, "hook:Notification", "Allow?", T0.AddMinutes(3));
         Assert.Single(notes);
+    }
+
+    /// <summary>The holders above wire the two times themselves; a daemon that did not would list every terminal without.</summary>
+    [Fact]
+    public async Task The_daemon_lists_terminals_with_the_times_its_tick_keeps()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        daemon.StartActivityPublisher();
+        Assert.NotNull(daemon.ProcessHandlerForTests.StateSince);
+        Assert.NotNull(daemon.ProcessHandlerForTests.TurnStartedAt);
     }
 }

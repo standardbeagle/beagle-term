@@ -8,7 +8,7 @@
 // Safety: the window may come between any two steps of the phone service, and the mate still has the message once
 // (`arrives-once`), and what the sender is told is true (`delivered-is-true`). Liveness: a message never waits for good, whether the window stays
 // away, carries, closes, or stays open without reaching the other host (`Apart`, which nothing need end). If any open window held the phone service
-// back, statewalk check finds a message that waits for good (unprotected/outbox-phone.kdl).
+// back, statewalk check finds a message that waits for good (variant `unprotected`).
 //
 // Driven: both couriers by hand, the phone service with its proof.
 model "outbox-phone"
@@ -112,3 +112,9 @@ machine "Mate" {
 
 invariant "arrives-once" "count(Mate, Two) == 0"
 invariant "delivered-is-true" "m is Delivered => mate is One"
+
+variant "unprotected" expect="deadlock" description="any open window holds the phone service back" {
+    change "Phone.list" "requires" from="m is Waiting and window in (Away, Apart, Closed)" to="m is Waiting and window in (Away, Closed)"
+    change "Phone.handFirst" "requires" from="mate is None and window in (Away, Apart, Closed)" to="mate is None and window in (Away, Closed)"
+    change "Phone.handRepeat" "requires" from="mate is One and window in (Away, Apart, Closed)" to="mate is One and window in (Away, Closed)"
+}

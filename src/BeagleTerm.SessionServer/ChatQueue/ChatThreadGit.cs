@@ -1,5 +1,5 @@
 using System.Text;
-using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 
 namespace BeagleTerm.SessionServer;
 
@@ -20,7 +20,7 @@ internal static class ChatThreadGit
     public static async Task<ChatThreadChanges?> ChangesAsync(string root, string baseSha, CancellationToken ct = default)
     {
         if (!Directory.Exists(root)) return null;
-        var tracked = await GitBacklogWorktrees.GitAsync(root,
+        var tracked = await RepositoryGit.RunAsync(root,
             ["diff", "--name-only", "--no-ext-diff", "-z", baseSha, "--"], ct).ConfigureAwait(false);
         if (tracked.ExitCode != 0 || await NewFilesAsync(root, ct).ConfigureAwait(false) is not { } added) return null;
         var names = Split(tracked.Stdout).Concat(added).Distinct(StringComparer.Ordinal).ToList();
@@ -34,7 +34,7 @@ internal static class ChatThreadGit
     public static async Task<(string Diff, bool Truncated)?> DiffAsync(string root, string baseSha, CancellationToken ct = default)
     {
         if (!Directory.Exists(root)) return null;
-        var tracked = await GitBacklogWorktrees.GitAsync(root,
+        var tracked = await RepositoryGit.RunAsync(root,
             ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", baseSha, "--"], ct).ConfigureAwait(false);
         // Cut at the output limit, git may have been ended: what it wrote is still the start of the change.
         if ((tracked.ExitCode != 0 && !tracked.Truncated) || await NewFilesAsync(root, ct).ConfigureAwait(false) is not { } added) return null;
@@ -44,7 +44,7 @@ internal static class ChatThreadGit
         {
             if (diff.Length >= MaxDiffChars) break;
             // Exit 1 is "they differ", which a new file always does.
-            var one = await GitBacklogWorktrees.GitAsync(root,
+            var one = await RepositoryGit.RunAsync(root,
                 ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--", "/dev/null", file], ct).ConfigureAwait(false);
             diff.Append(Whole(one.Stdout, one.Truncated));
             truncated |= one.Truncated;
@@ -58,7 +58,7 @@ internal static class ChatThreadGit
 
     private static async Task<List<string>?> NewFilesAsync(string root, CancellationToken ct)
     {
-        var added = await GitBacklogWorktrees.GitAsync(root, ["ls-files", "--others", "--exclude-standard", "-z"], ct).ConfigureAwait(false);
+        var added = await RepositoryGit.RunAsync(root, ["ls-files", "--others", "--exclude-standard", "-z"], ct).ConfigureAwait(false);
         return added.ExitCode == 0 ? [.. Split(added.Stdout)] : null;
     }
 

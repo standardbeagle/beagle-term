@@ -99,3 +99,15 @@ machine "Command" {
 
 invariant "nothing-left-waiting" "not (command is Settled and row is Waiting)"
 invariant "never-runs-by-itself" "not (row is RanLate)"
+
+variant "unprotected" expect="never-runs-by-itself nothing-left-waiting" description="the row is left waiting when the link is back" {
+    remove "Command.withdraws"
+    remove "Command.nothing-to-withdraw"
+    add "Command" {
+        action "forgets" description="the link is back: the window says so and leaves the row where it is" {
+            move from="NoAnswer" to="Settled"
+            roles "window"
+            requires "link is Up" bound=#true
+        }
+    }
+}

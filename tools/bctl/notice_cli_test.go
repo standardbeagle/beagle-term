@@ -48,6 +48,7 @@ func TestParseNoticeAction_SplitsAtTheFirstEqualsThenTheFirstColon(t *testing.T)
 		{"ok=Looks good:event", noticeAction{"ok", "Looks good", "event"}},
 		{"log=Show log:open-file:build/push.log:120", noticeAction{"log", "Show log", "open-file:build/push.log:120"}},
 		{"p=Status:open-panel:gitStatus", noticeAction{"p", "Status", "open-panel:gitStatus"}},
+		{"go=Go there:open-terminal:%7", noticeAction{"go", "Go there", "open-terminal:%7"}},
 		{"run=Retry:command:make test ARGS=a=b", noticeAction{"run", "Retry", "command:make test ARGS=a=b"}},
 	}
 	for _, c := range cases {
@@ -84,6 +85,22 @@ func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
 	second, _ := acts[1].(map[string]any)
 	if second["id"] != "log" || second["label"] != "Log" || second["effect"] != "open-file:a.log:3" {
 		t.Fatalf("action %v", second)
+	}
+}
+
+func TestNoticePostNamesTheTerminalItIsAbout(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1"},"replaced":false}`}}}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Press a key there", "--terminal", "%7")
+	if p := c.last("notice.post"); code != 0 || p["terminal"] != "%7" || p["title"] != "Press a key there" {
+		t.Fatalf("exit %d: %s; params %v", code, errOut, p)
+	}
+	// This daemon answered without it: an older one, which leads the user to the author's terminal.
+	if !strings.Contains(errOut, terminalTooOld) {
+		t.Fatalf("an older daemon's silence was not said: %q", errOut)
+	}
+	c.answers["notice.post"] = []string{`{"notice":{"id":"n-1","terminal":{"processId":"p7","name":"neon"}}}`}
+	if _, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "t", "--terminal", "%7"); errOut != "" {
+		t.Fatalf("stderr %q", errOut)
 	}
 }
 
@@ -179,11 +196,11 @@ func TestNoticeParamsCarryTheSummary(t *testing.T) {
 func TestNoticeParamsBoundsHTMLSize(t *testing.T) {
 	p := noticePost{HTML: strings.Repeat("h", noticeMaxHTML+1)}
 	if _, err := p.params("/"); err == nil {
-		t.Fatal("an HTML page over 1 MB must be refused")
+		t.Fatal("an HTML page over the bound must be refused")
 	}
 	p.HTML = strings.Repeat("h", noticeMaxHTML)
 	if _, err := p.params("/"); err != nil {
-		t.Fatalf("exactly 1 MB is allowed: %v", err)
+		t.Fatalf("exactly the bound is allowed: %v", err)
 	}
 }
 
@@ -257,6 +274,48 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 	}
 }
 
+func TestNoticeTakeoverAsksTheUserAndSaysWhatWasAsked(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.takeOver": {`{"asked":true,"noticeId":"n-9","title":"Give 2 open questions of a to b?","hint":"The user decides."}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "takeover", "n-1")
+	if code != 0 || out != "asked the user: Give 2 open questions of a to b? (n-9)\n" || errOut != "hint: The user decides.\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	if p := c.last("notice.takeOver"); p["id"] != "n-1" {
+		t.Fatalf("params %v", p)
+	}
+	for _, args := range [][]string{{"takeover"}, {"takeover", "a", "b"}, {"takeover", "--all"}} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), args...); code != 1 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d, %d calls", args, code, len(c.calls))
+		}
+	}
+}
+
+func TestNoticeWithdrawOfNothingFailsAndSaysWhy(t *testing.T) {
+	nothing := func(reply string) *fakeCaller {
+		return &fakeCaller{answers: map[string][]string{"notice.withdraw": {reply}}}
+	}
+	for reply, says := range map[string]string{
+		`{"withdrawn":0,"reason":"none"}`:           "no such notice",
+		`{"withdrawn":0,"reason":"not-yours"}`:      "another process posted it",
+		`{"withdrawn":0,"reason":"already-closed"}`: "closed already",
+		`{"withdrawn":0,"reason":"surface"}`:        "surface close",
+		`{"withdrawn":0}`:                           "nothing withdrawn", // an older server
+	} {
+		code, out, errOut := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build")
+		if code != 3 || out != "withdrew 0\n" || !strings.Contains(errOut, says) {
+			t.Errorf("%s: exit %d out %q err %q", reply, code, out, errOut)
+		}
+	}
+	reply := `{"withdrawn":0,"reason":"none"}`
+	if code, out, _ := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build", "--json"); code != 3 || out != reply+"\n" {
+		t.Errorf("--json: exit %d out %q", code, out)
+	}
+	if code, out, errOut := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build", "--if-any"); code != 0 || out != "withdrew 0\n" || errOut != "" {
+		t.Errorf("--if-any: exit %d out %q err %q", code, out, errOut)
+	}
+}
+
 func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"actionId":"done","at":"2026-12-04T12:00:00Z"}`, `{"timedOut":true}`}}}
 	code, out, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "90s")
@@ -281,6 +340,62 @@ func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 	}
 }
 
+// The user put the question off: the wait says until when, on the user's clock, and is still a wait that ran out.
+func TestNoticeWait_SaysUntilWhenTheUserSnoozedIt(t *testing.T) {
+	until := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"timedOut":true,"snoozedUntil":"` + until.Format(time.RFC3339) + `"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
+	if want := "the user snoozed it until " + clockText(until, time.Now()); code != exitTimedOut || out != "" || !strings.Contains(errOut, want) {
+		t.Fatalf("exit %d %q %q, want %q", code, out, errOut, want)
+	}
+	for _, none := range []string{"", "soon"} {
+		if got := snoozedWords(none, time.Now()); got != "" {
+			t.Errorf("%q: %q", none, got)
+		}
+	}
+}
+
+func TestNoticeWaitExits3WhenTheNoticeEndedWithoutAnAnswer(t *testing.T) {
+	for reason, want := range map[string]int{"dismissed": 3, "withdrawn": 3, "replaced": 3, "over-cap": 3, "poster-gone": 3, "expired": 3, "answered": 3, "pressed": 3, "failed": 3, "ran-out": 3, "not-found": 1, "not-yours": 1} {
+		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:It ended|{"reason":"` + reason + `"}`}}}
+		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1")
+		if code != want || out != "" || errOut == "" {
+			t.Errorf("%s: exit %d (want %d) out %q err %q", reason, code, want, out, errOut)
+		}
+	}
+}
+
+func TestNoticeWait_AnotherTerminalsRound_SaysHowItEnded(t *testing.T) {
+	f := newFakePQ(t, func(string, map[string]any) (any, map[string]any) {
+		return nil, map[string]any{"code": -32000, "message": "No such round", "data": map[string]any{"reason": "not-found"}}
+	})
+	env := noticeTestEnv("", nil)
+	env.getenv = f.env("tok")
+	for reason, want := range map[string]int{"answered": 3, "poster-gone": 3, "not-yours": 1, "not-found": 1} {
+		c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`ERR:Another terminal's|{"reason":"` + reason + `"}`}}}
+		code, out, errOut := runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop")
+		if code != want || out != "" || !strings.Contains(errOut, "Another terminal's") || c.last("notice.waitAction")["id"] != "q_abcdefghijklmnop" {
+			t.Errorf("%s: exit %d (want %d) out %q err %q", reason, code, want, out, errOut)
+		}
+	}
+}
+
+func TestNoticeListClosedShowsHowEachEnded(t *testing.T) {
+	list := func(notice string) *fakeCaller {
+		return &fakeCaller{answers: map[string][]string{"notice.list": {`{"notices":[` + notice + `]}`}}}
+	}
+	c := list(`{"id":"n-1","kind":"action","title":"Ship it?","createdAt":"2026-12-04T12:00:00Z","readAt":"2026-12-04T12:01:00Z","ended":"poster-gone"}`)
+	code, out, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "list", "--all", "--closed")
+	if code != 0 || !strings.Contains(out, "poster-gone") || c.last("notice.list")["closed"] != true {
+		t.Fatalf("exit %d %q %v", code, out, c.last("notice.list"))
+	}
+	// A server that does not know the filter answers with the open ones.
+	code, out, errOut := runNoticeTest(t, list(`{"id":"n-1","kind":"action","title":"Ship it?","createdAt":"2026-12-04T12:00:00Z"}`), noticeTestEnv("", nil), "list", "--all", "--closed")
+	if code != 1 || out != "" || !strings.Contains(errOut, "too old") {
+		t.Fatalf("exit %d %q %q", code, out, errOut)
+	}
+}
+
 // notice.* carries the terminal's token: the daemon refuses a post with no-identity without it.
 func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 	var mu sync.Mutex
@@ -298,7 +413,7 @@ func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 	}
 	defer c.Close()
 	c.token = "tok"
-	methods := []string{"notice.post", "notice.list", "notice.withdraw", "notice.waitAction"}
+	methods := []string{"notice.post", "notice.list", "notice.withdraw", "notice.waitAction", "notice.takeOver"}
 	for _, m := range methods {
 		if _, err := c.Call(m, map[string]any{"x": 1}); err != nil {
 			t.Fatalf("%s: %v", m, err)
@@ -316,7 +431,7 @@ func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-2"}}`}}}
 	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Which database?",
-		"--option", "pg=Postgres:what prod runs", "--option", "sqlite=SQLite", "--recommend", "pg", "--free-text")
+		"--option", "pg=Postgres:what prod runs", "--option", "sqlite=SQLite", "--recommend", "pg")
 	if code != 0 || out != "n-2\n" {
 		t.Fatalf("exit %d out %q err %q", code, out, errOut)
 	}
@@ -335,7 +450,7 @@ func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *tes
 	}()
 	rec, _ := q["recommended"].([]any)
 	if len(opts) != 2 || first["id"] != "pg" || first["label"] != "Postgres" || first["detail"] != "what prod runs" ||
-		len(rec) != 1 || rec[0] != "pg" || q["freeText"] != true || q["multiple"] != nil {
+		len(rec) != 1 || rec[0] != "pg" || q["freeText"] != nil || q["multiple"] != nil {
 		t.Fatalf("question %#v", p["question"])
 	}
 
@@ -354,15 +469,19 @@ func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *tes
 	}
 }
 
-func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
-	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {
-		`{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":"with pgvector","via":"event"}}`,
+func TestNoticeWaitPrintsTheChosenOptions_AndTheUsersWordsWhereAScriptExpectsThem(t *testing.T) {
+	both := `{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":"with pgvector","via":"event"}}`
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {both, both,
 		`{"actionId":"answer","answer":{"choices":[],"text":"yes, squash","via":"mailbox"}}`,
 		`{"actionId":"deploy","at":"x"}`,
 	}}}
-	for _, want := range []string{"pg\nwith pgvector\n", "\nyes, squash\n", "deploy\n"} {
-		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "5s")
-		if code != 0 || out != want {
+	for i, want := range []string{"pg\n", "pg\nwith pgvector\n", "\nyes, squash\n", "deploy\n"} {
+		args := []string{"wait", "n-1", "--timeout", "5s"}
+		if i == 1 {
+			args = append(args, "--free-text")
+		}
+		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), args...)
+		if code != 0 || out != want || (i == 0) != strings.Contains(errOut, "with pgvector") {
 			t.Fatalf("exit %d out %q (want %q) err %q", code, out, want, errOut)
 		}
 	}
@@ -385,6 +504,41 @@ func TestNoticePostSendsScopeAndDemand_AndRefusesBadOnesUnsent(t *testing.T) {
 		c := &fakeCaller{}
 		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
 			t.Fatalf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
+		}
+	}
+}
+
+func TestNoticePostErrand_SendsThePlaceAndRefusesWhatIsNone(t *testing.T) {
+	const run = "https://github.com/acme/web/actions/runs/7"
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1","errand":{"url":"` + run + `"}}}`, `{"notice":{"id":"n-2"}}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Approve 1.4", "--errand", run, "--until", "90m")
+	if code != 0 || out != "n-1\n" || errOut != "" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	p := c.last("notice.post")
+	e, _ := p["errand"].(map[string]any)
+	if e["url"] != run || e["until"] != "2026-12-04T13:30:00Z" || p["kind"] != "action" || p["demand"] != "blocked" || p["body"] != "<"+run+">" {
+		t.Fatalf("params %v", p)
+	}
+	// An older server takes it as an ordinary notice, and that is said.
+	if code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Approve 1.4", "--errand", run); code != 0 || out != "n-2\n" || !strings.Contains(errOut, "too old") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	for _, bad := range [][]string{
+		{"post", "--title", "x", "--errand", "http://example.com/"},
+		{"post", "--title", "x", "--errand", "https://github.com@example.com/"},
+		{"post", "--title", "x", "--errand", ""},
+		{"post", "--body", "x", "--errand", run},
+		{"post", "--title", "x", "--errand", run, "--option", "a=A"},
+		{"post", "--title", "x", "--errand", run, "--action", "a=A"},
+		{"post", "--title", "x", "--errand", run, "--demand", "ambient"},
+		{"post", "--title", "x", "--errand", run, "--until", "2020-01-01T00:00:00Z"},
+		{"post", "--title", "x", "--errand", run, "--until", "soon"},
+		{"post", "--title", "x", "--until", "90m"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
+			t.Errorf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
 		}
 	}
 }

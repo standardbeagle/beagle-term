@@ -1,7 +1,7 @@
 # Performance profiling
 
 Latency instrumentation for the three journeys a user actually feels, measured identically
-across every transport (local, WSL, SSH workspace, Docker):
+across three transports (local, WSL, SSH workspace; Docker is not measured):
 
 1. **Connection startup** — click connect → interactive session
 2. **Typing** — keystroke → echoed character painted
@@ -84,13 +84,14 @@ genuinely async.
 
 ## The harness
 
-`tests/playwright/tests/perf-connections.spec.ts` drives all four transports through all
-three journeys and writes `tests/playwright/perf-report.txt` (readable table) and
-`perf-report.json` (for diffing runs).
+`tests/playwright/tests/perf-connections.spec.ts` drives three transports (local, WSL, SSH)
+through all three journeys and writes `tests/playwright/perf-report.txt` (readable table) and
+`perf-report.json` (for diffing runs). Docker is skipped and listed as not measurable, because
+`docker://` is a raw PTY with no session-server bridge.
 
 ```bash
 cd tests/playwright
-BASE_URL=http://[::1]:5273 BACKEND_PORT=5280 BEAGLE_SKIP_SESSION_SERVER_BUILD=true \
+BASE_URL=http://127.0.0.1:5273 BACKEND_PORT=5280 BEAGLE_SKIP_SESSION_SERVER_BUILD=true \
   npx playwright test tests/perf-connections.spec.ts --headed
 ```
 
@@ -102,7 +103,9 @@ PtyTerminal output batcher never flushes and echo numbers become meaningless.
 
 Other traps:
 
-- Vite binds IPv6 only here — `BASE_URL` needs `[::1]`, not `localhost` or `127.0.0.1`.
+- Start the frontend with `tman run --alias frontend` (which passes `--host 127.0.0.1`) and
+  set `BASE_URL=http://127.0.0.1:5273`; `[::1]` does not connect against it. A bare
+  `pnpm dev` binds IPv6 only (`[::1]`).
 - The backend's own WebSocket is `ws://127.0.0.1:5280` with **no `/ws` path** (that path
   exists only on the Vite proxy), and `localhost` resolves to `::1`, which it doesn't bind.
 - A warm local daemon means no `connect.stage` rows for `local` — it reattached instead of

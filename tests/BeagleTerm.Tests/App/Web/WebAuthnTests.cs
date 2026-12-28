@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.WebSockets;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -643,6 +644,8 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/webauthn/register/options", new { })).Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/consent/challenge", Question("allow"))).Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/consent/answer", Question("allow"))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/scope/challenge", new { scope = "chats" })).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/scope/grant", new { scope = "chats" })).Status);
     }
 
     [Fact]
@@ -657,6 +660,208 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
             var scopes = _store.GetWebDevice(pairing.Status(start.PairingId)!.Value.DeviceId!)!.Scopes;
             Assert.Equal(ticked ? ["observe", "respond", "approve"] : ["observe", "respond"], scopes);
         }
+    }
+
+    // ---- turning agent chats on from the phone --------------------------------------------------------------------
+
+    private async Task<Dictionary<string, object?>> ScopeAssertionAsync(TestAuthenticator authenticator, string cookie, string scope = "chats")
+    {
+        var (s, challenge) = await SendAsync(HttpMethod.Post, "/api/scope/challenge", new { scope }, cookie);
+        Assert.Equal(HttpStatusCode.OK, s);
+        return With(new { scope }, authenticator.Get(challenge.GetProperty("challenge").GetString()!, Origin, RpId));
+    }
+
+    private IReadOnlyList<string> ScopesOf(string id) => _store.GetWebDevice(id)!.Scopes;
+
+    [Fact]
+    public async Task APhoneWithApprove_TurnsOnItsOwnAgentChats_WithAFreshAssertion_AndNothingElse()
+    {
+        using var phone = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+
+        var (s, body) = await SendAsync(HttpMethod.Post, "/api/scope/grant", await ScopeAssertionAsync(phone, cookie), cookie);
+        Assert.Equal(HttpStatusCode.OK, s);
+        Assert.True(body.GetProperty("granted").GetBoolean());
+        Assert.Equal([DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Chats], ScopesOf(id));
+        Assert.Empty(_relay.Answers);
+        // The session has it at once: no signing in again.
+        var (_, session) = await SendAsync(HttpMethod.Get, "/api/session", cookie: cookie);
+        Assert.Contains(session.GetProperty("scopes").EnumerateArray(), x => x.GetString() == DeviceGate.Chats);
+    }
+
+    [Theory]
+    [InlineData("terminal")]
+    [InlineData("agents")]
+    [InlineData("files")]
+    [InlineData("approve")]
+    [InlineData("chats,terminal")]
+    [InlineData("")]
+    public async Task EveryOtherScope_IsTurnedOnAtTheComputerOnly(string scope)
+    {
+        using var phone = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+        var (s, e) = await SendAsync(HttpMethod.Post, "/api/scope/challenge", new { scope }, cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, s);
+        Assert.Equal("not-grantable", Error(e));
+
+        // A good assertion for agent chats turns on nothing else either.
+        var body = await ScopeAssertionAsync(phone, cookie);
+        body["scope"] = scope;
+        var (g, ge) = await SendAsync(HttpMethod.Post, "/api/scope/grant", body, cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, g);
+        Assert.Equal("not-grantable", Error(ge));
+        Assert.Equal([DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve], ScopesOf(id));
+    }
+
+    [Fact]
+    public async Task WithoutApprove_OrOnceItIsTakenAway_AgentChatsStayOff()
+    {
+        using var phone = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: false);
+        await RegisterAsync(phone, cookie);
+        var (off, e0) = await SendAsync(HttpMethod.Post, "/api/scope/challenge", new { scope = "chats" }, cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, off);
+        Assert.Equal("forbidden", Error(e0));
+
+        Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve]));
+        var body = await ScopeAssertionAsync(phone, cookie);
+        Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe, DeviceGate.Respond]));
+        var (gone, e1) = await SendAsync(HttpMethod.Post, "/api/scope/grant", body, cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, gone);
+        Assert.Equal("forbidden", Error(e1));
+        Assert.Equal([DeviceGate.Observe, DeviceGate.Respond], ScopesOf(id));
+    }
+
+    [Fact]
+    public async Task TurnedOffAtTheComputer_AnOldAnswerDoesNotTurnAgentChatsOnAgain()
+    {
+        using var phone = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+        var body = await ScopeAssertionAsync(phone, cookie);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/scope/grant", body, cookie)).Status);
+        Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve]));
+
+        var (s, e) = await SendAsync(HttpMethod.Post, "/api/scope/grant", body, cookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, s);
+        Assert.Equal("bad-challenge", Error(e));
+        Assert.DoesNotContain(DeviceGate.Chats, ScopesOf(id));
+    }
+
+    [Fact]
+    public async Task AnAnswerToAConsentCard_OrWithoutUserVerification_OrTooLate_TurnsNothingOn()
+    {
+        using var phone = new TestAuthenticator { Counts = false };
+        var (id, cookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+
+        var (_, card) = await SendAsync(HttpMethod.Post, "/api/consent/challenge", Question("allow"), cookie);
+        var forCard = With(new { scope = "chats" }, phone.Get(card.GetProperty("challenge").GetString()!, Origin, RpId));
+        var (s1, e1) = await SendAsync(HttpMethod.Post, "/api/scope/grant", forCard, cookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, s1);
+        Assert.Equal("bad-challenge", Error(e1));
+
+        phone.Uv = false;
+        var (s2, e2) = await SendAsync(HttpMethod.Post, "/api/scope/grant", await ScopeAssertionAsync(phone, cookie), cookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, s2);
+        Assert.Equal("no-user-verification", Error(e2));
+        phone.Uv = true;
+
+        var late = await ScopeAssertionAsync(phone, cookie);
+        _time.Advance(WebApprovals.ChallengeLifetime + TimeSpan.FromSeconds(1));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/scope/grant", late, cookie)).Status);
+        Assert.DoesNotContain(DeviceGate.Chats, ScopesOf(id));
+    }
+
+    [Fact]
+    public async Task AnAnswerForOneOfTheThree_CountsForNoOther()
+    {
+        using var phone = new TestAuthenticator { Counts = false };
+        var (id, cookie) = await PairAsync(approve: true, terminal: true);
+        await RegisterAsync(phone, cookie);
+        object prompt = new { promptId = PromptId, values = new Dictionary<string, string> { ["token"] = PromptSecret } };
+        async Task<Dictionary<string, object?>> Assertion(string path, object ask)
+        {
+            var (s, challenge) = await SendAsync(HttpMethod.Post, path, ask, cookie);
+            Assert.Equal(HttpStatusCode.OK, s);
+            return phone.Get(challenge.GetProperty("challenge").GetString()!, Origin, RpId);
+        }
+        async Task Refused(string path, object ask, Dictionary<string, object?> assertion)
+        {
+            var (s, e) = await SendAsync(HttpMethod.Post, path, With(ask, assertion), cookie);
+            Assert.Equal(HttpStatusCode.Unauthorized, s);
+            Assert.Equal("bad-challenge", Error(e));
+        }
+
+        await Refused("/api/consent/answer", Question("allow"), await Assertion("/api/scope/challenge", new { scope = "chats" }));
+        await Refused("/api/prompt/answer", prompt, await Assertion("/api/scope/challenge", new { scope = "chats" }));
+        await Refused("/api/scope/grant", new { scope = "chats" }, await Assertion("/api/prompt/challenge", new { promptId = PromptId }));
+        await Refused("/api/consent/answer", Question("allow"), await Assertion("/api/prompt/challenge", new { promptId = PromptId }));
+        await Refused("/api/prompt/answer", prompt, await Assertion("/api/consent/challenge", Question("allow")));
+        Assert.Empty(_relay.Answers);
+        Assert.Empty(_relay.PromptAnswers);
+        Assert.DoesNotContain(DeviceGate.Chats, ScopesOf(id));
+    }
+
+    [Fact]
+    public async Task ARevokedDevice_OrAnotherDevicesAnswer_TurnsNothingOn()
+    {
+        using var phone = new TestAuthenticator();
+        using var tablet = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: true);
+        var (other, otherCookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+        await RegisterAsync(tablet, otherCookie);
+
+        var body = await ScopeAssertionAsync(phone, cookie);
+        var (s, e) = await SendAsync(HttpMethod.Post, "/api/scope/grant", body, otherCookie);
+        Assert.Equal(HttpStatusCode.Unauthorized, s);
+        Assert.Equal("bad-challenge", Error(e));
+        Assert.DoesNotContain(DeviceGate.Chats, ScopesOf(other));
+
+        body = await ScopeAssertionAsync(phone, cookie);
+        _host!.Auth.Revoke(id);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/scope/grant", body, cookie)).Status);
+        Assert.DoesNotContain(DeviceGate.Chats, _store.GetWebDevice(id)?.Scopes ?? []);
+    }
+
+    [Fact]
+    public async Task ASocketAlreadyOpen_MayListTheChats_OnceTheyAreTurnedOn()
+    {
+        using var phone = new TestAuthenticator();
+        var (_, cookie) = await PairAsync(approve: true);
+        await RegisterAsync(phone, cookie);
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Origin", Origin);
+        ws.Options.SetRequestHeader("Cookie", cookie);
+        using var cts = TestTimeouts.HangToken();
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{_host!.Port}/ws"), cts.Token);
+
+        // secret:list is refused to every device, so its refusal marks where the answers to what came before it end.
+        async Task<bool> ListRefusedAsync(string mark)
+        {
+            foreach (var (type, cid) in new[] { ("chat:list", "list-" + mark), ("secret:list", "end-" + mark) })
+                await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type, payload = new { correlationId = cid } })),
+                    WebSocketMessageType.Text, true, cts.Token);
+            var refused = false;
+            var buffer = new byte[64 * 1024];
+            while (true)
+            {
+                var got = await ws.ReceiveAsync(buffer, cts.Token);
+                Assert.Equal(WebSocketMessageType.Text, got.MessageType);
+                using var doc = JsonDocument.Parse(buffer.AsMemory(0, got.Count));
+                if (!doc.RootElement.TryGetProperty("payload", out var p) || !p.TryGetProperty("correlationId", out var c)) continue;
+                if (c.GetString() == "end-" + mark) return refused;
+                if (c.GetString() == "list-" + mark) refused = p.TryGetProperty("code", out var code) && code.GetString() == "forbidden";
+            }
+        }
+
+        Assert.True(await ListRefusedAsync("before"));
+        Assert.Equal(HttpStatusCode.OK,
+            (await SendAsync(HttpMethod.Post, "/api/scope/grant", await ScopeAssertionAsync(phone, cookie), cookie)).Status);
+        Assert.False(await ListRefusedAsync("after"));
     }
 
     // ---- console prompts whose answer is a secret -----------------------------------------------------------------

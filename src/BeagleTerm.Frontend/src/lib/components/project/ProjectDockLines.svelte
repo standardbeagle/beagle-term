@@ -3,7 +3,7 @@
    * The sidebar's mini project view: one compact line per active project — its ring in the shared activity
    * vocabulary, its name (and host, when it is not this computer), count badges (waiting on you, unread
    * notices, agents working, runs in flight, failed operations, terminals) and a sparkline of its last
-   * builds and tests. A line opens the project's detail panel, as a fleet line opens the Fleet panel.
+   * builds and tests. A line opens the project's page.
    *
    * Everything shown is the daemons' (project.summary, merged by host in the store); this only draws it. The unread
    * notices badge reads the daemons' post record as this window follows it (`countsWithSharedRead`), so reading a
@@ -19,7 +19,7 @@
 
   interface Props {
     projects: ProjectView[];
-    /** Opens the detail panel on a project (the window's key). */
+    /** Opens a project (the window's key). */
     onOpen: (key: string) => void;
     /** Lines shown before "N more". */
     limit?: number;
@@ -45,7 +45,7 @@
     const where = hostsOf(p);
     const badges = badgesOf(p).map((b) => b.label).join(', ');
     const asked = waitingReason(p);
-    return `${p.name}${where ? ` on ${where}` : ''}: ${ring}${asked ? `, ${asked}` : ''}; ${badges}. Open the project's details`;
+    return `${p.name}${where ? ` on ${where}` : ''}: ${ring}${asked ? `, ${asked}` : ''}; ${badges}. Open the project`;
   }
 </script>
 

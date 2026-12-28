@@ -1,0 +1,61 @@
+package main
+
+import "os"
+
+// The branches of a project whose work is not on main, as `bctl branches` (branches.go).
+
+func branchesMCPTools() []mcpTool {
+	project := str("A project key, name or path inside a checkout. Default: the project of your working directory.")
+	branch := str("The branch's name, as branch_list gives it.")
+	run := func(verb string, required ...string) func(s *mcpServer, a map[string]any) (string, error) {
+		return func(s *mcpServer, a map[string]any) (string, error) {
+			for _, name := range required {
+				if _, err := requireStr(a, name); err != nil {
+					return "", err
+				}
+			}
+			p := strArg(a, "project")
+			if p == "" {
+				wd, err := os.Getwd()
+				if err != nil {
+					return "", err
+				}
+				p = wd
+			}
+			return s.withClient(a, func(c *Client) (string, error) {
+				r, err := branchesCall(c, verb, p, strArg(a, "branch"), strArg(a, "tip"), strArg(a, "reason"))
+				return string(r), err
+			})
+		}
+	}
+	return []mcpTool{
+		{
+			Name: "branch_list",
+			Description: "The branches of a project whose work is not on main: commits, files not committed, pull request, who made it, and standing: " +
+				"leftover (untouched for a day, so no new item of the project starts until it is merged or dropped), proposed, at-work or untold. " +
+				"Dropped ones with their reason too.",
+			InputSchema: schema(map[string]map[string]any{"project": project}),
+			Annotations: readOnly,
+			handler:     run("list"),
+		},
+		{
+			Name:        "branch_merge",
+			Description: "Queue an agent, before all other items of the project, that brings a left-over branch to main. For a branch of your own: push it and follow its pull request yourself.",
+			InputSchema: schema(map[string]map[string]any{"branch": branch, "project": project}, "branch"),
+			handler:     run("merge", "branch"),
+		},
+		{
+			Name: "branch_drop",
+			Description: "Give up a branch's work, on record with the reason: its worktree, the branch and its copy on the remote go at once, and a copy of the commits and changed files is kept for 90 days, without what git ignores. " +
+				"Only when main has the same by another way or it is of no use any more. Refused while another agent works on it.",
+			InputSchema: schema(map[string]map[string]any{
+				"branch":  branch,
+				"reason":  str("Why its work is not wanted (up to 500 characters)."),
+				"tip":     str("The commit you looked at: refused if the branch has moved on. Default: the one it is at."),
+				"project": project,
+			}, "branch", "reason"),
+			Annotations: destructive,
+			handler:     run("drop", "branch", "reason"),
+		},
+	}
+}

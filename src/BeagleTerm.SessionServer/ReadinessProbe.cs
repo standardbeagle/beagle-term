@@ -173,8 +173,7 @@ internal sealed class ReadinessProbe
                 // Minimal, not CreateDefault: the question is whether a runspace can be created and
                 // opened at all. Loading every built-in command into one only to close it was the
                 // bulk of what this probe allocated.
-                using var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.Create());
-                runspace.Open();
+                using var runspace = PolicyRunspace.Open(InitialSessionState.Create());
                 try { runspace.Close(); } catch { }
                 return true;
             });

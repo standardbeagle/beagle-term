@@ -156,6 +156,9 @@ public class BackgroundWorkTests
         Assert.Equal(new ActivityClassifier.BackgroundWork(1, 1, 1, 2)
         {
             Subagents = [new ActivityClassifier.Subagent("general-purpose", "Fix the flaky test", null)],
+            // The MCP task runs elsewhere; the shell, the monitor and it are the jobs that are no agent.
+            Apart = 1,
+            Waits = "“npm run dev” and 2 more jobs",
         }, work);
     }
 

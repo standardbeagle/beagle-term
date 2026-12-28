@@ -241,7 +241,7 @@ func TestNoticePost_PlainQuestionIsAProtocolRound(t *testing.T) {
 	if p["bind"] != "process" || p["questions"].([]any)[0].(map[string]any)["kind"] != "multi" {
 		t.Fatalf("params %v", p)
 	}
-	code, out, _ = runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop", "--timeout", "1m")
+	code, out, _ = runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop", "--timeout", "1m", "--free-text")
 	if code != 0 || out != "a,b\nand more\n" {
 		t.Fatalf("wait: code=%d out=%q", code, out)
 	}
@@ -256,6 +256,9 @@ func TestNoticePost_BeagleTermOnlyFlagsKeepTheDaemonPath(t *testing.T) {
 	env.getenv = f.env("tok")
 	if (noticePost{Title: "T", Severity: "warning", Question: &noticeQuestion{}}).questionOnly() {
 		t.Fatal("severity is BeagleTerm's")
+	}
+	if (noticePost{Title: "T", Terminal: "%7", Question: &noticeQuestion{}}).questionOnly() {
+		t.Fatal("the open protocol cannot say which terminal it is about")
 	}
 	if !(noticePost{Title: "T", Question: &noticeQuestion{}}).questionOnly() {
 		t.Fatal("a plain question")

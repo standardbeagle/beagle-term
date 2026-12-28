@@ -17,10 +17,8 @@ namespace BeagleTerm.Statewalk;
 /// same with what the window knew before the last disconnect; a background connect is the connect alone. The window's connect once a host's setup is done (HostSetupResolved) is the
 /// driver's. Observed: the last ConnectionStateChanged, and what the connect being asked for may do.
 /// </summary>
-sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
+abstract class HostConnectionDriver(ModelHost host) : IScenarioDriver
 {
-    public const string Fixture = "host-connected";
-    public const string SshFixture = "ssh-host-connected";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
     private sealed record Ask(ModelHost.Connect Connect, TaskCompletionSource Answer)
@@ -72,6 +70,16 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
 
     private Ask? Open { get { lock (_gate) return _ask is { Open: true } ask ? ask : null; } }
 
+    /// <summary>A connect or the reconnect loop is still running.</summary>
+    private bool Connecting
+    {
+        get
+        {
+            lock (_gate) if (_connects.Any(c => !c.IsCompleted)) return true;
+            return !host.Loop.IsCompleted;
+        }
+    }
+
     /// <summary>Waits until the manager asks the host for a connect, or has nothing left running.</summary>
     private async Task SettleAsync()
     {
@@ -79,10 +87,13 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
         while (true)
         {
             // Read before the ask: what ends between the two reads is asked about again.
-            bool busy;
-            lock (_gate) busy = _connects.Any(c => !c.IsCompleted);
-            busy |= !host.Loop.IsCompleted || host.WatchingSetup;
-            if (Open is not null || !busy) return;
+            var busy = Connecting || host.WatchingSetup;
+            if (Open is not null)
+            {
+                // The question whether the host is set up can be out before the connect that found it missing has said so.
+                if (!(host.WatchingSetup && Connecting)) return;
+            }
+            else if (!busy) return;
             if (DateTime.UtcNow > until) throw new TimeoutException("the manager neither asked the host nor stopped");
             await Task.Delay(1);
         }
@@ -241,4 +252,16 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
             _ => "Failed",
         };
     }
+}
+
+/// <summary>models/host-connection.kdl: the rule every host shares, over the fake host.</summary>
+sealed class SharedHostConnectionDriver() : HostConnectionDriver(ModelHost.Shared())
+{
+    public const string Fixture = "host-connected";
+}
+
+/// <summary>models/host-connection-ssh.kdl: the SSH manager itself; nothing is dialled, the scenario answers each connect.</summary>
+sealed class SshHostConnectionDriver() : HostConnectionDriver(ModelHost.Ssh())
+{
+    public const string Fixture = "ssh-host-connected";
 }

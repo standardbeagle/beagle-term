@@ -23,7 +23,7 @@ import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
 import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-enter';
 import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
-import { pastedFiles } from './terminal-image-paste';
+import { filesBesideText, pastedFiles } from './terminal-image-paste';
 import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
 import { opensOnClick, registerPathLinks } from '$lib/terminal/path-links';
@@ -129,6 +129,8 @@ export interface PtyContextListener {
    * Without it, a paste does what it always did (xterm pastes the clipboard's text) and a drop is the pane's.
    */
   onAttachFiles?: (files: File[], folders: number) => void;
+  /** Files that lay beside a pasted text (a picture copied out of a page). The text was pasted; often there are none. */
+  onFilesBesideText?: (files: File[]) => void;
   /**
    * The daemon process id of the program in this terminal, for a question it asks the user (an OSC 52
    * read): the id whose ring lights while it waits (question-placement.ts).
@@ -427,7 +429,7 @@ export function createPtyInstance(
   const onPaste = (event: ClipboardEvent) => {
     if (!onAttachFiles) return;
     const files = pastedFiles(event.clipboardData);
-    if (!files.length) return;
+    if (!files.length) return context?.onFilesBesideText?.(filesBesideText(event.clipboardData));
     event.preventDefault();
     event.stopPropagation();
     onAttachFiles(files, 0);
@@ -565,11 +567,15 @@ export function calculateDimensions(
     : { cols, rows, cellWidth: 0, cellHeight: 0, measured };
 }
 
-/** The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). */
-export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
+/**
+ * The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). `all`: every row
+ * the terminal holds, for a finished block whose whole output is what is on screen.
+ */
+export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; length: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }, all = false): string[] {
   const buffer = terminal.buffer.active;
   const rows: string[] = [];
-  for (let i = buffer.viewportY; i < buffer.viewportY + terminal.rows; i++) {
+  const end = all ? buffer.length : buffer.viewportY + terminal.rows;
+  for (let i = all ? 0 : buffer.viewportY; i < end; i++) {
     const line = buffer.getLine(i);
     if (!line) break;
     const text = line.translateToString(true);

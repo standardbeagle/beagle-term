@@ -56,3 +56,10 @@ machine "Mate" {
 }
 
 invariant "arrives-once" "count(Mate, Two) == 0"
+
+variant "unprotected" expect="arrives-once" description="the receiving daemon looks an item up under the host that brings it" {
+    add "Item.handRepeat" {
+        effect machine="Mate" from="One" to="Two"
+        effect machine="Mate" from="Read" to="Two"
+    }
+}

@@ -160,6 +160,6 @@ public sealed class WebPushApiTests : IAsyncLifetime
         var manifest = await _http.GetAsync("/m/manifest.webmanifest");
         Assert.Equal(HttpStatusCode.OK, manifest.StatusCode);
         Assert.Equal("application/manifest+json", manifest.Content.Headers.ContentType?.MediaType);
-        Assert.Equal("default-src 'self'", manifest.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("default-src 'self'; img-src 'self' data:", manifest.Headers.GetValues("Content-Security-Policy").Single());
     }
 }

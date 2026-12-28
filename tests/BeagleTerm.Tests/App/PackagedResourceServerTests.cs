@@ -2,6 +2,7 @@ using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Plugins;
 using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
 
@@ -150,6 +151,91 @@ public class PackagedResourceServerTests : IDisposable
     {
         var r = await _server.ResolveAsync(url);
         Assert.Equal(status, r.Status);
+    }
+
+    // The page's own origin has no header to carry a policy, so a file on it may not be a document that runs script.
+    [Theory]
+    [InlineData("text/html")]
+    [InlineData("TEXT/HTML; charset=utf-8")]
+    [InlineData("application/xhtml+xml")]
+    [InlineData("image/svg+xml")]
+    [InlineData("text/xml")]
+    [InlineData("application/xml")]
+    [InlineData("application/javascript")]
+    [InlineData("multipart/related")]
+    [InlineData("image/svg+xml;charset=utf-8")]
+    [InlineData("image/x-anything")]
+    [InlineData("application/pdfx")]
+    public void SessionFile_ThatCouldRunScript_IsPlainText(string type)
+    {
+        var served = PackagedResourceServer.Inert(ServedContent.Ok("<p>x</p>"u8.ToArray(), type));
+        Assert.Equal("text/plain; charset=utf-8", served.HeaderContentType);
+        Assert.Equal("<p>x</p>", System.Text.Encoding.UTF8.GetString(served.Content));
+    }
+
+    [Theory]
+    [InlineData("image/png")]
+    [InlineData("video/mp4")]
+    [InlineData("audio/mpeg")]
+    [InlineData("application/pdf")]
+    [InlineData("application/octet-stream")]
+    public void SessionFile_ThatCannot_KeepsItsType(string type) =>
+        Assert.Equal(type, PackagedResourceServer.Inert(ServedContent.Ok([1], type)).ContentType);
+
+    // Not one type at all: an unknown file, which no engine shows or runs. Never the first of what it lists.
+    [Theory]
+    [InlineData("")]
+    [InlineData("image/png, text/html")]
+    [InlineData("image/png,text/html")]
+    [InlineData("text/plain; x, text/html")]
+    [InlineData("image/svg+xml,x")]
+    [InlineData("image/png; charset=utf-8, text/html")]
+    [InlineData("image/png\r\nContent-Type: text/html")]
+    [InlineData("image/png\n")]
+    [InlineData("image/png;\r\nX-A: b")]
+    [InlineData("image/png text/html")]
+    [InlineData("font/")]
+    [InlineData("/png")]
+    [InlineData("image/png/html")]
+    public void SessionFile_OfAMalformedType_IsUnknown(string type) =>
+        Assert.Equal(HostMediaType.Unknown, PackagedResourceServer.Inert(ServedContent.Ok("x"u8.ToArray(), type)).HeaderContentType);
+
+    [Theory]
+    [InlineData("IMAGE/PNG", "image/png")]
+    [InlineData("image/png; charset=binary", "image/png")]
+    public void SessionFile_IsSentTheListsOwnString(string named, string sent) =>
+        Assert.Equal(sent, PackagedResourceServer.Inert(ServedContent.Ok([1], named)).HeaderContentType);
+
+    // For the page alone: the answer has no CORS header, so a document of another origin cannot read it.
+    [Fact]
+    public async Task ThePagesHalfOfTheKey_IsServedOnItsOwnOrigin_AsNothingAScriptTagCouldRead()
+    {
+        var key = new WindowPageKey(_ => { });
+        var server = new PackagedResourceServer(Path.Combine(_root, "wwwroot"), new ViewFileServer(), _contextManager,
+            new PluginService(Path.Combine(_root, "plugins"), Path.Combine(_root, "p.kdl")), pageKeyHalf: key.OriginHalf);
+        var r = await server.ResolveAsync("beagle://app" + WindowPageKey.Route);
+        Assert.Equal(200, r.Status);
+        Assert.Equal("application/json", r.ContentType);
+        Assert.Equal(key.OriginHalf, System.Text.Encoding.UTF8.GetString(r.Content));
+        Assert.StartsWith("{\"half\":", key.OriginHalf); // a syntax error as a script
+
+        Assert.NotEqual(200, (await server.ResolveAsync("beagle://other" + WindowPageKey.Route)).Status);
+        Assert.NotEqual(key.OriginHalf, System.Text.Encoding.UTF8.GetString(
+            (await _server.ResolveAsync("beagle://app" + WindowPageKey.Route)).Content)); // a server that was given none
+    }
+
+    [Fact]
+    public async Task SessionFile_FromASession_GoesThroughTheRule()
+    {
+        _contextManager.RegisterBridgeSession("s1", new WslTransportConfig { Distro = "Ubuntu" });
+        var answer = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            content = Convert.ToBase64String("<script>1</script>"u8), mimeType = "text/html"
+        });
+        _bridgeManager.Bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, answer, null));
+        var r = await _server.ResolveAsync("beagle://app/session-file?path=/work/page.html&session=s1");
+        Assert.Equal(200, r.Status);
+        Assert.Equal("text/plain", r.ContentType);
     }
 
     [Fact]

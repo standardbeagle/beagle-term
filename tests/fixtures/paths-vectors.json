@@ -101,8 +101,12 @@
     {
       "name": "CRLF",
       "env": {},
-      "file": "plugins = /p\r\nhistory = /h/hist.txt\r\n",
+      "file": "plugins = /p\r\nhistory = /h/hist.txt\r\nscreens = /s\r\n",
       "expected": {
+        "screens": [
+          "/s",
+          "F:3"
+        ],
         "plugins": [
           "/p",
           "F:1"

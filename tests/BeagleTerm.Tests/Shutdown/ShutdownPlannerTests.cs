@@ -2,6 +2,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Events;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -23,8 +24,38 @@ public sealed class ShutdownPlannerTests
         public readonly EventBus Bus = new();
         public readonly List<BeagleEvent> Events = [];
 
-        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
-        public Task<bool> MailAsync(string processId, string text, CancellationToken ct) { Mail.Add((processId, text)); return Task.FromResult(true); }
+        public IReadOnlyList<ShutdownTerminal> Terminals()
+        {
+            var read = Live.ToList();
+            if (Interlocked.Exchange(ref OnceRead, null) is { } once) once();
+            return read;
+        }
+        /// <summary>Runs once, as the terminals have been read.</summary>
+        public Action? OnceRead;
+        /// <summary>When set, a note is not delivered before this completes.</summary>
+        public TaskCompletionSource? HoldMail;
+        public async Task<bool> MailAsync(string processId, string text, CancellationToken ct)
+        {
+            Mail.Add((processId, text));
+            if (HoldMail is { } hold) await hold.Task.WaitAsync(ct);
+            return true;
+        }
+        /// <summary>The terminals whose screen gets saved, and what happens while that takes its time.</summary>
+        public readonly HashSet<string> Saves = [];
+        public int SaveCalls;
+        public Action? WhileSaving;
+        public bool SavesScreens { get; set; } = true;
+        public void Shell(string id, string state = "idle")
+        {
+            Set(id, state);
+            Live[^1] = Live[^1] with { SavesText = true };
+        }
+        public Task<IReadOnlySet<string>> SaveScreensAsync(IReadOnlySet<string>? moved)
+        {
+            WhileSaving?.Invoke();
+            SaveCalls++;
+            return Task.FromResult<IReadOnlySet<string>>(Saves);
+        }
         public void Emit(string type, object data)
         {
             Emitted.Add((type, data));
@@ -32,6 +63,19 @@ public sealed class ShutdownPlannerTests
         }
         public void NotifyClients(string method, object payload) => Notified.Add((method, payload));
         public Task FinalStopAsync(string reason, CancellationToken ct) { FinalStops.Add(reason); return Task.CompletedTask; }
+
+        /// <summary>Its services leave when this completes, and at once when it has none; how often they were asked, and told to go on.</summary>
+        public TaskCompletionSource Services = new();
+        public int AskedToLeave, Stayed;
+        /// <summary>A service is being started and has no terminal yet.</summary>
+        public bool ServiceStarts;
+        public Task LeaveServicesAsync() { AskedToLeave++; return ServiceStarts || Live.Any(t => t.Service) ? Services.Task : Task.CompletedTask; }
+        public void StayServices() { Stayed++; Services = new(); }
+        public void Service(string id, string state)
+        {
+            Set(id, state);
+            Live[^1] = Live[^1] with { Service = true };
+        }
 
         public void Set(string id, string state)
         {
@@ -47,6 +91,300 @@ public sealed class ShutdownPlannerTests
     private static ShutdownRequest UntilIdle() => Req(ShutdownPlanner.ActionReplace, untilIdle: true);
 
     private static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    // ---- the announcement and the tick ---------------------------------------------------------------------
+
+    [Fact]
+    public async Task ATickDuringTheAnnouncement_LeavesTheFinalStopToTheAnnouncer_WhichRepliesFirst()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var announcing = planner.AnnounceAsync(Req(whenIdle: true));
+        Assert.Single(host.Mail); // told, and the note is still on its way
+
+        await planner.TickAsync();
+        Assert.Empty(host.FinalStops);
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.HoldMail.SetResult();
+        var announced = await announcing.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(host.FinalStops); // handed back, not run: the caller has its reply to write
+        Assert.NotNull(announced.FinalStop);
+        await announced.FinalStop();
+        Assert.Single(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task AnAnnouncementWhoseCallerWentAway_IsCarriedOnByTheTick()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var gone = new CancellationTokenSource();
+        var announcing = planner.AnnounceAsync(Req(whenIdle: true), gone.Token);
+        gone.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => announcing.WaitAsync(TestTimeouts.Hang));
+
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    // ---- the screens are saved before a replace proceeds ----------------------------------------------------
+
+    /// <summary>Whoever replaces the server may end it on that word, so the screens are on disk by then.</summary>
+    [Fact]
+    public async Task AReplace_SavesTheScreens_BeforeItSaysThatItProceeds()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        var saidBefore = new List<bool>();
+        host.WhileSaving = () => saidBefore.Add(host.Notified.Any(n => n.Method == ShutdownPlanner.ProceedingEvent)
+            || planner.Current()!.State == ShutdownPlanner.StateProceeding);
+
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, immediately: true));
+
+        Assert.Equal([false], saidBefore);
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    /// <summary>Saving can take seconds: an agent that goes to work meanwhile is not cut off as idle.</summary>
+    [Theory]
+    [InlineData("announced")]
+    [InlineData("tick")]
+    [InlineData("switched")]
+    public async Task AnAgentThatGoesToWorkWhileTheScreensAreSaved_IsWaitedFor(string by)
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", by == "announced" ? "idle" : "working");
+        host.WhileSaving = () => host.Set("a", "working");
+        if (by == "switched") await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace));
+        if (by == "switched") host.Set("a", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        if (by == "tick")
+        {
+            host.Set("a", "idle");
+            await planner.TickAsync();
+        }
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.WhileSaving = null;
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task ATerminalThatStartsWhileTheScreensAreSaved_IsToldAndWaitedFor()
+    {
+        var (planner, host, _) = Make();
+        host.WhileSaving = () => host.Set("a", "working");
+        await planner.AnnounceAsync(UntilIdle());
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        await planner.TickAsync();
+        Assert.Equal("a", Assert.Single(host.Mail).Id);
+    }
+
+    [Fact]
+    public async Task PreviewAndSave_SaysPerTerminalWhetherItsTextIsSaved()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.Set("b", "idle");
+        host.Saves.Add("a");
+
+        var items = (await planner.PreviewAndSaveAsync(liveUpgrade: false)).Items.ToDictionary(i => i.Id, i => i.TextSaved);
+
+        Assert.Equal(new Dictionary<string, bool?> { ["a"] = true, ["b"] = false }, items);
+        Assert.All(planner.Preview().Items, i => Assert.Null(i.TextSaved));
+        Assert.Null(planner.Current());
+    }
+
+    // ---- the question about unsaved text ---------------------------------------------------------------------
+
+    private static ShutdownRequest Asking(bool immediately = false, bool untilIdle = false)
+        => Req(ShutdownPlanner.ActionReplace, immediately: immediately, untilIdle: untilIdle) with { AskUnsaved = true };
+
+    private static string? Asked(ShutdownPlanner planner)
+        => planner.Current()!.Question is { } q ? string.Join(",", q.Shells.Select(t => t.ProcessId).Order(StringComparer.Ordinal)) : null;
+
+    /// <summary>Whatever ends the wait, a shell whose text is not saved is asked about first, and no time that passes is an answer.</summary>
+    [Theory]
+    [InlineData("immediately")]
+    [InlineData("deadline")]
+    [InlineData("idle")]
+    public async Task AReplaceThatAsks_EndsNoUnsavedShell_UntilTheUserGoesOn(string by)
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        host.Shell("b");
+        host.Saves.Add("b");
+        await planner.AnnounceAsync(Asking(by == "immediately", by == "idle"));
+        if (by == "deadline") { time.Advance(TimeSpan.FromSeconds(31)); await planner.TickAsync(); }
+        Assert.Equal("a", Asked(planner));
+
+        for (var i = 0; i < 5; i++) { time.Advance(TimeSpan.FromHours(1)); await planner.TickAsync(); }
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Contains("\"unsaved\":[{\"processId\":\"a\"", Json(planner.Current()!.Wire()));
+
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task TheAnswer_HoldsForTheShellsNamed_AndAnotherOneIsAskedAbout()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        var first = planner.Current()!.Question!.Number;
+        host.Shell("b");
+
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+
+        Assert.Equal("b", Asked(planner));
+        Assert.NotEqual(first, planner.Current()!.Question!.Number);
+        Assert.False(await planner.GoOnWithoutAsync("sd-other", ["b"]));
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task TextThatIsSavedAfterAll_LetsTheReplaceGoOnWithoutAnAnswer()
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        host.Saves.Add("a");
+        await planner.TickAsync();
+        Assert.Equal("a", Asked(planner)); // not at every tick: one try can take ten seconds
+
+        time.Advance(ShutdownPlanner.SaveAgainEvery);
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        Assert.False(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+    }
+
+    [Theory]
+    [InlineData("not asked for")]
+    [InlineData("switched off")]
+    [InlineData("an agent")]
+    [InlineData("a command")]
+    [InlineData("saved")]
+    public async Task NoQuestion(string why)
+    {
+        var (planner, host, _) = Make();
+        if (why == "a command") host.Set("a", "idle"); else host.Shell("a");
+        if (why == "an agent") host.Live[0] = host.Live[0] with { Agent = "claude" };
+        if (why == "saved") host.Saves.Add("a");
+        host.SavesScreens = why != "switched off";
+        await planner.AnnounceAsync(Asking(immediately: true) with { AskUnsaved = why != "not asked for" });
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    /// <summary>The answer can take all night: meanwhile work goes on, and once it is there the plan waits for idle again.</summary>
+    [Fact]
+    public async Task WhileItAsks_NothingIsHeld_AndAnAnswerCutsNoWorkOff()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Set("b", "idle");
+        await planner.AnnounceAsync(Asking(untilIdle: true));
+        Assert.Null(planner.Draining());
+        Assert.False(planner.HoldsQueues);
+
+        host.Set("b", "working");
+        Assert.True(await planner.GoOnWithoutAsync(planner.Current()!.Id, ["a"]));
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Null(Asked(planner));
+        Assert.True(planner.HoldsQueues);
+
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
+
+    [Fact]
+    public async Task APlanThatAsks_CanBeCancelled_AndSwitchedToIdle()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Set("b", "working");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        await planner.AnnounceAsync(UntilIdle());
+        Assert.Null(Asked(planner));
+        host.Set("b", "idle");
+        await planner.TickAsync();
+        Assert.Equal("a", Asked(planner));
+
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Null(planner.Current());
+    }
+
+    /// <summary>A try to save takes seconds. What ended the wait before the user chose "when idle" does not end the new one.</summary>
+    [Fact]
+    public async Task ChoosingToWaitForIdle_WhileATryToSaveRuns_IsKept()
+    {
+        var (planner, host, time) = Make();
+        host.Shell("a");
+        host.Set("b", "working");
+        await planner.AnnounceAsync(Asking(immediately: true));
+        host.WhileSaving = () =>
+        {
+            host.WhileSaving = null;
+            host.Saves.Add("a");
+            Assert.True(planner.AnnounceAsync(UntilIdle()).IsCompletedSuccessfully);
+        };
+        time.Advance(ShutdownPlanner.SaveAgainEvery);
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+        Assert.Null(Asked(planner));
+    }
+
+    /// <summary>Nobody would replace the server, so nobody is asked. A plan that waits for idle is taken up by the next connection.</summary>
+    [Theory]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)] // this computer's own server: no later connection takes it up
+    [InlineData(false, false, false, false)]
+    public async Task APlanThatAsks_EndsWithTheWindowThatWantedIt(bool asks, bool untilIdle, bool resumes, bool ends)
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a", "working");
+        var gone = false;
+        await planner.AnnounceAsync(Asking(untilIdle: untilIdle) with { AskUnsaved = asks, RequesterGone = () => gone, Resumes = resumes });
+        await planner.TickAsync();
+        Assert.NotNull(planner.Current());
+        gone = true;
+        await planner.TickAsync();
+        Assert.Equal(ends, planner.Current() is null);
+    }
+
+    /// <summary>"Replace now" on a plan that asks and waited for idle: from then on a yes ends working agents, and the question says so.</summary>
+    [Fact]
+    public async Task ReplaceNow_WhileItAsks_AsksAgain_ThatWorkEndsToo()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        await planner.AnnounceAsync(Asking(untilIdle: true));
+        Assert.Contains("\"cutsWork\":false", Json(planner.Current()!.Wire()));
+        await planner.AnnounceAsync(Asking(immediately: true));
+        Assert.Equal("a", Asked(planner));
+        Assert.Contains("\"cutsWork\":true", Json(planner.Current()!.Wire()));
+    }
+
+    [Fact]
+    public async Task AShellOpenedWhileTheOthersAreSaved_IsSavedToo_NotAskedAbout()
+    {
+        var (planner, host, _) = Make();
+        host.Shell("a");
+        host.Saves.Add("a");
+        host.WhileSaving = () =>
+        {
+            if (host.Live.Any(t => t.ProcessId == "b")) host.Saves.Add("b"); else host.Shell("b");
+        };
+        await planner.AnnounceAsync(Asking(immediately: true));
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+    }
 
     // ---- the dry run --------------------------------------------------------------------------------------
 
@@ -361,6 +699,105 @@ public sealed class ShutdownPlannerTests
         Assert.False(planner.Cancel(null, "window", null).Cancelled);
     }
 
+    /// <summary>A tick that is telling a late terminal has already looked at the plan and the terminals: both can change meanwhile.</summary>
+    [Fact]
+    public async Task ACancelWhileTheTickTellsALateTerminal_IsKept()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("late", "working");
+        time.Advance(TimeSpan.FromSeconds(31));
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        Assert.Contains(host.Mail, m => m.Id == "late"); // being told
+
+        Assert.True(planner.Cancel(null, "window", "changed my mind").Cancelled);
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(host.FinalStops);
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, host.Notified[^1].Method); // and nothing shows it as pending again
+    }
+
+    /// <summary>The tick looks at the plan, reads the terminals and says how it stands: a cancel in between is the last word.</summary>
+    [Fact]
+    public async Task ACancelWhileTheTickReadsTheTerminals_IsTheLastThingSaid()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("a", "needs-input"); // a change the tick has to tell
+        host.OnceRead = () => Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        await planner.TickAsync().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, host.Notified[^1].Method);
+    }
+
+    [Fact]
+    public async Task ACancelBeforeThePlanIsAnnounced_IsTheLastThingSaid()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        host.OnceRead = () => Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Null((await planner.AnnounceAsync(Req(graceSeconds: 30)).WaitAsync(TestTimeouts.Hang)).FinalStop);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, Assert.Single(host.Notified).Method);
+        Assert.Empty(host.Mail);
+    }
+
+    [Fact]
+    public async Task ACancelWhileTheAnnouncementIsMade_IsKept()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var announcing = planner.AnnounceAsync(Req(whenIdle: true));
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        host.HoldMail.SetResult();
+        Assert.Null((await announcing.WaitAsync(TestTimeouts.Hang)).FinalStop);
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+    }
+
+    [Fact]
+    public async Task AnAgentThatStartsWorkWhileTheTickTellsALateTerminal_IsWaitedFor()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(whenIdle: true));
+        host.Set("a", "idle");
+        host.Set("late", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        Assert.Contains(host.Mail, m => m.Id == "late");
+
+        host.Set("a", "working");
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(host.FinalStops);
+
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Single(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task ADeadlineLiftedWhileTheTickTellsALateTerminal_StopsNothing()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("late", "working");
+        time.Advance(TimeSpan.FromSeconds(31));
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        var lifting = planner.AnnounceAsync(Req(untilIdle: true));
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+        await lifting.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(host.FinalStops);
+        Assert.True(planner.Current()!.UntilIdle);
+    }
+
     [Fact]
     public async Task AProceedingPlan_CannotBeCancelled_AndExpiresIfNothingEndsIt()
     {
@@ -415,5 +852,120 @@ public sealed class ShutdownPlannerTests
         Assert.Equal("a b", ShutdownPlanner.Clean("a\nb"));
         Assert.Equal(ShutdownPlanner.MaxReasonChars, ShutdownPlanner.Clean(new string('x', 5000)).Length);
         Assert.Equal("shutdown requested", ShutdownPlanner.Clean("  "));
+    }
+
+    // ---- services ---------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("working")]
+    [InlineData("needs-input")]
+    public async Task An_until_idle_plan_does_not_wait_for_a_service_to_be_idle_but_for_it_to_leave(string says)
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", says);
+        await planner.AnnounceAsync(Req(untilIdle: true));
+        Assert.Equal(1, host.AskedToLeave);
+        Assert.Empty(host.Mail);
+        await planner.TickAsync();
+        Assert.Empty(host.FinalStops);
+        host.Services.SetResult();
+        await planner.TickAsync();
+        Assert.Single(host.FinalStops);
+        Assert.Equal((1, 0), (host.AskedToLeave, host.Stayed));
+    }
+
+    [Fact]
+    public async Task Services_are_asked_in_time_for_the_deadline_and_do_not_move_it()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30, whenIdle: true));
+        await planner.TickAsync();
+        Assert.Equal(0, host.AskedToLeave);
+        time.Advance(TimeSpan.FromSeconds(30) - ShutdownPlanner.ServicesLeave);
+        await planner.TickAsync();
+        Assert.Equal(1, host.AskedToLeave);
+        Assert.Empty(host.FinalStops);
+        time.Advance(ShutdownPlanner.ServicesLeave);
+        await planner.TickAsync(); // they never left
+        Assert.Single(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task Services_run_again_when_the_plan_is_cancelled_or_waits_for_work_again()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        host.Set("a", "idle");
+        var plan = (await planner.AnnounceAsync(Req(untilIdle: true))).Plan;
+        host.Set("a", "working");
+        await planner.TickAsync();
+        Assert.Equal((1, 1), (host.AskedToLeave, host.Stayed));
+        Assert.NotNull(planner.Draining()); // so they must be startable while it drains
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Equal((2, 1), (host.AskedToLeave, host.Stayed));
+        Assert.True(planner.Cancel(plan.Id, "window", null).Cancelled);
+        Assert.Equal(2, host.Stayed);
+        Assert.Empty(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task The_texts_are_not_saved_again_on_every_tick_while_services_leave()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        var saves = host.SaveCalls;
+        for (var i = 0; i < 5; i++) await planner.TickAsync();
+        Assert.Equal((1, saves), (host.AskedToLeave, host.SaveCalls));
+    }
+
+    [Fact]
+    public async Task A_stop_with_nothing_running_waits_only_for_a_service_that_was_just_starting()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.ServiceStarts = true;
+        await planner.AnnounceAsync(Req(graceSeconds: 600));
+        await planner.TickAsync();
+        host.Service("s", "idle"); // it came, and was asked
+        await planner.TickAsync();
+        Assert.Equal((1, 0, 0), (host.AskedToLeave, host.Stayed, host.FinalStops.Count));
+        host.Services.SetResult();
+        await planner.TickAsync();
+        Assert.Single(host.FinalStops);
+        Assert.Equal(0, host.Stayed);
+    }
+
+    [Fact]
+    public async Task A_second_ask_starts_no_service_again_under_a_plan_that_proceeds()
+    {
+        var (host, time) = (new FakeHost(), new FakeTimeProvider());
+        using var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Service("s", "idle");
+        await planner.AnnounceAsync(UntilIdle());
+        host.Services.SetResult();
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, immediately: true));
+        await planner.TickAsync();
+        Assert.Equal((1, 0), (host.AskedToLeave, host.Stayed));
+    }
+
+    [Fact]
+    public async Task An_immediate_stop_does_not_wait_for_services()
+    {
+        var host = new FakeHost();
+        using var planner = new ShutdownPlanner(host, new FakeTimeProvider(), startTimer: false);
+        host.Service("s", "idle");
+        var announced = await planner.AnnounceAsync(Req(immediately: true));
+        Assert.NotNull(announced.FinalStop);
+        Assert.Equal(0, host.AskedToLeave);
     }
 }

@@ -816,8 +816,8 @@ public partial class MessageRpcTests
         return window;
     }
 
-    private static Task<bool> NoteAsync(Host near) =>
-        near.Rig.Handler.SendFromDaemonToHostAsync(Far, "p-mate", "BeagleTerm", "your run uses too much now", CancellationToken.None);
+    private static async Task<bool?> NoteAsync(Host near) =>
+        await near.Rig.Handler.SendFromDaemonToHostAsync(Far, "p-mate", "BeagleTerm", "your run uses too much now", CancellationToken.None);
 
     private static async Task<bool> ClaimsAsync(Link window, string id) =>
         (await window.SendRequestAsync("delivery.claim", new { window = true, id })).Result!.Value.GetProperty("granted").GetBoolean();
@@ -863,7 +863,7 @@ public partial class MessageRpcTests
         Assert.Empty(near.Store.Pending(far.Id, daemon: near.Rig.Handler.DaemonId).Items);
         Assert.False(sending.IsCompleted);
         window.Dispose();
-        Assert.False(await sending.WaitAsync(Bound)); // its courier went without a report: nobody can say
+        Assert.Null(await sending.WaitAsync(Bound)); // its courier went without a report: nobody can say
         Assert.Empty(near.Store.Pending(far.Id, daemon: near.Rig.Handler.DaemonId).Items);
 
         using var second = await CourierByHandAsync(near, far);

@@ -4,8 +4,9 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
 /// The one door from the daemon to a fleet tool's process: tman, fleet-run, and the ssh or wsl that reaches them on another
-/// machine. Every place that starts one (<see cref="TmanExec.RunProcessAsync"/>, <see cref="ProcessHoldLauncher"/>, the
-/// poller's <c>tman watch</c>) asks it first.
+/// machine. The user's <see cref="FleetFixer"/> goes through it too. Every place that starts one
+/// (<see cref="TmanExec.RunProcessAsync"/>, <see cref="ProcessHoldLauncher"/>, the poller's <c>tman watch</c>,
+/// <see cref="FleetFixer.Start"/>) asks it first.
 /// <para>
 /// The test assembly closes it before any test runs, so no test can reach a real runner, whatever transport it wires in: a
 /// test runs on a fleet runner, and a <c>tman kill</c> there would end somebody's run. A refused start is answered as a

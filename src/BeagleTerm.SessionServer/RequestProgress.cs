@@ -40,33 +40,39 @@ internal sealed class RequestProgress : IAsyncDisposable
     private readonly Task _ticker;
     private int _disposed;
 
-    private RequestProgress(ServerClient client, object? id, string method, CancellationToken ct)
+    private RequestProgress(ServerClient client, object? id, string method, TimeProvider time, CancellationToken ct)
     {
         var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, ct);
-        _ticker = TickAsync(client, id, method, linked);
+        _ticker = TickAsync(client, id, method, time, linked);
     }
 
     /// <summary>
     /// Starts heartbeating for <paramref name="request"/>. Notifications carry no id, so there is
-    /// nothing to heartbeat for them — the caller is not waiting on a response.
+    /// nothing to heartbeat for them — the caller is not waiting on a response. <paramref name="time"/>
+    /// is the clock the ticks are scheduled on (the system clock unless a test drives it).
     /// </summary>
     public static RequestProgress? Begin(ServerClient client, JsonRpcRequest request,
-        CancellationToken ct)
-        => request.IsNotification ? null : new RequestProgress(client, request.Id, request.Method, ct);
+        CancellationToken ct, TimeProvider? time = null)
+        => request.IsNotification
+            ? null
+            : new RequestProgress(client, request.Id, request.Method, time ?? TimeProvider.System, ct);
 
     private static async Task TickAsync(ServerClient client, object? id, string method,
-        CancellationTokenSource linked)
+        TimeProvider time, CancellationTokenSource linked)
     {
         try
         {
-            var started = DateTime.UtcNow;
+            var started = time.GetUtcNow();
             var delay = FirstTick;
             while (!linked.IsCancellationRequested)
             {
-                await Task.Delay(delay, linked.Token);
+                // Nearly every request ends inside the first delay. Its cancellation is an answer here, not an
+                // exception: thrown and caught, it was most of what a request allocated.
+                await Task.Delay(delay, time, linked.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (linked.IsCancellationRequested) return;
                 delay = Interval;
 
-                var elapsedMs = (long)(DateTime.UtcNow - started).TotalMilliseconds;
+                var elapsedMs = (long)(time.GetUtcNow() - started).TotalMilliseconds;
                 var line = JsonRpcProtocol.SerializeNotification(
                     "$/progress", new { id, method, elapsedMs });
                 await client.WriteLineAsync(line, linked.Token);

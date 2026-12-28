@@ -121,6 +121,7 @@ func init() {
 		{name: "shutdown", run: cmdShutdown},
 		{name: "procs", run: cmdProcs},
 		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
+		{name: "service", aliases: []string{"services"}, run: cmdService},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -133,10 +134,12 @@ func init() {
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
 		{name: "backlog", run: cmdBacklog},
+		{name: "branches", run: cmdBranches},
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
 		{name: "machines", run: cmdMachines},
+		{name: "accounts", run: cmdAccounts},
 		{name: "docs", run: cmdDocs},
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
@@ -183,20 +186,23 @@ Usage:
   bctl status set|clear|list   This terminal's status-bar items (bctl status help)
   bctl action register|list|run|remove|get|result   Commands in the window's menus and palette, run on
                                this host when the user chooses one (bctl action help)
-  bctl agent-here new|remove   Start an agent in a fresh worktree / remove a worktree, asking first
-                               (what the bundled New agent here and Remove this worktree actions run)
+  bctl agent-here start|new|remove   Start an installed agent in a folder / in a fresh worktree, or remove a
+                               worktree, asking first (what the bundled Start an agent, New agent here and
+                               Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
-                                window (replaced in place on each publish); widget remove <name>, widget list
+                                window (replaced in place on each publish); widget pick <name>, remove <name>, list
   bctl report                  Open the problem-report form in the running window
   bctl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
                                     you review it and pick where it goes. With no window, prints a GitHub issue link
   bctl send <type> <json>      Send an arbitrary message
-  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--service] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--rerun] [--once] [--service] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;
-                                "--end-with-parent" ends it with its parent instead; "--once": never re-run
-                                after a server replace cuts it off - deploys, pushes; "--service": it never ends - a
-                                watcher, a feed, a local server - so tman books it as a service, not a queued run)
+                                "--end-with-parent" ends it with its parent instead; "--rerun": run it again by itself
+                                if the session server stops while it runs - without it, it stays ended; "--once":
+                                never, whatever else is given; "--service": it never ends - a watcher, a feed, a
+                                local server - so tman books it as a service, not a queued run; with "--restart always|on-failure|never"
+                                and "--name <name>" it is declared instead, as bctl service add does)
   bctl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   bctl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,
@@ -269,7 +275,9 @@ Usage:
   bctl op list [--running]     List operations the session server knows (works with the GUI closed)
   bctl op get <id>             Read one operation: state, exit code, output tail
   bctl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
-                                (124 still running, 125 unknown, 130 cancelled)
+                                (122 cut off: the session server stopped while it ran, and it was not run again;
+                                124 still running, 125 unknown, 130 cancelled,
+                                75 no place on the session server: the run goes on)
   bctl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   bctl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   bctl term read <id> [--json]         The visible screen as plain text
@@ -299,6 +307,8 @@ Usage:
   bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
                                 keep running (a status-bar feed, a watcher): started once, restarted after a crash,
                                 stopped and reported after three crashes in ten minutes (bctl addon --help)
+  bctl service list|add|stop|start|restart|remove|attach   Long-running programs this host's session server keeps
+                                running by a restart rule, through crashes, updates and reboots (bctl service --help)
   bctl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (bctl events --help)
   bctl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,
@@ -311,8 +321,9 @@ Usage:
   bctl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
                                 project's notice queue in the window, so they are not lost in scrollback
                                 (bctl notice --help)
-  bctl backlog add|list|remove|move|pause|resume|retry|source   Queue agent sessions (claude, agy) for a project;
+  bctl backlog add|list|remove|move|pause|resume|limit|retry|source   Queue agent sessions (claude, agy) for a project;
                                 this host's session server starts each when there is room (bctl backlog --help)
+  bctl branches [merge|drop]    The work of a project that is not on main; bring it there or give it up on record
   bctl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
                                 Ask the user and print their answer, through the open Program Question
                                 Protocol (any terminal that implements it); same as program-ask (--help)
@@ -328,8 +339,14 @@ Usage:
                                 its open issues, on GitHub, and its worktrack tasks, from one shared read
   bctl project attention [PROJECT [--refresh]] [--json]   What waits for the user, here or in one project, and what
                                 an agent should pick up (stuck pull requests, notices, quiet agents)
+  bctl project overview [--refresh] [--json]   Every project of this host: what waits, what is under way and how
+                                far it is, and what is likely to merge next
+  bctl project goals [PROJECT] [--json]   The user's goals and the work under each
+  bctl project suggest-goal TITLE | --goal ID   Suggest which goal this terminal's work serves; the user decides
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
+  bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and
+                                whether it runs out before
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (bctl docs --help)
   bctl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this
@@ -402,5 +419,5 @@ func outputJSON(v any, pretty bool) {
 
 func fatal(msg string) {
 	fmt.Fprintf(os.Stderr, "bctl: %s\n", msg)
-	os.Exit(1)
+	os.Exit(exitStatusFor(msg))
 }

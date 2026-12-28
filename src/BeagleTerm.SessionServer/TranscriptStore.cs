@@ -35,6 +35,10 @@ internal sealed record TranscriptHeader
     public bool? Synthesized { get; init; }
     /// <summary>A resume record's model (written only by the removed Copilot SDK surface). Null otherwise.</summary>
     public string? Model { get; init; }
+    /// <summary>A chat queue's: why it was paused, or <see cref="ChatQueueStore.Running"/>. Null from a server that did not write it.</summary>
+    public string? QueueState { get; init; }
+    /// <summary>A chat queue's: the ids the chat had before, whose files were still there when this one was written. Null when there were none.</summary>
+    public IReadOnlyList<string>? FormerKeys { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 
@@ -178,7 +182,20 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private long _queuedAppendBytes;
     private long _queuedControlBytes;
     private long _dropped;
+    private long _sayDroppedAt = long.MinValue;
     private int _disposed;
+
+    /// <summary>
+    /// Live path → output its file does not have and does not say yet (a disk that refused, or <see cref="_refused"/>). A marked append
+    /// writes that first: a mark never vouches for output that is not there.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _missing = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Live path → output the queue did not take. It is missing behind what is queued already, so the next append that is
+    /// taken carries it (<see cref="AppendOp.MissingBefore"/>), and the writer learns of it in its place.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _refused = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The first control (reset, delete, header update) that failed since the last flush. Writer
@@ -195,10 +212,17 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
         /// <summary>Completed when the writer has applied a control op, faulted if it failed.</summary>
         public TaskCompletionSource? Ack { get; init; }
+        /// <summary>The caller keeps trying until it lands, so a failure is its own and not the next flush's.</summary>
+        public bool CallerTriesAgain { get; init; }
     }
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
-    private sealed record AppendOp(string Path, byte[] Bytes) : Op;
+    /// <summary><paramref name="Raw"/>: how much output it stands for. <paramref name="Marked"/>: it says that all output up to a place is in the file.</summary>
+    private sealed record AppendOp(string Path, byte[] Bytes, int Raw = 0, bool Marked = false) : Op
+    {
+        /// <summary>Output that belongs in front of this and was never queued.</summary>
+        public long MissingBefore { get; set; }
+    }
     private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0,
         bool Continue = false) : Op;
     private sealed record DeleteOp(string Path) : Op;
@@ -297,11 +321,15 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// does — so a caller can take the reset's place in the queue under its own lock, and only
     /// then commit the state the rewrite describes. Not an async method for that reason.
     /// </summary>
+    /// <param name="callerTriesAgain">
+    /// The caller writes again until it lands: a failure is told to it alone. Else the next <see cref="FlushAsync"/> reports it too,
+    /// which may be somebody waiting for another transcript.
+    /// </param>
     public Task ResetAsync(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool callerTriesAgain = false)
     {
         var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Enqueue(BuildReset(kind, key, header, lines) with { Ack = ack });
+        Enqueue(BuildReset(kind, key, header, lines) with { Ack = ack, CallerTriesAgain = callerTriesAgain });
         return ack.Task.WaitAsync(ct);
     }
 
@@ -322,7 +350,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         // about bytes, since one char is up to three.
         if (line.Length > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
             return;
         }
         var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
@@ -330,7 +358,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         // with the rest on the next overflow, never refused for being large.
         if (bytes.Length > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
             return;
         }
         Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
@@ -342,18 +370,42 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// escape and is ASCII, so its UTF-8 is its chars), encoded straight into the queued record
     /// with no string in between. A pipes process's per-chunk transcript line.
     /// </summary>
-    public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw)
+    /// <param name="mark">A <see cref="PtyHost.PipeStreamMark"/> to stand right behind it: written with it or not at all.</param>
+    public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw, string? mark = null)
     {
         var encoded = (long)System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(raw.Length) + 1;
         if (encoded > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
+            Add(_refused, PathFor(kind, key), raw.Length);
             return;
         }
-        var bytes = new byte[encoded];
+        var bytes = new byte[encoded + (mark is null ? 0 : mark.Length + 1)];
         System.Buffers.Text.Base64.EncodeToUtf8(raw, bytes, out _, out var written);
-        bytes[written] = (byte)'\n';
-        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
+        bytes[written++] = (byte)'\n';
+        if (mark is not null)
+        {
+            written += Encoding.ASCII.GetBytes(mark, bytes.AsSpan(written));
+            bytes[written] = (byte)'\n';
+        }
+        Enqueue(new AppendOp(PathFor(kind, key), bytes, raw.Length, mark is not null) { Weight = bytes.Length });
+    }
+
+    private static void Add(System.Collections.Concurrent.ConcurrentDictionary<string, long> to, string path, long bytes)
+    {
+        if (bytes > 0) to.AddOrUpdate(path, bytes, (_, was) => was + bytes);
+    }
+
+    /// <summary>
+    /// Appends a <see cref="PtyHost.PipeStreamMark"/> alone. The task completes when it is in the file, after every line
+    /// appended before it, and faults if it is not. Takes its place in the queue before it returns.
+    /// </summary>
+    internal Task AppendMarkAsync(string kind, string key, string mark)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bytes = Encoding.ASCII.GetBytes(mark + "\n");
+        Enqueue(new AppendOp(PathFor(kind, key), bytes, Marked: true) { Weight = bytes.Length, Ack = ack });
+        return ack.Task;
     }
 
     /// <summary>Deletes a transcript: its live file and its archive.</summary>
@@ -364,8 +416,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// it could not be removed. Use this when the caller keeps state it can only drop once the
     /// delete has actually happened.
     /// </summary>
-    public Task DeleteAsync(string kind, string key, CancellationToken ct = default)
-        => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)), ct);
+    /// <param name="callerTriesAgain">As in <see cref="ResetAsync"/>.</param>
+    public Task DeleteAsync(string kind, string key, CancellationToken ct = default, bool callerTriesAgain = false)
+        => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)) { CallerTriesAgain = callerTriesAgain }, ct);
 
     /// <summary>
     /// Deletes the lines <paramref name="keep"/> answers false for, from the live file and its archive: the user cleared
@@ -391,7 +444,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// <summary>
     /// Waits for prior queued writes. Throws if the bounded queue cannot accept the barrier, and
     /// with the failure of any reset, delete or header update since the previous flush — a flush
-    /// that succeeds means those reached the disk.
+    /// that succeeds means those reached the disk. Not of one whose caller tries again itself.
     /// </summary>
     public async Task FlushAsync(CancellationToken ct = default)
     {
@@ -424,6 +477,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     public Task<RecoveredTranscript?> LoadAsync(string kind, string key, CancellationToken ct = default)
         => LoadAsync(kind, key, includeArchive: false, ct);
+
+    /// <summary>The same by path, for a file whose key is not known because it could not be read (<see cref="FilesOf"/>).</summary>
+    internal async Task<RecoveredTranscript?> LoadFileAsync(string path)
+    {
+        var tcs = new TaskCompletionSource<RecoveredTranscript?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new ReadOp(path, tcs));
+        return await tcs.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>The live files of a kind. Throws when the folder is there and cannot be listed.</summary>
+    internal string[] FilesOf(string kind)
+    {
+        try { return Directory.GetFiles(Path.Combine(_root, SafeKind(kind)), "*.jsonl"); }
+        catch (DirectoryNotFoundException) { return []; }
+    }
 
     /// <summary>
     /// <see cref="LoadAsync(string,string,CancellationToken)"/>, with <paramref name="includeArchive"/>
@@ -565,6 +633,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private void Enqueue(Op op)
     {
+        if (op is AppendOp next && _refused.TryRemove(next.Path, out var before)) next.MissingBefore = before;
         var isAppend = op is AppendOp;
         var queueFull = false;
         if (Volatile.Read(ref _disposed) == 0)
@@ -576,7 +645,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
             var limit = isAppend ? _maxQueuedAppendBytes : _maxQueuedControlBytes;
             if (Interlocked.Add(ref queued, op.Weight) <= limit)
             {
-                if (_queue.Writer.TryWrite(op)) return;
+                if (_queue.Writer.TryWrite(op))
+                {
+                    if (op is DeleteOp deleted) _refused.TryRemove(deleted.Path, out _);
+                    return;
+                }
                 queueFull = true;
             }
             Interlocked.Add(ref queued, -op.Weight);
@@ -585,12 +658,30 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
         if (isAppend)
         {
-            Interlocked.Increment(ref _dropped);
+            if (op is AppendOp refused)
+            {
+                Dropped(refused.Path, Volatile.Read(ref _disposed) == 1 ? "the store is closed" : "too much waits to be written");
+                Add(_refused, refused.Path, refused.MissingBefore + refused.Raw);
+            }
+            op.Ack?.TrySetException(new IOException("The transcript queue did not take the line"));
             return;
         }
         // Controls never disappear silently and never wait behind an unbounded list of producers.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
         throw new InvalidOperationException("Transcript queue is full; control operation was not accepted");
+    }
+
+    /// <summary>
+    /// A line that is not kept is counted, and said in the log: a replay has a hole there. Once a minute for the whole store,
+    /// as a flood refuses very many.
+    /// </summary>
+    private void Dropped(string path, string why)
+    {
+        var dropped = Interlocked.Increment(ref _dropped);
+        var now = Environment.TickCount64;
+        var next = Volatile.Read(ref _sayDroppedAt);
+        if (now < next || Interlocked.CompareExchange(ref _sayDroppedAt, now + 60_000, next) != next) return;
+        ServerLog.Log($"transcript {Path.GetFileName(Path.GetDirectoryName(path))}/{Path.GetFileNameWithoutExtension(path)}: a line was not kept, {why}; {dropped} so far in all transcripts");
     }
 
     private void Release(Op op)
@@ -734,7 +825,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     // Lines are opaque to the store but the file is line-framed, so an embedded newline in a
     // caller's line must not become two lines. JSON payloads never contain a raw newline; a
     // base64 chunk never does either; this is belt and braces for anything else.
-    private static string Escape(string line) => line.Contains('\n') || line.Contains('\r')
+    // One that begins with the escape's own mark is escaped too: read back as it stands, it would lose that character.
+    private static string Escape(string line) => line.Contains('\n') || line.Contains('\r') || line.StartsWith('\u0001')
         ? line.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n").Insert(0, "\u0001")
         : line;
 
@@ -771,7 +863,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadOp read: read.Done.TrySetException(ex); break;
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
-                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp: _controlFailure ??= ex; break;
+                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp when !op.CallerTriesAgain: _controlFailure ??= ex; break;
+                        case AppendOp append: Add(_missing, append.Path, append.Raw); break;
                     }
                     op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
@@ -780,6 +873,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>Test seam: called on the writer task before an append to a path is written; throwing is a disk that refuses it.</summary>
+    internal Action<string>? AppendingForTests { get; set; }
 
     private void Apply(Op op)
     {
@@ -805,6 +901,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             case DeleteOp del:
                 _sizes.Remove(del.Path);
                 _archiveRetryAt.Remove(del.Path);
+                _missing.TryRemove(del.Path, out _);
                 // No Exists guard: Exists answers false for an access or I/O error too, which
                 // acknowledged a delete that never happened. Delete is already a no-op for a
                 // missing file; only a missing DIRECTORY throws, and that is absence as well.
@@ -861,7 +958,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     // unreadable anyway, and resurrecting a deleted transcript is the bug.
                     return;
                 }
+                Add(_missing, append.Path, append.MissingBefore);
                 var bytes = append.Bytes;
+                var missing = append.Marked && _missing.TryGetValue(append.Path, out var lost) ? lost : 0;
+                if (missing > 0) bytes = [.. Encoding.ASCII.GetBytes(Convert.ToBase64String(PtyHost.PipeStreamMark.Gap(missing)) + "\n"), .. bytes];
                 if (size + bytes.Length > _maxFileBytes && ArchiveAllowed(append.Path))
                 {
                     // The move leaves room for the incoming record rather than assuming that
@@ -872,8 +972,25 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     if (size < 0) return;
                 }
                 using (var fs = SharedFile.OpenAppend(append.Path))
-                    fs.Write(bytes);
+                {
+                    var end = fs.Length;
+                    try
+                    {
+                        AppendingForTests?.Invoke(append.Path);
+                        fs.Write(bytes);
+                        fs.Flush();
+                    }
+                    catch
+                    {
+                        // A full disk can take the first part of it. Left there, the next line would go on in the same one,
+                        // and half a stream mark names another place.
+                        try { fs.SetLength(end); } catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException) { }
+                        _sizes.Remove(append.Path);
+                        throw;
+                    }
+                }
                 TrackSize(append.Path, size + bytes.Length);
+                if (missing > 0) _missing.AddOrUpdate(append.Path, 0, (_, was) => was - missing);
                 break;
             }
         }
@@ -948,7 +1065,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         {
             // A cut at a chunk boundary is a cut wherever a read happened to end. If the chunk
             // archived last did not end a protocol line, archive through the next newline.
-            var torn = !LineChunks.EndsWithNewline(lines[start - 1]);
+            // A stream mark is no chunk: the one before it is what was archived last.
+            var last = start - 1;
+            while (last > 0 && PtyHost.PipeStreamMark.Is(lines[last])) last--;
+            var torn = !LineChunks.EndsWithNewline(lines[last]);
             while (torn && start < lines.Count)
             {
                 var cut = LineChunks.TrimThroughNewline(lines[start], out var rest, out var restBytes);

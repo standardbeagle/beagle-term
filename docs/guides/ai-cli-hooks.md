@@ -80,7 +80,8 @@ notifications keeps only the newest 8 and delivers them once.
 
 A terminal started by a session server on Linux (WSL, SSH hosts, a Linux desktop) has a fresh
 random `OSC7577_TOKEN` in its environment. A program that reports with it tells BeagleTerm how
-to bring it back after the session server restarts. The daemon judges each report:
+to bring it back after the session server restarts. This is revision 0.6 (2026-12-01); what 0.6 adds,
+paths on Windows, does not apply, because no Windows host offers the token. The daemon judges each report:
 
 - The MAC must match the token, checked in constant time. The report's `time` must be within 60s
   of the host clock.
@@ -96,7 +97,8 @@ or you close it. It survives the daemon restarting: it is kept in the daemon's t
 (`transcripts/resume/`) on the host that ran it.
 
 After a restart, the lost terminal's marker offers **Resume** instead of **Restart**. Resume runs
-that argv in that directory as a new terminal in the same place. Nothing is relaunched
+that argv in that directory as a new terminal in the same place. A directory that no
+longer exists refuses the start, and a start that failed is not tried again. Nothing is relaunched
 automatically. Without a record, the marker offers Restart, which runs the recorded command line.
 The token is a secret: it never appears in logs, events or RPC replies, and `bctl` never
 prints it. A daemon that runs as root, or on a host where owners cannot be checked (macOS,

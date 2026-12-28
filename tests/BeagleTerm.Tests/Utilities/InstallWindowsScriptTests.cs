@@ -20,7 +20,7 @@ namespace BeagleTerm.Tests.InstallerScript;
 /// </para>
 ///
 /// <para>
-/// The tests are five classes over this base, grouped by what they exercise. A class is one xUnit collection, so
+/// The tests are six classes over this base, grouped by what they exercise. A class is one xUnit collection, so
 /// its tests run one after another: as one class, these 21 tests (about 14 s each, mostly waiting on stand-in
 /// processes, retries and relaunches) were a 5-minute serial chain under the rest of the suite. The installer
 /// finds processes by install directory and each test has its own temp root, so the classes run side by side.
@@ -250,8 +250,8 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
         var count = Path.Combine(_root, "install-calls.txt");
         var script = path ?? Path.Combine(_root, "fake-install.ps1");
         File.WriteAllText(script, $$"""
-            param([string]$Source, [switch]$CloseGui, [string]$Instance)
-            Add-Content -LiteralPath '{{count}}' -Value "call -Source $Source $(if ($CloseGui) { '-CloseGui' })"
+            param([string]$Source, [switch]$CloseGui, [string]$Instance, [string]$ExpectInstalled, [string]$ExpectSource, [string]$WebLaunchesFile)
+            Add-Content -LiteralPath '{{count}}' -Value "call -Source $Source $(if ($CloseGui) { '-CloseGui' }) installed=$ExpectInstalled source=$ExpectSource web=$WebLaunchesFile"
             if (@(Get-Content -LiteralPath '{{count}}').Count -le {{refusals}}) { [Console]::Error.WriteLine('ERROR: BeagleTerm is running'); exit 3 }
             exit 0
             """);
@@ -324,7 +324,7 @@ public sealed class InstallGuiCloseTests : InstallWindowsScriptTestBase
         var (code, output) = RunInstaller(home, source, "-CloseGui");
 
         Assert.True(code == 0, output);
-        Assert.False(AnyGuiAlive());
+        Assert.False(AnyGuiAlive(), $"the install left the GUI running\n{output}");
         // The stand-in has neither an exit event nor a window, so the log must say it was killed.
         Assert.Contains("KILLED", output);
         Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
@@ -450,6 +450,169 @@ public sealed class InstallSwapRecoveryTests : InstallWindowsScriptTestBase
     }
 }
 
+/// <summary>What an install does when another one ran, or runs, between a push's look at the machine and its swap.</summary>
+public sealed class InstallWindowsAfterAnotherInstallTests : InstallWindowsScriptTestBase
+{
+    /// <summary>
+    /// A push compares commits under a lock that ends with the push, while an install it started can go on. The install
+    /// is told what the push saw and replaces nothing when another build is there by then (push-windows-order model).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("none")]
+    [InlineData("unmarked")]
+    [InlineData("1111111111111111111111111111111111111111")]
+    public void AnInstallThatFindsAnotherBuildThanItsPushSawReplacesNothing(string seen)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        File.WriteAllText(Path.Combine(app, "build-commit"), new string('2', 40) + "\n");
+
+        var (code, output) = RunInstaller(home, source, "-ExpectInstalled", seen);
+
+        Assert.True(code == 1, output);
+        Assert.Contains("Another build was installed meanwhile", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        Assert.False(Directory.Exists(app + ".new"));
+    }
+
+    [SkippableTheory]
+    [InlineData(null, "unmarked")]
+    [InlineData("2222222222222222222222222222222222222222", "2222222222222222222222222222222222222222")]
+    [InlineData("2222222222222222222222222222222222222222 changed", "2222222222222222222222222222222222222222")]
+    [InlineData("not a commit", "unreadable")]
+    public void AnInstallThatFindsWhatItsPushSawGoesOn(string? installed, string seen)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        if (installed is not null) File.WriteAllText(Path.Combine(app, "build-commit"), installed + "\n");
+
+        var (code, output) = RunInstaller(home, source, "-ExpectInstalled", seen);
+
+        Assert.True(code == 0, output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+    }
+
+    /// <summary>
+    /// The web host record is read under the install lock and after an interrupted swap was put back: read any earlier,
+    /// the one in the restored directory is missed, and the web host stays off.
+    /// </summary>
+    [SkippableFact]
+    public void TheWebHostRecordOfAnInterruptedInstallIsCarriedOver()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        File.WriteAllText(Path.Combine(source, "beagle-web.exe"), "x");
+        File.WriteAllText(Path.Combine(app, "web-restart.json"), """{"launches":[{"arguments":"--serve --port 5297"}]}""");
+        Directory.Move(app, app + ".old");
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 0, output);
+        Assert.Contains("--serve --port 5297", File.ReadAllText(Path.Combine(app, "web-restart.json")));
+    }
+
+    /// <summary>
+    /// The next push replaces the package folder while an install that outlived its push still stages from it: the push
+    /// mark is away during that sync and is the other push's after it.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("22222222222222222222222222222222")]
+    public void AnInstallWhosePackageWasReplacedMeanwhileReplacesNothing(string? now)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        var mark = Path.Combine(source, "push-mark");
+        if (now is not null) File.WriteAllText(mark, now + "\n");
+        var sent = new string('1', 32);
+
+        var (code, output) = RunInstaller(home, source, "-ExpectSource", sent);
+
+        Assert.True(code == 1, output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        Assert.False(Directory.Exists(app + ".new"));
+
+        File.WriteAllText(mark, sent + "\n");
+        (code, output) = RunInstaller(home, source, "-ExpectSource", sent);
+        Assert.True(code == 0, output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        Assert.False(File.Exists(Path.Combine(app, "push-mark")));
+        Assert.True(File.Exists(mark)); // a retry of this push's install needs it
+    }
+
+    /// <summary>
+    /// Two builds with uncommitted changes name the same commit. The second one's push replaces the package once the first
+    /// one's install has staged it; the files keep their sizes, so only the push mark tells the two packages apart.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInstallWhosePackageWasReplacedByAnotherOfTheSameCommitReplacesNothing(bool link)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        string sent = new('1', 32), next = new('2', 32);
+        File.WriteAllText(Path.Combine(source, "build-commit"), new string('3', 40) + " changed\n");
+        File.WriteAllText(Path.Combine(source, "push-mark"), sent + "\n");
+        var hook = Path.Combine(_root, "next-push.ps1");
+        // As a push does it: the mark away, the changed file renamed over the old one, its own mark last.
+        File.WriteAllText(hook, $$"""
+            Remove-Item -LiteralPath '{{source}}\push-mark'
+            [IO.File]::WriteAllText('{{source}}\next', 'NEW-VERSION')
+            [IO.File]::Move('{{source}}\next', '{{source}}\BeagleTerm.exe', $true)
+            [IO.File]::WriteAllText('{{source}}\push-mark', "{{next}}`n")
+            """);
+
+        var (code, output) = RunInstaller(home, source,
+            ["-ExpectSource", sent, "-AfterStageHook", hook, .. link ? new[] { "-LinkSource" } : []]);
+
+        Assert.True(code == 1, output);
+        Assert.Contains(next, output); // the refusal names the mark it found; PowerShell wraps the sentence around it
+        Assert.Equal("NEW-VERSION", File.ReadAllText(Path.Combine(source, "BeagleTerm.exe"))); // the hook ran
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        Assert.False(Directory.Exists(app + ".new"));
+    }
+
+    /// <summary>The copy began with another push's package, although the folder has the expected mark by the end.</summary>
+    [SkippableFact]
+    public void AnInstallThatStagedAnotherPushsMarkReplacesNothing()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        string sent = new('1', 32), other = new('2', 32);
+        var mark = Path.Combine(source, "push-mark");
+        File.WriteAllText(mark, other + "\n");
+        var hook = Path.Combine(_root, "mark.ps1");
+        File.WriteAllText(hook, $"[IO.File]::WriteAllText('{mark}', \"{sent}`n\")");
+
+        var (code, output) = RunInstaller(home, source, "-ExpectSource", sent, "-AfterStageHook", hook);
+
+        Assert.True(code == 1, output);
+        Assert.Contains(other, output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        Assert.False(Directory.Exists(app + ".new"));
+    }
+
+    [SkippableFact]
+    public void ASecondInstallTouchesNothingWhileAnotherHoldsTheInstallLock()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows installer");
+        var (home, app, source) = Lay();
+        // What an install in the middle of its swap looks like: without the lock, this one would move .old back.
+        Directory.Move(app, app + ".old");
+        using (new FileStream(app + ".install-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            var (code, output) = RunInstaller(home, source, "-InstallLockWaitSec", "1");
+            Assert.True(code == 1, output);
+            Assert.Contains("Another install of", output);
+            Assert.False(Directory.Exists(app));
+        }
+
+        var (after, afterOutput) = RunInstaller(home, source);
+        Assert.True(after == 0, afterOutput);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+    }
+}
 
 public sealed class InstallHeldDirectoryTests : InstallWindowsScriptTestBase
 {
@@ -685,6 +848,31 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
         Assert.Equal(3, File.ReadAllLines(count).Length);
         Assert.Contains("retrying (attempt 3 of 3)", output);
         Assert.All(File.ReadAllLines(count), line => Assert.Contains("-CloseGui", line));
+    }
+
+    /// <summary>
+    /// Without these two the install would check nothing and still succeed. The record's name differs per run: an install
+    /// that outlived its push shares no file with the next one.
+    /// </summary>
+    [SkippableFact]
+    public void TheDeployTellsTheInstallWhatItsPushSawAndSent()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the deploy script is Windows-only");
+        var (home, _, source) = Lay();
+        var (count, fake) = FakeInstall(refusals: 0);
+        string seen = new('1', 40), sent = new('2', 32);
+
+        for (var push = 0; push < 2; push++)
+        {
+            var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home,
+                "-Source", source, "-InstallScript", fake, "-NoRelaunch", "-ExpectInstalled", seen, "-ExpectSource", sent);
+            Assert.True(code == 0, output);
+        }
+
+        var calls = File.ReadAllLines(count);
+        Assert.Equal(2, calls.Length);
+        Assert.All(calls, call => Assert.Contains($"installed={seen} source={sent} web=", call));
+        Assert.NotEqual(calls[0], calls[1]);
     }
 
     [SkippableFact]

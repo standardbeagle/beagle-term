@@ -62,3 +62,20 @@ machine "Answer" {
 }
 
 invariant "one-answer" "count(Question, AnsweredTwice) == 0"
+
+variant "unprotected" expect="one-answer" description="each way trusts its own check, so both answers are delivered" {
+    change "Answer.second" {
+        description "the other window's answer was delivered since it was checked, and this one is delivered too"
+    }
+    change "Answer.second" "move" from="Checked" to="Given"
+    add "Answer.second" {
+        effect instance="question" from="Answered" to="AnsweredTwice"
+    }
+    change "Answer.late" {
+        description "a window that still shows the question answers it after the other did, and it is delivered too"
+    }
+    change "Answer.late" "move" from="Unsent" to="Given"
+    add "Answer.late" {
+        effect instance="question" from="Answered" to="AnsweredTwice"
+    }
+}

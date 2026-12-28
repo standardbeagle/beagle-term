@@ -9,9 +9,9 @@
 # What goes in is what the WSL specs ask of their host and nothing more:
 #   pwsh                 checkWslFixture gates every WSL spec on it
 #   dotnet-sdk-10.0      so the FD payload is the one deployed, as on a developer's distro.
-#                        The SDK, not the runtime: the deploy probe is `dotnet --version`, which
-#                        a runtime-only install cannot answer, so with the runtime alone
-#                        ServerDeployment picks SC and the FD path loses its WSL cover.
+#                        The deploy probe asks `dotnet --list-runtimes` for Microsoft.NETCore.App
+#                        10.x, which the SDK brings; without it ServerDeployment picks SC and the
+#                        FD path loses its WSL cover.
 #   htop rsync git sqlite3 procps   the PTY, drop-upload, git and db specs, and pkill itself
 #   nodejs + a `claude` stand-in    the /claude-over-WSL specs (see below)
 #   an `opencode` stand-in          acp-wsl.spec (see below)

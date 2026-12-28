@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The backlog's start (docs/design/backlog/DESIGN.md §5): an admitted item becomes an ordinary agent terminal on this
-/// host — <c>claude "&lt;prompt&gt;"</c> or <c>agy -i "&lt;prompt&gt;"</c> in the item's folder, else its project's checkout —
+/// host (<see cref="BacklogAgents.Argv"/>) in the item's folder, else its project's checkout —
 /// started unheld in one of this daemon's live session managers, as "New terminal here" starts one, so no client's
 /// disconnect ends it. It is titled <c>project: title</c> (the rail and the dock lead with the project), tagged
 /// <c>backlog:&lt;id&gt;</c>, and, when the item names a desktop, the windows are asked to place it there; otherwise it
@@ -20,8 +20,11 @@ internal sealed partial class ProcessRpcHandler
 {
     internal const string BacklogTagPrefix = "backlog:";
 
-    /// <summary>A terminal of this daemon exited, with its code: the backlog finishes the item that started it.</summary>
-    internal Action<string, int>? ExitObserved { get; set; }
+    /// <summary>A terminal of this daemon exited, with its code (null: not known): the backlog finishes the item that started it.</summary>
+    internal Action<string, int?>? ExitObserved { get; set; }
+
+    /// <summary>This server has begun to end: a program that ends now may have been taken down with it.</summary>
+    internal Func<bool> ServerStopping { get; set; } = () => false;
 
     /// <summary>Test seam: the spawn itself.</summary>
     internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
@@ -50,6 +53,22 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception) { return null; }
     }
 
+    /// <summary>
+    /// Where each agent running in a terminal or a <c>/claude</c> chat works now: its folder, else the one it was started
+    /// in. A read-only terminal runs nothing, and an agent whose folder the host cannot say is left out.
+    /// </summary>
+    internal IEnumerable<string> AgentFolders()
+    {
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        foreach (var managed in LiveProcesses())
+        {
+            if (managed.IsReadOnly) continue;
+            _ = managed.CurrentActivity(now); // what looks for an agent under a shell
+            if (managed.DetectedAgent is not null && (CurrentCwdOf(managed) ?? managed.LaunchCwd) is { Length: > 0 } folder)
+                yield return folder;
+        }
+    }
+
     private static string? ActivityWord(string? state) => state switch
     {
         ActivityClassifier.NeedsInput => "needs-input",
@@ -65,9 +84,30 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Backlog.BacklogAgentFacts? BacklogFactsOf(string processId)
     {
-        if (!TryGetLiveProcess(processId, out var p)) return null;
-        var verdict = p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime);
-        var (stop, subtasks) = p.RestAccount;
+        if (!TryGetLiveProcess(processId, out var p))
+        {
+            _hostUse.Forget(processId);
+            return null;
+        }
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        var verdict = p.CurrentActivity(now);
+        var (stop, subtasks, subagents) = p.RestAccount;
+        // An agent that said its turn is over and is read off its screen again (agy redraws it) has not begun another: it says so.
+        if (stop is not null && verdict is { InBackground: false, State: not ActivityClassifier.NeedsInput }
+            && !ActivityClassifier.IsOwnWord(verdict) && !ActivityClassifier.HasPromptRules(p.DetectedAgent))
+            verdict = new ActivityClassifier.Verdict(ActivityClassifier.Idle, Source: ActivityClassifier.OwnWordOsc, ReportedAt: stop.At);
+        var behind = verdict?.Background;
+        var children = LiveUnder(processId);
+        var helpers = HasHelpers(verdict, subagents) || children.Any(c => IsAgentAtWork(c, now));
+        var runs = behind is { Any: true } || children.Count > 0;
+        DateTime? quiet = null;
+        if (Rests(verdict) && (runs || verdict!.State == ActivityClassifier.NeedsInput) && !helpers)
+        {
+            // A terminal whose program has no process here (another machine's) cannot be looked at.
+            var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
+            if (pids.All(pid => pid > 0)) quiet = _hostUse.QuietSince(processId, pids, now);
+        }
+        else _hostUse.Forget(processId);
         return new Backlog.BacklogAgentFacts(ActivityWord(verdict?.State),
             InBackground: verdict is { InBackground: true },
             OwnWord: verdict is not null && ActivityClassifier.IsOwnWord(verdict),
@@ -75,9 +115,37 @@ internal sealed partial class ProcessRpcHandler
             WakeUps: stop?.WakeUps,
             Asked: stop?.Asked,
             Subtasks: subtasks,
-            Children: LiveChildrenOf(processId),
+            Children: children.Count,
             AutoContinue: AutoContinue?.IsArmed(processId) ?? false,
-            IdleSince: stop?.At);
+            IdleSince: stop?.At,
+            Behind: runs,
+            Helpers: helpers,
+            QuietSince: quiet,
+            WaitsFor: behind?.Waits,
+            Unmeasured: !_hostUse.CanTell,
+            NeverSaysAsked: stop is { NeverSaysAsked: true });
+    }
+
+    private readonly Backlog.HostUse _hostUse = new();
+
+    /// <summary>Test seam: what the processes behind a resting agent have used of this host so far.</summary>
+    internal Func<IReadOnlyList<int>, TimeSpan?>? HostCpuOverride { set => _hostUse.CpuOverride = value; }
+
+    private static bool Rests(ActivityClassifier.Verdict? v) =>
+        v is { State: ActivityClassifier.Idle or ActivityClassifier.NeedsInput } or { InBackground: true };
+
+    /// <summary>Whether agents of its own work for it. A cloud session works elsewhere, and what an MCP task uses here is measured.</summary>
+    private static bool HasHelpers(ActivityClassifier.Verdict? v, int subagents) =>
+        subagents > 0 || v?.Background is { } b && (b.Agents > 0 || b.Subagents.Count > 0 || b.Other > b.Apart);
+
+    /// <summary>
+    /// Whether a terminal holds an agent that is not at rest, or whose own helpers are not: one works mostly on its provider's
+    /// machines. One that only waits for a job is judged by what the job uses, like the agent that started it.
+    /// </summary>
+    private static bool IsAgentAtWork(ManagedProcess p, DateTime now)
+    {
+        var verdict = p.CurrentActivity(now); // what looks for an agent under a shell
+        return p.DetectedAgent is not null && (!Rests(verdict) || HasHelpers(verdict, p.RestAccount.Subagents));
     }
 
     /// <summary>
@@ -95,19 +163,22 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
-    internal bool CanStartBacklogItem => !_sessionManagers.IsEmpty || SpawnBacklogOverride is not null;
+    internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
     /// <summary>Starts <paramref name="item"/>'s terminal in <paramref name="cwd"/>, which the backlog decided (its checkout or worktree).</summary>
     internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, string cwd, CancellationToken ct)
     {
         if (!Directory.Exists(cwd))
             return BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
-        var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+        var sm = AnyLocalManager;
         if (sm is null && SpawnBacklogOverride is null)
             return BacklogStartResult.Waiting(BacklogWaits.NoSession, BacklogService.NoSessionText);
 
-        var (command, args) = BacklogAgents.Argv(item.Agent, item.Prompt);
+        var (command, args) = BacklogAgents.Argv(item.Agent, item.Prompt, item.Model, item.Effort,
+            ownFolder: item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null,
+            skipPermissions: item.PermissionsSkipped == true);
         ManagedProcess managed;
+        int? pane = null;
         try
         {
             if (SpawnBacklogOverride is { } fake) managed = await fake(command, args, cwd, ct).ConfigureAwait(false);
@@ -115,11 +186,19 @@ internal sealed partial class ProcessRpcHandler
             {
                 var number = _panes.Allocate();
                 managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd,
-                    tmuxPane: PaneRegistry.PaneId(number)).ConfigureAwait(false);
-                _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd);
+                    tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId).ConfigureAwait(false);
+                pane = number;
             }
         }
         catch (AgentStandInMissingException ex)
+        {
+            return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
+        catch (ProgramBlockedException ex)
+        {
+            return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
+        }
+        catch (WorkingFolderMissingException ex)
         {
             return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
         }
@@ -127,38 +206,53 @@ internal sealed partial class ProcessRpcHandler
         {
             return BacklogStartResult.Failed($"agent-not-found: {item.Agent} is not installed on this host", final: true);
         }
+        catch (AggregateException ex)
+        {
+            // SpawnProcessAsync could neither publish the terminal nor end its program: another start could be a second agent.
+            ServerLog.Log($"backlog: spawn of {item.Id} failed, and its program could not be ended ({ex.GetType().Name}: {ex.Message})");
+            return BacklogStartResult.Unsure("start-unsure: the agent may have been started, but its terminal can't be reached");
+        }
+        catch (PtyHost.PtyHostSpawnUnsureException ex)
+        {
+            ServerLog.Log($"backlog: spawn of {item.Id}: the PTY host was asked and did not answer ({ex.InnerException?.GetType().Name})");
+            return BacklogStartResult.Unsure("start-unsure: the agent may have been started, but its terminal can't be reached");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"backlog: spawn of {item.Id} failed ({ex.GetType().Name})");
             return BacklogStartResult.Failed($"spawn-failed: {ex.GetType().Name}");
         }
+        // The agent is at work from here on, so the start is one whatever fails below, and its terminal is found before anything can.
         managed.LaunchCwd = cwd;
         _processIndex.TryAdd(managed.Id, managed);
-        SetInitialTags(managed.Id, [BacklogTagPrefix + item.Id]);
-        WireIndexed(managed);
-        _operations?.Begin("process", managed.Id, managed.Model.SessionManagerId, command, cwd);
-        ReadRepo(cwd);
+        Step("pane", () => { if (pane is { } number) _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd); });
+        Step("tags", () => SetInitialTags(managed, [BacklogTagPrefix + item.Id]));
+        Step("events", () => WireIndexed(managed));
+        Step("operation", () => _operations?.Begin("process", managed.Id, managed.Model.SessionManagerId, command, cwd));
+        Step("repository", () => ReadRepo(cwd));
         ServerLog.Log($"backlog: process.spawn id={managed.Id} sm={managed.Model.SessionManagerId} agent={item.Agent} cwd={cwd}");
-        managed.AttachAndStartReading(null);
-        NudgeActivity();
+        Step("output", () => managed.AttachAndStartReading(null));
+        Step("activity", NudgeActivity);
 
         if (item.Desktop is { } desktop)
         {
-            try
+            Step("place request", () => NotifyWindows?.Invoke("desktop.placeRequested", new
             {
-                NotifyWindows?.Invoke("desktop.placeRequested", new
-                {
-                    process = managed.Id,
-                    desktop,
-                    sessionManagerId = managed.Model.SessionManagerId,
-                    command,
-                    // The prompt is the user's text, not a secret, but it is long: the window shows the title.
-                    args = Array.Empty<string>(),
-                    title,
-                });
-            }
-            catch (Exception ex) { ServerLog.Log($"backlog: place request failed ({ex.GetType().Name})"); }
+                process = managed.Id,
+                desktop,
+                sessionManagerId = managed.Model.SessionManagerId,
+                command,
+                // The prompt is the user's text, not a secret, but it is long: the window shows the title.
+                args = Array.Empty<string>(),
+                title,
+            }));
         }
         return BacklogStartResult.Started(managed.Id);
+
+        void Step(string what, Action act)
+        {
+            try { act(); }
+            catch (Exception ex) { ServerLog.Log($"backlog: {what} of {managed.Id} failed ({ex.GetType().Name}: {ex.Message})"); }
+        }
     }
 }

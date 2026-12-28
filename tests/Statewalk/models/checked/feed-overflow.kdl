@@ -79,3 +79,17 @@ machine "Client" {
 }
 
 invariant "never-left-behind" "not (writer is Quiet and queue is Room and client is Behind and missed is None)"
+
+variant "unprotected" expect="deadlock never-left-behind" description="a change that did not fit is kept nowhere" {
+    remove "Writer.publish" "effect" instance="missed" from="Held"
+    change "Writer.publishDropped" {
+        description "a change finds the queue full: it is not queued"
+    }
+    remove "Writer.publishDropped" "effect" instance="missed" from="None"
+    change "Missed.None" {
+        observe "a dropped change is kept nowhere"
+    }
+    remove "Missed.Held"
+    remove "Missed.writeMissed"
+    change "never-left-behind" from="not (writer is Quiet and queue is Room and client is Behind and missed is None)" to="not (writer is Quiet and queue is Room and client is Behind)"
+}

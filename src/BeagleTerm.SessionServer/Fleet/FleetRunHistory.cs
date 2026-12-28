@@ -33,6 +33,11 @@ internal sealed class FleetRunHour
     public int Failures { get; set; }
     /// <summary>1 once every run in the hour was counted by outcome (<see cref="FleetRunOutcome"/>); 0 for an hour from before.</summary>
     public int OutcomeVersion { get; set; }
+    /// <summary>
+    /// Whether containers' standing holds were left out while this hour was counted. An hour from before (false) may count
+    /// each hold that ended as an <c>other</c> run; nothing kept says which, so its number is an upper bound and is said to be one.
+    /// </summary>
+    public bool HoldsLeftOut { get; set; }
     /// <summary>Runs that passed (exit 0, a released hold).</summary>
     public int Passed { get; set; }
     /// <summary>Runs whose code under test failed (<c>failed-verdict</c>): the work's result, a success for the fleet.</summary>
@@ -208,7 +213,7 @@ internal sealed class FleetRunHistory
 
     /// <summary>Whether a finished record is work the history counts.</summary>
     internal static bool Counts(TmanRunRecord r) =>
-        !r.Service && !r.Nested && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
+        !r.Service && !r.Nested && !FleetLiveRuns.IsStandingHold(r.Hold, r.Labels) && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
 
     /// <summary>A fault of the fleet's own (<see cref="RunOutcome.Alerts"/>) — never a failing test.</summary>
     internal static bool Failed(TmanRunRecord r) => r.Outcome.Alerts;
@@ -277,7 +282,7 @@ internal sealed class FleetRunHistory
                 var key = Key(machine, hour);
                 if (!_rows.TryGetValue(key, out var row))
                 {
-                    row = new FleetRunHour { Machine = machine, Host = host, Hour = hour, Open = [], OutcomeVersion = 1 };
+                    row = new FleetRunHour { Machine = machine, Host = host, Hour = hour, Open = [], OutcomeVersion = 1, HoldsLeftOut = true };
                     _rows[key] = row;
                 }
                 if (row.Open is null) { old++; continue; }

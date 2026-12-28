@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Settings;
 using BeagleTerm.SessionServer.Capabilities;
 using Xunit;
 
@@ -78,7 +79,7 @@ public sealed class HostHealthTests
     public void Thresholds_MoveWithTheEnvironment_IgnoringNonsense()
     {
         var vars = new Dictionary<string, string> { ["BEAGLE_DISK_LOW_GB"] = "50", ["BEAGLE_DISK_CRITICAL_PERCENT"] = "-1", ["BEAGLE_HOST_PSI_BUSY"] = "x" };
-        var t = HostHealthThresholds.FromEnvironment(n => vars.GetValueOrDefault(n));
+        var t = ServerSettings.FromVariables(n => vars.GetValueOrDefault(n)).Health;
         Assert.Equal((50.0, 3.0, 40.0, 10.0), (t.DiskLowGb, t.DiskCriticalPercent, t.PsiBusy, t.DiskLowPercent));
     }
 

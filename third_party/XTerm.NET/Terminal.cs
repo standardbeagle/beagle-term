@@ -768,7 +768,10 @@ public partial class Terminal
         else
         {
             // Move cursor down
+            var from = _buffer.Y;
             _buffer.SetCursor(_buffer.X, _buffer.Y + 1);
+            // An explicit line feed: the row begins a line, whatever it once continued (xterm.js, lineFeed).
+            if (_buffer.Y != from && _buffer.Lines[_buffer.YBase + _buffer.Y] is { } row) row.IsWrapped = false;
         }
 
         // If ConvertEol is enabled, also do a carriage return (move to column 0)

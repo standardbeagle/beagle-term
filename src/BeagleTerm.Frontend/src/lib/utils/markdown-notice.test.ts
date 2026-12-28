@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
-  cssFetches, NOTICE_MAX_RICH_BLOCKS, NOTICE_MAX_RICH_SOURCE, noticeImageSource, renderNoticeMarkdown, sanitizeDiagramSvg
+  cssFetches, NOTICE_MAX_RICH_BLOCKS, NOTICE_MAX_RICH_SOURCE, noticeImageSource, renderNoticeMarkdown, renderSurfaceMarkdown, sanitizeDiagramSvg
 } from './markdown';
 
 /** The rich (notice/question) body renderer: what it draws, what it refuses. */
@@ -125,5 +125,20 @@ describe('sanitizeDiagramSvg', () => {
 
   it('refuses something that is not an SVG', () => {
     expect(sanitizeDiagramSvg('<script>alert(1)</script>')).toBeNull();
+  });
+});
+
+/** The question before an agent's rebase is applied (HistoryApplyQuestion.cs) puts all text of others in labelled blocks. */
+describe('a block of somebody else\'s text', () => {
+  const tree = '.\n├── a\n│   └── b\n└── c\n\n3 directories, 0 files';
+  const hostile = `x $$\n**not bold** $$ $y$\n${tree}`;
+  const question = 'Before\n\n```proposal\nbuild $$\n```\n\n**Kept**\n\n```message\n' + hostile + '\n```\n\nAfter';
+
+  it.each([['the window', renderSurfaceMarkdown], ['the phone', renderNoticeMarkdown]])('is shown as it is in %s', (_, render) => {
+    const page = document.createElement('div');
+    page.innerHTML = render(question);
+    expect([...page.querySelectorAll('pre')].map((p) => p.textContent?.trimEnd())).toEqual(['build $$', hostile]);
+    expect(page.querySelector('.math-display, .katex, details')).toBeNull();
+    expect([...page.querySelectorAll('strong')].map((b) => b.textContent)).toEqual(['Kept']);
   });
 });

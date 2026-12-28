@@ -15,6 +15,7 @@
  * What needs a SESSION on the host — a viewer, a port forward, a typed line — takes `managerOn`, which may find none.
  */
 import { SvelteMap } from 'svelte/reactivity';
+import { hostRoutes } from './host-routes';
 import { on, onConnectionChange } from './messages';
 import { tryRequest } from './rpc';
 import { onSessionManagerGone } from './session-manager-gone';
@@ -105,14 +106,22 @@ function createHostLinks() {
     get(hostKey: string): HostLink | undefined {
       return links.get(hostKey);
     },
+    /** Whether the window has no connection to a host now; a tab there is not needed. This computer's own daemon keeps what is given, so it is never away. */
+    isAway(hostKey: string): boolean {
+      return hostKey !== 'local' && !links.has(hostKey);
+    },
     /** The id to ask a host's daemon through: its link, else a session manager there. Undefined when neither is here. */
     routeTo(hostKey: string): string | undefined {
       return links.get(hostKey)?.sessionManagerId ?? this.managerOn(hostKey);
     },
     /** A session manager on the host, a connected one first. */
     managerOn(hostKey: string): string | undefined {
+      return this.managerIdsOn(hostKey)[0];
+    },
+    /** Every session manager this page knows on the host, connected ones first. One may have ended without word. */
+    managerIdsOn(hostKey: string): string[] {
       const ms = sessionManagerStore.managersOn(hostKey);
-      return (ms.find((m) => m.state === 'connected') ?? ms[0])?.id;
+      return [...ms.filter((m) => m.state === 'connected'), ...ms.filter((m) => m.state !== 'connected')].map((m) => m.id);
     },
     start() {
       if (unsubs.length) return;
@@ -141,3 +150,11 @@ function createHostLinks() {
 
 /** Started by the window (App.svelte); a store may subscribe before that. */
 export const hostLinks = createHostLinks();
+
+hostRoutes.bind({
+  reaches: (hostKey) => hostLinks.routeTo(hostKey) !== undefined,
+  idOf: (hostKey) => hostLinks.routeTo(hostKey),
+  keyOf: hostKeyOfRoute,
+  onLinked: (handler) => hostLinks.onLinked(handler),
+  onGone: (handler) => hostLinks.onGone(handler)
+});

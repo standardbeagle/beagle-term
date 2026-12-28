@@ -8,12 +8,14 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: vi.fn() }));
-vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { desktops: [], activeDesktopId: null } }));
+vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { desktops: [], activeDesktopId: 'd1', createPtyProcess: vi.fn(() => 'tile') } }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: vi.fn(), toasts: [] } }));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
 
-import { ServeStore, hasServeEntries, runningUrl, type ServeDetection, type ServeDeps } from './serve.svelte';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { tryRequest } from '$lib/stores/rpc';
+import { ServeStore, hasServeEntries, runningUrl, startServe, type ServeDetection, type ServeDeps } from './serve.svelte';
 
 const detection = (over: Partial<ServeDetection> = {}): ServeDetection => ({
   path: '/w/web', directory: '/w/web', isDirectory: true, static: null, commands: [], notes: [], ...over
@@ -90,5 +92,15 @@ describe('runningUrl', () => {
     const cmd = { id: 'package.json:dev', label: 'dev', command: 'pnpm', args: ['dev'], display: 'pnpm dev', title: '' };
     expect(runningUrl(detection(), { ...cmd, running })).toBe('http://localhost:40111/');
     expect(runningUrl(detection(), { ...cmd, running: { processId: 'p', ports: [] } })).toBeNull();
+  });
+});
+
+describe('startServe', () => {
+  it('asks that the server be run again after the session server went', () => {
+    vi.mocked(tryRequest).mockResolvedValue({ ok: true, value: { listening: false, ports: [] } } as never);
+    const entry = { id: 'package.json:dev', label: 'dev', command: 'pnpm', args: ['dev'], display: 'pnpm dev', title: 'dev' };
+    expect(startServe('sm', detection({ commands: [entry] }), entry)).toBe('tile');
+    expect(desktopStore.createPtyProcess).toHaveBeenCalledWith('d1', 'pnpm', ['dev'], undefined,
+      expect.objectContaining({ rerun: true, cwd: '/w/web' }));
   });
 });

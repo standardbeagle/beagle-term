@@ -21,7 +21,7 @@
 {#if isObject}
   <details class="json-node" open={depth < 2}>
     <summary>
-      {#if name !== null}<span class="json-key">{name}</span>: {/if}<span class="json-brace">{isArray ? `[${entries.length}]` : `{${entries.length}}`}</span>
+      {#if name !== null}<span class="json-key">{name}</span>:{' '}{/if}<span class="json-brace">{isArray ? `[${entries.length}]` : `{${entries.length}}`}</span>
     </summary>
     <div class="json-children">
       {#each entries as [key, child] (key)}
@@ -31,7 +31,7 @@
   </details>
 {:else}
   <div class="json-leaf">
-    {#if name !== null}<span class="json-key">{name}</span>: {/if}<span class="json-{kind}">{kind === 'string' ? JSON.stringify(value) : String(value)}</span>
+    {#if name !== null}<span class="json-key">{name}</span>:{' '}{/if}<span class="json-{kind}">{kind === 'string' ? JSON.stringify(value) : String(value)}</span>
   </div>
 {/if}
 

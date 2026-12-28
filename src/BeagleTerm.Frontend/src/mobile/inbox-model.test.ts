@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parsePost, type Post } from '$lib/stores/post-model';
+import { asRead, parsePost, type Post } from '$lib/stores/post-model';
 import { askingPostsOf } from '$lib/utils/post-placement';
 import {
   buildMobileInbox,
@@ -10,6 +10,8 @@ import {
   postIsDone,
   postNeedsYou,
   postIsNotice,
+  postIsToReview,
+  rowKeyForRef,
   questionWaits,
   waitOf,
   projectMessageRows,
@@ -85,6 +87,19 @@ const build = (posts: Post[] = [], activity: TerminalActivity[] = []) =>
   buildMobileInbox({ posts, activity, hosts: [], now: NOW });
 
 describe('buildMobileInbox', () => {
+  it('lists what was put off by when it comes back, off Needs you, and its waiting terminal with it', () => {
+    const off = (id: string, hours: number) => asked({
+      id, cleared: true, needsYou: false, readAt: iso(0), snoozable: true, snoozedUntil: new Date(NOW + hours * 3_600_000).toISOString()
+    });
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Ship the migration?' });
+    const inbox = build([off('later', 20), off('soon', 1), asked({ id: 'here' })], [waiting]);
+    expect(inbox.needs.map((r) => r.key)).toEqual(['post:here']);
+    expect(inbox.snoozed.map((r) => [r.key, r.section])).toEqual([['post:soon', 'snoozed'], ['post:later', 'snoozed']]);
+    expect(build([off('soon', 1)], [waiting]).needs).toEqual([]);
+    const ended = act({ processId: 'p-claude', state: 'idle', outcome: { kind: 'asked', at: NOW, said: 'Ship the migration?' } });
+    expect(build([off('soon', 1)], [ended]).needs).toEqual([]);
+  });
+
   it('lists a question an agent waits on under Needs you, then under Done once answered', () => {
     expect(build([asked()]).needs.map((r) => r.key)).toEqual(['post:n-1']);
 
@@ -100,13 +115,37 @@ describe('buildMobileInbox', () => {
   });
 
   it('lists a question once: the asking terminal’s own needs-input is the same fact', () => {
-    const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'waiting on a surface' })]);
+    const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Ship the migration?' })]);
     expect(inbox.needs.map((r) => r.key)).toEqual(['post:n-1']);
+  });
+
+  it('a question, new, opened or put away, stands for its own wait and for nothing else its terminal asks', () => {
+    const waiting = (evidence: string) => act({ processId: 'p-claude', state: 'needs-input', evidence });
+    const keys = (over: Record<string, unknown>, evidence: string) =>
+      build([asked({ waits: 'new', ...over })], [waiting(evidence)]).needs.map((r) => r.key).sort();
+    for (const over of [{ cleared: false }, { cleared: false, readAt: iso(1) }]) {
+      expect(keys(over, 'Waiting for your answer: Ship the migration?')).toEqual(['post:n-1']);
+      expect(keys(over, 'Overwrite it?')).toEqual(['post:n-1', 'term:p-claude']);
+    }
+    expect(keys({ cleared: true, readAt: iso(1) }, 'Waiting for your answer: Ship the migration?')).toEqual([]);
+    expect(keys({ cleared: true, readAt: iso(1) }, 'Overwrite it?')).toEqual(['term:p-claude']);
   });
 
   it('a cleared question hides nothing its terminal asks later', () => {
     const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
-    expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+    expect(build([asked({ readAt: iso(1), cleared: true })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+  });
+
+  it('lists what the daemon says needs the user, whatever kind of post it is', () => {
+    expect(build([post({ kind: 'update', needsYou: true })]).needs).toHaveLength(1);
+    expect(build([post({ kind: 'action', needsYou: false })]).needs).toEqual([]);
+  });
+
+  it('an agent that waits on a post that asks nothing is listed by its terminal', () => {
+    const task = post({ kind: 'action', title: 'Sign in to GitHub', replyable: true, answerable: true, waits: 'new', needsYou: false });
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Sign in to GitHub' });
+    expect(build([task], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+    expect(build([{ ...task, title: 'Signed in?', needsYou: true }], [{ ...waiting, evidence: 'Waiting for your answer: Signed in?' }]).needs.map((r) => r.key)).toEqual(['post:n-1']);
   });
 
   it('knows its terminal\'s wait for a question from another one', () => {
@@ -191,24 +230,36 @@ describe('buildMobileInbox', () => {
 });
 
 describe('postNeedsYou / postIsDone', () => {
-  it('an unread call to act needs you; read, it does not', () => {
-    expect(postNeedsYou(post({ kind: 'action' }))).toBe(true);
-    expect(postNeedsYou(post({ kind: 'action', readAt: iso(1) }))).toBe(false);
+  it('an unread decision needs you; read, it does not; wanting something done without asking never does', () => {
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide' }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide', readAt: iso(1) }))).toBe(false);
+    expect(postNeedsYou(post({ kind: 'action' }))).toBe(false);
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
   });
 
+  it('a question or decision that was only opened, on any device, still needs you; what informs does not', () => {
+    const opened = { readAt: iso(1), cleared: false };
+    expect(postNeedsYou(asked(opened))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', demand: 'decide', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'update', title: 'Shall I merge it?', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'update', readAt: iso(1), cleared: true }))).toBe(false);
+    const [row] = build([asked(opened)]).needs;
+    expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
+    expect(postNeedsYou(asked({ readAt: iso(1), cleared: true }))).toBe(false);
+  });
+
   it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {
-    const cleared = asked({ readAt: iso(1) });
+    const cleared = asked({ readAt: iso(1), cleared: true });
     expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
     expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
-    // The dock's marker goes with it (the push follows the same `readAt`: PushNotifierTests).
+    // Its terminal stays marked until it is answered, with nothing moving (question-waits.kdl); the push follows `readAt` (PushNotifierTests).
     const owner = [cleared.from.processId];
-    expect([askingPostsOf([asked()], owner).length, askingPostsOf([cleared], owner).length]).toEqual([1, 0]);
+    expect([asked(), cleared].map((p) => askingPostsOf([p], owner).map((q) => q.waits))).toEqual([['new'], ['seen']]);
   });
 
   it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
     const prompt = {
-      kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
+      kind: 'update', demand: 'blocked', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
       from: { processId: null, name: 'BeagleTerm', agent: null }
     };
     expect(postNeedsYou(post(prompt))).toBe(true);
@@ -230,6 +281,37 @@ describe('postNeedsYou / postIsDone', () => {
 });
 
 describe('parseActivity', () => {
+  const row = (over: Record<string, unknown>) => ({ processId: 'p', state: 'idle', ...over });
+
+  it('reads whether it is a service, and lets the daemon take that back', () => {
+    const service = parseActivity(row({ service: true }), 5000)!;
+    expect(service.service).toBe(true);
+    expect(parseActivity(row({}), 6000, service)!.service).toBe(true);
+    expect(parseActivity(row({ service: false }), 6000, service)!.service).toBeUndefined();
+  });
+
+  it('takes when a state began from the daemon, and keeps it when a later word does not know', () => {
+    const first = parseActivity(row({ stateSince: 100 }), 5000)!;
+    expect([first.since, first.stateSince]).toEqual([100, 100]);
+    const lost = parseActivity(row({ stateSince: null }), 6000, first)!;
+    expect([lost.since, lost.stateSince]).toEqual([100, 100]);
+    // Another state: what is known of the last one says nothing of it.
+    const next = parseActivity(row({ state: 'working', stateSince: null }), 7000, lost)!;
+    expect([next.since, next.stateSince]).toEqual([7000, null]);
+    // An older daemon says nothing: counted from when this page saw it, and not claimed as known.
+    const old = parseActivity(row({}), 8000)!;
+    expect([old.since, old.stateSince]).toEqual([8000, null]);
+    // The page saw it first, then the daemon says when it was.
+    expect(parseActivity(row({ stateSince: 200 }), 9000, old)!.since).toBe(200);
+    // A plain shell nobody reads: its last output, not when it started.
+    const shell = { state: 'unknown', agent: null, stateSince: 100, lastOutputAt: new Date(5000).toISOString() };
+    expect(parseActivity(row(shell), 9000)!.since).toBe(5000);
+    expect(parseActivity(row({ ...shell, agent: 'claude' }), 9000)!.since).toBe(100);
+    const asked = { state: 'needs-input', stateSince: 100, attention: { ask: 1, cleared: true } };
+    expect(parseActivity(row(asked), 9000)).toMatchObject({ state: 'idle', waitPutAway: true, since: 100 });
+    expect(parseActivity(row({ ...asked, state: 'idle' }), 9000)!.waitPutAway).toBeUndefined();
+  });
+
   it('keeps what a row shows, and when the state began', () => {
     const first = parseActivity({ processId: 'p', state: 'working', sessionManagerId: 'sm', agent: 'claude', title: 'Fix the build' }, 100);
     expect(first).toMatchObject({ processId: 'p', state: 'working', agent: 'claude', title: 'Fix the build', since: 100 });
@@ -321,14 +403,55 @@ describe('clearing rows', () => {
   });
 });
 
+describe('To review: messages that ask nothing', () => {
+  const todo = (over: Record<string, unknown> = {}) => post({ id: 'n-todo', kind: 'action', title: 'Look at the new pictures', needsYou: false, ...over });
+  const lists = (posts: Post[]) => {
+    const inbox = buildMobileInbox({ posts, activity: [], hosts: [], now: NOW });
+    return { needs: inbox.needs.map((r) => r.key), review: inbox.review.map((r) => r.key), done: inbox.done.map((r) => r.key) };
+  };
+
+  it('lists one that wants something done, with a project or without, and does not count it under Needs you', () => {
+    for (const projectKey of ['repo:demo', 'host:']) {
+      expect(lists([todo({ projectKey })]), projectKey).toEqual({ needs: [], review: ['post:n-todo'], done: [] });
+    }
+  });
+
+  it('keeps it once read, until it is put away, pressed or taken back', () => {
+    expect(lists([todo({ readAt: iso(1), cleared: false })]).review).toEqual(['post:n-todo']);
+    expect(lists([todo({ readAt: iso(1), cleared: true })]).review).toEqual([]);
+    expect(lists([todo({ dismissedAt: iso(1), state: 'dismissed' })]).review).toEqual([]);
+    expect(lists([todo({ resolved: { reason: 'withdrawn', at: iso(1) } })])).toEqual({ needs: [], review: [], done: ['post:n-todo'] });
+  });
+
+  it('lists news only when no project’s sheet shows it, and never what is ambient', () => {
+    expect(lists([post({ projectKey: 'host:' })]).review).toEqual(['post:n-1']);
+    expect(lists([post()]).review).toEqual([]);
+    expect(lists([post({ projectKey: 'host:', readAt: iso(1) })]).review).toEqual([]);
+    expect(lists([post({ projectKey: 'host:', demand: 'ambient' })]).review).toEqual([]);
+  });
+
+  it('leaves a question where it was: under Needs you, and off the inbox once put away', () => {
+    expect(lists([asked()])).toEqual({ needs: ['post:n-1'], review: [], done: [] });
+    expect(lists([asked({ readAt: iso(1), cleared: true })])).toEqual({ needs: [], review: [], done: [] });
+  });
+
+  it('newest first, each can be cleared, and a notification finds its row', () => {
+    const inbox = buildMobileInbox({ posts: [todo({ id: 'old', createdAt: iso(9_000) }), todo({ id: 'new', createdAt: iso(1_000) })], activity: [], hosts: [], now: NOW });
+    expect(inbox.review.map((r) => r.key)).toEqual(['post:new', 'post:old']);
+    expect(inbox.review.every(dismissible)).toBe(true);
+    expect(rowKeyForRef('post:old', inbox)).toBe('post:old');
+    expect(postIsToReview(inbox.review[0].kind === 'post' ? inbox.review[0].post : post())).toBe(true);
+  });
+});
+
 describe('a project’s messages (the project sheet)', () => {
   const status = (id: string, over: Record<string, unknown> = {}) => post({ id, title: `Status ${id}`, ...over });
 
   it('lists the project’s notices read and unread, as the desktop’s project queue does', () => {
     const unread = status('s1', { updatedAt: iso(10_000) });
     const read = status('s2', { readAt: iso(5_000), updatedAt: iso(20_000) });
-    const act = post({ id: 'a1', kind: 'action', title: 'Sign in' });
-    const actRead = post({ id: 'a2', kind: 'action', readAt: iso(1_000) });
+    const act = post({ id: 'a1', kind: 'action', demand: 'decide', title: 'Sign in' });
+    const actRead = post({ id: 'a2', kind: 'action', demand: 'decide', readAt: iso(1_000) });
     const elsewhere = status('s3', { projectKey: 'repo:other' });
     const dismissed = status('s4', { dismissedAt: iso(1_000) });
     const all = [unread, read, act, actRead, elsewhere, dismissed];
@@ -360,5 +483,25 @@ describe('a project’s messages (the project sheet)', () => {
     expect(unreadNotices(rowsOf(before))).toHaveLength(1);
     expect(rowsOf(after).map((r) => r.section)).toEqual(['notice']);
     expect(unreadNotices(rowsOf(after))).toHaveLength(0);
+  });
+});
+
+describe('what only the user can do elsewhere', () => {
+  const errand = (over: Record<string, unknown> = {}) => post({
+    kind: 'action', demand: 'blocked', title: 'Sign in', needsYou: true, snoozable: true,
+    errand: { url: 'https://example.com/sign-in', state: 'waiting', until: null, watched: false, said: null }, ...over
+  });
+  const ended = act({ processId: 'p-claude', outcome: { kind: 'asked', at: NOW, said: 'Which port?' } });
+  const needs = (p: Post) => buildMobileInbox({ posts: [p], activity: [ended], hosts: [], now: NOW }).needs.map((r) => r.kind).sort();
+
+  it('leaves its terminal\'s own question listed, put off or not', () => {
+    expect(needs(errand())).toEqual(['outcome', 'post']);
+    expect(needs(errand({ needsYou: false, snoozedUntil: iso(-3_600_000) }))).toEqual(['outcome']);
+  });
+
+  it('is only read by "Mark read" while it waits', () => {
+    expect(asRead(errand(), iso(0), true)).toMatchObject({ needsYou: true, cleared: false, readAt: iso(0) });
+    const over = errand({ errand: { url: 'https://example.com/sign-in', state: 'failed', until: null, watched: false, said: null } });
+    expect(asRead(over, iso(0), true)).toMatchObject({ needsYou: false, cleared: true });
   });
 });

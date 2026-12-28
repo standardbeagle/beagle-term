@@ -4,7 +4,7 @@ import path from 'node:path';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
 import { agentRefusalsLog } from './fixtures/agent-refusals-reporter';
 import { applyLane, laneCount } from './fixtures/lanes';
-import { tempRoots } from './fixtures/temp';
+import { startPageFolder, tempRoots } from './fixtures/temp';
 
 seedPlaywrightBuildRoot(process.pid);
 const buildLayout = getPlaywrightBuildLayout();
@@ -89,6 +89,10 @@ const isolatedRuntimeEnvironment = {
   // telemetry-consent.spec.ts may reset the usage-statistics answer (dry-run, never the network); the
   // backend refuses it on the default instance (start-backend-e2e.ps1 sets the same).
   BEAGLE_E2E_TELEMETRY_HOOK: '1',
+  // consent-everywhere.spec.ts lets an Allow / Deny question lapse (start-backend-e2e.ps1 sets the same).
+  BEAGLE_CONSENT_SECONDS: '60',
+  // The start page lists what start-page.spec.ts writes here, never what the box has (start-backend-e2e.ps1 sets the same).
+  BEAGLE_E2E_START_FOLDER: startPageFolder(),
 };
 
 // The fake tman backend-e2e runs with (start-backend.ps1 -FakeTman): the daemon asks it about

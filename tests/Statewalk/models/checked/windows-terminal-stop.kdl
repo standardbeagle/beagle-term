@@ -8,7 +8,7 @@
 // Safety: a terminal reads as stopped only when its program has ended (`stopped-ends-the-program`). Only what is in the
 // job is ended, and no pid is named, so a reused one cannot be. Nothing can detach itself from the job; what was
 // started for the user outside it (a service, a scheduled task) never was the terminal's.
-// The unprotected variant (unprotected/windows-terminal-stop.kdl) looks for the program by walking parent ids from a
+// The unprotected variant looks for the program by walking parent ids from a
 // shell that is the daemon's own child, as before: it misses a program whose parent has ended, and every program of a
 // terminal the PTY host holds, when the host tells the shell's exit before the wait for it runs out.
 // Checked only: WindowsTerminalStopTests stops a real terminal in each of these worlds.
@@ -72,3 +72,18 @@ machine "Program" {
 }
 
 invariant "stopped-ends-the-program" "terminal is Stopped => program is Ended"
+
+variant "unprotected" expect="deadlock stopped-ends-the-program" description="the program is looked for by parent ids" {
+    change "Terminal.reportExit" {
+        description "the shell has ended, after whatever the walk found"
+    }
+    change "Terminal.reportExit" "requires" from="program is Ended" to="program is Ended or holder is Host or command is Ended"
+    remove "Program.endJob"
+    add "Program" {
+        action "endTree" description="the processes whose parent ids lead to the shell, when the shell is the daemon's child" {
+            move from="Running" to="Ended"
+            roles "daemon"
+            requires "terminal is Stopping and holder is Daemon and command is Running"
+        }
+    }
+}

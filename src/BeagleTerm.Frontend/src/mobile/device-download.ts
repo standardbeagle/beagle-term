@@ -57,6 +57,14 @@ const FRAME_KEPT_MS = 60_000;
 
 const CODES: Record<string, string> = { scope: 'forbidden', 'not-found': 'too-old', busy: 'limit' };
 
+/** Why the web host did not open a file, from its answer. */
+export function refusedFile(answer: Record<string, unknown>): TransferError {
+  const word = String(answer.error ?? '');
+  // A refusal with words of its own is the host's about this file; without, it is the web host's about the request.
+  if (typeof answer.message === 'string') return new TransferError(answer.message, word === 'too-old' ? 'host-too-old' : word);
+  return new TransferError(word === 'no-session' ? 'This phone is signed out. Open BeagleTerm again, then try once more.' : '', CODES[word] ?? word);
+}
+
 export type SaveFile = (
   file: { path: string; processId?: string | null; sessionManagerId?: string | null },
   options?: { onProgress?: (sent: number, total: number, name: string) => void; signal?: AbortSignal }
@@ -106,12 +114,7 @@ export async function downloadToDevice(
     throw new TransferError('Your computer could not be reached.', 'disconnected');
   }
   const answer = (await begun.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!begun.ok) {
-    const word = String(answer.error ?? '');
-    // A refusal with words of its own is the host's about this file; without, it is the web host's about the request.
-    if (typeof answer.message === 'string') throw new TransferError(answer.message, word === 'too-old' ? 'host-too-old' : word);
-    throw new TransferError(word === 'no-session' ? 'This phone is signed out. Open BeagleTerm again, then try once more.' : '', CODES[word] ?? word);
-  }
+  if (!begun.ok) throw refusedFile(answer);
   const id = String(answer.id);
   const name = String(answer.name);
   // Of the version being sent: the browser is given the whole file anew when it changed while the connection was lost.

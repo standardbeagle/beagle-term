@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -64,17 +65,27 @@ type interviewRequest struct {
 	Summary   map[string]any
 	Done      *string
 	Placement string
-	Wait      float64
-	Now       func() time.Time
+	// Terminal: the terminal the questions are about, when that is not the asker's. Named again with each round of questions.
+	Terminal string
+	Wait     float64
+	// Page is a report to read beside the questions (--html-file). It stays through later rounds until another replaces it.
+	Page string
+	Now  func() time.Time
 }
 
 // ---- validation -----------------------------------------------------------------------------------
 
+// clip keeps the first n characters of s, not bytes: the page counts characters, and half of one is no text.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	for i := range s {
+		if n--; n < 0 {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // normalizeQuestions checks the agent's questions and fills in defaults, so a mistake is an error to
@@ -105,6 +116,9 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 		}
 		seen[id] = true
 		where = fmt.Sprintf("question %q", id)
+		if err := checkQuestionFields(q); err != nil {
+			return nil, fmt.Errorf("%s: %v", where, err)
+		}
 		title, _ := q["title"].(string)
 		if strings.TrimSpace(title) == "" {
 			return nil, fmt.Errorf("%s needs a title (the question itself)", where)
@@ -126,6 +140,10 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 			return nil, fmt.Errorf("%s: kind %q is not one of %s", where, kind, interviewKindList)
 		}
 		q["kind"] = kind
+		// The usual last question. Asked as required it held the whole round until something was written in it.
+		if _, said := q["required"]; !said && kind == "text" && i == len(raw)-1 && anythingElseRe.MatchString(title) {
+			q["required"] = false
+		}
 		if c, ok := q["confidence"].(string); ok && c != "" {
 			if c == "med" {
 				c = "medium"
@@ -247,6 +265,96 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 		out = append(out, q)
 	}
 	return out, nil
+}
+
+// questionFields are the fields a question takes; the MCP schema and the usage text describe them.
+var questionFields = []string{"id", "title", "kind", "body", "why", "placeholder", "multiline", "options", "recommended", "confidence",
+	"allowOther", "allowAdd", "required", "optional", "min", "max", "step", "value", "labels", "buckets", "states", "arrows", "tree", "chart", "voice"}
+
+// questionFieldFor names the field meant by some that are often sent instead.
+var questionFieldFor = map[string]string{"question": "title", "prompt": "title", "text": "title", "label": "title", "type": "kind",
+	"description": "body", "detail": "body", "details": "body", "context": "body", "reason": "why", "choices": "options", "items": "options",
+	"recommendation": "recommended", "default": "recommended", "skippable": "optional", "mandatory": "required", "free_text": "allowOther",
+	"freeText": "allowOther", "allow_other": "allowOther", "allow_add": "allowAdd", "columns": "buckets", "transitions": "arrows"}
+
+var anythingElseRe = regexp.MustCompile(`(?i)^\s*anything else\b`)
+
+// checkQuestionFields refuses a field no question has: ignored, it left the agent believing it was honoured (an
+// `optional: true` the user then had to fill in). `optional: true` is `required: false`, said the other way round.
+func checkQuestionFields(q map[string]any) error {
+	names := make([]string, 0, len(q))
+	for k := range q {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		if contains(questionFields, k) {
+			continue
+		}
+		if k == "multiple" {
+			return errors.New(`unknown field "multiple": use kind: "multi"`)
+		}
+		if right := nearestField(k, questionFields, questionFieldFor); right != "" {
+			return fmt.Errorf("unknown field %q: use %q", k, right)
+		}
+		return fmt.Errorf("unknown field %q: a question takes %s", k, strings.Join(questionFields, ", "))
+	}
+	for _, k := range []string{"required", "optional"} {
+		if v, given := q[k]; given {
+			if v == nil {
+				delete(q, k)
+			} else if _, ok := v.(bool); !ok {
+				return fmt.Errorf("%s is true or false", k)
+			}
+		}
+	}
+	if optional, given := q["optional"].(bool); given {
+		if required, both := q["required"].(bool); both && required == optional {
+			return fmt.Errorf("required: %v and optional: %v contradict each other; give required alone", required, optional)
+		}
+		q["required"] = !optional
+		delete(q, "optional")
+	}
+	return nil
+}
+
+// nearestField is the known field an unknown one stands for: by its usual other name, or one written differently or
+// mistyped by a letter or two. Empty when nothing is near.
+func nearestField(name string, known []string, other map[string]string) string {
+	if right := other[name]; right != "" {
+		return right
+	}
+	plain := func(s string) string {
+		return strings.ToLower(strings.NewReplacer("_", "", "-", "", " ", "").Replace(s))
+	}
+	best, at := "", 3
+	for _, k := range known {
+		if d := editDistance(plain(name), plain(k)); d < at && d*3 <= len(k) {
+			best, at = k, d
+		}
+	}
+	return best
+}
+
+// editDistance counts the letters to add, drop or change to make one word the other.
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		diagonal := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			change := diagonal
+			if a[i-1] != b[j-1] {
+				change++
+			}
+			diagonal = row[j]
+			row[j] = min(change, row[j]+1, row[j-1]+1)
+		}
+	}
+	return row[len(b)]
 }
 
 // normalizeBuckets checks a buckets question's columns: 2 to 6, each a label or {id, label}.
@@ -389,7 +497,7 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 	if owner == "" {
 		return nil, false, nil
 	}
-	raw, err := c.Call("surface.list", map[string]any{})
+	raw, err := c.Call("surface.list", map[string]any{"pages": true})
 	if err != nil {
 		return nil, false, errors.New(msgRefusalText(err))
 	}
@@ -415,6 +523,7 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 		if app, _ := s.Data["app"].(string); app != interviewApp {
 			return nil, false, nil
 		}
+		delete(s.Data, "page") // the daemon's name for the page, not ours to send back
 		return s.Data, true, nil
 	}
 	return nil, false, nil
@@ -422,8 +531,23 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 
 // publish posts the page the first time and updates its data after; the same html never reloads it.
 func publish(c caller, req interviewRequest, data map[string]any, exists bool) error {
+	_, err := publishSaying(c, req, data, exists, false)
+	return err
+}
+
+// publishSaying is publish, with what the asker should hear about the page (an older daemon took no terminal).
+// Only a new round names its terminal: the daemon keeps it for a repaint, which must also work once that terminal has ended.
+func publishSaying(c caller, req interviewRequest, data map[string]any, exists, newRound bool) (string, error) {
 	data["app"] = interviewApp
-	data["html"] = interviewHTML
+	// The window draws the questions itself (data.app). The page is what a window that cannot is given; with a report it is the
+	// report, shown beside them, and an update that sends none keeps the one that is up.
+	reading, _ := data["report"].(bool)
+	switch {
+	case req.Page != "":
+		data["report"], data["html"] = true, req.Page
+	case !reading:
+		data["html"] = interviewHTML
+	}
 	params := map[string]any{"as": req.Self, "id": req.ID, "data": data}
 	if req.Title != "" {
 		params["title"] = req.Title
@@ -439,17 +563,26 @@ func publish(c caller, req interviewRequest, data map[string]any, exists bool) e
 	if req.Placement != "" {
 		params["placement"] = req.Placement
 	}
-	_, err := c.Call(method, params)
-	if err != nil {
-		return errors.New(msgRefusalText(err))
+	if newRound && req.Terminal != "" {
+		params["terminal"] = req.Terminal
+	} else if newRound && exists && len(req.Questions) > 0 {
+		// New questions are about what they name: an earlier round's terminal would send the user to the wrong one.
+		params["terminal"] = nil
 	}
-	return nil
+	raw, err := callWithPage(c, method, params)
+	if err != nil {
+		return "", errors.New(msgRefusalText(err))
+	}
+	if terminalNotTaken(params, raw) {
+		return terminalTooOld, nil
+	}
+	return "", nil
 }
 
 // ---- one call ---------------------------------------------------------------------------------
 
 // runInterview asks (or summarises, or closes) and waits for the user. The result is what the agent
-// reads: status answered | confirmed | revise | revisit | ended | dismissed | timeout | done.
+// reads: status answered | confirmed | revise | revisit | ended | dismissed | timeout | taken | done.
 func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if req.ID == "" {
 		req.ID = defaultInterviewID
@@ -522,6 +655,12 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 			}
 		}
 		if st, _ := data["status"].(string); !exists || (st != "asking" && st != "summary") {
+			// Another wait may have had the answer: say so, and where it is kept.
+			if !exists || st == "thinking" {
+				if out, err := takenInterviewAnswer(c, req, round); err != nil || out != nil {
+					return out, err
+				}
+			}
 			return nil, errors.New("no question is waiting for an answer: pass questions or a summary")
 		}
 		return waitForInterview(c, req, data, round)
@@ -532,7 +671,8 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := publish(c, req, data, exists); err != nil {
+	note, err := publishSaying(c, req, data, exists, true)
+	if err != nil {
 		return nil, err
 	}
 	// Acknowledged with the next wait, once the new round is up. Answers among them were never read: the agent gets
@@ -544,7 +684,12 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 		return nil, withEarlier(err, earlier)
 	}
 	if len(earlier) > 0 {
-		out["earlier"] = earlier
+		// Before any the wait itself came across.
+		more, _ := out["earlier"].([]any)
+		out["earlier"] = append(earlier, more...)
+	}
+	if note != "" && out["warning"] == nil {
+		out["warning"] = note
 	}
 	return out, nil
 }
@@ -556,8 +701,13 @@ func earlierRounds(old *surfaceEvents, asked map[string]any) []any {
 		Events []interviewEvent `json:"events"`
 	}
 	_ = json.Unmarshal(old.raw, &reply)
+	return earlierAnswers(reply.Events, asked)
+}
+
+// earlierAnswers is earlierRounds over events already read.
+func earlierAnswers(events []interviewEvent, asked map[string]any) []any {
 	var out []any
-	for _, e := range reply.Events {
+	for _, e := range events {
 		if e.ActionID == nil || *e.ActionID == "upload" {
 			continue
 		}
@@ -566,7 +716,13 @@ func earlierRounds(old *surfaceEvents, asked map[string]any) []any {
 		if (*e.ActionID == "answer" || *e.ActionID == "end") && round == int(numOr(asked["round"], 0)) && asked["questions"] != nil {
 			answers, lines, _ := resolveAnswers(asked, e.Values, round, nil)
 			delete(a, "values")
+			if files := e.Values[attachedFilesKey]; files != nil {
+				a["files"] = files
+			}
 			a["answers"], a["text"] = answers, strings.Join(lines, "\n")
+			if note, _ := e.Values["note"].(string); note != "" {
+				a["note"] = clip(note, maxInterviewText)
+			}
 		}
 		out = append(out, a)
 	}
@@ -632,30 +788,99 @@ func normalizeSummary(s map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+// takenInterviewAnswer is what a wait is told when the answer has gone to somebody else: the newest closed review of
+// this interview, when the user submitted it. Nil when there is none to name.
+func takenInterviewAnswer(c caller, req interviewRequest, round int) (map[string]any, error) {
+	raw, err := c.Call("surface.archiveList", map[string]any{"as": req.Self})
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		Entries []struct {
+			ArchiveID string `json:"archiveId"`
+			ID        string `json:"id"`
+			Owner     string `json:"ownerProcessId"`
+			Outcome   string `json:"outcome"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, err
+	}
+	owner := selfProcessID(req.Self)
+	for _, e := range reply.Entries { // newest first
+		if e.ID != req.ID || e.Owner != owner {
+			continue
+		}
+		if e.Outcome != "submitted" {
+			break
+		}
+		out := map[string]any{"status": "taken", "archiveId": e.ArchiveID,
+			"hint": "The user answered and another wait already has it: read it with `bctl surface archived " + e.ArchiveID + "`."}
+		if round > 0 {
+			out["round"] = round
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
 type interviewEvent struct {
 	Type     string         `json:"type"`
 	ActionID *string        `json:"actionId"`
 	Values   map[string]any `json:"values"`
 }
 
-func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (map[string]any, error) {
+// waitForInterview waits on the round that is up: another ask on the same interview may put up a newer one while this
+// wait runs, and its answer is this wait's too. Answers to rounds it has moved past come back as `earlier`.
+func waitForInterview(c caller, req interviewRequest, data map[string]any, round int) (out map[string]any, err error) {
 	deadline := req.Now().Add(time.Duration(req.Wait * float64(time.Second)))
+	snoozed := ""
+	var passed []any
+	defer func() {
+		if len(passed) == 0 {
+			return
+		}
+		if err != nil {
+			err = withEarlier(err, passed)
+		} else if out != nil {
+			out["earlier"] = passed
+		}
+	}()
+	follow := func() error {
+		cur, exists, err := currentInterview(c, req.Self, req.ID)
+		if err == nil && exists && int(numOr(cur["round"], 0)) > round {
+			data, round = cur, int(numOr(cur["round"], 0))
+		}
+		return err
+	}
 	for {
 		left := deadline.Sub(req.Now())
 		if left <= 0 {
-			return map[string]any{"status": "timeout", "round": round,
-				"hint": "The question is still up. Call again with no questions to keep waiting."}, nil
+			if err := follow(); err != nil {
+				return nil, err
+			}
+			out = map[string]any{"status": "timeout", "round": round,
+				"hint": "The question is still up. Call again with no questions to keep waiting."}
+			if snoozed != "" {
+				out["snoozedUntil"] = snoozed
+				out["hint"] = "The user put the question off until snoozedUntil. Go on with other work; call again with no questions to keep waiting."
+			}
+			return out, nil
 		}
-		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
+		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond),
+			"tellAnswered": true})
 		if err != nil {
 			return nil, err
 		}
 		var reply struct {
-			Events *[]interviewEvent `json:"events"`
+			Events   *[]interviewEvent `json:"events"`
+			Snoozed  string            `json:"snoozedUntil"`
+			Answered bool              `json:"answered"`
 		}
 		if err := json.Unmarshal(got.raw, &reply); err != nil {
 			return nil, err
 		}
+		snoozed = reply.Snoozed
 		if reply.Events == nil {
 			return nil, errors.New("the daemon's surface.waitEvent reply has no events")
 		}
@@ -663,10 +888,22 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 		for i, e := range *reply.Events {
 			if e.Type == "dismissed" {
 				got.ack(i + 1)
-				return map[string]any{"status": "dismissed", "round": round}, nil
+				// The round that was dismissed, from a daemon that says it.
+				return map[string]any{"status": "dismissed", "round": int(numOr(e.Values["round"], float64(round)))}, nil
 			}
-			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
-				continue // a press from an earlier round
+			if e.ActionID == nil {
+				continue
+			}
+			of := int(numOr(e.Values["round"], -1))
+			if of > round {
+				if err := follow(); err != nil {
+					return nil, err
+				}
+			}
+			if of != round {
+				// Never dropped: what the user sent reaches a caller, with its own round.
+				passed = append(passed, earlierAnswers((*reply.Events)[i:i+1], data)...)
+				continue
 			}
 			if *e.ActionID == "upload" {
 				// A part of a sketch or a recording, ahead of the answer that names it. A part that is
@@ -681,6 +918,20 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			return out, err
 		}
 		got.ackLater(len(got.ids))
+		if reply.Answered && len(*reply.Events) == 0 {
+			was := round
+			if err := follow(); err != nil {
+				return nil, err
+			}
+			if round != was && (data["status"] == "asking" || data["status"] == "summary") {
+				continue
+			}
+			taken, err := takenInterviewAnswer(c, req, round)
+			if err == nil && taken == nil {
+				err = errors.New("the question has its answer, which another wait was given")
+			}
+			return taken, err
+		}
 	}
 }
 
@@ -691,7 +942,12 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	if note, _ := values["note"].(string); note != "" {
 		out["note"] = clip(note, maxInterviewText)
 	}
+	if files := values[attachedFilesKey]; files != nil {
+		out["files"] = files
+	}
 	history, _ := data["history"].([]any)
+	// Another wait on the same round has taken it up already: the page and its log stand as that one left them.
+	takenUp := data["status"] == "thinking"
 	switch action {
 	case "answer", "end":
 		media := materializeMedia(req, data, values, round, func() {
@@ -702,12 +958,15 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 		out["answers"], out["text"] = answers, strings.Join(lines, "\n")
 		history = append(history, entries...)
 		out["status"] = "answered"
-		var skipped []string
+		var skipped, leftEmpty []string
 		total, timed := 0.0, false
 		for _, x := range answers {
 			m, _ := x.(map[string]any)
 			if m["skipped"] == true {
 				skipped = append(skipped, fmt.Sprint(m["id"]))
+			}
+			if m["leftEmpty"] == true {
+				leftEmpty = append(leftEmpty, fmt.Sprint(m["id"]))
 			}
 			if s, ok := m["seconds"].(float64); ok {
 				total, timed = total+s, true
@@ -715,6 +974,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 		}
 		if timed {
 			out["seconds"] = total
+		}
+		if len(leftEmpty) > 0 {
+			out["leftEmpty"] = leftEmpty
 		}
 		if action == "end" {
 			out["status"] = "ended"
@@ -751,6 +1013,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 	data["status"], data["statusText"] = "thinking", "Got it. The agent is working on your answers"
 	if action == "confirm" {
 		data["statusText"] = "Confirmed. The agent is carrying on"
+	}
+	if takenUp {
+		return out, nil
 	}
 	// The answer is already the agent's; a failure to repaint the page must not lose it.
 	if err := publish(c, req, data, true); err != nil {
@@ -925,12 +1190,34 @@ func resolveAnswers(data map[string]any, values map[string]any, round int, media
 		if secs, ok := a["seconds"].(float64); ok && secs >= 0 {
 			res["seconds"] = math.Round(math.Min(secs, maxAnswerSeconds))
 		}
+		note, _ := a["note"].(string)
+		if note != "" {
+			res["note"] = clip(note, maxInterviewText)
+		}
+		// An optional question without an answer is settled, however the page sent it: the user had nothing to say. Not where
+		// they did, and it was lost (a sketch that could not be saved) or is in no column yet (an item of their own).
+		nothing := said == "" && res["mediaErrors"] == nil && res["added"] == nil
+		if q["required"] == false && res["delegated"] == nil && (a["leftEmpty"] == true || a["skipped"] == true || nothing) {
+			res["leftEmpty"] = true
+			answers = append(answers, res)
+			line := fmt.Sprintf("%d. %s: (left empty)", i+1, title)
+			if note != "" {
+				line += " — " + note
+				entries = append(entries, map[string]any{"round": round, "id": id, "title": title, "answer": "(left empty)", "note": clip(note, 400)})
+			}
+			lines = append(lines, line)
+			continue
+		}
 		if a["skipped"] == true && res["delegated"] == nil {
 			// Sent with "Send what I've answered": not answered yet, to be asked in a later round.
 			res["skipped"] = true
 			delete(res, "unanswered")
 			answers = append(answers, res)
-			lines = append(lines, fmt.Sprintf("%d. %s: (skipped, ask again later)", i+1, title))
+			line := fmt.Sprintf("%d. %s: (skipped, ask again later)", i+1, title)
+			if note != "" {
+				line += " — " + note
+			}
+			lines = append(lines, line)
 			continue
 		}
 		if said == "" && res["delegated"] == nil {
@@ -939,10 +1226,6 @@ func resolveAnswers(data map[string]any, values map[string]any, round int, media
 		}
 		if accepted {
 			res["acceptedRecommendation"] = true
-		}
-		note, _ := a["note"].(string)
-		if note != "" {
-			res["note"] = clip(note, maxInterviewText)
 		}
 		answers = append(answers, res)
 		line := fmt.Sprintf("%d. %s: %s", i+1, title, said)
@@ -990,7 +1273,8 @@ func readAddedItems(a map[string]any, label map[string]string) []string {
 // A round is sized to about two minutes of the user's active attention (roundBudgetSeconds): the
 // page measures the active seconds spent on each question, so the hint is that budget over the mean
 // time an answered question took. A question the user skipped ("Send what I've answered") says the
-// round was more than they wanted, so the hint never exceeds what they did answer. Without timings
+// round was more than they wanted, so the hint never exceeds what they did answer. An optional one
+// left empty says nothing of the kind, and has no time worth counting. Without timings
 // (a page that does not measure), a fully answered round earns one more question. Always 2 to 8.
 func nextRoundHint(answers []any) int {
 	asked, answered, skipped := 0, 0, 0
@@ -1003,6 +1287,9 @@ func nextRoundHint(answers []any) int {
 		asked++
 		if m["skipped"] == true {
 			skipped++
+			continue
+		}
+		if m["leftEmpty"] == true {
 			continue
 		}
 		answered++
@@ -1035,9 +1322,12 @@ func contains(l []string, s string) bool {
 const interviewUsage = `bctl interview — ask the user questions in a page beside this terminal, round by round
 
   bctl interview ask [<id>] --questions <json|-> [--title t] [--intro md] [--wait 600] [--placement p]
+                        [--terminal <%N|id|name>]   (the terminal they are about, when not this one)
+                        [--html-file <page.html>]   A report or design to read, shown beside the questions
         Show a round of questions and wait. Prints the answers as JSON (labels resolved, the decision
         line for each in "text"). Exit 0 answered, 2 dismissed, 124 timed out (the round stays up).
-  bctl interview wait [<id>] [--wait 600]       Keep waiting for the round already up
+  bctl interview wait [<id>] [--wait 600]       Keep waiting for the round that is up, newer ones too. Prints status
+        taken, with the archive id to read, when another wait already has the answer.
   bctl interview summary [<id>] --summary <json|-> [--wait 600]
         Ask the user to confirm what you understood: {markdown?, items:[{id, text, provenance?}]}.
         Prints status confirmed or revise, with the user's edits.
@@ -1052,8 +1342,13 @@ kind: choice (default with options) | multi | text (default without) | confirm |
       | chart {chart: {type: bar|line, categories: [...], series: [{label, values: [...]}]}}
       | sketch {voice?: true}: a canvas plus a recording, transcribed on this host (BEAGLE_TRANSCRIBE).
 An option is a label or {id, label, detail?, recommended?, bucket? (buckets), preview? (HTML), previewMarkdown?}.
+"required": false (or "optional": true) marks a question Optional: the round is sent without it, and it comes back
+"leftEmpty", which is an answer. A last text question titled "Anything else..." is optional unless "required": true.
+A field no question has is refused.
 Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
+Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped;
+when your last question is itself "Anything else...", they are its "text".
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
 func init() {
@@ -1081,16 +1376,17 @@ func cmdInterview(args []string) {
 
 func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	self, args := takeStringFlag(args, "--as")
 	title, args := takeStringFlag(args, "--title")
 	intro, args := takeStringFlag(args, "--intro")
 	placement, args := takeStringFlag(args, "--placement")
+	terminal, args := takeStringFlag(args, "--terminal")
 	waitS, args := takeStringFlag(args, "--wait")
 	questions, args := takeStringFlag(args, "--questions")
 	summary, args := takeStringFlag(args, "--summary")
+	pageFile, args := takeStringFlag(args, "--html-file")
 	wait := 600.0
 	if waitS != "" {
 		w, err := strconv.ParseFloat(waitS, 64)
@@ -1114,7 +1410,7 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 		return x, nil
 	}
 	id, args := takeStringFlag(args, "--id")
-	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Wait: wait}
+	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Terminal: terminal, Wait: wait}
 	if sub != "done" {
 		if len(args) > 0 && req.ID == "" && !strings.HasPrefix(args[0], "-") {
 			req.ID, args = args[0], args[1:]
@@ -1140,6 +1436,16 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 			return fail("--questions must be a list of questions, or {questions: [...]}")
 		}
 		req.Questions = l
+		if pageFile != "" {
+			html, missing, err := readPage(os.ReadFile, pageFile)
+			if err != nil {
+				return fail("%v", err)
+			}
+			if note := missingNote(missing); note != "" {
+				fmt.Fprintln(errOut, "bctl: "+note)
+			}
+			req.Page = html
+		}
 	case "wait":
 	case "summary":
 		if summary == "" {
@@ -1224,7 +1530,14 @@ func interviewMCPTools() []mcpTool {
 			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank; pickorder: the chosen ids in order), {bucketId: [ids]} (buckets), text (text), a number (scale). tree: mark branches recommended instead. statechart, chart and sketch take none."},
 			"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "How sure you are of the recommendation."},
 			"allowOther":  flag("Offer a \"something else\" box (default true for choice and multi)."),
-			"required":    flag("False lets the user send the round without answering this one."),
+			"required":    flag("Default true. False marks the question Optional: the user sends the round without it, and it comes back leftEmpty (nothing to add: do not ask again). A last text question titled \"Anything else...\" is optional unless you pass true."),
+			"optional":    flag("The same said the other way round: optional: true is required: false."),
+			"placeholder": str("text only: the hint inside the empty field."),
+			"multiline":   flag("text only: false for a one-line field."),
+			"step":        num("scale only: the slider's step."),
+			"value":       num("scale only: where the slider starts (default: your recommendation)."),
+			"labels":      map[string]any{"type": "object", "description": "scale only: {min, max}, what the two ends mean."},
+			"allowAdd":    flag("buckets only: false keeps the user from adding items of their own."),
 		},
 		"required": []string{"title"},
 	}
@@ -1238,9 +1551,10 @@ func interviewMCPTools() []mcpTool {
 				"decisions first), each with your recommendation, and keep facts for yourself to look up; then size each " +
 				"next round by nextRoundHint (at most 12). The user can pick, rank, sort into buckets, slide, write their own " +
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
-				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
+				"{status: answered | ended | revisit | dismissed | timeout | taken (another wait has the answer: the hint says where to read it), answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
-				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], skipped: [ids to ask " +
+				"note?, delegated?, acceptedRecommendation?, skipped?, leftEmpty? (an optional question they had nothing to say to: settled), seconds?}], note: what the user added in their own words at the " +
+				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), files?: [{path, name, size, type?, question?}] (what the user attached, read them at path; they can come alone), skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",
@@ -1249,13 +1563,16 @@ func interviewMCPTools() []mcpTool {
 				"title":        str("The interview's title (kept for later rounds)."),
 				"intro":        str("Markdown shown above this round's questions."),
 				"questions":    {"type": "array", "items": question, "description": "This round's questions."},
+				"html_file":    str("A report or design page to read beside the questions: a path to an HTML file on this host, pictures included, up to 16 MB. It stays through later rounds; pass it again only to replace it."),
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"wait_seconds": waitProp,
 				"as":           asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				req := interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Title: strArg(a, "title"),
-					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"), Wait: numArg(a, "wait_seconds", 600)}
+					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"),
+					Terminal: strArg(a, "terminal"), Wait: numArg(a, "wait_seconds", 600)}
 				q, ok, err := objArg(a, "questions")
 				if err != nil {
 					return "", err
@@ -1267,7 +1584,19 @@ func interviewMCPTools() []mcpTool {
 					}
 					req.Questions = l
 				}
-				return interviewCall(s, a, req)
+				note := ""
+				if f := strArg(a, "html_file"); f != "" {
+					if len(req.Questions) == 0 {
+						return "", errors.New("html_file goes with questions")
+					}
+					html, missing, err := readPage(os.ReadFile, f)
+					if err != nil {
+						return "", err
+					}
+					req.Page, note = html, missingNote(missing)
+				}
+				reply, err := interviewCall(s, a, req)
+				return withNote(reply, note, err)
 			},
 		},
 		{

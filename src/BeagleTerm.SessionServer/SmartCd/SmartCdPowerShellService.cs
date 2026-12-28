@@ -40,9 +40,6 @@ public sealed class SmartCdPowerShellService
     public const string VariableName = "__BeagleSmartCd";
     public const string ScriptFile = "SmartCdFunctions.ps1";
 
-    /// <summary>How long a lookup may hold the command (zoxide is bounded on its own too).</summary>
-    internal static readonly TimeSpan ResolveTimeout = TimeSpan.FromSeconds(5);
-
     private readonly Func<SmartCdEngine?> _engine;
     private readonly string? _home;
 
@@ -67,11 +64,10 @@ public sealed class SmartCdPowerShellService
         if (_engine() is not { } engine) return none;
         var clean = (words ?? []).Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w.Trim()).ToArray();
         if (clean.Length == 0 && !interactive) return none;
-        using var cts = new CancellationTokenSource(ResolveTimeout);
-        SmartCdResolution resolution;
-        try { resolution = engine.ResolveAsync(clean, cwd, interactive, cts.Token).GetAwaiter().GetResult(); }
-        catch (OperationCanceledException) { return none; }
-        return ToAnswer(resolution);
+        // Holds the command for at most the engine's own limit; what still runs then (zoxide, other hosts) is told to stop.
+        using var cts = new CancellationTokenSource();
+        try { return ToAnswer(engine.ResolveAsync(clean, cwd, interactive, cts.Token).GetAwaiter().GetResult()); }
+        finally { cts.Cancel(); }
     }
 
     internal SmartCdAnswer ToAnswer(SmartCdResolution r) => new()

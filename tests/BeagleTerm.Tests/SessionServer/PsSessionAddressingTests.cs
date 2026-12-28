@@ -44,6 +44,10 @@ public sealed class PsSessionNotFoundTests : IAsyncLifetime
     [InlineData("ps.getEnvVars", """{"sessionId":"sm-from-a-previous-daemon"}""")]
     [InlineData("ps.setEnvVar", """{"sessionId":"sm-from-a-previous-daemon","name":"X","value":"y"}""")]
     [InlineData("ps.deleteEnvVar", """{"sessionId":"sm-from-a-previous-daemon","name":"X"}""")]
+    // Answered from another session, a line would be routed or expanded by the wrong aliases and variables.
+    [InlineData("ps.resolveCommand", """{"sessionId":"sm-from-a-previous-daemon","command":"some-unknown-tool-xyz --flag"}""")]
+    [InlineData("ps.resolveLaunch", """{"sessionId":"sm-from-a-previous-daemon","command":"some-unknown-tool-xyz --flag"}""")]
+    [InlineData("ps.resolveEditor", """{"sessionId":"sm-from-a-previous-daemon"}""")]
     public async Task NamedUnknownManager_IsNotFound_AndNoRunspaceIsBuiltForIt(string method, string rawParams)
     {
         using var parameters = JsonDocument.Parse(rawParams);
@@ -220,17 +224,29 @@ public sealed class PsOwnershipTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task ResolveCommand_ForAnUnknownName_AnswersWithoutRegisteringThatName()
+    [Theory]
+    [InlineData("ps.resolveCommand")]
+    [InlineData("ps.resolveLaunch")]
+    public async Task Resolve_ForAnUnknownName_IsNeverAnsweredFromThisClientsOtherSession(string method)
     {
-        // A name the fast path cannot classify, so routing has to ask a runspace.
-        var reply = await Call("ps.resolveCommand",
-            new { sessionId = "sm-from-a-previous-daemon", command = "some-unknown-tool-xyz --flag" });
+        const string stale = "sm-from-a-previous-daemon";
+        var registry = new SessionManagerRegistry(_managers, _clients);
+        _managers["sm-other"] = new SessionManagerInstance("sm-other", _client.Id);
+        registry.AddToClient(_client.Id, "sm-other");
+
+        // A name the fast path cannot classify, so the answer has to come from a session.
+        var refused = await Call(method, new { sessionId = stale, command = "some-unknown-tool-xyz --flag" });
+
+        Assert.Equal(stale, refused.GetProperty("error").GetProperty("data").GetProperty("sessionManagerId").GetString());
+        Assert.Equal("sm-other", Assert.Single(_managers.Keys));
+    }
+
+    [Fact]
+    public async Task Resolve_NamingNoSession_IsAnsweredFromTheClientsDefaultOne()
+    {
+        var reply = await Call("ps.resolveCommand", new { command = "some-unknown-tool-xyz --flag" });
 
         Assert.True(reply.GetProperty("result").TryGetProperty("recommendPty", out _));
-        // Registered under the stale name, the next sm.exec naming it would find a manager and
-        // run in an empty session instead of being told to reconnect.
-        Assert.False(_managers.ContainsKey("sm-from-a-previous-daemon"));
         Assert.Equal(_client.Id, Assert.Single(_managers.Keys));
     }
 

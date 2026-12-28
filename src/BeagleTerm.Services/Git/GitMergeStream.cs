@@ -25,7 +25,7 @@ internal sealed class GitMergeStream : IDisposable
     {
         _silence = silence;
         var utf8 = new UTF8Encoding(false);
-        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), ["merge-tree", "--write-tree", "--stdin", "--name-only", "--no-messages"])
+        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), ["merge-tree", "--write-tree", "--stdin", "--no-messages"])
         {
             WorkingDirectory = workDir,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -41,7 +41,7 @@ internal sealed class GitMergeStream : IDisposable
     }
 
     /// <summary>The merged tree and the files in conflict, or null when git gave no whole answer.</summary>
-    public async Task<(string Tree, IReadOnlyList<string> Conflicts)?> MergeAsync(
+    public async Task<(string Tree, IReadOnlyList<HistoryConflict> Conflicts)?> MergeAsync(
         string mergeBase, string ours, string theirs, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -51,7 +51,7 @@ internal sealed class GitMergeStream : IDisposable
             await _process.StandardInput.WriteAsync($"{mergeBase} -- {ours} {theirs}\n".AsMemory(), limit.Token).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(limit.Token).ConfigureAwait(false);
 
-            // "<1 clean | 0 conflict>", the tree, each conflicted file, then an empty field.
+            // "<1 clean | 0 conflict>", the tree, each side of each conflicted file, then an empty field.
             var fields = new List<string>();
             long length = 0;
             while (await FieldAsync(limit.Token).ConfigureAwait(false) is { } field)
@@ -60,7 +60,7 @@ internal sealed class GitMergeStream : IDisposable
                     return fields switch
                     {
                         ["1", var tree] => (tree, []),
-                        ["0", var tree, _, ..] => (tree, [.. fields.Skip(2).Distinct(StringComparer.Ordinal)]),
+                        ["0", var tree, _, ..] when HistoryConflict.Read(fields.Skip(2)) is { } conflicts => (tree, conflicts),
                         _ => null,
                     };
                 if ((length += field.Length) > GitServiceBase.MaxCapturedOutputBytes) return null;

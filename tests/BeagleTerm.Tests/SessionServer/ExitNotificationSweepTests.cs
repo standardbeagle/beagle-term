@@ -150,7 +150,11 @@ public class ExitNotificationSweepTests
 
         Assert.Equal(1, handler.PruneExitedProcesses());
         Assert.Equal(0, operations.RunningCount);
-        Assert.True(operations.Get(OperationStore.IdForProcess("p-swept"))!.IsDone);
+        var op = operations.Get(OperationStore.IdForProcess("p-swept"))!;
+        Assert.True(op.IsDone);
+        // Nobody heard how it ended: no code, never a -1 of the bookkeeping's own.
+        Assert.Null(op.ExitCode);
+        Assert.Equal((BeagleTerm.Utilities.RunOutcome.Unknown, BeagleTerm.Utilities.RunOutcome.ExitUnknown), (op.Outcome!.Outcome, op.Outcome.Cause));
     }
 
     /// <summary>

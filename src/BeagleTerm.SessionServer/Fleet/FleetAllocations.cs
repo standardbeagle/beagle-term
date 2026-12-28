@@ -28,7 +28,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <see cref="FleetOveruse.SuspectPollEvery"/> itself.
     /// </summary>
     internal static readonly TimeSpan PassingInterval = TimeSpan.FromSeconds(60);
-    /// <summary>How long a snapshot read counts as someone looking. A visible window reads every 30 seconds.</summary>
+    /// <summary>How long a snapshot read counts as someone looking. A window in use reads every 30 seconds.</summary>
     internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
     private long _passingTicks;
     private long _watchingTicks;
@@ -58,7 +58,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// How long another machine is left alone after a poll. Over a connection a window holds, asking costs a message: every
-    /// 15 seconds while a window is visible, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
+    /// 15 seconds while a window is in use, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
     /// connection each time: every 15 seconds only while someone has the fleet open.
     /// <para>The daemon reads the polls too, window or not: the over-use check, the holds, the wait and stalled notices. So only
     /// a machine with nothing on it (<paramref name="work"/> false) gets the long wait, and that one is shorter than every
@@ -112,6 +112,12 @@ internal sealed partial class FleetAllocations : IDisposable
     /// </summary>
     internal static string DefaultRunHistoryPath => Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "fleet-run-history.json");
 
+    /// <summary>
+    /// The user's <see cref="FleetFixer"/>, in this instance's data directory, so that no dev or E2E instance starts it; null in a test that
+    /// drives its own polls.
+    /// </summary>
+    internal string? FixerPath { get; }
+
     /// <summary>The name of this daemon's own machine in the snapshot (its inventory name once the inventory is read).</summary>
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
@@ -124,6 +130,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>Sources of the facts only the server can give; set by it.</summary>
     internal Func<IReadOnlyList<FleetLeaseView>> Leases { get; set; } = () => [];
+    /// <summary>Those of <see cref="Leases"/> known to be current: what may be judged, not only shown.</summary>
+    internal Func<IReadOnlyList<FleetLeaseView>> CurrentLeases { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
 
@@ -135,17 +143,27 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// Starts the over-use check (docs/features/fleet-allocation.md, "Over-use") on the aggregating daemon — only
-    /// it sees every machine — unless <c>BEAGLE_FLEET_OVERUSE=off</c>. It marks the snapshot's runs
+    /// it sees every machine. With <c>fleet-overuse "off"</c> nothing new is taken up. It marks the snapshot's runs
     /// (<see cref="Annotate"/>) and answers its own questions through the surfaces' generic daemon-question
     /// registry; this, not the server, is what knows the check exists. Ended by <see cref="Dispose"/>.
     /// </summary>
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
-        var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
+        if (!Aggregates || AwayRuns is not null) return;
+        var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
+        _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), null, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
+        if (_overuse is not null) return;
+        var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
+        // Leases that look stuck (docs/features/fleet-leases.md): only this daemon sees both the leases and what runs on their machines.
+        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host, messages), _time);
+        _stuckLeaseQuestions = surfaces.RegisterDaemonQuestions(FleetStuckLeases.QuestionIdPrefix, stuck.TryAnswer);
+        UseStuckLeases(stuck);
     }
 
     /// <summary>
@@ -164,6 +182,24 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    /// <summary>The runs of machines that do not answer, on the aggregating daemon once started.</summary>
+    internal FleetAwayRuns? AwayRuns { get; set; }
+    private IDisposable? _lostQuestions;
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
+
+    private FleetStuckLeases? _stuckLeases;
+    private IDisposable? _stuckLeaseQuestions;
+
+    /// <summary>The check for leases that look stuck, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetStuckLeases? StuckLeases => _stuckLeases;
+
+    internal void UseStuckLeases(FleetStuckLeases check)
+    {
+        AddAnnotation(check.Annotate);
+        _stuckLeases = check;
     }
 
     private IDisposable? _provenance;
@@ -201,13 +237,11 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
     internal Action<FleetHold, string>? HoldChanged { get; set; }
 
-    /// <summary>Whether the agent gate is on (<c>BEAGLE_FLEET_GATE=off</c> turns it off).</summary>
-    internal bool GateEnabled { get; set; } =
-        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_GATE"), "off", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether the agent gate is on (<c>fleet-gate "off"</c> turns it off).</summary>
+    internal static bool GateEnabled => Settings.ServerSettings.Current.FleetGate;
 
-    /// <summary>Whether launcher-started commands run under <c>tman run</c> (<c>BEAGLE_FLEET_WRAP=off</c> turns it off).</summary>
-    internal bool WrapEnabled { get; set; } =
-        !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET_WRAP"), "off", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether launcher-started commands run under <c>tman run</c> (<c>fleet-wrap "off"</c> turns it off).</summary>
+    internal static bool WrapEnabled => Settings.ServerSettings.Current.FleetWrap;
 
     private readonly Func<FleetMachineSpec, ITmanTransport?> _transportOf;
     private readonly bool _startPolling;
@@ -223,6 +257,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _time = time ?? TimeProvider.System;
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
+        FixerPath = startPolling ? Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, FleetFixer.FileName) : null;
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
         if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) 
         {
@@ -296,14 +331,17 @@ internal sealed partial class FleetAllocations : IDisposable
         var held = HeldUriOf(spec) is { } uri
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
-        var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
+        var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
+        var readDisk = _startPolling && spec.ReadsDisk ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
+            DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
+            DiskAfterPoll = windowsOverSsh,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,
@@ -312,6 +350,7 @@ internal sealed partial class FleetAllocations : IDisposable
             Polled = p =>
             {
                 if (!Aggregates) return;
+                AwayRuns?.Take(spec.Name, () => poller!.Last);
                 if (Usage.Record(spec.Name, p)) MarkDirty();
                 if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
@@ -355,7 +394,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
     {
         "local" => new LocalTmanTransport(spec.Name),
-        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target),
+        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target, string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)),
         "wsl" when spec.Wsl is { } distro && OperatingSystem.IsWindows() => new WslTmanTransport(spec.Name, distro),
         _ => null,
     };
@@ -375,12 +414,11 @@ internal sealed partial class FleetAllocations : IDisposable
         MarkDirty();
     }
 
-    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
-
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
         ForgetSlotToBook(processId);
+        ForgetRest(processId);
         foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
         Holds.OnProcessGone(processId);
         MarkDirty();
@@ -397,6 +435,12 @@ internal sealed partial class FleetAllocations : IDisposable
         lock (_gate) return Current();
     }
 
+    /// <summary>Builds a snapshot for its annotations alone: nobody is looking, so it neither counts as interest nor makes a revision.</summary>
+    internal void LookAtRuns()
+    {
+        lock (_gate) Build(_log.Rev);
+    }
+
     // Under _gate.
     private FleetSnapshotWire Current()
     {
@@ -410,9 +454,10 @@ internal sealed partial class FleetAllocations : IDisposable
     /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
     /// </summary>
     /// <param name="watching">Whether the reader has the fleet open; false for a window that shows its lines in passing.</param>
-    public object SnapshotSince(long? since, string? instanceId, bool watching = true)
+    /// <param name="looking">False for a window nobody has touched for a while: it is answered, and counts as nobody looking.</param>
+    public object SnapshotSince(long? since, string? instanceId, bool watching = true, bool looking = true)
     {
-        NoteInterest(watching);
+        if (looking) NoteInterest(watching);
         lock (_gate)
         {
             var snap = Current();
@@ -425,7 +470,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _log.Since(rev) is { } steps ? new FleetStepsWire(snap.InstanceId, rev, snap.Rev, steps, FleetClockWire.Of(snap)) : null;
 
     /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
-    private static readonly BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds = BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.FromEnvironment();
+    private static BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds => Settings.ServerSettings.Current.Health;
 
     internal (FleetSnapshotWire Snapshot, byte[] Content) Build(long rev)
     {
@@ -436,6 +481,8 @@ internal sealed partial class FleetAllocations : IDisposable
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
+        // After the origins: only what was started from here is kept.
+        if (AwayRuns is { } away) snap = away.Annotate(snap);
         // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
         // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
         // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
@@ -670,6 +717,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// </summary>
     internal const string ServerCores = "0.05";
     internal const string ServerMemMb = "64";
+    internal const string NoLimit = "3650d";
 
     /// <summary>
     /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
@@ -695,6 +743,10 @@ internal sealed partial class FleetAllocations : IDisposable
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
         if (longLived)
         {
+            var restarts = service?.Restart is not null && FleetServiceRuns.CanRestart(caps);
+            // What the supervisor keeps running has no end and may be silent for days. Unsaid, tman ends a run that is quiet for
+            // 30 minutes, or at the time limit the .tman.kdl of its folder sets for builds; it has no word for "no limit".
+            if (service is not null) wrapped.AddRange(["--max-time", NoLimit, "--stall", NoLimit]);
             // Never ends, idle most of its life (LaunchBooking): booked like a hold, at a floor tman raises from what it measures.
             if (caps.RunService) wrapped.Add("--service");
             if (caps.RunSize)
@@ -705,7 +757,9 @@ internal sealed partial class FleetAllocations : IDisposable
                 wrapped.Add(service?.MemoryMb is { } m ? m.ToString(System.Globalization.CultureInfo.InvariantCulture) : ServerMemMb);
             }
             // One copy under a stable name: --replace ends one an earlier server left running under tman.
-            if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); wrapped.Add("--replace"); }
+            if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); if (!restarts) wrapped.Add("--replace"); }
+            if (restarts) wrapped.AddRange(["--restart", service!.Restart!, "--stop-grace", FleetServiceRuns.StopGrace]);
+            if (service?.Recycle is { } recycle && FleetServiceRuns.CanRecycle(caps)) wrapped.AddRange(recycle.Flags());
         }
         wrapped.Add("--");
         wrapped.Add(command);
@@ -734,12 +788,20 @@ internal sealed partial class FleetAllocations : IDisposable
     /// before the client sees its output), a quote that does not close, or any other program makes it a local run.
     /// 2026-12-21: <c>bash -c "fleet-run …"</c> from <c>bctl op start</c> held a core of the hub's 2-core default queue
     /// while its fleet-run waited for a runner, and the next such op waited behind it.
+    /// <c>env NAME=value …</c> is what it starts (its options are not read: booked). 2026-12-25: a fleet-run started through
+    /// it was wrapped, and the folder's max-time ended it after 28 minutes in a runner's queue.
     /// </summary>
     internal static bool BookedElsewhere(string command, IReadOnlyList<string>? args)
     {
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
         if (program is null) return false;
         if (BookingClients.Contains(program)) return true;
+        if (program == "env" && args is not null)
+        {
+            var e = 0;
+            while (e < args.Count && IsAssignment(args[e])) e++;
+            return e < args.Count && BookedElsewhere(args[e], args.Skip(e + 1).ToArray());
+        }
         if (!Shells.Contains(program) || args is null) return false;
         var i = 0;
         while (i < args.Count && args[i].StartsWith('-') && !IsCommandFlag(args[i])) i++;
@@ -760,8 +822,7 @@ internal sealed partial class FleetAllocations : IDisposable
         foreach (var words in commands)
         {
             var w = 0;
-            while (w < words.Count && IsAssignment(words[w])) w++;
-            while (w < words.Count && words[w] is "exec" or "time" or "command") w++;
+            while (w < words.Count && (IsAssignment(words[w]) || words[w] is "exec" or "time" or "command" or "env")) w++;
             if (w >= words.Count) continue;                              // only assignments: rc=$?
             var name = words[w];
             var slash = name.LastIndexOf('/');
@@ -770,12 +831,12 @@ internal sealed partial class FleetAllocations : IDisposable
             else if (!NoWork.Contains(name)) return false;
         }
         return client;
+    }
 
-        static bool IsAssignment(string word)
-        {
-            var eq = word.IndexOf('=');
-            return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
-        }
+    private static bool IsAssignment(string word)
+    {
+        var eq = word.IndexOf('=');
+        return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
     }
 
     /// <summary>
@@ -865,9 +926,16 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _restTimer?.Dispose();
+        _lostQuestions?.Dispose();
+        AwayRuns?.Dispose();
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
+        _stuckLeaseQuestions?.Dispose();
+        _stuckLeases?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();
         Holds.Dispose();

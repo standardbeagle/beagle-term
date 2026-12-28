@@ -13,5 +13,6 @@ outputs outside the checkout through `IsolatedBuildRoot`; a running BeagleTerm
 process therefore cannot lock the assemblies used by this verification run.
 
 The focused filter executes `GitRpcHandlerTests`, `GitProxyTests`,
-`GitServiceTests`, and `ProcessRunnerSecurityTests` against current source. The
-temporary package and build directory is removed when the run finishes.
+`GitServiceTests`, `ProcessRunnerSecurityTests`, `GitWorktreeRpcTests`, and
+`GitFunctionIntegrationTests` against current source. The temporary package and
+build directory is removed when the run finishes.

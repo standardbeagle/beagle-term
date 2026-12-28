@@ -36,6 +36,11 @@ vi.mock('$lib/stores/process-close', () => ({ endProcess }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {}, reasonFor: () => undefined, restartCasualtiesFor: () => [] }
 }));
+// What the terminal asks comes forward with it (terminal-marks.test.ts); here only that the press asks for it.
+const revealAskOf = vi.hoisted(() => vi.fn());
+vi.mock('$lib/stores/terminal-marks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/stores/terminal-marks')>()), revealAskOf
+}));
 
 import { mount, unmount, flushSync, tick } from 'svelte';
 import DockSidebar from './DockSidebar.svelte';
@@ -43,7 +48,7 @@ import { dockStore } from '$lib/stores/dock.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 const proc = (id: string): DesktopProcess => ({
-  id, type: 'pty', name: id, command: id, state: 'backgrounded', startedAt: '2026-01-01T00:00:00Z'
+  id, daemonProcessId: `dp-${id}`, type: 'pty', name: id, command: id, state: 'backgrounded', startedAt: '2026-01-01T00:00:00Z'
 } as DesktopProcess);
 
 const desktop: Desktop = {
@@ -71,7 +76,8 @@ async function settle() {
   }
 }
 
-const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"]`)!;
+/** A card's own button: what holds the keyboard. */
+const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"] > .dock-open`)!;
 function press(key: string) {
   (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 }
@@ -103,6 +109,19 @@ describe('DockSidebar — the dock key context', () => {
     expect(card('b').tabIndex).toBe(-1);
     // Screen readers are told the keys.
     expect(card('c').getAttribute('aria-describedby')).toContain('dock-keys-d1');
+  });
+
+  it('a press on a card gives its button the keyboard', async () => {
+    render();
+    await settle();
+    // What the browser focuses for a press on the card's words: the nearest element that can take it.
+    card('b').closest<HTMLElement>('.dock-card')!.focus();
+    await settle();
+    expect(document.activeElement).toBe(card('b'));
+    expect(card('b').tabIndex).toBe(0);
+    press('ArrowDown');
+    await settle();
+    expect(document.activeElement).toBe(card('c'));
   });
 
   it('arrows, Home and End walk the cards', async () => {
@@ -138,6 +157,8 @@ describe('DockSidebar — the dock key context', () => {
     expect(onForeground).toHaveBeenCalledWith('b');
     expect(dockStore.isDocked('d1', 'b')).toBe(false);
     expect(dockStore.dockedFor('d1')).toEqual(['a', 'c']);
+    // And what that terminal asks opens beside it.
+    expect(revealAskOf).toHaveBeenCalledWith(['dp-b']);
   });
 
   it('Delete closes through the one Close, and a declined one keeps the keyboard on the card', async () => {

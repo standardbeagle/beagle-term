@@ -1,0 +1,184 @@
+// When a question has a row under Needs you, and when it leaves (needs-you-list.ts, inbox-needs.ts, questions.svelte.ts).
+//
+// The Inbox's badge, its rows and Ctrl+Alt+J, the bar at the bottom and the planning pages go by one list. Each daemon decides for
+// its own host what waits for the user, and the window asks for that list now and then. Between two asks the window hears of a
+// question by itself: a card, a prompt or its end is pushed to it. So the two can tell different things for a while, and an
+// answer can be older than what the window has seen since. One question here, one host, and the window.
+//
+// The window keeps the number of the ask an answer came to, and for each question how many asks were out when it came up and when
+// it ended. An answer to an ask from before the question came up says nothing about it, so it does not take the row down. An
+// answer to an ask from before its end does not bring it back. Otherwise the daemon decides, also about what the window never saw:
+// a question in a plan, a terminal on a desktop that is not open here. A host that gives no answer keeps its last word.
+//
+// "Over" is answered, dismissed, withdrawn or put away with its X, in this window or anywhere else.
+//
+// Safety: what the window saw end has no row (`ended-has-no-row`), and what the window sees asking, and still asks, has one
+// (`asking-has-a-row`).
+//
+// Unprotected, three ways. An answer decides whenever it arrives, whatever was asked when: a question that came up while the ask
+// was out loses its row until the next one (needs-you-one-list). An older answer brings back a question that was just answered
+// (needs-you-one-list-comes-back). A host that gives no answer counts as one that lists nothing (needs-you-one-list-silent-host).
+//
+// Not here: that the badge, the rows, Ctrl+Alt+J and the bar give the same number, and that no terminal stands in two sections of
+// the Inbox. Those are calculations over one list, without a state of their own (inbox-needs.test.ts).
+// Checked only: this is the window's own state; questions.svelte.test.ts answers the asks in between, over the real stores.
+model "needs-you-one-list"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "host" role="host"
+
+machine "Question" {
+    state "None" initial=#true terminal=#true observe="nothing is asked"
+    state "Asking" terminal=#true observe="an agent, a program or a plan waits for the user"
+    state "Over" terminal=#true observe="answered, dismissed, withdrawn or put away"
+    instance "question"
+
+    action "comesUp" environment=#true description="something asks the user" {
+        move from="None" to="Asking"
+        roles "host"
+    }
+    action "ends" environment=#true description="answered, dismissed, withdrawn or put away, here or anywhere else" {
+        move from="Asking" to="Over"
+        roles "user"
+    }
+}
+
+machine "Seen" {
+    state "Never" initial=#true terminal=#true observe="the window was told nothing of it; some questions it never is"
+    state "Asking" terminal=#true observe="the window holds the question"
+    state "Ended" terminal=#true observe="the window held it, and was told that it is over"
+    instance "seen"
+
+    action "isTold" environment=#true description="the question is pushed to the window, before or after its host listed it" {
+        move from="Never" to="Asking"
+        roles "host"
+        requires "question is Asking" bound=#true
+        effect instance="row" from="None" to="Shown"
+    }
+    action "isToldTheEnd" environment=#true description="its end is pushed to the window" {
+        move from="Asking" to="Ended"
+        roles "host"
+        requires "question is Over" bound=#true
+        effect instance="row" from="Shown" to="None"
+    }
+}
+
+machine "Ask" {
+    state "Idle" initial=#true terminal=#true observe="the window waits for no answer"
+    state "SentBefore" observe="asked before the window was told of the question"
+    state "SentSince" observe="asked while the window held the question"
+    state "SentAfter" observe="asked after the window was told of its end"
+    instance "ask"
+
+    action "asksBefore" environment=#true description="the window asks the host for its list, knowing nothing of the question" {
+        move from="Idle" to="SentBefore"
+        roles "window"
+        requires "seen is Never" bound=#true
+    }
+    action "asksSince" environment=#true description="the window asks for the list while it holds the question" {
+        move from="Idle" to="SentSince"
+        roles "window"
+        requires "seen is Asking" bound=#true
+    }
+    action "asksAfter" environment=#true description="the window asks for the list after the end" {
+        move from="Idle" to="SentAfter"
+        roles "window"
+        requires "seen is Ended" bound=#true
+    }
+    action "listsIt" environment=#true description="the answer arrives, and the question is in it" {
+        move from="SentBefore" to="Idle"
+        move from="SentSince" to="Idle"
+        roles "window"
+        requires "reading is With" bound=#true
+        requires "not (seen is Ended)" bound=#true
+        effect instance="reading" from="With" to="Nothing"
+        effect instance="row" from="None" to="Shown"
+    }
+    action "listsWhatHasEnded" environment=#true description="the answer has the question, and was asked for before the end the window knows of" {
+        move from="SentBefore" to="Idle"
+        move from="SentSince" to="Idle"
+        roles "window"
+        requires "reading is With" bound=#true
+        requires "seen is Ended" bound=#true
+        effect instance="reading" from="With" to="Nothing"
+    }
+    action "leavesItOut" environment=#true description="the answer is without the question, and was asked for when the window knew of it" {
+        move from="SentSince" to="Idle"
+        move from="SentAfter" to="Idle"
+        roles "window"
+        requires "reading is Without" bound=#true
+        effect instance="reading" from="Without" to="Nothing"
+        effect instance="row" from="Shown" to="None"
+    }
+    action "leavesOutWhatIsNotHeld" environment=#true description="the answer is without the question, and the window does not hold it" {
+        move from="SentBefore" to="Idle"
+        roles "window"
+        requires "reading is Without" bound=#true
+        requires "not (seen is Asking)" bound=#true
+        effect instance="reading" from="Without" to="Nothing"
+        effect instance="row" from="Shown" to="None"
+    }
+    action "leavesOutWhatCameLater" environment=#true description="the answer is without the question, which the window was told of after it asked" {
+        move from="SentBefore" to="Idle"
+        roles "window"
+        requires "reading is Without" bound=#true
+        requires "seen is Asking" bound=#true
+        effect instance="reading" from="Without" to="Nothing"
+    }
+    action "fails" environment=#true description="no answer: the host's last word stands" {
+        move from="SentBefore" to="Idle"
+        move from="SentSince" to="Idle"
+        move from="SentAfter" to="Idle"
+        roles "host"
+        effect instance="reading" from="With" to="Nothing"
+        effect instance="reading" from="Without" to="Nothing"
+    }
+}
+
+machine "Reading" {
+    state "Nothing" initial=#true terminal=#true observe="the host has not read its list for this ask"
+    state "With" observe="the host's answer has the question"
+    state "Without" observe="the host's answer is without the question"
+    instance "reading"
+
+    action "readsWith" environment=#true description="the host reads what waits, and the question does" {
+        move from="Nothing" to="With"
+        roles "host"
+        requires "not (ask is Idle)" bound=#true
+        requires "question is Asking" bound=#true
+    }
+    action "readsWithout" environment=#true description="the host reads what waits, and the question does not, or not yet" {
+        move from="Nothing" to="Without"
+        roles "host"
+        requires "not (ask is Idle)" bound=#true
+        requires "not (question is Asking)" bound=#true
+    }
+}
+
+machine "Row" {
+    state "None" initial=#true terminal=#true observe="no row in the Inbox; not in the badge, the bar or the way of Ctrl+Alt+J"
+    state "Shown" terminal=#true observe="a row under Needs you, counted in the badge and the bar, and Ctrl+Alt+J goes there"
+    instance "row"
+}
+
+invariant "ended-has-no-row" "not (seen is Ended and row is Shown)"
+invariant "asking-has-a-row" "not (question is Asking and seen is Asking and row is None)"
+
+variant "unprotected" expect="asking-has-a-row" description="an answer decides whenever it arrives, also about a question that came up after it was asked for" {
+    add "Ask.leavesOutWhatCameLater" {
+        effect instance="row" from="Shown" to="None"
+    }
+}
+
+variant "comes-back" expect="ended-has-no-row" description="an answer that was asked for before the end brings the question back" {
+    add "Ask.listsWhatHasEnded" {
+        effect instance="row" from="None" to="Shown"
+    }
+}
+
+variant "silent-host" expect="asking-has-a-row" description="a host that gives no answer counts as one that lists nothing" {
+    add "Ask.fails" {
+        effect instance="row" from="Shown" to="None"
+    }
+}

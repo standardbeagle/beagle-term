@@ -54,7 +54,8 @@ The program is matched by its bare name. A path and `.exe` / `.cmd` are stripped
 | `vitest`, `jest`, `mocha`, `playwright test`, `tman vitest` | test |
 | `eslint`, `svelte-check`, `tman check` | lint |
 | `tsc`, `vue-tsc` | build |
-| `pytest`, `python -m …`, `uv`/`poetry`/`pipenv run …` | test |
+| `pytest` | test |
+| `python -m X`, `uv`/`poetry`/`pipenv run X` | same kind as `X` (not a check if `X` is unknown) |
 | `ruff`, `mypy`, `pyright`, `flake8`, `pylint` | lint |
 | `make`, `ninja`, `cmake --build`, `ctest`, `gradle`, `mvn` | build / test |
 
@@ -244,7 +245,9 @@ table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `canc
 - Exit 75, 124, 126, 127 or 137 is `infra-failed` (tempfail, timeout, program not found, killed). A `testwalk`
   run follows testwalk's own exits: 1 and 4 are verdicts, 2, 3, 5, 6 and 7 are the harness's or host's.
 - `alerts` is true for `infra-failed` and for a cancel by the system. It is the only thing that turns a run
-  red or raises attention; the window renders it and never re-decides from `state` or `exitCode`.
+  red (the needs-attention ring); the window renders it and never re-decides from `state` or `exitCode`.
+  Desktop attention (`kind: 'finished'`) is raised separately for any run that changes to `failed` (not
+  recovered), including `failed-verdict` runs where `alerts` is false.
 
 ### Events
 
@@ -275,7 +278,7 @@ table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `canc
   - **Rerun** runs the recorded command line, argv and cwd as a new block in the terminal it ran in,
     through the same spawn path a restart uses. It does not ask for confirmation.
 - **Command palette.** "Checks" in the go-to overlay opens the panel for the current project.
-- **Dock card.** A docked tab shows its runs in one line (`build ✓ · test 2✗ · lint 3⚠`).
+- **Dock card.** A docked tab shows its runs in one line (`build ✓ · test 2 failed · lint 3⚠`).
 - **Attention.** A run that ends failed calls `attentionStore.request(…, {durable: false, kind:
   'finished'})`. The attention store already refuses to light a desktop you are looking at. The drawer
   keeps what you missed.
@@ -298,6 +301,18 @@ negative or non-integer count, a severity other than error, warning or info (or 
 include the rest.
 
 The MCP tools are `checks_get` (with `id`, or with `repo` and `history`) and `check_report`.
+
+### Tools that report themselves
+
+[testwalk](https://github.com/standardbeagle/testwalk) (0.2.7 and later) reports its own runs this way, so there is no
+recognizer for it: one would list each run twice, and would miss a run that no terminal shows.
+
+- Each tier is a check (`testwalk <tier>`), begun as `running` and finished by its `id` with the counts, the failed tests
+  and `file:line`. The builds are one more (`testwalk build`).
+- It works wherever `bctl` reaches a daemon: a terminal, `bctl op start`, an agent's turn, or a service's child process
+  with no terminal. A check with no terminal has no `processId`; it is in the panel, but on no terminal block's chip.
+- The run is kept by the daemon of the host it ran on, under the checkout it ran in. A window shows it when it is
+  connected to that host.
 
 ## Not covered
 

@@ -104,11 +104,54 @@ public sealed class ServerImageTests : IDisposable
     }
 
     [Fact]
+    public void SweepFormer_ClearsTheFolderTheCopiesWereIn_AndLeavesWhatIsNotACopy()
+    {
+        var former = Path.Combine(_root, "former");
+        ServerImage.Prepare(Install, former);
+        var current = ServerImage.Prepare(Install, Images);
+
+        ServerImage.SweepFormer(former, Images);
+        Assert.False(Directory.Exists(former));
+        Assert.True(Directory.Exists(current));
+
+        // The PTY host's lock and log share their folder with its copies.
+        ServerImage.Prepare(Install, former);
+        File.WriteAllText(Path.Combine(former, "host.lock"), "");
+        ServerImage.SweepFormer(former, Images);
+        Assert.Equal([Path.Combine(former, "host.lock")], Directory.EnumerateFileSystemEntries(former).ToArray());
+    }
+
+    [Fact]
+    public void SweepFormer_WhereNothingMoved_RemovesNothing()
+    {
+        var image = ServerImage.Prepare(Install, Images);
+        ServerImage.SweepFormer(Images, Images + Path.DirectorySeparatorChar + ".");
+        Assert.True(Directory.Exists(image));
+    }
+
+    [Fact]
     public void DaemonPathFor_ABuildOutputThatIsNotAnInstall_RunsInPlace()
     {
         File.Delete(Path.Combine(Install, "BeagleTerm.exe"));
         Assert.False(ServerImage.IsInstall(Install));
         Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.dll"), ServerImage.DaemonPathFor(Install));
+    }
+
+    /// <summary>
+    /// A package with the runtime inside: <c>dotnet exec</c> refuses its dll, and the machine may have no dotnet. The image
+    /// has the runtime too, so the daemon starts from there as its own program.
+    /// </summary>
+    [Fact]
+    public void ProgramIn_WithTheRuntimeBesideIt_IsTheServersOwnProgram_AlsoInTheImage()
+    {
+        Write("BeagleTerm.SessionServer.exe", "apphost");
+        Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.dll"), ServerImage.ProgramIn(Install));
+
+        Write("coreclr.dll", "runtime");
+        Assert.Equal(Path.Combine(Install, "BeagleTerm.SessionServer.exe"), ServerImage.ProgramIn(Install));
+
+        var image = ServerImage.Prepare(Install, Images);
+        Assert.Equal(Path.Combine(image, "BeagleTerm.SessionServer.exe"), ServerImage.ProgramIn(image));
     }
 
     [Fact]

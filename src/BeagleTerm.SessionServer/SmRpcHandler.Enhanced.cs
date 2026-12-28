@@ -1,4 +1,6 @@
 using System.Text.Json;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Enhanced;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -31,32 +33,49 @@ internal sealed partial class SmRpcHandler
         if (request.GetParam("enhance") is not { ValueKind: JsonValueKind.Object } enhance) return null;
         var key = StringOf(enhance, "key");
         if (key is not ("enter" or "other" or "enhanced")) return null;
-        var match = await MatchAsync(sm, StringOf(enhance, "rules"), command, bashMode, cwd, ct);
+        var match = await MatchAsync(sm, StringOf(enhance, "rules"), command, bashMode, cwd, ct, starts: true);
         // "enhanced" is a run again of a block that ran enhanced, whatever the keys do by now.
         return match is not null && (key == "enhanced" || (key == "enter" ? match.Enter : match.Other) == EnhancedChoice.Enhanced) ? match : null;
     }
 
     private static async Task<EnhancedMatch?> MatchAsync(SessionManagerInstance sm, string? rules, string command, bool bashMode,
-        string? cwd, CancellationToken ct)
+        string? cwd, CancellationToken ct, bool starts = false)
     {
         // A PowerShell remoting session runs its lines on a host this server cannot look at.
         if (sm.ConnectionKind != ConnectionKind.Local) return null;
         // Off the client's read loop: reading the aliases can wait for the session's runspace host.
         var match = await Task.Run(() => EnhancedCommands.Match(command, bashMode, EnhancedRules.Read(rules), () => sm.CommandAliases(ct)), ct);
-        return match?.View is { } view && !await view.AppliesAsync(string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, ct) ? null : match;
+        // `git checkout topic` may still be running: judged now, the rebase after it would be about the branch before.
+        if (starts && match?.View?.Rebase is not null && !sm.ExecQueue.IsIdle) return match with { AskInTurn = true };
+        return match?.View is { } view ? Fitted(match, await view.AppliesAsync(string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, ct)) : match;
     }
+
+    private static EnhancedMatch? Fitted(EnhancedMatch match, ViewFit fit) =>
+        fit == ViewFit.No ? null : match with { Unchecked = fit == ViewFit.Unknown };
+
+    private const string NothingRan = "Nothing ran. After the command before it, this line has nothing to preview here. "
+        + "Run it again, or use Ctrl+Enter for the standard command.";
+    private const string NotCompared = "git took too long to answer, so BeagleTerm did not check that this preview shows what git rebase would do.";
 
     /// <summary>
     /// The line of one execution: the typed one, or what its rule runs instead with the title the transcript keeps. A
     /// view that cannot open leaves the typed line, with a note that says why.
     /// </summary>
-    private static (string Line, bool Bash, string? Instead, string? Note) RunInstead(EnhancedMatch? match, string typed, bool bashMode, string cwd)
+    private static async Task<(string Line, bool Bash, string? Instead, string? Note)> RunInsteadAsync(EnhancedMatch? match, string typed,
+        bool bashMode, string cwd, CancellationToken ct)
     {
         if (match is null) return (typed, bashMode, null, null);
         if (match.View?.Unavailable(cwd) is { } reason)
             return (typed, bashMode, null, $"{match.Title} could not open: {reason}. The standard command ran.");
+        if (match is { AskInTurn: true, View: { } view })
+        {
+            // Not git's own rebase: the user was told that a preview opens, and the branch may be another one by now.
+            if (Fitted(match, await view.AppliesAsync(cwd, ct)) is not { } fitted)
+                return ($"Write-Error {TypedCommandWords.QuotePowerShell(NothingRan)}", false, match.Title, null);
+            match = fitted;
+        }
         var (line, bash) = match.LineIn(cwd, bashMode);
-        return (line, bash, match.Title, null);
+        return (line, bash, match.Title, match.Unchecked ? NotCompared : null);
     }
 
     /// <summary>One line of the server's own in the command's block, kept in its transcript like the command's output.</summary>
@@ -70,7 +89,7 @@ internal sealed partial class SmRpcHandler
 
     /// <summary>
     /// What the exec's reply says ran instead. <c>unavailable</c> only when it is certain now: behind other commands the
-    /// folder may still change, and the command's own turn decides (<see cref="RunInstead"/>).
+    /// folder may still change, and the command's own turn decides (<see cref="RunInsteadAsync"/>).
     /// </summary>
     private static object? EnhancedReply(SessionManagerInstance sm, EnhancedMatch? match, string? cwd) => match is null ? null : new
     {

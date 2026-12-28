@@ -98,7 +98,7 @@
   >
     <span class="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
     <span class="fold-text">
-      {#if lead}{lead}{#if counts} · {counts}{/if}
+      {#if lead}{lead}{#if counts}{' '}· {counts}{/if}
       {:else if counts}{counts} · {elapsed}
       {:else}{running ? 'Working' : 'Worked'} · {elapsed}
       {/if}

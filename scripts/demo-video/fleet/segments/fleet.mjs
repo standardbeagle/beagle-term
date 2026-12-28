@@ -2,7 +2,7 @@
 // lights its desktop tab; answer it and it carries on. Agents are lib/fake-agent.sh (`claude`).
 // The restart-and-continue beat lives in restart.mjs, rehearsal only, until it works (see index.md).
 import {installCursor, openApp, runCommand, clickOn, frontConsole, waitAnyPty, say, showDock} from '../../lib/beagle.mjs';
-import {beaglectl, findTerminal} from '../../lib/stack.mjs';
+import {bctl, findTerminal} from '../../lib/stack.mjs';
 
 export default async (d) => {
   const {page} = d;
@@ -23,7 +23,7 @@ export default async (d) => {
   // All at once: the lint agent finishes and exits within seconds, and must be docked before it does.
   await Promise.all(['api', 'docs', 'migrate', 'lint'].map(async (role) => {
     const t = await findTerminal(['claude', role], {timeout: 15_000}).catch((e) => console.log('  find:', e.message));
-    if (t) await beaglectl('desktop', 'dock', t.processId).then((o) => console.log(`  dock ${role}: ${o.trim().slice(0, 160)}`))
+    if (t) await bctl('desktop', 'dock', t.processId).then((o) => console.log(`  dock ${role}: ${o.trim().slice(0, 160)}`))
       .catch((e) => console.log('  dock:', e.message));
   }));
   await showDock(page);

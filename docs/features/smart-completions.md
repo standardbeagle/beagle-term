@@ -7,44 +7,40 @@ sidebar_position: 2
 
 # Smart Tab Completion
 
-BeagleTerm provides intelligent tab completion that understands PowerShell pipeline context.
+BeagleTerm provides tab completion that understands PowerShell pipeline context.
 
 ## Overview
 
-Unlike traditional tab completion, BeagleTerm analyzes the pipeline to provide context-aware suggestions based on what the previous command outputs.
+The session server includes completion by default, with nothing to load, enable, or configure. BeagleTerm inspects the PowerShell pipeline to suggest next commands, type-specific filters, and object properties. Outside a pipe position, it also merges matching history commands with PowerShell's own completions.
 
 ## Features
 
 ### Pipeline Context Awareness
 
-BeagleTerm tracks output types through the pipeline:
+Immediately after a pipe, Tab suggests common pipeline commands. Once you enter a command such as `Where-Object` or `Select-Object`, BeagleTerm uses the upstream output type to suggest filters or properties. If pipeline analysis produces no suggestions at the pipe, the fallback list contains at most 15 entries.
 
 ```powershell
-# After Get-ChildItem, completion suggests files/directories
 Get-ChildItem | <Tab>
-
-# After Get-Content, completion suggests text processing cmdlets
-Get-Content config.json | <Tab>
-
-# After Get-Process, completion suggests process properties
-Get-Process | <Tab>
 ```
 
 ### Type-Specific Filters
 
-Automatic filter suggestions based on object type:
+BeagleTerm suggests filter expressions based on the upstream object type:
 
 | Upstream Type | Suggested Filters |
-|---------------|------------------|
-| `FileInfo` | `Where-Object {$_.Name -match "..."}`, `Select-Object Name, Length` |
+|---------------|-------------------|
+| `FileInfo` | `Where-Object { $_.Name -match 'pattern' }`, `Select-Object Name, Length` |
+| `DirectoryInfo` | `Where-Object { $_.Name -match 'pattern' }`, `Select-Object Name, FullName` |
 | `Process` | `Where-Object {$_.CPU -gt 10}`, `Sort-Object CPU -Descending` |
-| `ServiceController` | `Where-Object {$_.Status -eq "Running"}` |
-| `DateTime` | `AddDays`, `AddHours`, `ToString` |
-| `String` | `Split`, `Trim`, `Replace`, `Substring` |
+| `ServiceController` | `Where-Object { $_.Status -eq 'Running' }`, `Where-Object { $_.StartType -eq 'Automatic' }` |
+| `DateTime` | `Where-Object { $_ -gt (Get-Date).AddDays(-1) }`, `Where-Object { $_.DayOfWeek -eq 'Monday' }` |
+| `String` | `Where-Object { $_ -match 'pattern' }`, `Where-Object { $_.Length -gt 0 }` |
+
+Types from BeagleTerm's own commands also have filter suggestions, including git commits and branches, API responses, database results, and code symbols.
 
 ### Property Completions
 
-After `Select-Object` or pipeline commands, get property names:
+After `Select-Object`, Tab suggests property names for the upstream object type. After `Where-Object`, it suggests filter expressions.
 
 ```powershell
 # Shows all available properties for Process objects
@@ -56,14 +52,11 @@ Get-Process | Select-Object @{N="Name";E={$_.Name}}, <Tab>
 
 ### History-Based Completions
 
-Suggestions from your command history:
+Outside a pipe position, Tab can suggest command continuations and parameter values from your history. BeagleTerm lists smart pipeline suggestions first, then history suggestions, then PowerShell's own completions, removing duplicates.
 
 ```powershell
-# Previous similar commands
-<Tab>  # Shows recently used commands starting with same text
-
-# Cross-session history
-Invoke-History -Id 42
+# Suggests arguments previously used with Get-ChildItem
+Get-ChildItem <Tab>
 ```
 
 ## Usage Examples
@@ -73,7 +66,7 @@ Invoke-History -Id 42
 ```powershell
 Get-<Tab>           # Shows all Get-* cmdlets
 Get-Proc<Tab>       # Completes to Get-Process
-Get-Process -<Tab>   # Shows process-related parameters
+Get-Process -<Tab>  # Shows process-related parameters
 ```
 
 ### Pipeline Completion
@@ -87,90 +80,13 @@ Get-ChildItem -Recurse | Select-Object -Property <Tab>
 # Suggests: Name, FullName, Length, LastWriteTime, Attributes
 ```
 
-### Smart Pipe Commands
+## Custom Completions
 
-BeagleTerm detects common patterns and offers quick fixes:
-
-```powershell
-# Pattern: Get-Item | Select -First 1
-# Suggests: "Press Tab to execute immediately"
-
-# Pattern: Get-ChildItem -Filter *.log
-# Suggests: "Use Where-Object for complex filters"
-```
-
-## Configuration
-
-Enable or disable specific completion types:
-
-```kdl
-completion {
-    pipeline-aware true
-    property-completion true
-    history-completion true
-    quick-pipe true
-    max-suggestions 20
-}
-```
-
-## Technical Architecture
-
-```
-┌──────────────────────────────────────────────────────┐
-│            Pipeline Context Analyzer                  │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ AST Parser  │  │ Type Tracker│  │ History     │  │
-│  │             │  │             │  │ Analyzer    │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├──────────────────────────────────────────────────────┤
-│              Completion Provider                      │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ Cmdlet      │  │ Property    │  │ Filter      │  │
-│  │ Provider    │  │ Provider    │  │ Provider    │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├──────────────────────────────────────────────────────┤
-│               Svelte Frontend UI                      │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ Dropdown    │  │ Inline      │  │ Description │  │
-│  │ Menu        │  │ Suggestions │  │ Panel       │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-└──────────────────────────────────────────────────────┘
-```
-
-## Troubleshooting
-
-### Completions Not Working
+Use `Register-ArgumentCompleter` to add custom tab completion for your commands:
 
 ```powershell
-# Verify completion module is loaded
-Get-Module | Where-Object {$_.Name -like "*omplete*"}
-
-# Re-enable completions
-Enable-Completion
-```
-
-### Wrong Type Detection
-
-```powershell
-# Force type refresh
-Clear-PipelineCache
-```
-
-### Custom Completions
-
-Add custom tab completion for your functions:
-
-```powershell
-function Install-Module {
-    [ArgumentCompleter(
-        Parameter = 'Name',
-        Command = 'Install-Module',
-        ScriptBlock = {
-            param($command, $parameter, $wordToComplete, $commandAst)
-            Get-Package -ProviderName PowerShellGet -Name "$wordToComplete*"
-        }
-    )]
-    param([string]$Name)
-    # ...
+Register-ArgumentCompleter -CommandName Get-Report -ParameterName Name -ScriptBlock {
+    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+    'daily', 'weekly', 'monthly' | Where-Object { $_ -like "$wordToComplete*" }
 }
 ```

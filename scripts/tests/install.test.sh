@@ -59,6 +59,15 @@ JSON
 api_json > "$work/api.json"
 tr -d '\n' < "$work/api.json" > "$work/api-compact.json"
 
+# The release feed of the same three releases: tags only, newest first.
+{
+  echo '<feed><link type="text/html" rel="alternate" href="https://github.com/standardbeagle/beagle-term-releases/releases"/>'
+  for t in v1.3.0-beta.1 v1.2.0-beta.3 v1.2.0-beta.2; do
+    echo "<entry><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/standardbeagle/beagle-term-releases/releases/tag/$t\"/></entry>"
+  done
+  echo '</feed>'
+} > "$work/feed.atom"
+
 # A fake .NET installer: dotnet-install.sh that makes ~/.dotnet/dotnet answer --list-runtimes.
 cat > "$work/dotnet-install.sh" <<'SH'
 #!/usr/bin/env bash
@@ -82,6 +91,7 @@ echo "\$url" >> "$work/curl.log"
 emit() { if [ -n "\$out" ]; then cat "\$1" > "\$out"; else cat "\$1"; fi; }
 case "\$url" in
   https://api.github.com/*) [ -n "\${FAKE_API:-}" ] && [ -f "\$FAKE_API" ] || exit 22; emit "\$FAKE_API" ;;
+  https://github.com/standardbeagle/beagle-term-releases/releases.atom) [ -n "\${FAKE_FEED:-}" ] && [ -f "\$FAKE_FEED" ] || exit 22; emit "\$FAKE_FEED" ;;
   https://dot.net/v1/dotnet-install.sh) emit "$work/dotnet-install.sh" ;;
   */releases/download/*/*) t="\${url%/*}"; t="\${t##*/}"; f="$work/rel/\$t/\${url##*/}"; [ -f "\$f" ] || exit 22; emit "\$f" ;;
   *) exit 22 ;;
@@ -149,6 +159,11 @@ ok "--dry-run -> nothing written or downloaded"
 if run h6; then no "6: succeeded without a release list"; fi
 grep -q -- '--version' "$work/out" || no "6: error does not name --version"
 ok "API unreachable -> error naming --version"
+
+# 6b. The API refuses (its hourly allowance is used up): the feed's newest release with this archive is taken.
+run h6b FAKE_FEED="$work/feed.atom" || no "6b: failed although the release feed answered"
+[ "$("$(app h6b)/BeagleTerm")" = "BeagleTerm v1.2.0-beta.3" ] || no "6b: did not install v1.2.0-beta.3"
+ok "API refused -> newest release with this platform's archive, from the release feed"
 
 # 7. A framework-dependent archive (v1.2.0-beta.1) gets the .NET runtime in ~/.dotnet and a launcher that uses it.
 run h7 FAKE_API="$work/api.json" -- --version 1.2.0-beta.1 || no "7: FD install failed"

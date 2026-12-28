@@ -431,6 +431,15 @@ public sealed class SessionStoreSchemaTooNewException : InvalidOperationExceptio
         SupportedVersion = supportedVersion;
     }
 
+    /// <summary>The database itself is damaged or gone, and it is the newest good copy of it that a newer build wrote.</summary>
+    internal SessionStoreSchemaTooNewException(SessionStoreSchemaTooNewException of, string copy)
+        : base($"A file BeagleTerm needs is damaged or gone, and the newest good copy of it was written by a newer version of BeagleTerm: {copy}. " +
+               "Update BeagleTerm, and it goes back to that copy. Nothing was changed.", of)
+    {
+        StoredVersion = of.StoredVersion;
+        SupportedVersion = of.SupportedVersion;
+    }
+
     private static readonly System.Text.RegularExpressions.Regex MessagePattern = new(
         @"Session database schema version (\d+) is newer than this build supports \(version (\d+)\)",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);

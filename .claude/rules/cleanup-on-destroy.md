@@ -46,6 +46,8 @@ let timeoutId: ReturnType<typeof setTimeout> | null = null;
 let observer: ResizeObserver | null = null;
 
 onMount(() => {
+  const unsub = on('event', (p) => { if (destroyed) return; /* ... */ });
+
   observer = new ResizeObserver(() => { if (!destroyed) handleResize(); });
   observer.observe(containerRef);
 
@@ -56,6 +58,7 @@ onMount(() => {
 
   return () => {
     destroyed = true;
+    unsub();
     if (timeoutId !== null) clearTimeout(timeoutId);
     observer?.disconnect();
   };

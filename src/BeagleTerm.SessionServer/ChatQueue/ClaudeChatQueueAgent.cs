@@ -73,6 +73,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>Enough of a last message for the card that shows it; the conversation itself is one press away.</summary>
     private const int MaxLastMessageChars = 2000;
 
+    /// <summary>What was said last in each chat, for the judge. Gone with the chat's CLI.</summary>
+    private readonly ConcurrentDictionary<string, ChatRecent> _recent = new(StringComparer.Ordinal);
+
     private int _disposed;
 
     public ClaudeChatQueueAgent(IClaudeChatProcesses processes, TimeProvider? time = null)
@@ -104,6 +107,14 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         // Claimed: what `accepted` sends (the prompt as the user's message) goes ahead of the turn's announcements.
         accepted();
         _processes.Write(chatId, UserMessage(text), turnStart: true);
+    }
+
+    public ChatRecent RecentOf(string chatId) => _recent.TryGetValue(chatId, out var recent) ? recent : ChatRecent.None;
+
+    /// <summary>A message of the user's reached the CLI. A command of the CLI's own says nothing of the work.</summary>
+    public void Sent(string chatId, string text)
+    {
+        if (!text.TrimStart().StartsWith('/')) _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithMessage(text), (_, r) => r.WithMessage(text));
     }
 
     public void Interrupt(string chatId)
@@ -160,6 +171,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
             case ClaudeFactKind.PermissionWithdrawn:
                 Settle(chatId, fact.Id!);
                 break;
+            case ClaudeFactKind.Said:
+                _recent.AddOrUpdate(chatId, _ => ChatRecent.None.WithAnswer(fact.Id!), (_, r) => r.WithAnswer(fact.Id!));
+                break;
             case ClaudeFactKind.Result:
                 // The watcher reads the CLI's own bytes, ahead of the redaction what leaves the daemon goes through.
                 if (string.IsNullOrWhiteSpace(fact.Id)) _lastMessages.TryRemove(chatId, out _);
@@ -190,6 +204,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 case ClaudeFactKind.Interrupt:
                     if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
                     Queue.Post(q => q.OnUserStopAsync(chatId));
+                    break;
+                case ClaudeFactKind.Prompt:
+                    Sent(chatId, fact.Id!);
                     break;
                 case ClaudeFactKind.SettingAsked:
                     SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
@@ -224,6 +241,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         _sessions.TryRemove(chatId, out _);
         _settings.TryRemove(chatId, out _);
         _lastMessages.TryRemove(chatId, out _);
+        _recent.TryRemove(chatId, out _);
         Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
 

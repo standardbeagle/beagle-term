@@ -218,6 +218,8 @@
     flex: 1;
     width: 100%;
     border: 0;
-    background: #fff;
+    /* The colour behind a page that paints none, in the page's own light or dark: white behind a page that turned
+       dark left its light text unreadable. */
+    background: Canvas;
   }
 </style>

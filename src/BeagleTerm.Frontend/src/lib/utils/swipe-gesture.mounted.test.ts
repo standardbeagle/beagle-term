@@ -43,6 +43,16 @@ describe('a drag up from the grip', () => {
     expect(seen).toEqual([]);
   });
 
+  it('is nothing in what the card opened over the screen', () => {
+    const { seen, grip } = panel();
+    const over = document.createElement('div');
+    over.setAttribute('popover', 'manual');
+    over.innerHTML = '<h3 data-swipe-handle>The page</h3>';
+    grip.parentElement!.append(over);
+    drag(over.firstElementChild!, -140, 80);
+    expect(seen).toEqual([]);
+  });
+
   it('from the body it is the touch handler that decides, never the pointer', () => {
     const { seen, body } = panel();
     drag(body, -140, 80);

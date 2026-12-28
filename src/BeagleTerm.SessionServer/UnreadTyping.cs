@@ -10,6 +10,9 @@ namespace BeagleTerm.SessionServer;
 internal readonly record struct TypingMode(bool Known, bool Visible, bool Standard, bool Utf8)
 {
     public static readonly TypingMode Unknown = new(false, false, false, false);
+
+    /// <summary>Line mode without echo: a program reads a line it does not show, as a password prompt does.</summary>
+    public bool HidesLine { get; init; }
 }
 
 /// <summary>What a window gets back.</summary>

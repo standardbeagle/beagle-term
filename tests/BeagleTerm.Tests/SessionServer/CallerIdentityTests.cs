@@ -90,7 +90,7 @@ public class CallerIdentityTests
             StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
         }, pty, onExited: null, hasScreen: true);
 
-    private static Rig NewRig(TimeSpan? consentTimeout = null, bool sameSession = false)
+    private static Rig NewRig(TimeSpan? consentTimeout = null, bool sameSession = false, bool windowShows = true)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -101,6 +101,7 @@ public class CallerIdentityTests
 
         var window = NewPeer(clients, callers);
         Assert.True(window.Client.TryDeclareWindow());
+        if (windowShows) Subscribe(surfaces, window);
         var otherAgent = NewPeer(clients, callers);
 
         var suffix = Guid.NewGuid().ToString("N")[..8];
@@ -128,6 +129,14 @@ public class CallerIdentityTests
         };
     }
 
+    /// <summary>The window is shown the surfaces of this server, as it is after its first word on a host.</summary>
+    private static void Subscribe(SurfaceRpcHandler surfaces, Peer window)
+    {
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "surface.list", new { window = true, subscribe = true }))!;
+        surfaces.HandleAsync("surface.list", window.Client, request, CancellationToken.None).GetAwaiter().GetResult();
+        lock (window.Sink) window.Sink.SetLength(0);
+    }
+
     /// <summary>Sends from <paramref name="peer"/>; the Agent carries the caller process's token.</summary>
     private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)
     {
@@ -141,7 +150,9 @@ public class CallerIdentityTests
             await rig.Processes.HandleAsync(method, peer.Client, request, CancellationToken.None);
         string text;
         lock (peer.Sink) text = Encoding.UTF8.GetString(peer.Sink.ToArray());
-        return JsonDocument.Parse(text.Split('\n')[0]).RootElement.Clone();
+        // Before its answer the asker is told that it waits for the user, and a window is told of surfaces.
+        return text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line).RootElement)
+            .First(frame => frame.TryGetProperty("id", out _)).Clone();
     }
 
     private static JsonElement Result(JsonElement reply) =>
@@ -331,6 +342,57 @@ public class CallerIdentityTests
     }
 
     [Fact]
+    public async Task APaneMovedWhileTheUserIsAsked_IsClosedInTheWindowItIsInNow()
+    {
+        var rig = NewRig();
+        var (held, _, elsewhere) = BindPanes(rig);
+        var kill = CallAsync(rig, rig.Agent, "pane.kill", new { target = held, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Processes.Panes.Move(rig.Held.Model.Id, elsewhere));
+        await AllowAsync(rig, q);
+
+        Result(await kill.WaitAsync(Bound));
+        Assert.Contains("process.paneClosed", Heard(rig.OtherAgent));
+    }
+
+    [Fact]
+    public async Task ATargetMovedWhileTheUserIsAsked_IsJoinedWhereItIsNow()
+    {
+        var rig = NewRig();
+        var (held, target, elsewhere) = BindPanes(rig);
+        var join = CallAsync(rig, rig.Agent, "pane.join", new { source = held, target, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Processes.Panes.Move(rig.Caller.Model.Id, elsewhere));
+        await AllowAsync(rig, q);
+
+        Assert.Equal(PaneRegistry.WindowId(elsewhere), Result(await join.WaitAsync(Bound)).GetProperty("windowId").GetString());
+        Assert.True(rig.Processes.Panes.TryGet(rig.Held.Model.Id, out var pane));
+        Assert.Equal(elsewhere, pane.Window);
+    }
+
+    /// <summary>The user's terminal, the asking one and one held by another client, each in a window of its own.</summary>
+    private static (string Held, string Asking, int Elsewhere) BindPanes(Rig rig)
+    {
+        int Bind(ManagedProcess p)
+        {
+            var number = rig.Processes.Panes.Allocate();
+            rig.Processes.Panes.Bind(p.Model.Id, number, number, cwd: "/w");
+            return number;
+        }
+        rig.Processes.SeedOwnerForTest(rig.AgentHeld.Model.Id, rig.OtherAgent.Client.Id);
+        return (PaneRegistry.PaneId(Bind(rig.Held)), PaneRegistry.PaneId(Bind(rig.Caller)), Bind(rig.AgentHeld));
+    }
+
+    private static async Task AllowAsync(Rig rig, SurfaceRecord q) =>
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));
+
+    private static string Heard(Peer peer)
+    {
+        lock (peer.Sink) return Encoding.UTF8.GetString(peer.Sink.ToArray());
+    }
+
+    [Fact]
     public async Task ForceUser_IsRefused_WhenTheUserDenies()
     {
         var rig = NewRig();
@@ -364,6 +426,47 @@ public class CallerIdentityTests
         Assert.Equal("user-no-answer", ErrorData(reply).GetProperty("reason").GetString());
         Assert.False(rig.HeldPty.Killed);
         Assert.False(Asked(rig));
+    }
+
+    [Fact]
+    public async Task ForceUser_IsRefusedAtOnce_WhenNoWindowIsThereToAsk()
+    {
+        var rig = NewRig(windowShows: false);
+        var reply = await CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        Assert.Equal("user-no-window", ErrorData(reply).GetProperty("reason").GetString());
+        Assert.Contains("no BeagleTerm window is open", reply.GetProperty("error").GetProperty("message").GetString());
+        Assert.False(rig.HeldPty.Killed);
+        Assert.Empty(rig.Surfaces.Consent.Recent);
+
+        // The window a live upgrade cut off is on its way back: the user is asked.
+        rig.Surfaces.Store.ExpectWindow();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Surfaces.Consent.TryAnswer(q.OwnerProcessId, q.Id, allow: false));
+        Assert.Equal("user-declined", ErrorData(await kill).GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task TheAskerIsToldThatItWaits_AndNobodyElseIs()
+    {
+        var rig = NewRig();
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        await QuestionAsync(rig, rig.Held.Model.Id);
+        string Heard(Peer peer) { lock (peer.Sink) return Encoding.UTF8.GetString(peer.Sink.ToArray()); }
+        Assert.True(await Eventually(() => Heard(rig.Agent).Contains($"\"method\":\"{UserConsent.WaitingMethod}\"")), "the asker was not told");
+        Assert.DoesNotContain(UserConsent.WaitingMethod, Heard(rig.Stranger));
+        Assert.DoesNotContain(UserConsent.WaitingMethod, Heard(rig.Window));
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction }));
+        Assert.Equal("user-declined", ErrorData(await kill).GetProperty("reason").GetString());
+    }
+
+    private static async Task<bool> Eventually(Func<bool> holds)
+    {
+        for (var deadline = DateTime.UtcNow + Bound; DateTime.UtcNow < deadline; await Task.Delay(10))
+            if (holds()) return true;
+        return holds();
     }
 
     [Fact]

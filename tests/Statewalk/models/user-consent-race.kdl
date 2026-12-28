@@ -1,0 +1,114 @@
+// An agent asks to act on a terminal the user's window holds (`force:"user"`), and the session server puts Allow and Deny on
+// that terminal and in front of the user (UserConsent). The user has ten minutes; then it counts as a no. An agent that
+// leaves meanwhile takes its question with it. With no window open nothing is asked, so that is not a state here.
+//
+// The protection: an answer and the end of the time each settle the question, and only the first of them counts. When the
+// time ends while an answer was just taken, the answer is what the agent gets. It is the same when the agent leaves: a yes
+// that was taken before is still carried out (git.history.requestapply applies it).
+//
+// Safety: a user whose answer was accepted sees it carried out (`an-accepted-yes-counts`, `an-accepted-no-counts`). Without the
+// protection, statewalk check finds timeUp, allow, endCounts: the window says Allow was taken and the action is refused.
+//
+// Driven with two pause points: `consent.timeUp`, after the time has ended and before that counts, and `consent.gone`, the
+// same for an agent that has left.
+model "user-consent-race"
+fixture "an-agent-asks-the-user"
+
+actor "daemon" role="daemon"
+
+machine "Request" {
+    state "Waiting" initial=#true observe="the question is on the terminal; the agent waits"
+    state "TimeUp" observe="the time is over and does not count yet"
+    state "Allowed" terminal=#true observe="the agent may act"
+    state "Declined" terminal=#true observe="the agent was told that the user said no"
+    state "Unanswered" terminal=#true observe="the agent was told that nobody answered"
+    state "Leaving" observe="the agent has gone and that does not count yet"
+    state "Gone" terminal=#true observe="nobody waits any more, and the question is taken back"
+    instance "request"
+
+    action "timeUp" environment=#true description="the ten minutes have passed" {
+        move from="Waiting" to="TimeUp"
+        roles "daemon"
+    }
+    action "endCounts" environment=#true description="nobody has answered: the end of the time settles the question" {
+        move from="TimeUp" to="Unanswered"
+        roles "daemon"
+        requires "answer is None" bound=#true
+    }
+    action "yesCounts" environment=#true description="the user has said yes since: that is the answer" {
+        move from="TimeUp" to="Allowed"
+        roles "daemon"
+        requires "answer is Yes" bound=#true
+    }
+    action "noCounts" environment=#true description="the user has said no since: that is the answer" {
+        move from="TimeUp" to="Declined"
+        roles "daemon"
+        requires "answer is No" bound=#true
+    }
+    action "agentLeaves" environment=#true description="the agent's connection ends" {
+        move from="Waiting" to="Leaving"
+        roles "daemon"
+    }
+    action "goneCounts" environment=#true description="nobody has answered: the question is taken back" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        requires "answer is None" bound=#true
+    }
+    action "yesStillCounts" environment=#true description="the user had said yes before that: it is carried out" {
+        move from="Leaving" to="Allowed"
+        roles "daemon"
+        requires "answer is Yes" bound=#true
+    }
+    action "noStillCounts" environment=#true description="the user had said no before that" {
+        move from="Leaving" to="Declined"
+        roles "daemon"
+        requires "answer is No" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the user has not answered"
+    state "Yes" terminal=#true observe="the window was told that Allow was taken"
+    state "No" terminal=#true observe="the window was told that Deny was taken"
+    state "TooLate" terminal=#true observe="the window was told that the question has ended"
+    instance "answer"
+
+    action "allow" environment=#true description="the user presses Allow" {
+        move from="None" to="Yes"
+        roles "daemon"
+        requires "request in (Waiting, TimeUp, Leaving)" bound=#true
+        effect instance="request" from="Waiting" to="Allowed"
+    }
+    action "deny" environment=#true description="the user presses Deny" {
+        move from="None" to="No"
+        roles "daemon"
+        requires "request in (Waiting, TimeUp, Leaving)" bound=#true
+        effect instance="request" from="Waiting" to="Declined"
+    }
+    action "allowLate" environment=#true description="the user presses Allow after the end of the time, or the agent's leaving, has counted" {
+        move from="None" to="TooLate"
+        roles "daemon"
+        requires "request in (Unanswered, Gone)" bound=#true
+    }
+}
+
+invariant "an-accepted-yes-counts" "not (answer is Yes and request in (Declined, Unanswered, Gone))"
+invariant "an-accepted-no-counts" "not (answer is No and request in (Allowed, Unanswered, Gone))"
+
+variant "unprotected" expect="an-accepted-no-counts an-accepted-yes-counts" description="the end of the time does not look for an answer" {
+    change "Request.endCounts" {
+        description "the end of the time settles the question, whatever was answered since"
+    }
+    remove "Request.endCounts" "requires" from="answer is None"
+    remove "Request.yesCounts"
+    remove "Request.noCounts"
+}
+
+variant "leaving-is-final" expect="an-accepted-no-counts an-accepted-yes-counts" description="an agent that leaves does not look for an answer" {
+    change "Request.goneCounts" {
+        description "the agent's leaving settles the question, whatever was answered since"
+    }
+    remove "Request.goneCounts" "requires" from="answer is None"
+    remove "Request.yesStillCounts"
+    remove "Request.noStillCounts"
+}

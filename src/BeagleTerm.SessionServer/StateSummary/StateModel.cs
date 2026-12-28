@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using BeagleTerm.Acp;
 using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.StateSummary;
 
@@ -40,27 +41,43 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     private readonly string _executable;
     private readonly Func<string?> _apiKey;
+    private readonly string _label;
+    private readonly TimeSpan _timeout;
+    private readonly int _maxAnswer;
 
-    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey)
+    /// <param name="label">Whose questions these are, in the log.</param>
+    /// <param name="leading">Arguments before the CLI's own: the script, when the executable is its interpreter.</param>
+    /// <param name="maxAnswer">The most of an answer read.</param>
+    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey, string label = "state summary", TimeSpan? timeout = null,
+        string[]? leading = null, int maxAnswer = MaxAnswerChars)
     {
+        _maxAnswer = maxAnswer;
+        Leading = leading ?? [];
+        _label = label;
+        _timeout = timeout ?? CallTimeout;
         _executable = executable;
         Model = model;
         _apiKey = apiKey;
     }
 
     public string Model { get; }
+    internal string[] Leading { get; }
 
     /// <summary>
     /// The model to use on this host, or null — with the reason — when there is none: the summarizer is off.
     /// <paramref name="resolve"/> finds the CLI the way the daemon finds every agent CLI (the user's shell PATH).
+    /// <paramref name="cli"/> is the command line to run in place of <c>claude</c>.
     /// </summary>
-    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null)
+    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null,
+        string label = "state summary", TimeSpan? timeout = null, (string Command, string[] Args)? cli = null,
+        int maxAnswer = MaxAnswerChars)
     {
-        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))("claude");
+        var (command, leading) = cli ?? ("claude", []);
+        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))(command);
         if (!Path.IsPathRooted(path) || !File.Exists(path))
             return (null, "no claude CLI on this host");
         var chosen = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
-        return (new ClaudeCliStateModel(path, chosen, HeldApiKey),
+        return (new ClaudeCliStateModel(path, chosen, HeldApiKey, label, timeout, leading, maxAnswer),
             HeldApiKey() is null ? $"claude CLI ({chosen}, its own sign-in)" : $"claude CLI ({chosen}, the stored {ApiKeySecret})");
     }
 
@@ -72,20 +89,47 @@ internal sealed class ClaudeCliStateModel : IStateModel
     }
 
     /// <summary>The CLI's arguments: never the prompt, never a key.</summary>
-    internal static List<string> Arguments(string model, string system, bool bare)
+    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text", bool restricted = false)
     {
         var args = new List<string>();
         if (bare) args.Add("--bare");
-        args.AddRange(["-p", "--model", model, "--output-format", "text", "--tools", "", "--strict-mcp-config",
+        if (restricted) args.Add(Restricted);
+        args.AddRange(["-p", "--model", model, "--output-format", format, "--tools", tools, "--strict-mcp-config",
             "--no-session-persistence", "--system-prompt", system]);
         return args;
     }
 
-    public async Task<string?> AskAsync(string system, string prompt, CancellationToken ct)
+    /// <summary>
+    /// Ignores the settings of the user and of the project, whose hooks would run commands, and keeps the file tools inside the
+    /// folder. For a call in a project's folder.
+    /// </summary>
+    internal const string Restricted = "--restricted";
+    private volatile bool _hasRestricted;
+
+    /// <summary>Whether the CLI knows <see cref="Restricted"/>; an older one refuses it. Asked again until it does: the CLI updates itself.</summary>
+    internal async Task<bool> HasRestrictedAsync(CancellationToken ct)
+    {
+        if (_hasRestricted) return true;
+        try
+        {
+            var help = await ProcessRunner.RunCappedAsync(LaunchDirectory.Program(_executable), [.. Leading, "--help"], ct,
+                new ProcessRunner.Options { Timeout = CallTimeout, NullStandardInput = true, MaxOutputBytes = 1 << 20 }).ConfigureAwait(false);
+            return _hasRestricted = help.ExitCode == 0 && help.Stdout.Contains(Restricted, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"{_label}: claude could not run ({ex.GetType().Name})");
+            return false;
+        }
+    }
+
+    public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
+
+    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used.</summary>
+    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false)
     {
         var key = _apiKey();
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
+        var dir = folder ?? Directory.CreateTempSubdirectory("beagle-state-summary-").FullName;
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
@@ -94,16 +138,18 @@ internal sealed class ClaudeCliStateModel : IStateModel
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = dir,
+            StandardInputEncoding = BeagleTerm.Utilities.ProcessRunner.StdinEncoding,
             StandardOutputEncoding = Encoding.UTF8,
         };
-        foreach (var a in Arguments(Model, system, bare: key is not null)) psi.ArgumentList.Add(a);
+        foreach (var a in Leading) psi.ArgumentList.Add(a);
+        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format, restricted)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
             psi.Environment.Remove(v);
         if (key is not null) psi.Environment[ApiKeySecret] = key;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(CallTimeout);
+        timeout.CancelAfter(_timeout);
         Process? proc = null;
         try
         {
@@ -112,42 +158,42 @@ internal sealed class ClaudeCliStateModel : IStateModel
             await proc.StandardInput.WriteAsync(prompt.AsMemory(), timeout.Token).ConfigureAwait(false);
             proc.StandardInput.Close();
             var stderr = proc.StandardError.ReadToEndAsync(timeout.Token);
-            var answer = await ReadBoundedAsync(proc.StandardOutput, timeout.Token).ConfigureAwait(false);
+            var answer = await ReadBoundedAsync(proc.StandardOutput, _maxAnswer, timeout.Token).ConfigureAwait(false);
             await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             if (proc.ExitCode != 0)
             {
                 var err = await stderr.ConfigureAwait(false);
                 // The CLI's own words, bounded and redacted: they may quote the request, never the key (it is not in it).
-                ServerLog.Log($"state summary: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
+                ServerLog.Log($"{_label}: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
                 return null;
             }
             return answer;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            ServerLog.Log($"state summary: claude gave no answer in {CallTimeout.TotalSeconds:0}s");
+            ServerLog.Log($"{_label}: claude gave no answer in {_timeout.TotalSeconds:0}s");
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ServerLog.Log($"state summary: claude could not run ({ex.GetType().Name})");
+            ServerLog.Log($"{_label}: claude could not run ({ex.GetType().Name})");
             return null;
         }
         finally
         {
             if (proc is { HasExited: false }) { try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ } }
             proc?.Dispose();
-            try { Directory.Delete(dir, recursive: true); } catch { /* temp; the OS sweeps it */ }
+            if (folder is null) { try { Directory.Delete(dir, recursive: true); } catch { /* temp; the OS sweeps it */ } }
         }
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken ct)
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int max, CancellationToken ct)
     {
         var sb = new StringBuilder();
         var buf = new char[1024];
         int n;
         while ((n = await reader.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false)) > 0)
-            if (sb.Length < MaxAnswerChars) sb.Append(buf, 0, Math.Min(n, MaxAnswerChars - sb.Length));
+            if (sb.Length < max) sb.Append(buf, 0, Math.Min(n, max - sb.Length));
         return sb.ToString();
     }
 }

@@ -35,7 +35,7 @@ plugin {
 
   widgets {
     widget "weather" {
-      component "dist/weather.js"
+      component "dist/widget.js"
       title "Weather"
       description "Current weather conditions"
     }
@@ -45,7 +45,7 @@ plugin {
 
 ## Step 3: Create the Widget Component
 
-Edit `src/WeatherWidget.svelte`:
+The scaffold creates `src/Widget.svelte`, and its Vite config builds only that entry to `dist/widget.js`. Edit `src/Widget.svelte`:
 
 ```svelte
 <script lang="ts">
@@ -135,8 +135,9 @@ pnpm run build
 ## Step 5: Install the Plugin
 
 ```bash
-mkdir -p ~/.beagleterm/plugins/weather-widget
-cp manifest.kdl dist/*.js ~/.beagleterm/plugins/weather-widget/
+mkdir -p ~/.beagleterm/plugins/weather-widget/dist
+cp manifest.kdl ~/.beagleterm/plugins/weather-widget/
+cp dist/*.js ~/.beagleterm/plugins/weather-widget/dist/
 ```
 
 ## Step 6: Test It
@@ -163,7 +164,7 @@ function Get-Weather {
 Get-Weather
 ```
 
-Run `Get-Weather` in BeagleTerm to see your widget!
+Run `Get-Weather` in BeagleTerm to inspect the returned object. It appears as an ordinary row because an output object opens a widget panel only when it also has a `RepoPath` property, and `Get-Weather` does not include one.
 
 ## Next Steps
 

@@ -76,8 +76,7 @@ internal sealed partial class ProcessRpcHandler
         if (SpawnActionOverride is { } fake) managed = await fake(argv, cwd, env, ct).ConfigureAwait(false);
         else
         {
-            // Any live session manager of this daemon: it runs as the daemon's user wherever it starts.
-            var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault()
+            var sm = AnyLocalManager
                 ?? throw new InvalidOperationException("no-session");
             var number = _panes.Allocate();
             managed = await sm.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd,
@@ -95,7 +94,7 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Whether this daemon has a session manager to start an action's terminals in.</summary>
-    internal bool CanStartActions => !_sessionManagers.IsEmpty || SpawnActionOverride is not null;
+    internal bool CanStartActions => AnyLocalManager is not null || SpawnActionOverride is not null;
 
     /// <summary>What a terminal's screen shows now, for a failure its command did not explain.</summary>
     internal string? ScreenTailOf(string processId) =>

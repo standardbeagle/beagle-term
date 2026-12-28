@@ -6,7 +6,7 @@
 // One old host, its lines so far, one line it still has to write. Time is left out: the days are in BoundedLineLogTests.
 //
 // Progress: the old lines always end up gone, and the host's line gets written, in either order. The unprotected variant
-// (unprotected/pty-host-log-lines-go.kdl) leaves the file to the next host's start, and gets stuck.
+// (variant `unprotected`) leaves the file to the next host's start, and gets stuck.
 // Checked only: PtyHostTests.TheLogOfAHostOfAnOlderBuild_IsEndedByTheSessionServer_AndTheHostGoesOnWriting runs the code.
 model "pty-host-log-lines-go"
 fixture "one-old-host"
@@ -40,4 +40,8 @@ machine "OldLines" {
         move from="InABackup" to="Gone"
         roles "server"
     }
+}
+
+variant "unprotected" expect="deadlock" description="only the start of a new host ends the file, and the old one runs on" {
+    remove "OldLines.serverEndsTheFile"
 }

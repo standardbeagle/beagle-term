@@ -91,7 +91,7 @@ At **Accept edits**, BeagleTerm answers yes to an edit only when every file name
 
 **Not ordinary, although inside the project:**
 
-- **Git:** `.git`, hooks (also where `core.hooksPath` puts them, `.husky`, pre-commit and lefthook settings), `.gitattributes`, `.gitmodules`, and the files of another repository inside the project
+- **Git:** `.git`, hooks (also where `core.hooksPath` puts them, `.husky`, pre-commit and lefthook settings), `.gitattributes`, `.gitmodules`, and git's own files of another repository inside the project (its `.git`, or a bare repository)
 - **CI:** `.github`, GitLab, CircleCI, Travis, Azure, Bitbucket, Jenkins and others
 - **Agents, editors and containers:** `.claude`, `.gemini`, `.agents`, `.codex`, `.cursor`, `AGENTS.md` and its kin, MCP settings, `.vscode`, `.idea`, workspace files, `.devcontainer`, `.vimrc`
 - **Files that run when a shell, tool or folder is opened:** `.bashrc`, `.zshrc`, `.profile`, PowerShell profiles, `.envrc`, mise settings, `.gdbinit`, `sitecustomize.py`, shortcuts and service files

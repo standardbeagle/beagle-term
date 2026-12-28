@@ -56,4 +56,13 @@ public class SessionServerBuildInstanceTests
                 "Inherit the parent's properties; drop one with RemoveProperties if you must.");
         }
     }
+
+    /// <summary>One name in three files: a slip in any of them, and a development build is offered public releases again.</summary>
+    [Fact]
+    public void ADevelopmentPush_StampsTheChannelTheWindowReads()
+    {
+        var csproj = File.ReadAllText(Path.Combine(RepoRoot(), "src", "BeagleTerm", "BeagleTerm.csproj"));
+        Assert.Contains($"<AssemblyMetadata Include=\"{BeagleTerm.Utilities.BuildInfo.ChannelMetadataKey}\" Value=\"$(BEAGLE_BUILD_CHANNEL)\" />", csproj);
+        Assert.Contains("export BEAGLE_BUILD_CHANNEL=development", File.ReadAllText(Path.Combine(RepoRoot(), "scripts", "push-windows.sh")));
+    }
 }

@@ -12,8 +12,8 @@
 // announced and found is reported once (`an-end-is-told-once`); what the program wrote is delivered before its end is reported
 // (`the-output-comes-first`).
 // Not modelled: a window that takes the output slowly, or is away (last-output.kdl).
-// Unprotected variants: unprotected/program-end.kdl starts to read without asking; unprotected/program-end-twice.kdl reports every word
-// of an end; unprotected/program-end-output.kdl reports an end as soon as it is known.
+// Unprotected variants: variant `unprotected` starts to read without asking; variant `twice` reports every word
+// of an end; variant `output` reports an end as soon as it is known.
 //
 // Checked only: the driver has no program that ends on its own. ProcessExitCodeTests, ManagedSessionExitTests and LocalTerminalExitTests
 // use a connection whose program is over and whose output never ends; UnreadTypingDaemonTests runs a real quick command on Windows.
@@ -129,3 +129,38 @@ machine "End" {
 invariant "an-end-is-not-missed" "(d is Reading and p is Over) => (w is Said or c is Known or c is Reported or c is ReportedAgain)"
 invariant "an-end-is-told-once" "not (c is ReportedAgain)"
 invariant "the-output-comes-first" "c is Reported => o is Delivered"
+
+variant "unprotected" expect="an-end-is-not-missed" description="the daemon starts to read without asking whether the program is over" {
+    change "Daemon.reads" {
+        description "it starts to read"
+    }
+    remove "Daemon.reads" "requires" from="p is Running or c is Known"
+    remove "Daemon.readsWhatIsOver"
+    change "Daemon.thaws" {
+        description "the upgrade is called off and it reads on"
+    }
+    remove "Daemon.thaws" "requires" from="p is Running or c is Known"
+    remove "Daemon.thawsWhatIsOver"
+}
+
+variant "output" expect="the-output-comes-first" description="the daemon reports an end before it has delivered what is left in the pipe" {
+    change "End.reports" {
+        description "the end is reported as soon as it is known"
+    }
+    change "End.reports" "requires" from="d is Reading and o is Delivered" to="d is Reading"
+}
+
+variant "twice" expect="an-end-is-told-once" description="the daemon reports the word of an end it has reported already" {
+    change "Word.tellsWhatIsKnown" {
+        description "the word of an end the daemon has found by asking arrives: the exit code is the same"
+    }
+    change "Word.tellsWhatIsKnown" "requires" from="c is Known or c is Reported" to="c is Known"
+    add "Word" {
+        action "tellsAgain" description="the word of an end that was reported arrives, and is reported as well" {
+            move from="Said" to="Heard"
+            roles "daemon"
+            requires "c is Reported" bound=#true
+            effect instance="c" from="Reported" to="ReportedAgain"
+        }
+    }
+}

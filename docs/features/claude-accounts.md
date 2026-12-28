@@ -8,13 +8,13 @@ subagents, use the new account from their next request. Nothing is restarted.
 ## Set up, once
 
 **Settings → Claude accounts.** For each account choose the Chrome, Edge or Brave profile it is signed in to, or make a new one.
-"Open claude.ai in it" opens the page there so you can sign in yourself.
+"Open claude.ai there" opens the page so you can sign in yourself.
 
 | Setting | Default | |
 |---|---|---|
-| Offer to switch at | 99% | Per account, of its fullest limit (weekly, 5-hour, …) |
-| and earlier, at | off | Per account, a first offer sooner |
-| Open the sign-in page by itself | off | At this percent the page opens without the press. Not while you are typing or using the mouse: the card then says it is ready. Only on the figures of the host they came from when you turned it on |
+| Switch offers → Offer at | 99% | Per account, of its fullest limit (weekly, 5-hour, …) |
+| Switch offers → Earlier offer | off | Per account, a first offer sooner |
+| Open the sign-in page by itself | off | At this percentage, BeagleTerm opens the sign-in page automatically on Windows if you have been idle for at least 10 seconds. Otherwise, including on Linux and macOS where idle time is unavailable, it prepares the page and marks it ready on the card. Automatic opening uses only usage figures from the host that supplied them when you enabled this setting. |
 
 How much each account has used comes from [`ai-usage`](https://github.com/standardbeagle/beagle-term-utils) on any connected
 host. Without it nothing is offered by itself.

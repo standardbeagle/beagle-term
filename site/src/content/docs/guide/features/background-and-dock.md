@@ -55,7 +55,9 @@ bctl op wait <id> --timeout 600
 bctl op cancel <id>
 ```
 
-`op wait` exits with the operation's own exit code, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
+`op wait` exits with the operation's own exit code, 122 if the session server stopped while it ran, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
+
+A command cut off by a stop of the session server does not run again by itself. Start it with `--rerun` if it should.
 
 ## Driving terminals from a script or an agent
 
@@ -84,4 +86,4 @@ It offers `terminal_list`, `terminal_read`, `terminal_send`, `terminal_key`, `te
 
 `bctl` is built from `tools/bctl`. The Windows package carries `bctl.exe` beside `BeagleTerm.exe`, and every WSL and SSH host receives a Linux build with the session server. Terminals that BeagleTerm starts have that directory at the end of `PATH`, so `bctl` works in them with no install step. To use it from a shell that BeagleTerm did not start, add the app directory (`%USERPROFILE%\.local\opt\beagle-term` after `tman install-win`) to your `PATH`.
 
-Builds run from a source checkout, rather than a release package, put no `bctl` beside the daemon. Build it with `go build` in `tools/bctl`.
+Plain `dotnet run` and `dotnet build` runs put no `bctl` beside the daemon (the source publish scripts `tman publish-win` and `scripts/build.sh` build and place it beside the app and session server). Build it with `go build` in `tools/bctl`.

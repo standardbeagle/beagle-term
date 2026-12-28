@@ -84,9 +84,20 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </summary>
     DateTime? IExitedPtyHolder.ExitFinalisedAt => IsRunning ? null : ExitedAt;
 
-    public DateTime Created { get; } = DateTime.UtcNow;
+    public DateTime Created { get; init; } = DateTime.UtcNow;
+    /// <summary>It came from a session server too old to say when it was started; <see cref="Created"/> is when it was taken over.</summary>
+    public bool StartUnknown { get; internal set; }
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;
+
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>Whether the user's window holds it (<see cref="PtyOutputPump.IsWindowHeld"/>).</summary>
+    internal bool IsWindowHeld => _pump.IsWindowHeld;
+
+    /// <summary>See <see cref="PtyOutputPump.KeepForWindow"/>.</summary>
+    internal void KeepForWindow() => _pump.KeepForWindow();
 
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
@@ -116,7 +127,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </param>
     /// <param name="rows">PTY height, for the same reason.</param>
     public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection, int cols = 80, int rows = 24)
+        IPtyConnection connection, int cols = 80, int rows = 24, bool agent = false)
     {
         Id = id;
         Name = name;
@@ -131,8 +142,9 @@ internal sealed class ManagedSession : IExitedPtyHolder
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
         _pump.ScreenOwners = PtyScreenOwners.For(_connection);
+        _pump.Answer = new TerminalAnswerWriter($"Session {id}", bytes => { if (IsRunning) WriteToProgram(bytes); }).Write;
         _connection.ProcessExited += OnProcessExited;
-        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
+        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(agent: agent), DateTimeOffset.UtcNow);
         _cols = cols;
         _rows = rows;
     }
@@ -263,8 +275,20 @@ internal sealed class ManagedSession : IExitedPtyHolder
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(data));
         }
         ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Session {Id}");
-        _connection.WriterStream.Write(bytes);
-        _connection.WriterStream.Flush();
+        _pump.NoteTyped(bytes);
+        WriteToProgram(bytes);
+    }
+
+    private readonly Lock _inputWriteLock = new();
+
+    /// <summary>One write at a time: a key and the daemon's own answer (<see cref="TerminalQuestions"/>) never mix.</summary>
+    private void WriteToProgram(byte[] bytes)
+    {
+        lock (_inputWriteLock)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+        }
     }
 
     public void Resize(int cols, int rows, CellPixelSize? cell = null)
@@ -294,15 +318,19 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
-    internal int? CollectedExitCode => PendingExitCode;
+    /// <summary>The exit code for the manifest (<see cref="PtyExitTracker.CodeToHand"/>).</summary>
+    internal int? ExitCodeToHand(bool nobodyToAsk) => _exit.CodeToHand(_connection, nobodyToAsk);
+    private bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
+    /// <summary>The program's own code, for a reply: null while it runs, and where nobody knows it.</summary>
+    internal int? ReportedExitCode => ExitCodeKnown ? ExitCode : null;
+    internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
         Volatile.Write(ref _frozen, 1);
         _readCts?.Cancel();
-        var task = _readTask;
-        return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
+        return await ReadLoopStop.WithinAsync(_readTask, timeout).ConfigureAwait(false);
     }
 
     internal async Task ThawAsync()
@@ -441,7 +469,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         finally { _exitSettled.TrySetResult(); }
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(UnheardExit.Of(e));
 
     /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
     private void OnExited(int exitCode)

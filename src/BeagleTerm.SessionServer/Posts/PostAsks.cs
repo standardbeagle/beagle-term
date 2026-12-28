@@ -51,7 +51,7 @@ internal static partial class PostAsks
         error = null;
         if (raw is null || raw.Value.ValueKind == JsonValueKind.Null) return null;
         var q = raw.Value;
-        if (q.ValueKind != JsonValueKind.Object) { error = "question is {options, recommended, multiple, freeText}"; return null; }
+        if (q.ValueKind != JsonValueKind.Object) { error = "question is {options, recommended, multiple, freeText, files}"; return null; }
         var options = new List<PostOption>();
         if (q.TryGetProperty("options", out var opts) && opts.ValueKind != JsonValueKind.Null)
         {
@@ -82,9 +82,12 @@ internal static partial class PostAsks
             }
         }
         var multiple = q.TryGetProperty("multiple", out var m) && m.ValueKind == JsonValueKind.True;
-        // Free text is on by default for a question with no options: there is nothing else to answer with.
-        var freeText = q.TryGetProperty("freeText", out var f) ? f.ValueKind == JsonValueKind.True : options.Count == 0;
-        if (options.Count == 0 && !freeText) { error = "A question needs options, or freeText"; return null; }
+        // Every question takes the user's own words, with or without an option: only an asker that says it has no use for
+        // them (freeText: false) gets options alone.
+        var freeText = !q.TryGetProperty("freeText", out var f) || f.ValueKind != JsonValueKind.False;
+        var files = FileKinds.Parse(q, out error);
+        if (error is not null) return null;
+        if (options.Count == 0 && !freeText && files is null) { error = "A question needs options, freeText or files"; return null; }
         if (multiple && options.Count < 2) { error = "question.multiple needs two options or more"; return null; }
         var recommended = new List<string>();
         if (q.TryGetProperty("recommended", out var r) && r.ValueKind != JsonValueKind.Null)
@@ -98,7 +101,7 @@ internal static partial class PostAsks
             }
             if (!multiple && recommended.Count > 1) { error = "question.recommended: one option unless multiple"; return null; }
         }
-        return new PostAsk(options, recommended, multiple, freeText);
+        return new PostAsk(options, recommended, multiple, freeText, files);
     }
 
     /// <summary>
@@ -109,7 +112,14 @@ internal static partial class PostAsks
     /// </summary>
     internal static bool IsReplyable(Post n)
     {
-        if (n.Asks || n.Answer is not null || n.Resolved is not null || n.State != Post.Open) return false;
+        if (n.Answer is not null || n.Resolved is not null || n.State != Post.Open) return false;
+        return TookReply(n);
+    }
+
+    /// <summary><see cref="IsReplyable"/> of what the notice is, whatever became of it since.</summary>
+    internal static bool TookReply(Post n)
+    {
+        if (n.Asks || n.Errand is not null) return false;
         if (n.From.ProcessId is null) return false;
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
         if (n.Category?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
@@ -136,9 +146,10 @@ internal static partial class PostAsks
 
     /// <summary>
     /// Checks an answer against the notice: the choices it may name and how many, the text it may carry.
+    /// A file is an answer by itself (<paramref name="files"/>), also to a question that takes no text.
     /// Returns the cleaned answer's parts, or an error saying what is wrong.
     /// </summary>
-    internal static (IReadOnlyList<string> Choices, string? Text, string? Error) Check(Post n, IReadOnlyList<string> choices, string? text)
+    internal static (IReadOnlyList<string> Choices, string? Text, string? Error) Check(Post n, IReadOnlyList<string> choices, string? text, IReadOnlyList<AnswerFile> files)
     {
         var clean = text?.Trim();
         if (clean is { Length: 0 }) clean = null;
@@ -147,14 +158,17 @@ internal static partial class PostAsks
         if (n.Ask is not { } q)
         {
             if (choices.Count > 0) return ([], null, "This notice has no options to choose");
-            return clean is null ? ([], null, "Write a reply") : ([], clean, null);
+            return clean is null && files.Count == 0 ? ([], null, "Write a reply") : ([], clean, null);
         }
         var distinct = choices.Distinct(StringComparer.Ordinal).ToList();
         if (distinct.Any(c => q.Options.All(o => o.Id != c))) return ([], null, "That is not one of the question's options");
         if (!q.Multiple && distinct.Count > 1) return ([], null, "Choose one option");
-        if (clean is not null && !q.FreeText) return ([], null, "This question takes one of its options, not text");
-        if (distinct.Count == 0 && clean is null)
-            return ([], null, q.Options.Count == 0 ? "Write an answer" : "Choose an option");
+        if (clean is not null && !q.FreeText)
+            return ([], null, q.Options.Count == 0 ? "This question takes a file, not text" : "This question takes one of its options, not text");
+        if (q.Files is { } kinds && files.FirstOrDefault(f => !FileKinds.Fit(kinds, f.Name, f.Type)) is { } other)
+            return ([], null, $"This question takes {string.Join(", ", kinds)}, not {other.Name}. Remove that file");
+        if (distinct.Count == 0 && clean is null && files.Count == 0)
+            return ([], null, q.Options.Count > 0 ? "Choose an option" : q.FreeText ? "Write an answer" : "Attach a file");
         return (distinct, clean, null);
     }
 
@@ -169,6 +183,9 @@ internal static partial class PostAsks
         choices = a.Choices,
         labels = a.Choices.Select(c => n.Ask?.Options.FirstOrDefault(o => o.Id == c)?.Label ?? c).ToArray(),
         text = a.Text,
+        // Where the files the user attached are, on this host.
+        files = AnswerFiles.In(a.Values) is { Count: > 0 } files
+            ? files.Select(f => new { path = f.Path, name = f.Name, size = f.Size, type = f.Type, question = f.Question }).ToArray() : null,
         via = a.Via,
         at = a.At,
         // The surface action's label when it was one ("Request changes").
@@ -183,5 +200,6 @@ internal static partial class PostAsks
         recommended = q.Recommended,
         multiple = q.Multiple,
         freeText = q.FreeText,
+        files = q.Files,
     };
 }

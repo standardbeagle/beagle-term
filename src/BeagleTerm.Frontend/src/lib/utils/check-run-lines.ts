@@ -7,6 +7,7 @@
 import { checksStore } from '$lib/stores/checks.svelte';
 import { hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import { runLineSources, type RunLineSource } from '$lib/stores/run-line-sources.svelte';
@@ -24,7 +25,8 @@ export function openCheckRun(run: CheckRun): void {
     railStore.say(`Couldn't open the checks for ${run.tool}: its host is not connected.`);
     return;
   }
-  // Opened beside the terminal the run was in, which may be another desktop: go there.
+  // Opened beside the terminal the run was in, which may be another desktop: go there, and from under a planning page.
+  planView.close();
   const at = desktopStore.desktops.find((d) => widgetPanelStore.panelsFor(d.id).includes(panel));
   if (at && at.id !== desktopStore.activeDesktopId) desktopStore.setActiveDesktop(at.id);
 }

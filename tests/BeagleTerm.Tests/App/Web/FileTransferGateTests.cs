@@ -20,7 +20,7 @@ public sealed class FileTransferGateTests
 
     public static TheoryData<string> Types => new()
     {
-        "files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download",
+        "files:uploadBegin", "files:uploadChunk", "files:uploadStatus", "files:uploadEnd", "files:uploadAbort", "files:download",
         // The phone's browser and viewer: reads of the kind a download already is.
         "files:locate", "files:list", "files:read",
     };
@@ -76,9 +76,10 @@ public sealed class FileTransferGateTests
     [InlineData("transfer:download")]
     [InlineData("transfer:upload")]
     [InlineData("transfer:uploadTree")]
-    [InlineData("terminal:pasteImage")]
     // Saving onto THIS computer is the window's: a phone saves through its own browser.
     [InlineData("files:saveLocal")]
+    // A phone's file goes where the host keeps attached files, never into a folder it names.
+    [InlineData("files:placeTree")]
     public void EveryOtherFileType_IsOnNoList(string type)
     {
         Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { path = "/etc/shadow" })));
@@ -91,5 +92,18 @@ public sealed class FileTransferGateTests
         Assert.Equal([DeviceGate.Observe, DeviceGate.Files], DeviceGate.Known([DeviceGate.Observe, DeviceGate.Files, "bogus"]));
         Assert.Contains(DeviceGate.Files, BeagleTerm.Web.Auth.WebAuth.SettableScopes);
         Assert.Contains(DeviceGate.Files, BeagleTerm.SessionServer.WebDeviceRpcHandler.SettableScopes);
+    }
+
+    [Theory]
+    [InlineData("post:answer")]
+    [InlineData("notice:answer")]
+    [InlineData("surface:action")]
+    public void AnAnswerWithFiles_NeedsTransferFiles_AsWellAsAnswering(string type)
+    {
+        var with = P(new { id = "n1", files = new[] { new { uploadId = "u" } } });
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Respond], type, with));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Files], type, with));
+        Assert.Null(DeviceGate.Refuse(WithFiles, type, with));
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Respond], type, P(new { id = "n1" })));
     }
 }

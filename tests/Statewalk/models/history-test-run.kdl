@@ -1,0 +1,120 @@
+// A command that runs on a commit of a rebase draft (HistoryTestRuns), met by Stop at every moment, by a command that ends by itself
+// just then, and by somebody who tidies the folder away.
+//
+// Stop can come before the command has started. There is nothing to end yet, so whoever starts it looks again and ends it then.
+//
+// Safety: nothing runs on after the run is over (`nothing-left`), a command that starts too late is ended too (`stop-reaches-it`), what a
+// stopped command said is no result (`no-result-of-stopped`), and its folder stays for as long as it runs (`folder-in-use`).
+//
+// Driven with a host that starts and ends the command when the model says so; the folder and its git are real. Not modelled: several
+// commits after each other, and what the results say (GitHistoryTestRunsTests).
+model "history-test-run"
+fixture "a-draft-to-test"
+
+actor "daemon" role="daemon"
+
+machine "Run" {
+    state "Idle" initial=#true terminal=#true observe="no run yet"
+    state "Starting" observe="the commit is in the folder, and the command is being started"
+    state "Testing" observe="the command runs"
+    state "StoppingEarly" observe="the user pressed Stop, and the command has not started yet"
+    state "Stopping" observe="the user pressed Stop, and the command has not ended yet"
+    state "Done" terminal=#true observe="the row says passed or failed"
+    state "Stopped" terminal=#true observe="the run says that it was stopped"
+    instance "run"
+
+    action "start" environment=#true description="the user starts the tests" {
+        move from="Idle" to="Starting"
+        roles "daemon"
+    }
+    action "begins" environment=#true description="the command has started" {
+        move from="Starting" to="Testing"
+        roles "daemon"
+        effect instance="command" from="None" to="Alive"
+    }
+    action "exits" environment=#true description="the command ends by itself" {
+        move from="Testing" to="Done"
+        roles "daemon"
+        effect instance="command" from="Alive" to="Ended"
+        effect instance="result" from="None" to="Kept"
+    }
+    action "stopEarly" environment=#true description="Stop, before there is a command to end" {
+        move from="Starting" to="StoppingEarly"
+        roles "daemon"
+    }
+    action "stop" environment=#true description="Stop, while the command runs" {
+        move from="Testing" to="Stopping"
+        roles "daemon"
+        effect instance="command" from="Alive" to="Told"
+    }
+    action "beginsLate" environment=#true description="the command has started after Stop, and is told to end at once" {
+        move from="StoppingEarly" to="Stopping"
+        roles "daemon"
+        effect instance="command" from="None" to="Told"
+    }
+    action "ends" environment=#true description="the command has ended because it was told to" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        effect instance="command" from="Told" to="Ended"
+    }
+    action "passesAnyway" environment=#true description="the command had just passed when it was told to end" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        effect instance="command" from="Told" to="Ended"
+    }
+}
+
+machine "Command" {
+    state "None" initial=#true terminal=#true observe="not started"
+    state "Alive" observe="it runs"
+    state "Told" observe="it runs, and was told to end"
+    state "Ended" terminal=#true observe="it has ended"
+    instance "command"
+}
+
+machine "Result" {
+    state "None" initial=#true terminal=#true observe="nothing is known about these files"
+    state "Kept" terminal=#true observe="what the command said about these files is kept"
+    instance "result"
+}
+
+machine "Folder" {
+    state "There" initial=#true terminal=#true observe="there, or not needed yet"
+    state "Spared" terminal=#true observe="somebody tidied up during the run, and it is still there"
+    state "Gone" terminal=#true observe="removed"
+    instance "folder"
+
+    action "tidyDuring" environment=#true description="the draft is applied while the run goes on" {
+        move from="There" to="Spared"
+        roles "daemon"
+        requires "run in (Starting, Testing, StoppingEarly, Stopping)" bound=#true
+    }
+    action "tidy" environment=#true description="the draft is applied after the run" {
+        move from="There" to="Gone"
+        move from="Spared" to="Gone"
+        roles "daemon"
+        requires "run in (Done, Stopped)" bound=#true
+    }
+}
+
+invariant "nothing-left" "run in (Done, Stopped) => command is Ended"
+invariant "stop-reaches-it" "run is Stopping => command is Told"
+invariant "no-result-of-stopped" "run in (StoppingEarly, Stopping, Stopped) => result is None"
+invariant "folder-in-use" "run in (Starting, Testing, StoppingEarly, Stopping) => folder in (There, Spared)"
+
+variant "late-start-forgotten" expect="stop-reaches-it" description="nobody looks again after the start, so the command runs on although the user pressed Stop" {
+    remove "Run.beginsLate" "effect" instance="command" from="None"
+    add "Run.beginsLate" {
+        effect instance="command" from="None" to="Alive"
+    }
+}
+
+variant "stopped-counts" expect="no-result-of-stopped" description="what the command said while it was being stopped is kept as a result" {
+    add "Run.passesAnyway" {
+        effect instance="result" from="None" to="Kept"
+    }
+}
+
+variant "tidied-away" expect="folder-in-use" description="the folder is removed under the running command" {
+    change "Folder.tidyDuring" "move" from="There" to="Gone"
+}

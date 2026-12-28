@@ -4,40 +4,65 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
-/// <summary>GitHub's own points for the login, as an answer reported them.</summary>
-internal readonly record struct GitHubPoints(int Remaining, int Limit, DateTimeOffset ResetAt);
+/// <summary>GitHub's own points for the login, as an answer reported them, and what that answer cost of them.</summary>
+internal readonly record struct GitHubPoints(int Remaining, int Limit, DateTimeOffset ResetAt, int Cost = 0);
 
 /// <summary>What one full answer said: the work, or the state that says why there is none.</summary>
-internal sealed record GitHubRead(string State, GitHubWork? Work, GitHubPoints? Points);
+internal sealed record GitHubRead(string State, GitHubWork? Work, GitHubPoints? Points)
+{
+    /// <summary>Where the open pull requests go on; null when these were all.</summary>
+    public string? After { get; init; }
+}
 
 /// <summary>The one query a repository's work is read with, and what its answer means.</summary>
 internal static class GitHubAnswer
 {
     internal const int MaxNames = 10;
+    /// <summary>How many open pull requests one read goes through: 50 whole and three more pages in brief. Past it an answer says "at least".</summary>
+    internal const int MaxOpen = 350;
 
     /// <summary>One read of a busy repository costs 4 of the 5000 points a login has each hour.</summary>
     internal const string Query = """
         query($owner:String!,$name:String!){
-          rateLimit{remaining limit resetAt}
+          rateLimit{cost remaining limit resetAt}
           repository(owner:$owner,name:$name){
             nameWithOwner url defaultBranchRef{name}
-            open:pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
+            open:pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:20){totalCount nodes{number title url}}
-              first:commits(first:1){nodes{commit{committedDate}}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
+              first:commits(first:1){nodes{commit{authoredDate committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
                 checkRunCountsByState{state count} statusContextCountsByState{state count}
                 nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}
               }}}}}
             }}
             merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-              number title headRefName isCrossRepository createdAt mergedAt commits(first:1){nodes{commit{committedDate}}}
+              number title headRefName isCrossRepository createdAt mergedAt commits(first:1){nodes{commit{authoredDate committedDate}}}
             }}
             issues(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
               number title url createdAt updatedAt author{login} labels(first:10){nodes{name}} assignees(first:5){nodes{login}}
               milestone{title dueOn}
+            }}
+          }
+        }
+        """;
+
+    /// <summary>
+    /// The open pull requests past the first 50, with what says how far each is, whether it is late and whether anybody is
+    /// on it. 4 points for each hundred.
+    /// </summary>
+    internal const string FurtherQuery = """
+        query($owner:String!,$name:String!,$after:String!){
+          rateLimit{cost remaining limit resetAt}
+          repository(owner:$owner,name:$name){
+            open:pullRequests(states:OPEN,first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
+              number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision author{login}
+              mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
+              first:commits(first:1){nodes{commit{authoredDate committedDate}}}
+              commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
             }}
           }
         }
@@ -59,9 +84,9 @@ internal static class GitHubAnswer
                 ? e.EnumerateArray().Select(x => Text(x, "type") ?? "").ToList() : [];
             var data = Get(root, "data");
             var points = data is { } d && Get(d, "rateLimit") is { ValueKind: JsonValueKind.Object } r && Time(r, "resetAt") is { } reset
-                ? new GitHubPoints(Int(r, "remaining"), Int(r, "limit"), DateTimeOffset.FromUnixTimeMilliseconds(reset)) : (GitHubPoints?)null;
+                ? new GitHubPoints(Int(r, "remaining"), Int(r, "limit"), DateTimeOffset.FromUnixTimeMilliseconds(reset), Int(r, "cost")) : (GitHubPoints?)null;
             if (errors.All(Hidden) && data is { } got && Get(got, "repository") is { ValueKind: JsonValueKind.Object } repo)
-                return new GitHubRead(GitHubWorkStates.Ok, Work(repo, host, partial: errors.Count > 0), points);
+                return new GitHubRead(GitHubWorkStates.Ok, Work(repo, host, partial: errors.Count > 0), points) { After = AfterOf(repo) };
             if (errors.Contains("RATE_LIMITED")) return new GitHubRead(GitHubWorkStates.RateLimited, null, points);
             if (errors.Count == 0) return null;
             return new GitHubRead(errors.All(Hidden) ? GitHubWorkStates.NotFound : GitHubWorkStates.Error, null, points);
@@ -71,6 +96,9 @@ internal static class GitHubAnswer
             return null;
         }
     }
+
+    private static string? AfterOf(JsonElement repo) =>
+        Get(repo, "open") is { } open && Get(open, "pageInfo") is { } page && Bool(page, "hasNextPage") ? Text(page, "endCursor") : null;
 
     /// <summary>GitHub would not show a part to this login, now or on the next read.</summary>
     private static bool Hidden(string error) => error is "FORBIDDEN" or "INSUFFICIENT_SCOPES" or "NOT_FOUND";
@@ -101,8 +129,16 @@ internal static class GitHubAnswer
         },
         Labels(p), Checks(p), QueuePlace(p),
         Nodes(Get(p, "closingIssuesReferences"))
-            .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList(),
-        Total(Get(p, "closingIssuesReferences")), Commit(p, "first") is { } first ? Time(first, "committedDate") : null);
+            .Select(ClosedBy).ToList(),
+        Total(Get(p, "closingIssuesReferences")), MadeAt(Commit(p, "first")));
+
+    /// <summary>The date of an issue that is closed already is nobody's any more.</summary>
+    private static GitHubIssueRef ClosedBy(JsonElement i)
+    {
+        var milestone = Get(i, "closed") is not { ValueKind: JsonValueKind.True } && Get(i, "milestone") is { ValueKind: JsonValueKind.Object } m ? m : (JsonElement?)null;
+        return new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "",
+            milestone is { } t ? Text(t, "title") : null, milestone is { } u ? Time(u, "dueOn") : null);
+    }
 
     private static GitHubIssue Issue(JsonElement i)
     {
@@ -115,7 +151,7 @@ internal static class GitHubAnswer
 
     private static GitHubMergedPullRequest? Merged(JsonElement p) => Time(p, "mergedAt") is not { } mergedAt ? null
         : new(Int(p, "number"), Text(p, "title") ?? "", Text(p, "headRefName") ?? "",
-            Commit(p, "commits") is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
+            MadeAt(Commit(p, "commits")), Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
 
     private static GitHubMergeQueuePlace? QueuePlace(JsonElement p) =>
         Get(p, "mergeQueueEntry") is not { ValueKind: JsonValueKind.Object } q ? null
@@ -138,6 +174,9 @@ internal static class GitHubAnswer
         _ => Outcome.Running,
     };
 
+    /// <summary>Not finished and known to wait for its start. An outside check says "pending" of both, so that one may run.</summary>
+    private static bool Waits(string? state, bool isRun) => isRun ? state is "QUEUED" or "WAITING" or "PENDING" or "REQUESTED" : state is "EXPECTED";
+
     private static GitHubChecks Checks(JsonElement p)
     {
         if (Commit(p, "commits") is not { } commit || Get(commit, "statusCheckRollup") is not { ValueKind: JsonValueKind.Object } rollup
@@ -145,8 +184,13 @@ internal static class GitHubAnswer
 
         // The counts are GitHub's own, over every check; the names are from the first 100.
         var counts = new int[5];
+        var waiting = 0;
         foreach (var list in new[] { "checkRunCountsByState", "statusContextCountsByState" })
-            foreach (var c in Items(Get(contexts, list))) counts[(int)OutcomeOf(Text(c, "state"))] += Int(c, "count");
+            foreach (var c in Items(Get(contexts, list)))
+            {
+                counts[(int)OutcomeOf(Text(c, "state"))] += Int(c, "count");
+                if (Waits(Text(c, "state"), isRun: list == "checkRunCountsByState")) waiting += Int(c, "count");
+            }
         List<string> failed = [], running = [];
         foreach (var n in Nodes(contexts))
         {
@@ -161,8 +205,15 @@ internal static class GitHubAnswer
         var stateOf = Of(Outcome.Failed) > 0 ? "failed" : Of(Outcome.Running) > 0 ? "running"
             : Of(Outcome.Cancelled) > 0 ? "cancelled" : Of(Outcome.Passed) + Of(Outcome.Skipped) > 0 ? "passed" : "none";
         return new GitHubChecks(stateOf, Of(Outcome.Passed), Of(Outcome.Failed), Of(Outcome.Cancelled), Of(Outcome.Skipped),
-            Of(Outcome.Running), failed, running);
+            Of(Outcome.Running), failed, running) { InProgress = Of(Outcome.Running) - waiting };
     }
+
+    /// <summary>
+    /// When a commit was made. A rebase commits it anew and leaves the author's date, so that one counts, as it does for a branch
+    /// without a pull request (<see cref="BranchStarts.First"/>); where it is missing or later, when it was committed.
+    /// </summary>
+    private static long? MadeAt(JsonElement? commit) =>
+        commit is { } c && Time(c, "committedDate") is { } committed ? Math.Min(Time(c, "authoredDate") ?? committed, committed) : null;
 
     /// <summary>The one commit a list was asked for.</summary>
     private static JsonElement? Commit(JsonElement p, string list) =>

@@ -10,6 +10,7 @@ import {
   clearDiagnostics,
   diagnosticsSnapshot,
   recordDiagnostic,
+  installClientDiagnostics
 } from './client-diagnostics';
 
 describe('client diagnostics buffer', () => {
@@ -88,4 +89,19 @@ describe('forwarding failures to the GUI log', () => {
     expect(() => recordDiagnostic('error', 'kept')).not.toThrow();
     expect(diagnosticsSnapshot().at(-1)!.message).toBe('kept');
   });
+});
+
+it('keeps a window error, and not the browser\'s note that resize reports go to the next frame', () => {
+  const target = new EventTarget();
+  const { error, warn } = console;
+  try {
+    installClientDiagnostics(target as unknown as Window);
+    clearDiagnostics();
+    const raise = (message: string) => target.dispatchEvent(Object.assign(new Event('error'), { message, error: null }));
+    raise('ResizeObserver loop completed with undelivered notifications.');
+    raise('Script error.');
+    expect(diagnosticsSnapshot().map((d) => d.message)).toEqual(['Script error.']);
+  } finally {
+    Object.assign(console, { error, warn });
+  }
 });

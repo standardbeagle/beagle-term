@@ -12,14 +12,16 @@ import {
   textarea,
   waitForSession,
 } from '../fixtures';
+import { shutDownChat } from '../fixtures/dock';
+import { installBackendSocketSeam } from '../fixtures/layout-signals';
 
 /**
  * D10: bare `/acp` opens a picker with the agent this project last started preselected, so one Enter starts it
  * again (docs/design/agent-chat-improvements.md §4.1, §8).
  *
  * The daemon remembers the last agent: a chat that starts records the registry agent it resolved to under the
- * project of its cwd. This spec starts `/acp copilot` (the agent shim, which answers as the mock ACP agent), closes
- * it, then types bare `/acp`: the picker must open with Copilot preselected, and Enter alone must start it.
+ * project of its cwd. This spec starts `/acp copilot` (the agent shim, which answers as the mock ACP agent), shuts
+ * it down, then types bare `/acp`: the picker must open with Copilot preselected, and Enter alone must start it.
  *
  * The E2E backend sets BEAGLE_ACP_COMMAND (every other /acp spec relies on bare `/acp` reaching the mock), and with
  * it set the host's answer is "start that, no picker". So this page's socket rewrites exactly one field of the
@@ -30,7 +32,7 @@ const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
 
 const picker = (page: Page) => page.locator('[data-testid="acp-agent-picker"]');
 
-/** Starts a chat, proves the agent answers, and closes it. */
+/** Proves the agent of the chat in front answers, and shuts the chat down. */
 async function chatAnswers(page: Page, marker: string): Promise<void> {
   await expect(acpChat(page), 'the ACP panel did not open').toBeVisible({ timeout: 15_000 });
   await expect(acpChatHeader(page), 'the agent never completed the ACP handshake')
@@ -39,8 +41,7 @@ async function chatAnswers(page: Page, marker: string): Promise<void> {
   await acpChatInput(page).fill(marker);
   await acpChatInput(page).press('Enter');
   await expect(acpChatMessages(page), 'the agent did not answer').toContainText(`Echo: ${marker}`, { timeout: 30_000 });
-  await acpChatCloseBtn(page).click();
-  await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+  await shutDownChat(page, acpChat(page), acpChatCloseBtn(page));
 }
 
 test('bare /acp opens the picker on the project\'s last agent, and Enter starts it', async ({ browser }) => {
@@ -50,6 +51,7 @@ test('bare /acp opens the picker on the project\'s last agent, and Enter starts 
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
+    await installBackendSocketSeam(page);
     const replies: unknown[] = [];
     await page.routeWebSocket(/\/ws$/, (ws: WebSocketRoute) => {
       const server = ws.connectToServer();

@@ -26,7 +26,7 @@ describe('upload', () => {
   it('waits out a full queue, but not any other refusal', async () => {
     const act = vi.fn(async (..._a: unknown[]) => null as string | null)
       .mockResolvedValueOnce('The emitter is not taking events')
-      .mockResolvedValueOnce('The emitter is not taking events');
+      .mockResolvedValueOnce('The terminal that asked is not taking answers right now');
     expect(await upload(act, 1, 'sketch', 'image/png', 'AAAA', { sleep: noSleep })).toHaveProperty('id');
     expect(act).toHaveBeenCalledTimes(3);
     const refuse = vi.fn(async (..._a: unknown[]) => 'The surface is gone' as string | null);

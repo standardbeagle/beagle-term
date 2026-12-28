@@ -52,6 +52,7 @@ const msgUsage = `Usage:
                     Prints "<id> queued|delivered <address>"; failed exits 1. For tools such as agnt:
                     docs/guides/deliver-to-agent.md
   bctl msg status <messageId…> [--json]        queued | read (via recv, ack, hook, socket) | dropped | unknown;
+                    delivered: an answer of the user's its agent was shown, in a turn that still runs;
                     for another host also delivered | refused | expired (given up after 90 days) | uncertain (it may
                     or may not have arrived, and was not sent again)
   bctl msg hook <event>                        The beagleterm plugin's Claude Code hooks (session-start,
@@ -428,7 +429,9 @@ func cmdMsg(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runMsg(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runMsg(f, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 func readStdin() (string, error) {
@@ -439,8 +442,7 @@ func readStdin() (string, error) {
 // runMsg is cmdMsg after the connection is open, returning the exit status; the tests drive it.
 func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	emit := func(raw json.RawMessage) { fmt.Fprintln(out, string(raw)) }
 

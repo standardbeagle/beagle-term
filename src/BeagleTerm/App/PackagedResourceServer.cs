@@ -38,14 +38,17 @@ internal sealed class PackagedResourceServer
     private readonly ViewFileServer _viewFileServer;
     private readonly SessionContextManager _sessionContextManager;
     private readonly PluginService _pluginService;
+    private readonly string? _pageKeyHalf;
 
     public PackagedResourceServer(
         string wwwroot,
         ViewFileServer viewFileServer,
         SessionContextManager sessionContextManager,
         PluginService pluginService,
-        string origin = CustomSchemeOrigin)
+        string origin = CustomSchemeOrigin,
+        string? pageKeyHalf = null)
     {
+        _pageKeyHalf = pageKeyHalf;
         _origin = new Uri(origin, UriKind.Absolute);
         _wwwroot = Path.GetFullPath(wwwroot);
         _viewFileServer = viewFileServer;
@@ -78,11 +81,16 @@ internal sealed class PackagedResourceServer
 
         var path = Uri.UnescapeDataString(uri.AbsolutePath);
 
+        // Half of what the page needs to be heard on the window's channel. Readable from this origin only: no web view
+        // is sent a CORS header with it (Photino sends the content type alone).
+        if (path.Equals(WindowPageKey.Route, StringComparison.Ordinal) && _pageKeyHalf is not null)
+            return ServedContent.Ok(System.Text.Encoding.ASCII.GetBytes(_pageKeyHalf), "application/json");
+
         if (path.Equals("/session-file", StringComparison.Ordinal))
         {
             var query = HttpUtility.ParseQueryString(uri.Query);
-            return await _viewFileServer.ResolveAsync(
-                query["path"], query["session"], _sessionContextManager, cancellationToken);
+            return Inert(await _viewFileServer.ResolveAsync(
+                query["path"], query["session"], _sessionContextManager, cancellationToken));
         }
 
         if (path.StartsWith("/plugins/", StringComparison.Ordinal))
@@ -90,6 +98,16 @@ internal sealed class PackagedResourceServer
 
         return ResolveStaticFile(_wwwroot, path);
     }
+
+    /// <summary>
+    /// A session file as this origin may serve it: never a document that can run script. The origin is the
+    /// window page's own, and the web view's request interception sends a content type and no other header, so the
+    /// policy (and the nosniff) <see cref="ViewFileServer"/> adds over HTTP cannot be sent from here. A type that is not
+    /// on the list of inert ones is therefore plain text, and what is sent is the list's own string, never the host's. The viewer shows a page or an SVG from the loopback file server
+    /// (<see cref="MediaServer"/>: another origin, with the policy); this route is its fallback.
+    /// </summary>
+    internal static ServedContent Inert(ServedContent served) =>
+        served with { ContentType = HostMediaType.InertOrPlainText(served.ContentType) };
 
     private ServedContent ResolvePluginAsset(string remaining)
     {

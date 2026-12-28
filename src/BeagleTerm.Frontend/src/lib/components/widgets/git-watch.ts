@@ -15,6 +15,7 @@ import { on } from '$lib/stores/messages';
 import { fileTreeStore } from '$lib/stores/filetree.svelte';
 import type { GitClient, GitTarget } from '$lib/stores/git';
 import type { WidgetKind } from '$lib/types';
+import { nextRead, type OnPanelData } from '$lib/utils/read-order';
 import { panelArgs, refillRequest, normalizeRefill } from '$lib/stores/widget-refill';
 
 /** Names under `.git` whose churn says nothing about what a panel shows. */
@@ -134,9 +135,9 @@ export function createRefreshScheduler(
 
 /**
  * Watch `target`'s repository and call `onChange` (debounced) when it moves. Returns the disposer,
- * which releases exactly the watches it took.
+ * which releases exactly the watches it took. `also` is a message that says the host has something new.
  */
-export function watchGitRepo(target: GitTarget | undefined, onChange: () => Promise<void> | void): () => void {
+export function watchGitRepo(target: GitTarget | undefined, onChange: () => Promise<void> | void, also?: string): () => void {
   // A panel whose client has no target yet (or a test's stub client) has nothing to watch.
   const smId = target?.sessionManagerId;
   if (!target || !smId || !target.repoPath) return () => {};
@@ -157,6 +158,7 @@ export function watchGitRepo(target: GitTarget | undefined, onChange: () => Prom
       }
     },
   );
+  const offAlso = also ? on(also, () => scheduler.poke()) : () => {};
   // Untracked: callers set this up inside an $effect, and the store reads its own $state here —
   // tracked, every other panel's watch would re-run the effect and churn these watches.
   untrack(() => {
@@ -164,6 +166,7 @@ export function watchGitRepo(target: GitTarget | undefined, onChange: () => Prom
   });
   return () => {
     off();
+    offAlso();
     scheduler.dispose();
     untrack(() => {
       for (const d of dirs) fileTreeStore.unwatch(smId, d);
@@ -180,13 +183,14 @@ export function refillOnChange(
   kind: WidgetKind,
   client: GitClient,
   getData: () => Record<string, unknown>,
-  onData: (data: Record<string, unknown>) => void,
+  onData: OnPanelData,
 ): () => void {
   return watchGitRepo(client.target, async () => {
     const args = panelArgs(kind, getData());
     const request = refillRequest(kind, args);
     if (!request) return;
+    const asked = nextRead();
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
-    if (outcome.ok) onData(normalizeRefill(kind, outcome.value, args));
-  });
+    if (outcome.ok) onData(normalizeRefill(kind, outcome.value, args), { asked, automatic: true });
+  }, kind === 'gitHistory' ? 'git:historyProposed' : undefined);
 }

@@ -116,6 +116,15 @@ describe('a browser panel is a desktop process', () => {
     });
   });
 
+  it('a page title longer than a name is cut, so the address beside it is kept', async () => {
+    seed([shell]);
+    const panel = await browserPanelStore.open('d1', 'http://localhost:5173/');
+    browserPanelStore.onPageEvent(panel.id, { event: 'url', url: 'http://127.0.0.1:50000/docs', title: 'D'.repeat(300) });
+    expect(layoutCalls('desktop:updateProcess').at(-1)).toMatchObject({
+      command: 'http://localhost:5173/docs', name: 'D'.repeat(255) + '…'
+    });
+  });
+
   it('docks and comes back as a pane; moves to another desktop and answers from there', async () => {
     seed([shell]);
     const panel = await browserPanelStore.open('d1', 'http://localhost:5173/');

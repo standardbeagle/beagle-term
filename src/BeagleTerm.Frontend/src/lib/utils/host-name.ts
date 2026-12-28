@@ -63,6 +63,9 @@ export function hostLabelOf(hostKey: string | null | undefined, label?: string |
   return key;
 }
 
+/** A label of {@link hostLabelOf} inside a sentence: "on this PC", "on buildhost2". */
+export const hostInText = (label: string): string => (label === 'This PC' ? 'this PC' : label);
+
 /**
  * The computer alone, without what tells one of its connections from another — for a list that
  * names each COMPUTER once (a recent project's hosts): `basehub` for both its tailnet and

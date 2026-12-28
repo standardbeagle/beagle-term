@@ -29,8 +29,10 @@ return mode switch
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
     Mode.PsHost => await RunPsHostAsync(args),
+    Mode.RemoteHost => await RunRemoteHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.WritePsBash => RunWritePsBash(args),
     Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
     _ => RunHelp()
@@ -51,12 +53,27 @@ static Mode ParseMode(string[] args)
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
+        BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.Mode => Mode.RemoteHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--write-psbash" => Mode.WritePsBash,
         "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
+}
+
+// For the release scripts: ps-bash's module as files of the install, where they are signed with it.
+static int RunWritePsBash(string[] args)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        Console.Error.WriteLine("usage: --write-psbash <app folder>");
+        return 2;
+    }
+    var written = BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1]);
+    Console.WriteLine($"{written} files of the ps-bash module");
+    return 0;
 }
 
 static int RunVersion()
@@ -201,10 +218,26 @@ static Task<int> RunPsHostAsync(string[] args)
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 
+/// <summary>
+/// <c>--remote-host</c>: holds the terminals of one PowerShell remoting connection, so that they outlive the daemon that opened
+/// them. Set up as a runspace host is; the rest is <see cref="BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain"/>.
+/// </summary>
+static Task<int> RunRemoteHostAsync(string[] args)
+{
+    ConfigurePowerShellSdk();
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    DaemonLaunchEnvironment.RemoveFromProcess();
+    return BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.RunAsync(args);
+}
+
 // The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
 // crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
 static void ConfigurePtyHost() =>
     BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
+
+// Terminals on other computers that the last session server left in their holders. WSMan, which they need, is Windows' own.
+static Func<IReadOnlyList<string>>? RemoteHolderLookup() =>
+    OperatingSystem.IsWindows() ? BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderLauncher.Running : null;
 
 // What stopped a session server from starting: its data folder, its database, its socket path. Said in the log and on
 // stderr, where whoever started it reads why, and as an exit code of its own. Left to the runtime it was an abort (134):
@@ -213,9 +246,19 @@ static void ConfigurePtyHost() =>
 const int StartFailedExitCode = 5;
 static int StartFailed(Exception ex)
 {
-    ServerLog.Log($"daemon start failed: {ex}");
-    Console.Error.WriteLine($"The session server could not start: {ex.GetType().FullName}: {ex.Message}");
+    // The tag names the cause for a window on another computer, which shows nothing else of this text.
+    var tag = ex is BeagleTerm.Store.StoreUnavailableException store ? store.LogTag + " " : "";
+    ServerLog.Log($"daemon start failed: {tag}{ex}");
+    Console.Error.WriteLine($"The session server could not start: {tag}{ex.GetType().FullName}: {ex.Message}");
     return StartFailedExitCode;
+}
+
+// Another server serves the socket, found before this one had anything to bind: as at the bind, not a failure.
+static int StartRefused(SocketInUseException ex)
+{
+    ServerLog.Log($"daemon start refused: {ex.Message}");
+    Console.Error.WriteLine(ex.Message);
+    return 3;
 }
 
 static async Task<int> RunDaemonAsync(string[] args)
@@ -289,18 +332,34 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon never does (HubGuard/HubStepGuard.ShimRoot).
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
+    BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
-    try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
+    BeagleTerm.Store.StoreRecovery? recovered;
+    try
+    {
+        // One try: whoever deploys and starts this server tries again itself, and shows the cause meanwhile.
+        (var desktops, recovered) = await new DesktopStoreStart(DesktopStoreStart.DefaultPath, SocketPathBuilder.Build("session-server"),
+            successor: handover is not null, longest: TimeSpan.Zero, say: null).OpenAsync();
+        server = new SessionServer(desktops)
+        {
+            CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null, RemoteHolders = RemoteHolderLookup(),
+        };
+    }
+    catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }
     catch (Exception ex)
     {
         if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // the donor keeps its terminals now, not when it stops waiting
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
     server.EnableStateSummarizer();
+    server.EnableThreadJudge();
 
     try
     {
@@ -352,6 +411,10 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
+    server.SayWhichChoicesMayBeLost();
+    server.ReportReplacedDesktops(recovered);
+    server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -436,7 +499,8 @@ static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer serve
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            if (server.HandedOver || server.Displaced) return;
+            if (server.HandedOver) return;
+            // A displaced one is still looked at: it ends with the last of its terminals.
             await server.CheckEndpointAsync(verify: server.SomeoneElseClaimsEndpoint(), ct);
             if (!publishDiscovery) continue;
             // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
@@ -527,8 +591,6 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     if (port == 0) ConfigurePtyHost();
-    // The smart cd's record and zoxide link (SmartCdEngine): a real daemon's only, so no test writes the user's history.
-    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.Current = BeagleTerm.SessionServer.SmartCd.SmartCdEngine.CreateForDaemon();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
@@ -541,26 +603,40 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon (a nonzero seed) never does.
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
+    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    if (port == 0) BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
+    BeagleTerm.Store.StoreRecovery? recovered = null;
     try
     {
-        server = new SessionServer(port)
+        BeagleTerm.Store.SessionStore? desktops = null;
+        // The window reads the first lines of this output: a problem with the file is said there, and it is waited out.
+        if (port == 0)
+            (desktops, recovered) = await new DesktopStoreStart(DesktopStoreStart.DefaultPath, SocketPathBuilder.Build("local-server"),
+                successor: handover is not null, longest: handover is null ? DesktopStoreStart.LongestLocal : TimeSpan.Zero,
+                say: message => Console.WriteLine(BeagleTerm.Store.StoreProblemLine.Write(message))).OpenAsync();
+        server = new SessionServer(port, desktops)
         {
             CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+            RemoteHolders = port == 0 ? RemoteHolderLookup() : null,
         };
     }
+    catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }
     catch (Exception ex)
     {
         if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // as RunDaemonAsync
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
     if (port == 0 && !runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     if (port == 0) server.EnableIdleMemoryTrim();
     if (port == 0) server.EnableStateSummarizer();
+    if (port == 0) server.EnableThreadJudge();
     try
     {
         if (SlowStartForTests.Start is { } slow && slow > TimeSpan.Zero) await Task.Delay(slow);
@@ -643,6 +719,14 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
+    server.SayWhenTerminalsWontSurvive();
+    server.SayWhichChoicesMayBeLost();
+    if (port == 0)
+    {
+        server.ReportReplacedDesktops(recovered);
+        server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
+    }
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
@@ -702,9 +786,9 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path (displaced): the
-    // entry names it, or will in a moment.
-    if (!server.HandedOver && !server.Displaced) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path: the entry names it,
+    // before this one has noticed (SomeoneElseClaimsEndpoint), or will in a moment (displaced).
+    if (!server.HandedOver && !server.Displaced && !server.SomeoneElseClaimsEndpoint()) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
 
@@ -923,6 +1007,9 @@ static bool ConfigureRunspaceHosts()
 
 static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
+    // Whether a run under way at a live upgrade keeps its result here: tried once, now, while nothing waits for it.
+    _ = BeagleTerm.SessionServer.LiveUpgrade.ExitTrial.Answer;
+
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
     // daemon's life (UserShellEnvironment). It is asked BEFORE the prewarm, not beside it: on a
@@ -944,6 +1031,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
 
+            BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneFormerCopies();
             if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
             {
                 // Sessions run in host processes: what is worth paying ahead here is the copy they
@@ -999,6 +1087,8 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    RemoteHost,
+    WritePsBash,
     Upgrade,
     Paths,
     TcpRelay,

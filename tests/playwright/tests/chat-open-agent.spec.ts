@@ -1,4 +1,4 @@
-// e2e: windows: not yet tried on Linux
+// e2e: linux
 /**
  * `chat open` with a named agent starts THAT agent, end to end: a terminal's `bctl chat open acp
  * --agent <name>` crosses the daemon's `window.call`, the window's chat.open, the overlay manager and
@@ -13,7 +13,7 @@
  *
  * No agent is launched: an init script records each `acp:create` the page sends and swallows it, so
  * the frame the app sends is what the test reads and no real agent CLI on the box is started.
- * `bctl` is the tmux shim under its own name (see process-messaging.spec.ts). A second desktop
+ * A second desktop
  * exists throughout and must gain no chat (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -23,6 +23,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -64,6 +65,7 @@ test.describe('chat open names its agent', () => {
 
   test('bctl chat open acp --agent <name> starts that agent, for every built-in one', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl();
     const context = await browser.newContext();
     await context.addInitScript(() => {
       const w = window as unknown as { __acpCreates: (string | null)[] };
@@ -101,8 +103,7 @@ test.describe('chat open names its agent', () => {
       // ---- a terminal, and bctl beside it --------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'chatter-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force`,
+        `Write-Output 'chatter-${token}'; $bc = '${bctl}'`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
       await textarea(page).press('Enter');

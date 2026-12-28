@@ -123,7 +123,7 @@ public sealed class SmExecOwnershipTests : IAsyncLifetime
         var field = typeof(SmRpcHandler).GetField("_runningExecutions", BindingFlags.Instance | BindingFlags.NonPublic)!;
         ((ConcurrentDictionary<string, SmExecutionRecord>)field.GetValue(_handler)!)[executionId] = record;
 
-        Assert.Single(_handler.RunningWork());
+        Assert.False(string.IsNullOrEmpty(Assert.Single(_handler.RunningWork()).Folder)); // where its session is
         var early = await Call("sm.clearOutput", new { sessionId = id, processIds = new[] { id } });
         Assert.Equal(0, early.GetProperty("result").GetProperty("cleared").GetInt32());
 

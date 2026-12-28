@@ -20,7 +20,7 @@ namespace BeagleTerm.SessionServer;
 /// runspace's Env: drive, the environment panel, native commands run in the runspace and the
 /// processes spawned for this session all read and write that one per-session store instead.
 /// </summary>
-internal sealed class SessionManagerInstance : IDisposable
+internal sealed partial class SessionManagerInstance : IDisposable
 {
     // Not readonly for one reason: a psremote session whose link broke past reconnecting gets a
     // NEW remote runspace (PsRemoteChannel.RecoverAsync), swapped in under the exec gate.
@@ -147,16 +147,23 @@ internal sealed class SessionManagerInstance : IDisposable
                 _notificationClient = client;
     }
 
-    internal Task SendNotificationAsync(string notification)
+    internal Task SendNotificationAsync(string notification) => TrySendNotificationAsync(notification);
+
+    /// <summary>As <see cref="SendNotificationAsync"/>; false when no client is attached or it went before the line was written.</summary>
+    private async Task<bool> TrySendNotificationAsync(string notification)
     {
+        ServerClient? client;
+        Task write;
         lock (_ownerLock)
         {
-            var client = _notificationClient;
-            return Volatile.Read(ref _disposed) == 0 && client is not null && !client.IsFaulted && ClientId == client.Id
-                && State == SessionManagerState.Connected
-                ? client.WriteLineAsync(notification, CancellationToken.None)
-                : Task.CompletedTask;
+            client = _notificationClient;
+            if (Volatile.Read(ref _disposed) != 0 || client is null || client.IsFaulted || ClientId != client.Id
+                || State != SessionManagerState.Connected)
+                return false;
+            write = client.WriteLineAsync(notification, CancellationToken.None);
         }
+        await write;
+        return !client.IsFaulted;
     }
     public ConnectionKind ConnectionKind { get; }
     public string? ConnectionUri { get; }
@@ -430,9 +437,14 @@ internal sealed class SessionManagerInstance : IDisposable
             _cwd = _host.GetCurrentDirectory();
             _psVersion = remote.Endpoint.PsVersion;
             _console = new ConsoleProcess(sessionId);
+            var recovery = _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
+                () => remote.LinkDown, link => ReportRemoteLink(remote, link));
             _remoteEvents.Track(
                 () => remote.Dropped += OnRemoteDropped,
                 () => remote.Dropped -= OnRemoteDropped);
+            _remoteEvents.Track(
+                () => remote.CameUp += recovery.CameUp,
+                () => remote.CameUp -= recovery.CameUp);
             ServerLog.Log($"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} opened " +
                 $"psremote {remote.Config.ConnectionKey}{(remote.Reattached ? " (reattached)" : "")}");
         }
@@ -443,95 +455,253 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
+    /// <summary>Called with the id of the session that took a lost one's place, so a restarted server picks up that one.</summary>
+    internal Action<Guid>? RemoteSessionReplaced { get; set; }
+
     // Subscriptions this manager made on the remote channel it owns.
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _remoteEvents = new(m => ServerLog.Log(m, "psremote"));
-    private int _recovering;
+    private readonly PsRemote.RemoteLinkRecovery? _recovery;
+
+    /// <summary>Where bringing the remote link back stands; null for a session on this computer.</summary>
+    internal PsRemote.RemoteLinkPhase? RemoteRecoveryPhase => _recovery?.Phase;
 
     /// <summary>
-    /// The remote link dropped. Recovers in the background (under the exec gate whenever the host
-    /// is replaced, so no command starts on a runspace being swapped) and reports each step on the
-    /// console timeline and as <c>sm.connectionState</c>, the vocabulary every other transport uses.
+    /// The remote link dropped. It is brought back in the background (<see cref="PsRemote.RemoteLinkRecovery"/>); each step
+    /// reaches the window as <c>sm.connectionState</c>, the vocabulary every other transport uses, and how it ended the
+    /// console timeline too.
     /// </summary>
     private void OnRemoteDropped(PsRemote.PsRemoteChannel channel, System.Management.Automation.Runspaces.RunspaceState state)
     {
-        if (Interlocked.Exchange(ref _recovering, 1) == 1) return;
-        _ = Task.Run(async () =>
-        {
-            try { await RecoverRemoteAsync(channel); }
-            catch (Exception ex) { ServerLog.Log($"psremote: recovery faulted: {ex.GetType().Name}", "psremote"); }
-            finally { Volatile.Write(ref _recovering, 0); }
-        });
+        if (IsStopping) return;
+        _recovery!.Dropped(TimeSpan.FromSeconds(channel.IdleLimit?.GrantedSeconds ?? 0));
     }
 
-    /// <summary>Backoff between remote recovery attempts: the curve the bridge managers use.</summary>
-    private static readonly TimeSpan[] RemoteBackoff =
-        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8),
-         TimeSpan.FromSeconds(16), TimeSpan.FromSeconds(30)];
+    /// <summary>The user, or a window that connects, wants the remote link: a try at once if it is down.</summary>
+    internal PsRemote.RemoteLinkReport RetryRemoteNow() =>
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
+            : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.TryNow();
 
-    /// <summary>How many recovery attempts before the session is reported lost (as RemoteConnectionManagerBase).</summary>
-    internal const int MaxRemoteRecoveryAttempts = 30;
+    /// <summary>The user no longer wants the remote link tried. <see cref="RetryRemoteNow"/>, or a window that connects, tries again.</summary>
+    internal PsRemote.RemoteLinkReport StopRetryingRemote() =>
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage)
+            : WaitingFor is { } host ? new("failed", WaitingMessage(host)) : _recovery.Stop();
 
-    private async Task RecoverRemoteAsync(PsRemote.PsRemoteChannel channel)
+    /// <summary>
+    /// The host of a remote session that an earlier server had open and nobody has signed in to since
+    /// (<see cref="PsRemote.PsRemoteChannel.IsWaiting"/>), else null. Its terminals are used and closed as before; a command
+    /// is refused. Only <c>sm.connect</c> connects it, because only that carries the sign-in.
+    /// </summary>
+    internal string? WaitingFor => _remote is { IsWaiting: true } ? _remote.Config.HostLabel : null;
+
+    internal static string WaitingMessage(string host) =>
+        $"BeagleTerm was updated or restarted and has not signed in to {host} again. Nothing was run. Connect the session again to run commands there.";
+
+    /// <summary>
+    /// Connects a session that waits (<see cref="WaitingFor"/>), under the exec gate. The caller holds the session key's lock.
+    /// Throws <see cref="BeagleTerm.PowerShell.Remoting.PsRemoteException"/> when the host is not reached or refuses; the session then waits on.
+    /// </summary>
+    internal async Task ConnectWaitingAsync(System.Management.Automation.PSCredential? credential, Guid? reattachTo, CancellationToken ct)
+    {
+        var channel = _remote ?? throw new InvalidOperationException("Not a remote session");
+        using var givenUp = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_connectingLock)
+        {
+            if (_stopsWaiting > 0) throw new InvalidOperationException(StoppingMessage);
+            _connecting = givenUp;
+        }
+        try { await ConnectWaitingAsync(channel, credential, reattachTo, givenUp.Token); }
+        catch (Exception) when (givenUp.IsCancellationRequested && !ct.IsCancellationRequested) { throw new InvalidOperationException(StoppingMessage); }
+        finally { lock (_connectingLock) _connecting = null; }
+    }
+
+    private readonly object _connectingLock = new();
+    private CancellationTokenSource? _connecting;
+    private int _stopsWaiting;
+
+    /// <summary>
+    /// For a stop that is about to wait for the session key's lock, which <see cref="ConnectWaitingAsync(System.Management.Automation.PSCredential?, Guid?, CancellationToken)"/>
+    /// holds for as long as the host takes to answer: the connect is given up, and none begins until this is disposed.
+    /// The session then waits on, whatever comes of the stop.
+    /// </summary>
+    internal IDisposable GiveUpConnecting()
+    {
+        CancellationTokenSource? connecting;
+        lock (_connectingLock) (_stopsWaiting, connecting) = (_stopsWaiting + 1, _connecting);
+        try { connecting?.Cancel(); }
+        catch (ObjectDisposedException) { } // it has just ended
+        return new StopWaits(this);
+    }
+
+    private sealed class StopWaits(SessionManagerInstance sm) : IDisposable
+    {
+        private int _over;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _over, 1) == 0) lock (sm._connectingLock) sm._stopsWaiting--;
+        }
+    }
+
+    private async Task ConnectWaitingAsync(PsRemote.PsRemoteChannel channel, System.Management.Automation.PSCredential? credential,
+        Guid? reattachTo, CancellationToken ct)
+    {
+        await _execGate.WaitAsync(ct);
+        var gateHandedOn = false;
+        try
+        {
+            if (IsStopping) throw new InvalidOperationException(StoppingMessage);
+            var outcome = await channel.ConnectAsync(credential, reattachTo, ct);
+            _host = channel.Host;
+            _helpReader = null;
+            TakeShellVersion(channel);
+            // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
+            if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
+            RefreshCwd();
+            SayRecovered(outcome, channel);
+            gateHandedOn = ReadOnUnderTheGate(channel);
+        }
+        finally { if (!gateHandedOn) _execGate.Release(); }
+    }
+
+    private void TakeShellVersion(PsRemote.PsRemoteChannel channel)
+    {
+        _psVersion = channel.Endpoint.PsVersion;
+        ShellConfig = new ShellConfig { LoginShell = "pwsh", ShellVersion = _psVersion };
+    }
+
+    /// <summary>
+    /// Asks a session that was found with a command running in it what it is. The caller holds the exec gate, and that
+    /// command has ended: nothing typed may run before, because what the endpoint allows decides how it is sent.
+    /// </summary>
+    private void AskWhatWasPutOff()
+    {
+        if (_remote is { } channel && channel.AskWhatWasPutOff()) TakeShellVersion(channel);
+    }
+
+    private void SayRecovered(PsRemote.PsRemoteRecovery outcome, PsRemote.PsRemoteChannel channel)
+    {
+        _console.AppendSystem(new
+        {
+            @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
+            host = channel.Config.HostLabel,
+            reason = DescribeRecovery(outcome, channel),
+        });
+        // "Connected" alone would hide that the user's variables and running command are gone.
+        if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
+    }
+
+    /// <summary>
+    /// A session found again by its id may still run the command the drop cut off, and nobody else reads its output. The
+    /// caller holds the exec gate. True: the reading has it now, and gives it back. Given back in between, it went to a
+    /// command typed during the drop, which then met a busy session.
+    /// </summary>
+    private bool ReadOnUnderTheGate(PsRemote.PsRemoteChannel channel)
+    {
+        if (channel.TakeResumedCommand() is not { } running) return false;
+        _ = DrainResumedCommandAsync(running, gateHeld: true);
+        // A stop that came before the reading had begun found nothing to cancel, and now waits for the gate.
+        // Nothing may be thrown from here: the gate is the reading's, and the caller would give it back too.
+        try { if (IsStopping) Cancel(); }
+        catch (ObjectDisposedException) { } // the session is gone, and the reading with it
+        return true;
+    }
+
+    /// <summary>Throws while the session waits: its commands belong to the other computer, and must run nowhere else.</summary>
+    private void RefuseWhileWaiting()
+    {
+        if (WaitingFor is { } host)
+            throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CredentialRequired, WaitingMessage(host));
+    }
+
+    /// <summary><see cref="RetryRemoteNow"/>, for a window that only took the session over: nothing is said of a link that is up.</summary>
+    internal void RetryRemoteIfDown()
+    {
+        if (_remote is { LinkDown: true, IsWaiting: false }) RetryRemoteNow();
+    }
+
+    /// <summary>
+    /// One try. The host is replaced under the exec gate, so no command starts on a runspace being swapped.
+    /// </summary>
+    private async Task<PsRemote.RemoteLinkAnswer> RecoverRemoteAsync(PsRemote.PsRemoteChannel channel, CancellationToken ct)
+    {
+        try
+        {
+            // The cheap path first, without the gate: a WSMan reconnect of the same runspace
+            // resumes the running command, which is what holds the gate.
+            var outcome = await channel.RecoverAsync(mayReplaceHost: false, ct);
+            if (outcome == PsRemote.PsRemoteRecovery.NeedsReplacement)
+            {
+                // A new runspace: nothing may be on the old one. A command running there has
+                // already failed with the link, so the gate frees promptly.
+                await _execGate.WaitAsync(ct);
+                var gateHandedOn = false;
+                try
+                {
+                    outcome = await channel.RecoverAsync(mayReplaceHost: true, ct);
+                    _host = channel.Host;
+                    _helpReader = null;
+                    // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
+                    if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
+                    RefreshCwd();
+                    SayRecovered(outcome, channel);
+                    gateHandedOn = ReadOnUnderTheGate(channel);
+                }
+                finally { if (!gateHandedOn) _execGate.Release(); }
+            }
+            else SayRecovered(outcome, channel);
+            return new(PsRemote.RemoteLinkResult.Up);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            var safe = ex as BeagleTerm.PowerShell.Remoting.PsRemoteException;
+            ServerLog.Log($"psremote: recovery attempt for {channel.Config.ConnectionKey} failed: " +
+                (safe is not null ? $"{safe.Reason} {safe.Detail}" : ex.GetType().Name), "psremote");
+            var error = safe?.Message ?? $"Lost the PowerShell remoting session to {channel.Config.HostLabel}";
+            return safe?.Reason switch
+            {
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.AuthFailed => new(PsRemote.RemoteLinkResult.Refused,
+                    error + " BeagleTerm does not send them again from this tab, so that the account is not locked out. " +
+                    "To sign in again, open the connection in a new tab."),
+                // Retrying by itself cannot change these answers.
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.EndpointUnavailable
+                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CertificateRejected
+                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported => new(PsRemote.RemoteLinkResult.Hopeless, error),
+                _ => new(PsRemote.RemoteLinkResult.Retry, error),
+            };
+        }
+    }
+
+    private void ReportRemoteLink(PsRemote.PsRemoteChannel channel, PsRemote.RemoteLinkReport link)
     {
         var key = channel.Config.ConnectionKey;
-        await PublishConnectionStateAsync(key, "reconnecting", null);
-        for (var attempt = 0; attempt < MaxRemoteRecoveryAttempts; attempt++)
+        if (link.State == "connected")
         {
-            if (IsStopping || Volatile.Read(ref _disposed) != 0) return;
-            try
-            {
-                // The cheap path first, without the gate: a WSMan reconnect of the same runspace
-                // resumes the running command, which is what holds the gate.
-                var outcome = await channel.RecoverAsync(mayReplaceHost: false, CancellationToken.None);
-                if (outcome == PsRemote.PsRemoteRecovery.NeedsReplacement)
-                {
-                    // A new runspace: nothing may be on the old one. A command running there has
-                    // already failed with the link, so the gate frees promptly.
-                    await _execGate.WaitAsync();
-                    try
-                    {
-                        outcome = await channel.RecoverAsync(mayReplaceHost: true, CancellationToken.None);
-                        _host = channel.Host;
-                        _helpReader = null;
-                        RefreshCwd();
-                    }
-                    finally { _execGate.Release(); }
-                }
-                _console.AppendSystem(new
-                {
-                    @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
-                    host = channel.Config.HostLabel,
-                    reason = DescribeRecovery(outcome, channel),
-                });
-                await PublishConnectionStateAsync(key, "connected", null);
-                return;
-            }
-            catch (Exception ex)
-            {
-                var safe = ex as BeagleTerm.PowerShell.Remoting.PsRemoteException;
-                ServerLog.Log($"psremote: recovery attempt {attempt + 1} for {key} failed: " +
-                    (safe is not null ? $"{safe.Reason} {safe.Detail}" : ex.GetType().Name), "psremote");
-                var error = safe?.Message ?? $"Lost the PowerShell remoting session to {channel.Config.HostLabel}";
-                if (safe?.Reason is BeagleTerm.PowerShell.Remoting.PsRemoteFailure.AuthFailed
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.EndpointUnavailable
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CertificateRejected
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported)
-                {
-                    // Retrying cannot change these answers.
-                    await ReportRemoteLostAsync(channel, error);
-                    return;
-                }
-                await PublishConnectionStateAsync(key, "reconnecting", error);
-                await Task.Delay(RemoteBackoff[Math.Min(attempt, RemoteBackoff.Length - 1)]);
-            }
+            _ = PublishRemoteConnectedAsync(key);
+            return;
         }
-        await ReportRemoteLostAsync(channel, $"Gave up reconnecting to {channel.Config.HostLabel}");
+        if (link is { State: "failed", Again: false })
+            _console.AppendSystem(new { @event = "psremote-lost", host = channel.Config.HostLabel, reason = link.Error });
+        _ = PublishConnectionStateAsync(key, link.State, link.Error);
     }
 
-    private async Task ReportRemoteLostAsync(PsRemote.PsRemoteChannel channel, string error)
+    // What the user has not been told yet: that a new session took a lost one's place.
+    private string? _remoteLoss;
+
+    /// <summary>The replaced session no window has been told of; null once one has.</summary>
+    internal string? RemoteLoss => Volatile.Read(ref _remoteLoss);
+
+    /// <summary>Takes <see cref="RemoteLoss"/> to tell a window. <see cref="KeepRemoteLoss"/> puts it back when that failed.</summary>
+    internal string? TakeRemoteLoss() => Interlocked.Exchange(ref _remoteLoss, null);
+
+    internal void KeepRemoteLoss(string? loss)
     {
-        _console.AppendSystem(new { @event = "psremote-lost", host = channel.Config.HostLabel, reason = error });
-        await PublishConnectionStateAsync(channel.Config.ConnectionKey, "failed", error);
+        if (loss is not null) Interlocked.CompareExchange(ref _remoteLoss, loss, null);
+    }
+
+    private async Task PublishRemoteConnectedAsync(string? key)
+    {
+        var loss = TakeRemoteLoss();
+        if (!await PublishConnectionStateAsync(key, "connected", null, loss)) KeepRemoteLoss(loss);
     }
 
     /// <summary>
@@ -540,10 +710,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// the exec gate, into the console timeline as an execution of its own, until it ends. The
     /// timeline is what a client's history read rebuilds the panel from.
     /// </summary>
-    internal async Task DrainResumedCommandAsync(System.Management.Automation.PowerShell running)
+    /// <param name="gateHeld">The caller holds the gate and hands it on: it is released here, when the command has ended.</param>
+    internal async Task DrainResumedCommandAsync(System.Management.Automation.PowerShell running, bool gateHeld = false)
     {
         var executionId = Guid.NewGuid().ToString("N");
-        await _execGate.WaitAsync();
+        if (!gateHeld) await _execGate.WaitAsync();
         try
         {
             _console.AppendCommand("# (resumed) the command that was running when this session was disconnected", executionId);
@@ -563,6 +734,7 @@ internal sealed class SessionManagerInstance : IDisposable
             }
             _console.AppendComplete(code, executionId);
             RefreshCwd();
+            if (!IsStopping) AskWhatWasPutOff();
         }
         finally
         {
@@ -588,24 +760,26 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>
     /// Tells the attached client the remote link's state, in the <c>connection:stateChanged</c>
-    /// vocabulary (connected / reconnecting / failed) under the channel's own connection key.
+    /// vocabulary (connected / reconnecting / failed) under the channel's own connection key. <paramref name="loss"/>
+    /// says what a connection that came back did not bring with it; the window shows it. False when nobody was told.
     /// </summary>
-    private Task PublishConnectionStateAsync(string? connectionKey, string state, string? error)
+    private async Task<bool> PublishConnectionStateAsync(string? connectionKey, string state, string? error, string? loss = null)
     {
         try
         {
-            return SendNotificationAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("sm.connectionState", new
+            return await TrySendNotificationAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("sm.connectionState", new
             {
                 sessionId = Id,
                 connectionKey,
                 state,
                 error,
+                loss,
             }));
         }
         catch (Exception ex)
         {
             ServerLog.Log($"psremote: state notification failed: {ex.GetType().Name}", "psremote");
-            return Task.CompletedTask;
+            return false;
         }
     }
 
@@ -721,8 +895,10 @@ internal sealed class SessionManagerInstance : IDisposable
                 $"Cannot execute PowerShell commands on a {ConnectionKind} session. " +
                 "Execution must be routed through the remote session bridge.");
         }
+        RefuseWhileWaiting();
         if (_remote is not null
-            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel) is { } refusal)
+            && BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(command, _remote.Config.HostLabel,
+                block: _remote.TerminalBlock) is { } refusal)
         {
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported, refusal);
@@ -757,6 +933,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 }
                 return;
             }
+            AskWhatWasPutOff();
             if (_cwdUnread) RereadCwd();
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {
@@ -769,6 +946,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
             ApplyPendingSelection();
             BindHistoryList();
+            _host.SayLimitOnce(onOutput);
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
@@ -780,7 +958,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 if (await _host.RunInOwnFolderAsync(command, bashMode, () => _host.ExecuteAsync(command + ExitCaptureSuffix,
                         onOutput, onObject, onError, cancellationToken, onXray, prompts)) is { } why)
                     throw new CwdSyncException(Cwd, why);
-                var snapshot = _host.GetVariable(ExitCaptureVar) as System.Management.Automation.PSObject;
+                var snapshot = Unwrapped(_host.GetVariable(ExitCaptureVar)) as System.Collections.IDictionary;
                 LastExitCode = bashMark is not null
                     ? BashExitStatus.Settle(_host, bashMark, CapturedSucceeded(snapshot))
                     : ReadCapturedExitCode(snapshot);
@@ -841,6 +1019,7 @@ internal sealed class SessionManagerInstance : IDisposable
     {
         if (string.IsNullOrEmpty(path) || path == Cwd)
             return null;
+        if (WaitingFor is { } waitingFor) return WaitingMessage(waitingFor);
 
         if (_hosted is { } hosted)
         {
@@ -1012,6 +1191,8 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </exception>
     private T WithRunspace<T>(Func<T> op, TimeSpan wait, CancellationToken ct = default)
     {
+        // Every reader handles a busy runspace, and one that waits to be connected has as little to say.
+        if (WaitingFor is not null) throw new RunspaceBusyException();
         if (!_execGate.Wait(wait, ct))
             throw new RunspaceBusyException();
         try { return op(); }
@@ -1164,6 +1345,7 @@ internal sealed class SessionManagerInstance : IDisposable
             throw new InvalidOperationException(
                 $"Cannot execute PowerShell commands on a {ConnectionKind} session.");
         }
+        RefuseWhileWaiting();
 
         if (_runspaceAbandoned) throw new InvalidOperationException(RunspaceAbandonedMessage);
         if (!await _execGate.WaitAsync(wait, cancellationToken).ConfigureAwait(false))
@@ -1190,9 +1372,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// and answering "busy" would leave it unroutable.
     /// </summary>
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
-        // A remote session has no terminal: every command runs in its runspace, and one that needs
-        // a terminal is refused there (ExecuteAsync) rather than started on THIS machine's PTY.
-        => _remote is not null ? new CommandAliasResolver.PtyRoutingDecision(false, null)
+        => _remote is { } remote ? RouteThere(remote, command)
             : _hosted is { } hosted ? hosted.ResolveCommandForPty(command, ct)
             : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
@@ -1225,6 +1405,8 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
     {
+        // This computer's variables, home and folders say nothing about a line for another one: the words stand as typed.
+        if (_remote is not null) return null;
         if (_hosted is { } hosted)
         {
             // The host falls back to word expansion alone when its runspace is busy, as below.
@@ -1438,6 +1620,35 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
+    private long? _keptForWindowSince;
+
+    /// <summary>The clock <see cref="PtyOutputPump.WindowReturnLimit"/> is measured on here. Settable for tests.</summary>
+    internal TimeProvider ReturnClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// The user's window held this session in the daemon it came from (a live upgrade): until a client attaches, for
+    /// <see cref="PtyOutputPump.WindowReturnLimit"/> at most, it is guarded as that window's, as its terminals are.
+    /// </summary>
+    internal void KeepForWindow()
+    {
+        lock (_ownerLock) if (DisconnectedAt is not null) _keptForWindowSince = ReturnClock.GetTimestamp();
+    }
+
+    /// <summary>
+    /// Whom <see cref="OwnershipGuard"/> asks about: the attached client, <see cref="OwnershipGuard.ReturningWindow"/> while it is
+    /// kept for the window (<see cref="KeepForWindow"/>), else null.
+    /// </summary>
+    internal string? GuardedBy
+    {
+        get
+        {
+            lock (_ownerLock)
+                return DisconnectedAt is null ? ClientId
+                    : _keptForWindowSince is { } since && ReturnClock.GetElapsedTime(since) < PtyOutputPump.WindowReturnLimit
+                        ? OwnershipGuard.ReturningWindow : null;
+        }
+    }
+
     /// <summary>
     /// Marks this manager detached iff <paramref name="clientId"/> is still the attached client.
     ///
@@ -1488,6 +1699,7 @@ internal sealed class SessionManagerInstance : IDisposable
             ClientId = clientId;
             State = SessionManagerState.Connected;
             DisconnectedAt = null;
+            _keptForWindowSince = null;
             KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
             ReleaseWhenIdle = false; // claimed again: no longer awaiting its end (stop rule)
             return true;
@@ -1573,11 +1785,16 @@ internal sealed class SessionManagerInstance : IDisposable
     /// one step under the admission lock, so the stop rule's "nothing unnamed is live" verdict
     /// cannot be overtaken by a spawn admitted between the verdict and the stop.
     /// </summary>
-    internal bool TryCloseAdmissionUnlessSpawning()
+    /// <param name="keeps">
+    /// A live process this one answers true for keeps the session too. Asked in the same step: a process the caller
+    /// looked for before can have finished starting since, and is in flight no longer.
+    /// </param>
+    internal bool TryCloseAdmissionUnlessSpawning(Func<ManagedProcess, bool> keeps)
     {
         lock (_processAdmission)
         {
             if (_spawnsInFlight > 0) return false;
+            if (_processes.Values.Any(p => p.Model.State != ProcessModelState.Exited && keeps(p))) return false;
             _stopping = true;
             return true;
         }
@@ -1634,7 +1851,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 Kind = managed.Model.Kind,
                 Name = managed.Model.Name,
                 State = managed.Model.State,
-                ExitCode = managed.Model.ExitCode
+                ExitCode = managed.ExitCodeKnown || managed.NeverRan ? managed.Model.ExitCode : null
             };
 
             if (managed.Model.State == ProcessModelState.Exited)
@@ -1688,12 +1905,13 @@ internal sealed class SessionManagerInstance : IDisposable
         bool continueChat = false)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
-        // run it on the host (PsRemoteTerminalPolicy).
+        // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
         if (_remote is not null)
             throw new BeagleTerm.PowerShell.Remoting.PsRemoteException(
                 BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported,
                 BeagleTerm.PowerShell.Remoting.PsRemoteTerminalPolicy.RefusalFor(
-                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true)!);
+                    string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true,
+                    _remote.TerminalBlock)!);
 
         // Counted from admission to the end, under the admission lock, so the stop rule sees it
         // (TryCloseAdmissionUnlessSpawning) for the whole time the child may come to exist.
@@ -1738,7 +1956,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
+            var agent = Secrets.AgentStart.Agent(command, args) is not null;
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: agent);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -1800,12 +2019,16 @@ internal sealed class SessionManagerInstance : IDisposable
                 WindowsShellHost.ApplyEnvironment(env, windows.InteropSocket);
                 (program, programArgs, cwd) = (windows.Executable, windows.Args, windows.Cwd);
             }
+            SpawnCommandResolver.ThrowIfFolderIsGone(command, cwd);
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // The person's own PowerShell prompt gets the tbl command (PromptTable); an operation and a Windows shell started
+            // from WSL do not. The recorded command and args stay as asked, so a restart decides again.
+            if (usePty && jobControl && windows is null) resolvedArgs = PromptTable.Apply(executable, resolvedArgs);
             // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
             // resolution, so a full path is recognised; the recorded command and args stay as asked.
             (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);
@@ -1871,6 +2094,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 UnderJobParent = jobParent is not null,
                 ShellTitle = windows?.Title,
                 OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
+                SecretsWithheld = usePty && agent ? Secrets.SecretUsage.WithheldNamesNow(environment: env) : [],
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
@@ -2030,6 +2254,8 @@ internal sealed class SessionManagerInstance : IDisposable
     public async Task StopAsync(CancellationToken ct)
     {
         lock (_processAdmission) _stopping = true;
+        // A try in progress holds the exec gate this stop needs.
+        _recovery?.Cancel();
         try
         {
             await _processGate.WaitAsync(ct);
@@ -2086,6 +2312,8 @@ internal sealed class SessionManagerInstance : IDisposable
                 // A given-up runspace is not reopened: nothing can run on it again.
                 if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
+            // The recovery this stop cancelled; one that the user had stopped stays so.
+            if (RemoteRecoveryPhase != PsRemote.RemoteLinkPhase.Stopped) RetryRemoteIfDown();
             throw;
         }
     }
@@ -2259,11 +2487,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets,
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
             claudeTui: ClaudeTuiSetting);
 
     /// <summary>
@@ -2278,6 +2506,14 @@ internal sealed class SessionManagerInstance : IDisposable
         set => Volatile.Write(ref _claudeTuiSetting, value);
     }
     private string? _claudeTuiSetting;
+
+    /// <summary>The window's default for messages that look like separate work (<c>sm.connect {claudeThreads}</c>): <see cref="ThreadJudgeModes"/>, or null when it sent none.</summary>
+    internal string? ClaudeThreadsSetting
+    {
+        get => Volatile.Read(ref _claudeThreadsSetting);
+        set => Volatile.Write(ref _claudeThreadsSetting, value);
+    }
+    private string? _claudeThreadsSetting;
 
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what
@@ -2328,9 +2564,10 @@ internal sealed class SessionManagerInstance : IDisposable
     // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
     // pipeline, right after the user command, into a global that survives the execution engine's
     // post-command Get-Location (which resets $? to true). The assignment emits no pipeline output.
+    // A plain hashtable: PowerShell's limited mode refuses [pscustomobject].
     private const string ExitCaptureVar = "__BeagleLastExit";
     private const string ExitCaptureSuffix =
-        "\n$global:" + ExitCaptureVar + " = [pscustomobject]@{ Ok = [bool]$?; Code = $LASTEXITCODE }";
+        "\n$global:" + ExitCaptureVar + " = @{ Ok = [bool]$?; Code = $LASTEXITCODE }";
 
     /// <summary>
     /// Reads the exit-state snapshot captured by <see cref="ExitCaptureSuffix"/>. $? is the
@@ -2347,19 +2584,21 @@ internal sealed class SessionManagerInstance : IDisposable
     /// PREVIOUS command had left in the variable.
     /// </para>
     /// </summary>
-    private static int ReadCapturedExitCode(System.Management.Automation.PSObject? snapshot)
+    private static int ReadCapturedExitCode(System.Collections.IDictionary? snapshot)
     {
         if (snapshot is null)
             return 1;
 
         if (CapturedSucceeded(snapshot) == true)
             return 0;
-        return snapshot.Properties["Code"]?.Value is int code && code != 0 ? code : 1;
+        return Unwrapped(snapshot["Code"]) is int code && code != 0 ? code : 1;
     }
 
     /// <summary>The snapshot's <c>$?</c>, or null when there is none (the command ended before the suffix ran).</summary>
-    private static bool? CapturedSucceeded(System.Management.Automation.PSObject? snapshot) =>
-        snapshot is null ? null : snapshot.Properties["Ok"]?.Value is bool ok && ok;
+    private static bool? CapturedSucceeded(System.Collections.IDictionary? snapshot) =>
+        snapshot is null ? null : Unwrapped(snapshot["Ok"]) is true;
+
+    private static object? Unwrapped(object? value) => value is System.Management.Automation.PSObject wrapped ? wrapped.BaseObject : value;
 
     private void SetCwd(string cwd)
     {
@@ -2461,6 +2700,7 @@ internal sealed class SessionManagerInstance : IDisposable
             }
             DisposeStep("job events", _jobEventSubscriptions.Dispose);
             DisposeStep("remote events", _remoteEvents.Dispose);
+            if (_recovery is not null) DisposeStep("remote recovery", _recovery.Cancel);
             if (!_workStopped)
             {
                 if (_runspaceAbandoned)

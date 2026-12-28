@@ -37,7 +37,7 @@ export function chunks(s: string, size = UPLOAD_CHUNK): string[] {
   return out;
 }
 
-const queueFull = (refusal: string) => /not taking events/i.test(refusal);
+const queueFull = (refusal: string) => /not taking (events|answers)/i.test(refusal);
 
 /** Sends `data` as one upload's parts. Null when every part was taken, else why not. */
 export async function upload(

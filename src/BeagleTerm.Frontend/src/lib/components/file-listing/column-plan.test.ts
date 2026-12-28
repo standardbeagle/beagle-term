@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NAME_MIN_CH, planColumns, planTokens, planWidth, shortDate, type ColumnNeeds } from './column-plan';
+import { NAME_MIN_CH, planColumns, planTokens, planWidth, shortDate, touchGutterExtraCh, type ColumnNeeds } from './column-plan';
 
 // A home directory as `ls -l` sees it: long names, four row actions, owner and mode.
 const NEEDS: ColumnNeeds = { name: 41, act: 25, size: 7, date: 14, dateShort: 8, perms: 12, owner: 14 };
@@ -81,5 +81,12 @@ describe('shortDate', () => {
   });
   it('is never longer than six characters', () => {
     for (let d = 0; d < 900; d += 7) expect(shortDate(ago(d * 86400_000), NOW).length).toBeLessThanOrEqual(6);
+  });
+
+  it('leaves room for the wider gutter while the window is used by touch', () => {
+    // 50 px of buttons against the 4 ch already counted.
+    expect(touchGutterExtraCh(7)).toBe(4);
+    expect(touchGutterExtraCh(10)).toBe(1);
+    expect(touchGutterExtraCh(20)).toBe(0);
   });
 });

@@ -1,7 +1,7 @@
 // The dock is columns beside the tiles (#170/#171/#174): a Preview column of live, scaled screens,
 // a Compact column of phone-style icons with one hover card, and the Background strip with its count.
 import {installCursor, openApp, runCommand, clickOn, frontConsole, glide, spotlight, say, statusMenu, openTile} from '../../lib/beagle.mjs';
-import {beaglectl, findTerminal} from '../../lib/stack.mjs';
+import {bctl, findTerminal} from '../../lib/stack.mjs';
 
 export default async (d) => {
   const {page} = d;
@@ -22,7 +22,7 @@ export default async (d) => {
   }
   for (const needles of [['claude', 'api'], ['claude', 'docs'], ['htop'], ['claude', 'migrate']]) {
     const t = await findTerminal(needles, {timeout: 20_000}).catch((e) => console.log('  find:', e.message));
-    if (t) await beaglectl('desktop', 'dock', t.processId, '--column', 'preview')
+    if (t) await bctl('desktop', 'dock', t.processId, '--column', 'preview')
       .catch((e) => console.log('  dock:', e.message));
   }
   const dock = page.locator('aside.dock-sidebar');

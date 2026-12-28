@@ -41,6 +41,8 @@ internal sealed class TelemetryService : IDisposable
     private DateOnly _day;
     private string? _pendingId;
     private int _startupRecorded;
+    /// <summary>1: what the daemon has counted is from before a yes, and its next answer is dropped.</summary>
+    private int _daemonStartsOver;
     private readonly LinkedList<ErrorSignature> _recentErrors = new();
     /// <summary>Error signatures kept in memory for a feedback message the user reviews; never sent otherwise.</summary>
     public const int RecentErrorsKept = 16;
@@ -66,11 +68,13 @@ internal sealed class TelemetryService : IDisposable
     public event Action? StatusChanged;
 
     public TelemetryDecision Decision { get { lock (_lock) return _decision; } }
+    /// <summary>This build does not offer usage statistics (<see cref="TelemetryEnvironment.Withheld"/>).</summary>
+    public bool Withheld => _env.Withheld;
     public AppFacts App => _app;
     public TelemetrySchema Schema => _schema;
 
     /// <summary>The collector to send to, or null: dry-run, or no collector deployed yet.</summary>
-    public Uri? Collector => Decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
+    public Uri? Collector => _env.Withheld || Decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
 
     /// <summary>Reads the stored answer and any day a previous run left unfinished.</summary>
     public void Initialize()
@@ -80,7 +84,7 @@ internal sealed class TelemetryService : IDisposable
             // Decided from the environment first: a disabled build (a test host, CI, a dev instance,
             // DO_NOT_TRACK) never reads or writes the telemetry directory at all.
             Recompute();
-            if (_decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
+            if (_env.Withheld || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
             _state = _store.LoadState();
             Recompute();
             if (_decision.Mode == TelemetryMode.On)
@@ -108,7 +112,7 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
-            if (_loop is not null || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
+            if (_loop is not null || _env.Withheld || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
             _loop = Task.Run(() => LoopAsync(_stop.Token));
         }
     }
@@ -219,12 +223,36 @@ internal sealed class TelemetryService : IDisposable
             Recompute();
             if (!allow)
             {
-                _tally.Drain();
                 _store.ClearQueue();
                 _store.DeleteCurrent();
             }
         }
         StatusChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// The card was closed without an answer. Kept beside a yes and a no, and neither: nothing is counted from here on, no install id
+    /// is made, and the question is not asked again. An answer already given, here or in another window's process, stands.
+    /// </summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            RereadLocked();
+            if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+            _state = _state with { Decision = TelemetryState.Closed, DecidedAt = null, DecidedVersion = null, DecidedMajor = 0, DecidedFingerprint = null };
+            _store.SaveState(_state);
+            Recompute();
+        }
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>While the question is open, another window's process may have been given the answer, or the X: the file says.</summary>
+    private void RereadLocked()
+    {
+        if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+        _state = _store.LoadState();
+        Recompute();
     }
 
     /// <summary>
@@ -255,7 +283,8 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
-            var collector = _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
+            RereadLocked();
+            var collector = _env.Withheld || _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
             return new Dictionary<string, object?>
             {
                 ["mode"] = _decision.Mode switch
@@ -265,6 +294,7 @@ internal sealed class TelemetryService : IDisposable
                     TelemetryMode.Off => "off",
                     _ => "disabled",
                 },
+                ["closed"] = _decision.Closed,
                 ["reason"] = _decision.DisabledReason,
                 ["dryRun"] = _decision.DryRun,
                 ["collectorLive"] = collector is not null,
@@ -287,6 +317,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public async Task<FeedbackOutcome> SendFeedbackAsync(JsonObject payload, CancellationToken ct)
     {
+        if (_env.Withheld) return FeedbackOutcome.NoCollector;   // nothing sent, so nothing logged either
         var collector = Collector;
         if (collector is null)
         {
@@ -310,6 +341,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public async Task<TelemetryDeleteResult> DeleteMyDataAsync(CancellationToken ct)
     {
+        if (_env.Withheld) return new TelemetryDeleteResult(0, 0, 0, false);   // the stored answer stays untouched
         List<string> ids;
         lock (_lock)
         {
@@ -350,6 +382,7 @@ internal sealed class TelemetryService : IDisposable
     /// <summary>A new random install id from now on; the old one is kept only so "Delete my data" can still name it.</summary>
     public void ResetInstallId()
     {
+        if (_env.Withheld) return;   // the state was never read: saving it would erase the stored answer
         lock (_lock)
         {
             var now = _time.GetUtcNow();
@@ -373,7 +406,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public bool ResetForE2e()
     {
-        if (!_env.E2eHook || _env.IsDefaultInstance) return false;
+        if (_env.Withheld || !_env.E2eHook || _env.IsDefaultInstance) return false;
         lock (_lock)
         {
             _store.DeleteEverything();
@@ -409,7 +442,8 @@ internal sealed class TelemetryService : IDisposable
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
-            if (await source(cts.Token).ConfigureAwait(false) is { } snapshot) _tally.Merge(snapshot);
+            if (await source(cts.Token).ConfigureAwait(false) is not { } snapshot) return;
+            if (Interlocked.Exchange(ref _daemonStartsOver, 0) == 0 && Decision.Recording) _tally.Merge(snapshot);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -534,7 +568,18 @@ internal sealed class TelemetryService : IDisposable
         else _store.SaveCurrent(day, TelemetryPayload.TallyToWire(snapshot));
     }
 
-    private void Recompute() => _decision = TelemetryPolicy.Decide(_env, _state, _app.Major, _schema.Fingerprint);
+    /// <summary>
+    /// Decides again. Without permission to count nothing counted is kept, and a yes after that starts at zero: this
+    /// process's counts go now, and once more then (a count may have been on its way); the daemon's go with its next answer.
+    /// </summary>
+    private void Recompute()
+    {
+        var before = _decision;
+        _decision = TelemetryPolicy.Decide(_env, _state, _app.Major, _schema.Fingerprint);
+        if (!before.Recording || !_decision.Recording) _tally.Drain();
+        if (!_decision.Recording) Volatile.Write(ref _daemonStartsOver, 1);
+        else if (!before.Recording && Volatile.Read(ref _daemonStartsOver) == 1) _ = MergeDaemonAsync(_stop.Token);
+    }
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
 

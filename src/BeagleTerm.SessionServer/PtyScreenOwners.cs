@@ -128,28 +128,8 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
 
     internal readonly record struct Stat(char State, int Group, long Start);
 
-    /// <summary><c>/proc/&lt;pid&gt;/stat</c>: state (3), pgrp (5) and starttime (22), or null.</summary>
-    internal static Stat? ReadStat(int pid)
-    {
-        if (pid <= 0) return null;
-        string text;
-        try { text = File.ReadAllText($"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/stat"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-        return ParseStat(text);
-    }
-
-    /// <summary>Parses a stat line; comm may hold spaces and parentheses, so fields count from the LAST ')'.</summary>
-    internal static Stat? ParseStat(string text)
-    {
-        var close = text.LastIndexOf(')');
-        if (close < 0) return null;
-        var fields = text[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        // After comm: [0] state, [1] ppid, [2] pgrp, ... [19] starttime.
-        if (fields.Length < 20 || fields[0].Length != 1) return null;
-        if (!int.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var group)) return null;
-        if (!long.TryParse(fields[19], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start)) return null;
-        return new Stat(fields[0][0], group, start);
-    }
+    /// <summary><c>/proc/&lt;pid&gt;/stat</c>: state, process group and start time, or null.</summary>
+    internal static Stat? ReadStat(int pid) => ProcStat.Of(pid) is { } s ? new Stat(s.State, s.Group, s.Start) : null;
 
     /// <summary>Whether <paramref name="pid"/> leads a process group of its own.</summary>
     internal static bool LeadsItsGroup(int pid) => ReadStat(pid) is { } stat && stat.Group == pid;

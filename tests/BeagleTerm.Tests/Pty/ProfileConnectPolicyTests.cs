@@ -1,3 +1,4 @@
+using BeagleTerm.App.RemoteAccess;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Tests.Helpers;
@@ -73,6 +74,43 @@ public sealed class ProfileConnectPolicyTests : IDisposable
 
     private static string? Option(SshConfigSettings settings, SshConfigOption option)
         => settings.Options is { } options && options.TryGetValue(option, out var value) ? value.FirstValue : null;
+
+    /// <summary>
+    /// A host is listed under what a parse of its URI makes of the Host block. A profile made by hand that names the alias
+    /// knows no user of its own, and an import that drops the alias's profile runs when the block is already gone: either
+    /// way the web host's list (<see cref="RememberedHosts"/>) must forget the host the listing recorded.
+    /// </summary>
+    [Fact]
+    public void AnAliasHost_IsForgottenWithItsLastProfile_AndRememberedOnceConnectedAgain()
+    {
+        const string block = "Host devbox\n  HostName 100.64.0.9\n  User me\n  Port 2222\n";
+        using var store = TempStore.Create();
+        var hosts = new RememberedHosts(store);
+        var profiles = new ConnectionProfileService(store);
+
+        UseConfig(block);
+        var byHand = Profile(p => p with { Hostname = "devbox", Username = null });
+        var listed = TransportConfig.Parse(ConfigFor(byHand).Uri)!;
+        Assert.NotEqual(ConfigFor(byHand).ConnectionKey, listed.ConnectionKey);
+        hosts.Listed(listed, hasDesktops: true);
+        hosts.ForgetWithoutProfile([byHand], []);
+        hosts.Listed(listed, hasDesktops: true);
+        Assert.Empty(hosts.Uris());
+
+        hosts.Opened(byHand);
+        hosts.Listed(listed, hasDesktops: true);
+        Assert.Single(hosts.Uris());
+        hosts.Listed(listed, hasDesktops: false);
+
+        profiles.SyncSshConfigProfiles();
+        var before = profiles.GetAll();
+        hosts.Listed(TransportConfig.Parse("workspace://devbox")!, hasDesktops: true);
+        Assert.Single(hosts.Uris());
+        UseConfig("Host other\n  HostName 100.64.0.8\n");
+        profiles.SyncSshConfigProfiles();
+        hosts.ForgetWithoutProfile(before, profiles.GetAll());
+        Assert.Empty(hosts.Uris());
+    }
 
     [Fact]
     public void AKeyFileProfile_HandsTheClientItsCustomKey_AndOnlyThatKey()

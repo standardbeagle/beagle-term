@@ -49,6 +49,7 @@ internal sealed class DesktopChangeFeed
     }
 
     private readonly ConcurrentDictionary<string, Subscriber> _subscribers = new(StringComparer.Ordinal);
+    private readonly object _publish = new();
     private long _rev;
     private long _order;
 
@@ -91,10 +92,21 @@ internal sealed class DesktopChangeFeed
 
     /// <summary>
     /// Mints the next revision and queues <c>desktop.changed</c> to every subscriber. The payload is
-    /// <c>{daemonInstanceId, rev, origin:{clientId, requestId}, op, …fields}</c>. Called on the
-    /// <c>desktop:layout</c> chain, which is what makes the revision order the write order.
+    /// <c>{daemonInstanceId, rev, origin:{clientId, requestId}, op, …fields}</c>. <paramref name="read"/>
+    /// gives the fields, once it is this one's turn: the <c>desktop:layout</c> chain orders one client's
+    /// edits only, and of two clients' at once the higher revision must not carry the older rows.
     /// </summary>
     public long Publish(string op, string? originClientId, string? originRequestId,
+        Func<IReadOnlyDictionary<string, object?>> read)
+    {
+        lock (_publish) return PublishLocked(op, originClientId, originRequestId, read());
+    }
+
+    /// <summary>The same, with fields that are what they are whenever it is said.</summary>
+    public long Publish(string op, string? originClientId, string? originRequestId, IReadOnlyDictionary<string, object?> fields) =>
+        Publish(op, originClientId, originRequestId, () => fields);
+
+    private long PublishLocked(string op, string? originClientId, string? originRequestId,
         IReadOnlyDictionary<string, object?> fields)
     {
         var rev = Interlocked.Increment(ref _rev);

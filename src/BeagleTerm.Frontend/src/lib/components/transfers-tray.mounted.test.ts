@@ -27,7 +27,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick } from 'svelte';
 import TransfersTray from './TransfersTray.svelte';
-import { transferStore } from '$lib/stores/transfer.svelte';
+import { CancelledWithNote, transferStore } from '$lib/stores/transfer.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -82,6 +82,34 @@ describe('TransfersTray', () => {
     (ended.querySelector('[data-testid="transfers-tray-dismiss"]') as HTMLButtonElement).click();
     await settle();
     expect(host!.querySelector('[data-testid="transfers-tray"]')).toBeNull();
+  });
+
+  it('dismissing a stopped transfer of the page gives up what it kept for Retry', async () => {
+    const discard = vi.fn();
+    await transferStore.runHere({ filename: 'proj/', work: async () => { throw new Error('disk full'); }, discard });
+    await settle();
+    expect(discard).not.toHaveBeenCalled();
+    (host!.querySelector('[data-testid="transfers-tray-dismiss"]') as HTMLButtonElement).click();
+    await settle();
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(host!.querySelector('[data-testid="transfers-tray"]')).toBeNull();
+  });
+
+  it('says what a cancel left behind, also after a Retry', async () => {
+    let tries = 0;
+    await transferStore.runHere({
+      filename: 'proj/',
+      work: ({ signal }) => ++tries === 1
+        ? Promise.reject(new Error('disk full'))
+        : new Promise((_, reject) => signal.addEventListener('abort', () => reject(new CancelledWithNote('Some files may be there.')))),
+    });
+    await settle();
+    (host!.querySelector('.transfer-retry') as HTMLButtonElement).click();
+    await settle();
+    expect(tries).toBe(2);
+    (host!.querySelector('.transfer-cancel') as HTMLButtonElement).click();
+    await settle();
+    expect(host!.querySelector('[data-testid="transfer-cancel-note"]')?.textContent).toBe('Some files may be there.');
   });
 
   it('a completed transfer clears itself; a failed one stays until dismissed', async () => {

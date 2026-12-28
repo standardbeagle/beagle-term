@@ -1,0 +1,125 @@
+// A file shown on a paired phone without saving it (BeagleTerm.Web/WebViews.cs, mobile/file-show.ts): a picture, a video, a page. The page
+// asks for the file and gets a link; an element reads the file through it, in parts and as often as it likes, until the page closes it.
+//
+// Safety: once the phone's access ended (removed, Transfer files turned off, signed out) no link works (`no-link-without-access`), also
+// one whose file the host was still opening, and nothing of a closed file is on its way (`nothing-of-a-closed-file`).
+//
+// Unprotected the end of the access closes the file but not the connection that is sending it, and statewalk check finds: opened, ask, the
+// access ends. Unprotected (variant `opening-not-listed`) a file still being opened is not found by the end of the access,
+// and it finds: the access ends, opened.
+//
+// Not here: which version of the file a part is of, and the bounds on open files and connections (WebViewsTests).
+//
+// Check and TLC only: WebViewsTests forces the end of the access while the file is opened, open and sent, and the close while it is sent,
+// over a real socket.
+model "phone-view"
+
+actor "phone" role="phone"
+actor "host" role="host"
+actor "user" role="user"
+
+machine "View" {
+    state "Opening" initial=#true observe="the host is asked for the file; the page has no link yet"
+    state "Open" observe="the page has a link, and the file can be read through it"
+    state "Closed" terminal=#true observe="the link, if there was one, is dead"
+    instance "view"
+
+    action "opened" environment=#true description="the host has the file: the page gets its link" {
+        move from="Opening" to="Open"
+        roles "host"
+    }
+    action "refused" environment=#true description="the host has no such file, or it is of no kind that is shown" {
+        move from="Opening" to="Closed"
+        roles "host"
+    }
+    action "close" description="the page leaves the file, nobody read it for hours, or it is asked for and is another version by now" {
+        move from="Open" to="Closed"
+        roles "phone"
+        requires "reading in (None, Done, Broken)" bound=#true
+    }
+    action "closeWhileReading" description="the page leaves the file while it is being sent, or another connection finds it is another version by now" {
+        move from="Open" to="Closed"
+        roles "phone"
+        requires "reading is Sending" bound=#true
+        effect instance="reading" from="Sending" to="Broken"
+    }
+}
+
+machine "Reading" {
+    state "None" initial=#true terminal=#true observe="nothing was asked for yet"
+    state "Sending" observe="a part goes to the phone as it takes it"
+    state "Done" terminal=#true observe="the part was sent to its end"
+    state "Broken" terminal=#true observe="the connection was broken before that"
+    instance "reading"
+
+    action "ask" description="the element asks for a part" {
+        move from="None" to="Sending"
+        roles "phone"
+        requires "view is Open" bound=#true
+        requires "access is Allowed" bound=#true
+    }
+    action "askForMore" description="it asks for another" {
+        move from="Done" to="Sending"
+        roles "phone"
+        requires "view is Open" bound=#true
+        requires "access is Allowed" bound=#true
+    }
+    action "askAgain" description="it asks for what it lacks" {
+        move from="Broken" to="Sending"
+        roles "phone"
+        requires "view is Open" bound=#true
+        requires "access is Allowed" bound=#true
+    }
+    action "finish" environment=#true description="the phone took all of the part" {
+        move from="Sending" to="Done"
+        roles "host"
+    }
+    action "lose" environment=#true description="the connection is lost, stands still for too long, or the file changed" {
+        move from="Sending" to="Broken"
+        roles "host"
+    }
+}
+
+machine "Access" {
+    state "Allowed" initial=#true terminal=#true observe="the phone is signed in and may transfer files"
+    state "Ended" terminal=#true observe="removed, signed out, or no longer allowed to transfer files"
+    instance "access"
+
+    action "endWhileOpening" description="the access ends while the host is asked for the file" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "view is Opening" bound=#true
+        effect instance="view" from="Opening" to="Closed"
+    }
+    action "endWhileOpen" description="the access ends while the file is open and not being read" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "view is Open" bound=#true
+        requires "reading in (None, Done, Broken)" bound=#true
+        effect instance="view" from="Open" to="Closed"
+    }
+    action "endWhileReading" description="the access ends while the file is being sent" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "view is Open" bound=#true
+        requires "reading is Sending" bound=#true
+        effect instance="view" from="Open" to="Closed"
+        effect instance="reading" from="Sending" to="Broken"
+    }
+    action "endAfter" description="the access ends when the file is closed already" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "view is Closed" bound=#true
+    }
+}
+
+invariant "no-link-without-access" "not (access is Ended and view is Open)"
+invariant "nothing-of-a-closed-file" "not (view is Closed and reading is Sending)"
+
+variant "unprotected" expect="nothing-of-a-closed-file" description="the end of the access leaves the connection that is sending" {
+    remove "Access.endWhileReading" "effect" instance="reading" from="Sending"
+}
+
+variant "opening-not-listed" expect="no-link-without-access" description="the end of the access does not find a file that is still being opened" {
+    remove "Access.endWhileOpening" "effect" instance="view" from="Opening"
+}

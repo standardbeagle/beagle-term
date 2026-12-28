@@ -6,7 +6,7 @@
 //
 // Safety: the page is never left blank with nothing left to happen (no deadlock: `Blank` is not a resting state), and the
 // reloads nobody asked for are counted, so there is no reload loop (`told-only-after-trying`).
-// The unprotected variant (unprotected/page-load.kdl) has no guard: the page stays blank until the user reloads it.
+// The unprotected variant has no guard: the page stays blank until the user reloads it.
 //
 // Check and TLC only: this is the page's own state, which the daemon's driver does not host. load-guard.test.ts and
 // page-load-retries.spec.ts drive the cases.
@@ -69,3 +69,11 @@ machine "Reloads" {
 }
 
 invariant "told-only-after-trying" "page is Told => not (r is None)"
+
+variant "unprotected" expect="deadlock" description="there is no guard, so a lost file leaves the page blank" {
+    remove "Page.askAgain"
+    remove "Page.reload"
+    remove "Page.tell"
+    remove "Page.online"
+    remove "Page.press"
+}

@@ -18,7 +18,7 @@ public interface ISessionAgents
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
         string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
-        JsonElement? mcp = null);
+        JsonElement? mcp = null, string? model = null, string? effort = null);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);

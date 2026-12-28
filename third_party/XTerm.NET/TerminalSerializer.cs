@@ -149,6 +149,36 @@ public static class TerminalSerializer
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The last <paramref name="maxRows"/> rows of the NORMAL screen and its scrollback as text and SGR alone, also while an
+    /// alternate screen is up (local, not in the fork): what a person read, for a place that must not act on it. No cursor
+    /// position, modes, title, colours of the palette, links, prompt marks or images. Every row starts from and ends in the
+    /// default attributes, so rows can be dropped from the front. Blank rows at the end are left out; empty when all are.
+    /// </summary>
+    public static string SerializePastRows(Terminal terminal, int maxRows)
+    {
+        ArgumentNullException.ThrowIfNull(terminal);
+        var buffer = terminal.IsAlternateBufferActive ? terminal.NormalBuffer : terminal.Buffer;
+        if (buffer is null || maxRows <= 0) return string.Empty;
+        var lines = buffer.Lines;
+        var last = Math.Min(buffer.YBase + terminal.Rows, lines.Length) - 1;
+        while (last >= 0 && (lines[last] is not { } blank || blank.GetTrimmedLength() == 0)) last--;
+
+        var sb = new StringBuilder();
+        for (var row = Math.Max(0, last - maxRows + 1); row <= last; row++)
+        {
+            if (lines[row] is not { } line) continue;
+            // A continuation follows its line without a break, as in SerializeBuffer, or another width would show two lines.
+            if (sb.Length > 0 && !line.IsWrapped) sb.Append("\r\n");
+            var continues = row < last && lines[row + 1]?.IsWrapped == true;
+            var current = AttributeData.Default;
+            string? noLink = null;
+            WriteLineCells(line, sb, ref current, ref noLink, continues ? terminal.Cols : -1, links: false);
+            if (!current.Equals(AttributeData.Default)) sb.Append(Csi).Append("0m");
+        }
+        return sb.ToString();
+    }
+
     private static void SerializeColors(Terminal terminal, StringBuilder sb)
     {
         static string Spec(int rgb) =>
@@ -354,7 +384,7 @@ public static class TerminalSerializer
     /// </param>
     private static void WriteLineCells(
         BufferLine line, StringBuilder sb, ref AttributeData current, ref string? openLink,
-        int fullWidth)
+        int fullWidth, bool links = true)
     {
         // Trailing blanks carry no information — the receiving terminal is already blank there —
         // and emitting them would be most of the payload for a typical screen. The exception is a
@@ -380,7 +410,7 @@ public static class TerminalSerializer
             // value, not reference: a run re-opened with the same URL should not be split, and
             // two adjacent runs to different URLs must not be merged.
             // The link is the line's, keyed by column (see BufferCell's remarks).
-            var link = line.GetHyperlink(col);
+            var link = links ? line.GetHyperlink(col) : null;
             if (link != openLink)
             {
                 AppendHyperlink(sb, link);

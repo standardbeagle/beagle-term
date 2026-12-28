@@ -179,6 +179,24 @@ public sealed class PushNotifierTests : IDisposable
         Assert.Equal(2, _service.Requests.Count);
     }
 
+    [Theory]
+    [InlineData(null, 1)]    // a daemon from before it said so
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]   // it wants something done and asks nothing: the inbox lists nothing either
+    public async Task AMessageThatTakesAReply_IsPushed_UnlessTheDaemonSaysItNeedsNobody(bool? needsYou, int pushes)
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        var post = new Dictionary<string, object?>
+        {
+            ["id"] = "a1", ["state"] = "open", ["replyable"] = true, ["answerable"] = true, ["from"] = new { processId = "p2", name = "Claude", agent = "claude" },
+        };
+        if (needsYou is { } says) post["needsYou"] = says;
+        Frame("post:changed", new { post });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(pushes, _service.Requests.Count);
+    }
+
     [Fact]
     public async Task AQuestionClearedInAWindow_TakesItsPushBack_AndIsNotPushedWhileItStaysUnanswered()
     {
@@ -196,6 +214,25 @@ public sealed class PushNotifierTests : IDisposable
         Frame("post:changed", new { post = Post("q1", "p2", open: true, readAt: "2026-12-01T10:00:00Z") });
         await Advance(TimeSpan.FromSeconds(20));
         Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ASnoozedQuestion_TakesItsPushBack_AndIsPushedAgainWhenItComesBack()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Single(_service.Requests);
+
+        Frame("post:changed", new { post = Post("q1", "p2", open: true, readAt: "2026-12-01T10:00:00Z", snoozedUntil: "2026-12-01T11:00:00Z") });
+        await _push.Notifier.DrainAsync();
+        Assert.Equal(PushNotifier.ClearKind, phone.DecryptJson(_service.Requests[1].Body).GetProperty("kind").GetString());
+
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(3, _service.Requests.Count);
+        Assert.Equal("ask", phone.DecryptJson(_service.Requests[2].Body).GetProperty("kind").GetString());
     }
 
     [Fact]
@@ -564,12 +601,13 @@ public sealed class PushNotifierTests : IDisposable
         Assert.Empty(_service.Requests);
     }
 
-    private static object Post(string id, string? processId, bool open, string? readAt = null) => new
+    private static object Post(string id, string? processId, bool open, string? readAt = null, string? snoozedUntil = null) => new
     {
         id,
         state = open ? "open" : "answered",
         dismissedAt = (string?)null,
         readAt,
+        snoozedUntil,
         resolved = (object?)null,
         question = new { options = new[] { new { id = "y", label = "Yes" } } },
         answerable = open,

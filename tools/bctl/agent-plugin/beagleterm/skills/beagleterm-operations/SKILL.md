@@ -20,6 +20,7 @@ verdict with `notice_post` (beagleterm-notices).
     bctl op start --report-to self -- <cmd> [args]      # mail THIS terminal when it needs input or ends
     bctl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
     bctl op start --service -- <cmd> [args]             # never ends (watcher, feed, local server): a tman service
+    bctl op start --rerun -- <cmd> [args]               # run again by itself if the session server stops meanwhile
     bctl op list [--running]
     bctl op get <id>                                    # state, exit code, output tail
     bctl op wait <id> --timeout 300
@@ -27,8 +28,18 @@ verdict with `notice_post` (beagleterm-notices).
 
 The command runs in the daemon, not under your shell: it keeps going when this process, the chat
 or the window ends. Everything after `--` belongs to the command. `op wait` exits with the
-command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Every `op` verb takes
-`--host wsl://… | ssh://…` like `term`.
+command's exit code; 122 means cut off (below), 124 still running, 125 unknown id, 130 cancelled, 75 the session
+server had no place for another program (the run is not affected; a wait asks again until its time is over). Every `op`
+verb takes `--host wsl://… | ssh://…` like `term`.
+
+**A command never runs again by itself.** When the session server stops while your operation runs, or an
+update restarts it, the operation stays ended: state `cut-off`, no exit code, and a `note` that says how to start it
+again (after a crash the id can be unknown instead: exit 125). That is not a failed build or test, so do not report it as one. Check what it already did and whether it is safe
+to run twice, then start it again yourself. With `--rerun` (MCP `rerun: true`) the server runs it again from the start.
+Use that only for something meant to keep running (a watcher, a local server) or safe to run twice. Command lines
+that push, publish, deploy or merge never repeat, even with `--rerun`; they are recognised by their text only, so never
+ask it for a script that does such a thing under another name. State `pending`: not settled yet, keep waiting. `--once` says "never" out loud and wins over `--rerun`.
+`bctl serve run` asks for a re-run by itself, for servers only.
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.
 
@@ -103,6 +114,9 @@ Checks panel shows it; the daemon parses TRX, JUnit XML, vitest/jest JSON and es
 
     bctl check report --kind test --tool pytest --state failed --file report.xml
     bctl check report --kind lint --tool mylint --state passed --warnings 3
+
+`testwalk` reports itself, one check per tier (`testwalk <tier>`), wherever it runs: read its result with
+`bctl check list --repo .` and do not report it again.
 
 MCP: `check_report`. `--state running` starts a run; report again with `--id` to finish it.
 
@@ -331,9 +345,25 @@ The server starts it once (a copy still running after a restart or live upgrade 
 service booking where tman runs work, restarts it after a crash (5 s up to 5 min), and stops it after three crashes in
 ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
 `remove` do the rest; every one takes `--host`. What runs with the server is the user's to choose, so add, remove, enable
-and disable ask them on a card (60 s) and fail with "The user did not allow this change" on anything but Allow: say why in
-your terminal first, add `--about "what it does"`, and do not ask again after a no. Never put a key on the command line;
+and disable ask them in the window, wait up to 10 minutes (stderr says so) and fail on anything but Allow: `user-declined`
+(they said no: do not ask again), `user-no-answer` (nobody answered: ask them before you repeat it), `user-no-window`
+(BeagleTerm is not open, nobody was asked) or `user-not-asked` (too many open questions: try later). Say why in your terminal first and add `--about "what it does"`. Never put a key on the command line;
 name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
+
+## Services: a program of your work that should stay on
+
+An agent that loops, a dev server or a worker that must come back after a crash, a server restart or a reboot is a service:
+
+    bctl service add <name> [--restart always|on-failure|never] [--cwd <dir>] -- <command> [args]
+    bctl service list                                   # state, rule, terminal, last error
+    bctl service stop|start|restart|remove <name>
+
+MCP: `service_add`, `service_list`, `service_control`. The server never runs two copies, waits longer before each restart,
+and stops one that crashes three times in ten minutes, with one notice. `never` is one run each time it is started: use it
+for what must not run twice. A stop stays a stop until someone starts it again, so never start one the user stopped
+without asking. add, remove, stop and start ask the user, as for add-ons; restart does not. When something else already
+restarts the program, declare it with `--outside` and run `bctl service attach <name>` in its terminal: BeagleTerm then
+only shows it.
 
 ## Shutdown alerts: the session server is about to stop or be replaced
 
@@ -358,14 +388,14 @@ What to do when one is pending:
 3. Go idle (end your turn; do not leave a command running or a question open). The user may have chosen "when all
    idle", in which case the server proceeds the moment every terminal is idle or waiting on them - sooner than the
    deadline - so going idle promptly is what lets it go ahead.
-4. You do not need to wait for the outcome. When the new server is up, BeagleTerm restarts your terminal by itself (an
-   agent resumes its conversation, e.g. `claude --continue`), and if you were working when the shutdown was announced it
+4. You do not need to wait for the outcome. When the new server is up, BeagleTerm opens your terminal again by itself
+   and resumes the conversation you had, if it knows which one that was. If you were working when the shutdown was announced it
    types a message telling you to continue - so park and go idle. If the shutdown is called off instead, a working agent
-   is told to carry on the same way. Commands are re-run from the start after a replace (a test run or a build gives the
-   same answer again); start one that must never run twice with `bctl op start --once` (deploys, pushes are never
-   re-run anyway). An operation re-run this way is a new run: `op get` / `operation_get` show `attempt`,
-   `restartedFrom` and `note` ("restarted after server replace (attempt N)"), and its old id still works - a
-   `bctl op wait` (or `operation_wait`) on it reconnects across the replace and returns the new run's result.
+   is told to carry on the same way. Commands do not come back: a build or test the stop cut off stays ended, and you
+   start it again if you still need it. `bctl op wait` (or `operation_wait`) reconnects across the replace and returns
+   at once with state `cut-off` (exit 122). Only an operation started with `--rerun` runs again. That is a new run:
+   `op get` / `operation_get` show `attempt`, `restartedFrom` and `note` ("restarted after server replace (attempt N)"),
+   its old id still works, and a wait on the old id returns the new run's result.
 
     bctl shutdown status              # pending? why? seconds left? who is still working
     bctl events watch --type 'server.shutdown*' --count 1 --timeout 120

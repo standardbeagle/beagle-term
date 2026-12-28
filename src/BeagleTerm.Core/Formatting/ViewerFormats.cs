@@ -72,6 +72,10 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         // A host without ICU has only the invariant culture, whose month-first date would mislead most of its readers.
         Say(at, GlobalizationFallback.IsActive || Culture.Name.Length == 0 ? "yyyy-MM-dd" : Culture.DateTimeFormat.ShortDatePattern);
 
+    /// <summary>A number the way the viewer writes it, "1,048,576" or "3,1", with at most <paramref name="decimals"/> decimals.</summary>
+    public string Number(double value, int decimals = 0) =>
+        value.ToString(decimals > 0 ? "#,0." + new string('#', decimals) : "#,0", Culture).Replace('\u202f', '\u00a0');
+
     /// <summary>The zone's offset at that instant, "UTC-6", "UTC+5:30": .NET has no short zone names on every system.</summary>
     public string ZoneLabel(DateTimeOffset at)
     {

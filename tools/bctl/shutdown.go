@@ -84,8 +84,7 @@ func shutdownRefusalText(err error) string {
 
 func runShutdown(c caller, sub string, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	call := func(method string, params map[string]any) (json.RawMessage, int) {
 		raw, err := c.Call(method, params)

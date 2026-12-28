@@ -386,7 +386,7 @@ claude code running, persistent terminal WSL SSH.
   `/compare/`; (from P1) `/use/claude-code-over-ssh/`, `/use/powershell-objects/`, `/blog/`.
 - CTA: Download (label from `release.mjs`: "Download the beta" while the channel is beta).
 - Src: `README.md`; LP Positioning; `site/src/content/docs/guide/features/agents-in-beagleterm.md`;
-  `src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.svelte`, `QuestionQueueDialog.svelte`.
+  `src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.svelte`, `NoticeFrame.svelte`.
 - Remove from `landing.mjs`: the card "Built-in coding agents" (BeagleTerm hosts agents you bring; it
   has no model of its own, `compare/agent-clis.md`); retitle "Coding agents you bring".
 
@@ -615,7 +615,7 @@ linux, bctl install.
   `/guide/features/agents-in-beagleterm/`, `/guide/features/coding-agents/`,
   `/guide/features/phone-access/`; (from P1) `/guide/agents/hooks/`, `/use/claude-code-on-phone/`.
 - Src: `guide/features/background-and-dock.md` (states, attention), `agents-in-beagleterm.md`;
-  `src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.svelte`, `QuestionQueueDialog.svelte`,
+  `src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.svelte`, `NoticeFrame.svelte`,
   `posts/PostCard.svelte`. NEEDS SOURCE: "answer once, cleared everywhere" (LP article 3 outline) — cite
   the code that clears an item on every client before stating it.
 

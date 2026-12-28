@@ -1,5 +1,6 @@
 using System.Management.Automation.Runspaces;
 using System.Reflection;
+using BeagleTerm.Policy;
 using BeagleTerm.PowerShell.Types;
 using PsBash.Core.Runtime;
 using PsBash.Core.Transpiler;
@@ -62,16 +63,18 @@ public sealed class PowerShellHost : IDisposable
         Environment.SetEnvironmentVariable("TEMP", temp.Length == 0 ? "/" : temp);
     }
 
-    // PsBash module path (extracted once per process, shared across all runspaces)
-    private static readonly Lazy<string?> _psBashModulePath = new(() =>
+    // PsBash module path: the install's own files, else extracted once per process. Shared across all runspaces.
+    private static readonly Lazy<(string? Path, string? Error)> _psBashModulePath = new(() =>
     {
         try
         {
-            return ModuleExtractor.ExtractEmbedded();
+            return (ShippedPsBashModule.Find(AppContext.BaseDirectory) ?? ModuleExtractor.ExtractEmbedded(), null);
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            Console.Error.WriteLine($"[ps-bash-runtime] Failed to unpack the module: {ex.GetType().Name}: {ex.Message}");
+            return (null, "BeagleTerm could not unpack its bash commands into your temporary folder" +
+                (ex is UnauthorizedAccessException ? ": Windows does not let it write there." : $" ({ex.GetType().Name})."));
         }
     });
 
@@ -106,6 +109,21 @@ public sealed class PowerShellHost : IDisposable
     /// Error message from the PsBash runtime module import, or null if it loaded successfully.
     /// </summary>
     public string? PsBashLoadError => _psBashLoadError;
+
+    /// <summary>
+    /// Why this session runs in PowerShell's limited mode, in words for the user; null when it doesn't
+    /// (<see cref="PolicyRunspace"/>). Such a session is plain PowerShell: what BeagleTerm adds needs full language.
+    /// </summary>
+    public string? LanguageLimit { get; }
+
+    private int _limitSaid;
+
+    /// <summary>Hands <paramref name="onOutput"/> <see cref="LanguageLimit"/>, if any, once: with the user's first command, as pwsh says it at its start.</summary>
+    public void SayLimitOnce(Action<OutputBlock> onOutput)
+    {
+        if (LanguageLimit is { } limit && Interlocked.Exchange(ref _limitSaid, 1) == 0)
+            onOutput(new OutputBlock { Content = limit, Stream = OutputStream.Warning });
+    }
 
     /// <summary>
     /// Optional sink for construction stage timings, as "stage=milliseconds" pairs.
@@ -169,7 +187,7 @@ public sealed class PowerShellHost : IDisposable
         var issMs = Split();
 
         // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
-        var modulePath = _psBashModulePath.Value;
+        var (modulePath, unpackError) = _psBashModulePath.Value;
         var extractMs = Split();
 
         // Set up proper PSModulePath so PowerShellGet and other modules are available
@@ -179,11 +197,14 @@ public sealed class PowerShellHost : IDisposable
             string.Join(Path.PathSeparator, modulePaths),
             "Module search paths"));
 
-        // Inject caller-provided environment variables (PATH, EDITOR, etc.)
+        // Inject caller-provided environment variables (PATH, EDITOR, etc.). They land in the
+        // PROCESS environment, which every runspace here shares. So never PSBASH_HOME: it says
+        // where THIS host's rc file is, SourcePsBashRc reads it from the argument, and written to
+        // the process it would point every later host at the same home.
         if (environmentVariables != null)
         {
             foreach (var (key, value) in environmentVariables)
-                iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
+                if (key != PsBashHomeVariable) iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
         }
 
         // The host owns the registered services from here on: a service that holds a socket or a
@@ -195,8 +216,8 @@ public sealed class PowerShellHost : IDisposable
         {
             // A host with a user interface, so commands that ask (Read-Host, Get-Credential, -Confirm) are
             // answered by whoever ran them instead of failing outright (BeagleHost).
-            _runspace = RunspaceFactory.CreateRunspace(_beagleHost, iss);
-            _runspace.Open();
+            _runspace = PolicyRunspace.Open(iss, _beagleHost, out var limit);
+            LanguageLimit = limit;
         }
         catch
         {
@@ -281,22 +302,31 @@ public sealed class PowerShellHost : IDisposable
         // Inject job manager and define job functions if provided
         if (jobManager != null)
         {
-            InjectFunctions("__BeagleJobManager", jobManager, "JobFunctions.ps1", "job");
+            // In limited mode PowerShell's own job commands, which these stand in for, stay: but for Start-Job, which needs
+            // a pwsh beside the engine, and there is none in an app that hosts it.
+            if (LanguageLimit is null) InjectFunctions("__BeagleJobManager", jobManager, "JobFunctions.ps1", "job");
+            else Refuse(["Start-Job"]);
         }
 
         // Inject caller-provided services and their PS functions
         if (services != null)
         {
-            foreach (var svc in services)
-                InjectFunctions(svc.VariableName, svc.Service, svc.ScriptFile, svc.Category);
+            if (LanguageLimit is null)
+                foreach (var svc in services)
+                    InjectFunctions(svc.VariableName, svc.Service, svc.ScriptFile, svc.Category);
+            else Refuse(services.Where(s => s.ScriptFile != SmartCdScript).SelectMany(s => CommandNames(LoadEmbeddedScript(s.ScriptFile))));
         }
 
         // Import the PsBash runtime module so transpiled commands can call
         // Invoke-BashGrep, Invoke-BashHead, etc. Silently skipped if extraction fails.
         var injectMs = Split();
 
-        ImportPsBashModule(modulePath);
-        InstallSmartCd();
+        if (LanguageLimit is null)
+        {
+            ImportPsBashModule(modulePath, unpackError);
+            InstallSmartCd();
+        }
+        else _psBashLoadError = LanguageLimit;
         var psbashMs = Split();
 
         // Source ~/.psbashrc (bash, transpiled) into the runspace so the user's
@@ -334,7 +364,7 @@ public sealed class PowerShellHost : IDisposable
         // After the binder, which it wraps: a program that would write straight to the screen runs on the host's
         // terminal when the session gave the runspace one (PsBash.Core.HostTerminal; the daemon's SessionHostTerminal).
         // Inert until a terminal is registered, so a GUI-side or test host is unchanged.
-        var shellSecretsType = InstallHostTerminalLookup();
+        var shellSecretsType = LanguageLimit is null ? InstallHostTerminalLookup() : null;
         InstallSessionSecrets(shellSecretsType, sessionEnvironment is not null);
 
         // Last, so it answers only a name every other lookup left unresolved: a Windows script's curl.exe on a
@@ -373,16 +403,30 @@ public sealed class PowerShellHost : IDisposable
     /// a local host — each is a pipeline — and output arrives as deserialized PSObjects, which the
     /// converters render like any other object. The host owns the runspace from here on.
     /// </summary>
+    /// <param name="busyIn">Set when a command still runs in it: where the session was, as far as it is known. A question
+    /// would wait for that command's end and hold its output back; the folder is read when the command has ended.</param>
     public static PowerShellHost ForRemoteRunspace(Runspace openedRunspace,
-        IObjectTypeConverter[]? converters = null, string? name = null)
+        IObjectTypeConverter[]? converters = null, string? name = null, string? busyIn = null)
     {
         ArgumentNullException.ThrowIfNull(openedRunspace);
         if (openedRunspace.RunspaceStateInfo.State != RunspaceState.Opened)
             throw new InvalidOperationException("The remote runspace is not open");
-        return new PowerShellHost(openedRunspace, converters ?? [], name);
+        return new PowerShellHost(openedRunspace, converters ?? [], name, busyIn);
     }
 
-    private PowerShellHost(Runspace remoteRunspace, IObjectTypeConverter[] converters, string? name)
+    /// <summary>
+    /// Stands in for a session on another computer that is not connected. Its runspace is closed, and a closed one never
+    /// opens again: whatever is sent to it fails, so nothing meant for the other computer can run on this one.
+    /// </summary>
+    /// <param name="cwd">Where the session was there, as far as it is known.</param>
+    public static PowerShellHost NotConnected(string? cwd, IObjectTypeConverter[]? converters = null, string? name = null)
+    {
+        var closed = PolicyRunspace.Open(InitialSessionState.Create());
+        closed.Close();
+        return new PowerShellHost(closed, converters ?? [], name, string.IsNullOrEmpty(cwd) ? "~" : cwd);
+    }
+
+    private PowerShellHost(Runspace remoteRunspace, IObjectTypeConverter[] converters, string? name, string? knownCwd = null)
     {
         Id = Guid.NewGuid().ToString();
         Name = name ?? $"Remote-{Id[..8]}";
@@ -394,8 +438,8 @@ public sealed class PowerShellHost : IDisposable
 
         // The remote side's own location (its home, for a fresh session): no local directory
         // means anything over there.
-        var initialCwd = "~";
-        try
+        var initialCwd = knownCwd ?? "~";
+        if (knownCwd is null) try
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
@@ -758,6 +802,8 @@ public sealed class PowerShellHost : IDisposable
     {
         // ps-bash's Invoke-Bash* functions exist only in a local runspace.
         if (_remoteRunspace) return null;
+        // Refused rather than run as PowerShell, which could read the same line as something else.
+        if (LanguageLimit is not null) return TranspileBashStatic(command) is null ? null : $"throw '{BashInLimitedMode}'";
         if (!_psBashModuleLoaded)
         {
             if (_psBashLoadError != null)
@@ -768,13 +814,17 @@ public sealed class PowerShellHost : IDisposable
         return TranspileBashStatic(command);
     }
 
+    internal const string BashInLimitedMode =
+        "This is a bash command. BeagleTerm runs those with full PowerShell, and this session runs in the limited mode (Constrained Language Mode). " +
+        "Switch the input from bash to PS and use the PowerShell command.";
+
     /// <summary>
     /// Pure transpilation without runtime module check. Used by callers that
     /// do not have access to an instance (e.g., static test helpers).
     /// </summary>
     public static string? TranspileBashStatic(string command)
     {
-        if (PowerShellStage.In(command)) return null;
+        if (PowerShellStage.In(command) || PowerShellAssignment.In(command)) return null;
         try
         {
             var result = BashTranspiler.Transpile(command);
@@ -782,7 +832,8 @@ public sealed class PowerShellHost : IDisposable
             // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
             // command named "NAME=value"), so its transpilation is taken whatever it contains:
             // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
-            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command))
+                && !PowerShellFunction.Defines(command, result))
                 return SessionFolder.Rebase(KeepObjectsForObjectCmdlets(result));
 
             return null;
@@ -819,6 +870,15 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
         PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    // The two kinds of evidence that hold inside a function as well. The third, the native-stdin plumbing, does not:
+    // ps-bash puts it around every program in a function, however the line was written.
+    internal static bool UsesBashCommand(string transpiled) =>
+        SignalPollTrailer.Replace(transpiled, string.Empty).Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    internal static bool UsesBashShellState(string transpiled) =>
+        transpiled.Contains("[PsBash.Cmdlets.BashVariableStore]", StringComparison.Ordinal)
+        || transpiled.Contains("[PsBash.Cmdlets.BashShellState]", StringComparison.Ordinal);
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
@@ -967,13 +1027,13 @@ public sealed class PowerShellHost : IDisposable
     /// the stage timings (psbashExtract / psbashModule) rather than by assumption.
     /// </para>
     /// </summary>
-    private void ImportPsBashModule(string? modulePath)
+    private void ImportPsBashModule(string? modulePath, string? unpackError)
     {
         if (modulePath == null)
         {
             // Embedded extraction failed — fall back to a host-installed (PSGallery) module
             // so ps-bash commands still work where one happens to be present.
-            _psBashLoadError = "PsBash runtime module extraction failed";
+            _psBashLoadError = unpackError;
             LoadPsBash();
             _psBashModuleLoaded = false;
             return;
@@ -997,10 +1057,20 @@ public sealed class PowerShellHost : IDisposable
                 ps.Invoke();
                 ps.Commands.Clear();
             }
-            ps.AddCommand("Import-Module").AddParameter("Name", modulePath);
-            ps.Invoke();
+            ps.AddCommand("Import-Module").AddParameter("Name", modulePath).AddParameter("PassThru");
+            var imported = ps.Invoke();
             ps.Commands.Clear();
-            ps.Commands.Clear();
+            // Import-Module reports a refusal (an execution policy, a blocked file) on the error stream and returns.
+            // Without a module every bash command would then fail one by one, with nothing having said why.
+            foreach (var error in ps.Streams.Error)
+                Console.Error.WriteLine($"[ps-bash-runtime] import: {error}");
+            if (imported.Count == 0)
+            {
+                var first = ps.Streams.Error.FirstOrDefault();
+                _psBashLoadError = PowerShellBlock.Explain(first) ?? first?.Exception?.Message ?? "PowerShell did not load the module and gave no reason.";
+                _psBashModuleLoaded = false;
+                return;
+            }
 
             // ps-bash drops the psm1's Invoke-BashGrep / Invoke-BashSed function proxies in its own
             // host. They exist for DIRECT PowerShell calls (keeping the binder out of a repeated
@@ -1018,10 +1088,13 @@ public sealed class PowerShellHost : IDisposable
         catch (Exception ex)
         {
             _psBashModuleLoaded = false;
-            _psBashLoadError = ex.Message;
+            _psBashLoadError = PowerShellBlock.WithExplanation(ex.Message, (ex as System.Management.Automation.RuntimeException)?.ErrorRecord);
             Console.Error.WriteLine($"[ps-bash-runtime] Failed to import module: {ex.Message}");
         }
     }
+
+    /// <summary>Overrides the home folder <c>.psbashrc</c> is read from, as in ps-bash.</summary>
+    private const string PsBashHomeVariable = "PSBASH_HOME";
 
     /// <summary>
     /// The <c>~/.psbashrc</c> a host constructed with <paramref name="environmentVariables"/>
@@ -1036,14 +1109,14 @@ public sealed class PowerShellHost : IDisposable
         // racing on a shared process-level variable.
         string home;
         if (environmentVariables != null
-            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
+            && environmentVariables.TryGetValue(PsBashHomeVariable, out var injectedHome)
             && !string.IsNullOrEmpty(injectedHome))
         {
             home = injectedHome;
         }
         else
         {
-            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
+            home = Environment.GetEnvironmentVariable(PsBashHomeVariable)
                 ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         }
         return Path.Combine(home, ".psbashrc");
@@ -1328,6 +1401,39 @@ public sealed class PowerShellHost : IDisposable
             {
                 Console.Error.WriteLine($"Error defining {suiteName} functions: {error}");
             }
+        }
+    }
+
+    // The smart cd only stands in front of PowerShell's own cd, which stays as it is.
+    private const string SmartCdScript = "SmartCdFunctions.ps1";
+
+    /// <summary>
+    /// In limited mode BeagleTerm's functions are not defined, and neither are the objects they work with. Their
+    /// <paramref name="names"/> (ours, never a user's text) answer with the reason, instead of "not recognized".
+    /// </summary>
+    internal void Refuse(IEnumerable<string> names)
+    {
+        var why = "'" + LanguageLimit!.Replace("'", "''") + "'";
+        var script = string.Concat(names.Select(name => $"function global:{name} {{ throw {why} }}\n"));
+        if (script.Length == 0) return;
+
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddScript(script);
+        ps.Invoke();
+        foreach (var error in ps.Streams.Error) Console.Error.WriteLine($"[limited mode] {error}");
+    }
+
+    /// <summary>The functions and aliases that one of our scripts defines.</summary>
+    internal static IEnumerable<string> CommandNames(string script)
+    {
+        foreach (var part in System.Management.Automation.Language.Parser.ParseInput(script, out _, out _).FindAll(static _ => true, searchNestedScriptBlocks: false))
+        {
+            if (part is System.Management.Automation.Language.FunctionDefinitionAst function) yield return function.Name;
+            // Set-Alias -Name x -Value y
+            if (part is System.Management.Automation.Language.CommandAst { CommandElements: [_, System.Management.Automation.Language.CommandParameterAst { ParameterName: "Name" },
+                    System.Management.Automation.Language.StringConstantExpressionAst alias, ..] } command && command.GetCommandName() == "Set-Alias")
+                yield return alias.Value;
         }
     }
 

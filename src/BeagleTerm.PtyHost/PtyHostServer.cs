@@ -37,13 +37,22 @@ internal sealed class PtyHostServer
     private readonly ConcurrentDictionary<HostClient, byte> _clients = new();
     private readonly CancellationTokenSource _stop = new();
     private int _nextSession;
-    private DateTime _idleSince = DateTime.UtcNow;
+    private readonly IdleTime _idleTime;
+    private readonly ITerminalSource? _source;
+    // Whether the host ends and whether a terminal is opened are decided under one lock, so none is opened into a host that goes.
+    private readonly Lock _life = new();
+    private int _opening;
+    private bool _ending;
 
-    public PtyHostServer(string pipe, BoundedLineLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null)
+    /// <param name="source">Where the terminals come from; null: pseudoconsoles of this computer.</param>
+    public PtyHostServer(string pipe, BoundedLineLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null,
+        ITerminalSource? source = null)
     {
+        _source = source;
         _pipe = pipe;
         _log = log;
         _idle = idle;
+        _idleTime = new IdleTime(TimeProvider.System, idle);
         _protocol = protocol;
         _features = features;
         _longestWait = longestWait ?? RingRoom.Longest;
@@ -86,6 +95,7 @@ internal sealed class PtyHostServer
             server = Listen(first: false);
             var client = new HostClient(accepted, _log);
             _clients[client] = 0;
+            _idleTime.Used();
             _ = ServeAsync(client);
         }
         await idleWatch.ConfigureAwait(false);
@@ -107,8 +117,11 @@ internal sealed class PtyHostServer
         {
             try { await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-            if (!_sessions.IsEmpty || !_clients.IsEmpty) { _idleSince = DateTime.UtcNow; continue; }
-            if (DateTime.UtcNow - _idleSince < _idle) continue;
+            lock (_life)
+            {
+                if (!_idleTime.IsOver(inUse: _opening > 0 || !_sessions.IsEmpty || !_clients.IsEmpty || _source?.Busy == true)) continue;
+                _ending = true;
+            }
             _log.Write($"no terminals and no session server for {_idle.TotalSeconds:0}s; exiting");
             _stop.Cancel();
         }
@@ -145,8 +158,13 @@ internal sealed class PtyHostServer
         finally
         {
             // Detach, never end: the client's terminals belong to whichever session server comes next.
+            _idleTime.Used();
             _clients.TryRemove(client, out _);
-            foreach (var session in _sessions.Values) session.DetachIf(client);
+            foreach (var session in _sessions.Values)
+            {
+                session.DetachIf(client);
+                if (session.CloseIfOnlyKnownTo(client)) _log.Write($"session {session.Id}: {client.Name} left before it wrote a note; ended it");
+            }
             client.Dispose();
             _log.Write($"client {client.Name} gone");
         }
@@ -170,6 +188,12 @@ internal sealed class PtyHostServer
                         ["hostBuild"] = typeof(PtyHostServer).Assembly.GetName().Version?.ToString(),
                     });
                     _log.Write($"client {client.Name} connected");
+                    break;
+
+                case "spawn" when _source is not null:
+                    BeginOpening(_source);
+                    // Not waited for: the keys of the terminals that are open already come over the same pipe.
+                    _ = OpenFromSourceAsync(_source, client, req, msg);
                     break;
 
                 case "spawn" when msg["stdio"]?.GetValue<bool>() == true:
@@ -196,18 +220,7 @@ internal sealed class PtyHostServer
 
                 case "spawn":
                 {
-                    var options = new PtyOptions
-                    {
-                        Name = msg["name"]?.GetValue<string>(),
-                        App = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app"),
-                        CommandLine = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [],
-                        VerbatimCommandLine = msg["verbatim"]?.GetValue<bool>() ?? false,
-                        Cwd = msg["cwd"]?.GetValue<string>() ?? Environment.CurrentDirectory,
-                        Cols = msg["cols"]?.GetValue<int>() ?? 80,
-                        Rows = msg["rows"]?.GetValue<int>() ?? 24,
-                        InheritEnvironment = msg["inheritEnv"]?.GetValue<bool>() ?? true,
-                        Environment = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [],
-                    };
+                    var options = OptionsOf(msg, Environment.CurrentDirectory);
                     _log.Write($"spawning {CommandLog.Name(options.App, options.CommandLine)} for {client.Name}");
                     IPtyConnection pty;
                     try { pty = await PtyProvider.SpawnAsync(options, _stop.Token).ConfigureAwait(false); }
@@ -303,7 +316,8 @@ internal sealed class PtyHostServer
                 }
 
                 default:
-                    if (req is not null) ReplyError(client, req, $"unknown op '{op}'");
+                    if (_source is not null && op is not null) _ = AskSourceAsync(_source, client, req, op, msg);
+                    else if (req is not null) ReplyError(client, req, $"unknown op '{op}'");
                     break;
             }
         }
@@ -311,6 +325,83 @@ internal sealed class PtyHostServer
         {
             _log.Write($"{op} for {client.Name} failed: {ex.GetType().Name}: {ex.Message}");
             if (req is not null) ReplyError(client, req, ex.Message);
+        }
+    }
+
+    private static PtyOptions OptionsOf(JsonObject msg, string defaultFolder) => new()
+    {
+        Name = msg["name"]?.GetValue<string>(),
+        App = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app"),
+        CommandLine = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [],
+        VerbatimCommandLine = msg["verbatim"]?.GetValue<bool>() ?? false,
+        Cwd = msg["cwd"]?.GetValue<string>() ?? defaultFolder,
+        Cols = msg["cols"]?.GetValue<int>() ?? 80,
+        Rows = msg["rows"]?.GetValue<int>() ?? 24,
+        InheritEnvironment = msg["inheritEnv"]?.GetValue<bool>() ?? true,
+        Environment = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [],
+    };
+
+    private void BeginOpening(ITerminalSource source)
+    {
+        lock (_life)
+        {
+            if (_ending) throw new InvalidOperationException("the host is ending");
+            if (_sessions.Count + _opening >= source.MaxTerminals)
+                throw new TooManyTerminalsException($"{source.MaxTerminals} terminals are open on this connection, the most it holds. Close one of them first.");
+            _opening++;
+        }
+    }
+
+    private async Task OpenFromSourceAsync(ITerminalSource source, HostClient client, long? req, JsonObject msg)
+    {
+        try
+        {
+            var options = OptionsOf(msg, "");
+            var pty = await source.OpenAsync(options, _stop.Token).ConfigureAwait(false);
+            var id = (uint)Interlocked.Increment(ref _nextSession);
+            var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, opener: client);
+            _sessions[id] = session;
+            session.Attach(client, 0, Acks(msg));
+            session.Start();
+            // Opening may take minutes. Whoever asked and left meanwhile never hears its number, and without a note no other session
+            // server finds it: it would run on unseen. Looked at after the session is listed: a client is taken off the list before
+            // its sessions are looked through, so one that leaves from here on ends it there, until it has written a note.
+            // tests/Statewalk/models/checked/remote-terminal-unnoted.kdl
+            if (!_clients.ContainsKey(client))
+            {
+                if (!session.CloseIfOnlyKnownTo(client)) return;
+                _log.Write($"session {id} opened after {client.Name} had left; ended it");
+                return;
+            }
+            Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
+            session.Ready(client);
+            _log.Write($"opened session {id} for {client.Name}");
+        }
+        catch (Exception ex)
+        {
+            _log.Write($"opening a terminal for {client.Name} failed: {ex.GetType().Name}");
+            if (req is not null) ReplyError(client, req, ex.Message, (ex as IRefusalForUser)?.Reason);
+        }
+        finally
+        {
+            lock (_life) _opening--;
+        }
+    }
+
+    private async Task AskSourceAsync(ITerminalSource source, HostClient client, long? req, string op, JsonObject msg)
+    {
+        try
+        {
+            var reply = await source.AskAsync(op, msg, _stop.Token).ConfigureAwait(false);
+            if (req is null) return;
+            if (reply is null) ReplyError(client, req, $"unknown op '{op}'");
+            else Reply(client, req, op, reply);
+        }
+        catch (Exception ex)
+        {
+            // The type only: such a request may carry a password.
+            _log.Write($"a request of {client.Name} to the terminals' source failed: {ex.GetType().Name}");
+            if (req is not null) ReplyError(client, req, "the request failed");
         }
     }
 
@@ -333,8 +424,18 @@ internal sealed class PtyHostServer
         client.Queue(PtyHostFrames.Control(body));
     }
 
-    private static void ReplyError(HostClient client, long? req, string message) =>
-        client.Queue(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
+    /// <param name="reason">Given when the message is for the user (<see cref="IRefusalForUser"/>).</param>
+    private static void ReplyError(HostClient client, long? req, string message, string? reason = null)
+    {
+        var error = new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message };
+        if (reason is not null) error["reason"] = reason;
+        client.Queue(PtyHostFrames.Control(error));
+    }
+}
+
+internal sealed class TooManyTerminalsException(string message) : Exception(message), IRefusalForUser
+{
+    public string Reason => "TooManyTerminals";
 }
 
 /// <summary>One connected session server. Frames are written one at a time.</summary>
@@ -426,6 +527,7 @@ internal sealed class HostSession
     internal const int RingBytes = 1024 * 1024;
 
     private readonly IPtyConnection _pty;
+    private readonly ITerminalWithState? _stateful;
     private readonly BoundedLineLog _log;
     private readonly ErrorOutputAllowance _errorOutput = new();
     private readonly Action<HostSession> _forget;
@@ -439,6 +541,8 @@ internal sealed class HostSession
     private long _end;
     private long _lastOutputAt;
     private HostClient? _attached;
+    // Of a terminal on another computer: who opened it, until there is a note or another client has it. It ends with that one.
+    private HostClient? _onlyKnownTo;
     // False from an attach until its reply has been sent: output must not reach a client before the reply
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
@@ -466,13 +570,16 @@ internal sealed class HostSession
     private int _closed;
     private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false,
+        HostClient? opener = null)
     {
+        _onlyKnownTo = opener;
         _room = new RingRoom(_clock, RingBytes, longestWait);
         _lastOutputAt = _clock.GetTimestamp();
         Id = id;
         Stdio = stdio;
         _pty = pty;
+        _stateful = pty as ITerminalWithState;
         Cols = cols;
         Rows = rows;
         _log = log;
@@ -491,6 +598,7 @@ internal sealed class HostSession
     public void Start()
     {
         _pty.ProcessExited += OnExited;
+        if (_stateful is not null) _stateful.StateChanged = SendState;
         if (UnheardExit.Of(_pty) is not null) OnExited(this, null);
         _ = Task.Run(ReadLoopAsync);
         _ = Task.Run(InputLoopAsync);
@@ -512,6 +620,7 @@ internal sealed class HostSession
             gap = from < start;
             offset = Math.Clamp(from, start, _end);
             _attached = client;
+            if (_onlyKnownTo != client) _onlyKnownTo = null;
             _ready = false;
             _sentTo = offset;
             _takenTo = offset;
@@ -535,6 +644,21 @@ internal sealed class HostSession
             _ready = true;
             var (no, kicks) = (_attachNo, _kick.Reader);
             _ = Task.Run(() => SendLoopAsync(client, no, kicks));
+        }
+        SendState();
+    }
+
+    /// <summary>
+    /// Tells the holder the terminal's state (<see cref="ITerminalWithState"/>): at each change, and once per attach. Read and
+    /// put in the client's line of writes under one lock, so the last one sent is the last one there was.
+    /// </summary>
+    private void SendState()
+    {
+        if (_stateful is null) return;
+        lock (_lock)
+        {
+            if (!_ready || _attached is not { } client || _stateful.State is not { } state) return;
+            _ = client.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "state", ["session"] = Id, ["state"] = state }));
         }
     }
 
@@ -563,6 +687,15 @@ internal sealed class HostSession
         if (wrong is not null) _log.Write(wrong);
     }
 
+    /// <summary>Ends the terminal when <paramref name="client"/>, which has gone, opened it and nobody else can find it. False when it stays.</summary>
+    public bool CloseIfOnlyKnownTo(HostClient client)
+    {
+        lock (_lock)
+            if (_onlyKnownTo != client) return false;
+        Close();
+        return true;
+    }
+
     public void DetachIf(HostClient client)
     {
         lock (_lock)
@@ -583,6 +716,7 @@ internal sealed class HostSession
         {
             if (_attached != client) return false;
             _note = note;
+            if (note is { Length: > 0 }) _onlyKnownTo = null;
             return true;
         }
     }
@@ -616,7 +750,8 @@ internal sealed class HostSession
     /// </summary>
     private (int Sid, HashSet<int> Groups) SessionGroups()
     {
-        if (Stdio || _pty.HasExited) return (0, []);
+        // A program of another computer has no process group here, and its number may be someone else's.
+        if (Stdio || _stateful is not null || _pty.HasExited) return (0, []);
         try
         {
             var sid = _pty.Pid;
@@ -815,7 +950,7 @@ internal sealed class HostSession
             _endAtExit = _end;
             _exitedAt = _clock.GetTimestamp();
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
-            _exitSignal = e?.ExitSignal ?? 0;
+            _exitSignal = e?.ExitSignal ?? _pty.ExitSignal;
         }
         string leftOut;
         lock (_errorOutput) leftOut = _errorOutput.LeftOut();

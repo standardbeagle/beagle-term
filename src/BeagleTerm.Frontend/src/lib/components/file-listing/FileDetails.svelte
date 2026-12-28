@@ -37,7 +37,7 @@
   <div class="fl-details-kind">{kindLabel(entry)}</div>
   {#if compact}
     <div class="fl-details-line">
-      {#if !entry.isDir && entry.sizeNum}{@render fileSize(entry)} · {/if}{#if when}<span title={entry.dateFull}>{when}</span>{/if}{#if entry.perms} · {@render filePerms(entry)}{/if}
+      {#if !entry.isDir && entry.sizeNum}{@render fileSize(entry)} ·{' '}{/if}{#if when}<span title={entry.dateFull}>{when}</span>{/if}{#if entry.perms}{' '}· {@render filePerms(entry)}{/if}
     </div>
   {:else}
     <dl class="fl-details">

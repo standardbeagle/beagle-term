@@ -1,0 +1,135 @@
+// When a question written into the text of an agent's update leaves "Needs you" (InboxRule.AsksInWords, IsOpen, ForPost;
+// PostStore.Cleared; NeedsYou.Of). The update has no options to choose from: its title, its summary or its last line ends on a
+// question mark, or its poster says that the choice is the user's.
+//
+// Such an update used to be news like any other: opening it, or two seconds of its terminal on the screen, made it read, and with
+// that it was on no list, in the window and on the phone, while its agent went on waiting.
+//
+// The protection: it is listed until the user answers it (a reply to it, or typing in its terminal, opened before or not) or puts
+// it away ("Mark read", "Clear", dismiss). Being seen says nothing about it, nor does an answer to something else its terminal
+// asked. What asks nothing is not listed at all, and is done
+// with once it was seen: the second update here.
+//
+// Safety: while it asks it is listed (`asking-is-listed`), and once it was answered or put away it is not (`settled-is-gone`).
+// The unprotected variants: read is done with, as it was (variant `unprotected`), statewalk check finds opens; and
+// typing answers only what was not opened yet (variant `typed-later`), it finds opens, typesLater; and
+// an answer to the terminal's other question takes this one with it (variant `another`), it finds
+// answersAnother.
+//
+// Not here: what becomes of it when its terminal ends (reply-has-a-hearer.kdl: one that was read is closed, for nobody hears an
+// answer), and a message of kind `action` with nothing to press, which only a reply ends (InboxFollowTests).
+//
+// Driven (tests/Statewalk/Driver/Follow/QuestionInWordsDriver.cs): notice.post {kind: update} twice and one with options, from one terminal; post.read,
+// post.answer and post.dismiss from the window; a look and typing through InboxFollow, on a clock of the scenario's own.
+// Observed: the post, and whether both the host's list (project.attention) and the word the phone goes by (`needsYou`) have it.
+model "question-in-words"
+fixture "a-question-in-words"
+
+actor "user" role="user"
+
+machine "Question" {
+    state "Asking" initial=#true observe="open, and nobody has answered it or put it away"
+    state "Answered" terminal=#true observe="closed as answered"
+    state "PutAway" terminal=#true observe="taken off the lists by the user, unanswered"
+    state "Dismissed" terminal=#true observe="deleted by the user"
+    instance "q"
+
+    action "types" environment=#true description="the user types in its terminal, and has not opened it" {
+        move from="Asking" to="Answered"
+        roles "user"
+        requires "s is Unseen" bound=#true
+        effect instance="s" from="Unseen" to="Seen"
+        effect instance="n" from="Unread" to="Read"
+        effect instance="l" from="Listed" to="Gone"
+    }
+    action "typesLater" environment=#true description="the user types in its terminal after they opened it, or put it away" {
+        move from="Asking" to="Answered"
+        move from="PutAway" to="Answered"
+        roles "user"
+        requires "s is Seen" bound=#true
+        effect instance="n" from="Unread" to="Read"
+        effect instance="l" from="Listed" to="Gone"
+    }
+    action "replies" environment=#true description="post.answer {text}, from the window or the phone" {
+        move from="Asking" to="Answered"
+        move from="PutAway" to="Answered"
+        roles "user"
+        effect instance="s" from="Unseen" to="Seen"
+        effect instance="n" from="Unread" to="Read"
+        effect instance="l" from="Listed" to="Gone"
+    }
+    action "putsAway" environment=#true description="post.read {clear}: Mark read or Clear" {
+        move from="Asking" to="PutAway"
+        roles "user"
+        effect instance="s" from="Unseen" to="Seen"
+        effect instance="l" from="Listed" to="Gone"
+    }
+    action "dismisses" environment=#true description="post.dismiss" {
+        move from="Asking" to="Dismissed"
+        move from="PutAway" to="Dismissed"
+        roles "user"
+        effect instance="s" from="Unseen" to="Seen"
+        effect instance="l" from="Listed" to="Gone"
+    }
+}
+
+machine "Seen" {
+    state "Unseen" initial=#true terminal=#true observe="its readAt is empty"
+    state "Seen" terminal=#true observe="it has a readAt, or was dismissed"
+    instance "s"
+
+    action "opens" environment=#true description="post.read: opened, in the window or on the phone" {
+        move from="Unseen" to="Seen"
+        roles "user"
+        requires "q is Asking" bound=#true
+    }
+}
+
+machine "News" {
+    state "Unread" initial=#true terminal=#true observe="the update that asks nothing: not read, and not under Needs you"
+    state "Read" terminal=#true observe="read, and not under Needs you"
+    instance "n"
+
+    action "looks" environment=#true description="the terminal of both is on the screen for the dwell of a look: that reads the news, and not the question" {
+        move from="Unread" to="Read"
+        move from="Read" to="Read"
+        roles "user"
+    }
+}
+
+machine "Another" {
+    state "Waits" initial=#true terminal=#true observe="the same terminal's other question, with options, is open"
+    state "Told" terminal=#true observe="it was answered"
+    instance "a"
+
+    action "answersAnother" environment=#true description="post.answer to the other question: this one is not answered by it" {
+        move from="Waits" to="Told"
+        roles "user"
+        effect instance="n" from="Unread" to="Read"
+    }
+}
+
+machine "NeedsYou" {
+    state "Listed" initial=#true terminal=#true observe="under Needs you, in the host's list and by the word the phone goes by"
+    state "Gone" terminal=#true observe="in neither"
+    instance "l"
+}
+
+invariant "asking-is-listed" "not (q is Asking and l is Gone)"
+invariant "settled-is-gone" "not (q in (Answered, PutAway, Dismissed) and l is Listed)"
+
+variant "unprotected" expect="asking-is-listed" description="opening it takes it off the lists, as reading an update did" {
+    add "Seen.opens" {
+        effect instance="l" from="Listed" to="Gone"
+    }
+}
+
+variant "another" expect="asking-is-listed" description="an answer to the other question counts as typing in the terminal" {
+    add "Another.answersAnother" {
+        effect instance="l" from="Listed" to="Gone"
+    }
+}
+
+variant "typed-later" expect="settled-is-gone" description="typing in its terminal does nothing to one that was opened before" {
+    remove "Question.typesLater" "effect" instance="l" from="Listed"
+}

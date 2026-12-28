@@ -7,7 +7,7 @@
 //   daemon finds q in the file and the answer reaches its sender, or no longer has it (the newest 4096 read ones are
 //   kept) and refuses the answer (no-recipient): the mate names its recipient. Before (2026-12-17),
 //   both daemons minted m1, m2, … and n took q's id after an upgrade: the answer went to n's sender
-//   (unprotected/mailbox-ids-sequential.kdl). Seen on the hub: the daemon log reuses m1..m3 after 14:51's upgrade.
+//   (variant `sequential`). Seen on the hub: the daemon log reuses m1..m3 after 14:51's upgrade.
 // Checked only: the handler tests (MessageRpcTests: a reply to a message from before a restart, kept and not kept; ProcessMailboxesTests:
 // ids from two lifetimes) drive the same interleaving through two real stores.
 model "mailbox-ids"
@@ -83,3 +83,20 @@ machine "Answer" {
 
 // An answer reaches the asker or is refused; it is never delivered to someone else.
 invariant "answers-never-misrouted" "not (a is Misrouted)"
+
+variant "sequential" expect="answers-never-misrouted" description="(ids m1, m2, … from every daemon) — must FAIL" {
+    remove "Answer.replyAfterUpgrade"
+    remove "Answer.replyAfterUpgradeForgotten"
+    add "Answer" {
+        action "replyAfterUpgradeNoClash" description="sequential ids, and the new daemon has not minted q's number yet" {
+            move from="Unsent" to="ToLead"
+            roles "reader"
+            requires "q is Read and d is Second and not (n is NewDaemon)"
+        }
+        action "replyAfterUpgradeClash" description="sequential ids: the new daemon's first message took q's number (m1)" {
+            move from="Unsent" to="Misrouted"
+            roles "reader"
+            requires "q is Read and d is Second and n is NewDaemon"
+        }
+    }
+}

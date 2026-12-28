@@ -45,20 +45,35 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:update", p => RelayAsync("backlog:update", "backlog.update", p, UpdateArgs));
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
+        register("backlog:limit", p => RelayAsync("backlog:limit", "backlog.limit", p,
+            args => args.TryGetProperty("most", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetInt32(out var most) ? new() { ["most"] = most } : null));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
+        register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
+        register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, StartArgs));
+        register("backlog:answerPlan", p => RelayAsync("backlog:answerPlan", "backlog.answerPlan", p, AnswerArgs));
+        register("backlog:hold", p => RelayAsync("backlog:hold", "backlog.hold", p, q => FlagArgs(q, "held")));
+        register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, q => FlagArgs(q, "landed")));
+        register("backlog:planSettings", p => RelayAsync("backlog:planSettings", "backlog.planSettings", p, PlanSettingsArgs));
+        register("backlog:choseHost", p => RelayAsync("backlog:choseHost", "backlog.choseHost", p,
+            args => Str(args, "host", 512) is { } host ? new() { ["host"] = host } : null));
         register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
+        register("backlog:updateSource", p => RelayAsync("backlog:updateSource", "backlog.updateSource", p, UpdateSourceArgs));
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
+        register("backlog:branches", p => RelayAsync("backlog:branches", "backlog.branches", p, ProjectArgs));
+        register("backlog:mergeBranch", p => RelayAsync("backlog:mergeBranch", "backlog.mergeBranch", p, BranchArgs));
+        register("backlog:dropBranch", p => RelayAsync("backlog:dropBranch", "backlog.dropBranch", p, DropArgs));
     }
 
     private const int MaxSettings = 16;
     private const int MaxSettingChars = 512;
 
-    /// <summary><c>{project, kind, settings: {name: string}, agent?}</c>, bounded; the daemon and the adapter judge the rest.</summary>
-    private static Dictionary<string, object?>? AddSourceArgs(JsonElement p)
+    private const int MaxModelChars = 64, MaxTagChars = 64, MaxRules = 20;
+
+    /// <summary><c>{project, kind, settings: {name: string}, …}</c> (<see cref="StartInto"/>), bounded; the daemon and the adapter judge the rest.</summary>
+    private Dictionary<string, object?>? AddSourceArgs(JsonElement p)
     {
         if (Str(p, "project", MaxKeyChars) is not { } project || Str(p, "kind", 32) is not { } kind) return null;
-        if (Bad(p, "agent", 16)) return null;
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);
         if (p.TryGetProperty("settings", out var el) && el.ValueKind != JsonValueKind.Null)
         {
@@ -71,9 +86,38 @@ internal sealed class BacklogMessageHandler : IMessageHandler
                 settings[prop.Name] = v;
             }
         }
-        var args = new Dictionary<string, object?> { ["project"] = project, ["kind"] = kind, ["settings"] = settings };
-        if (Str(p, "agent", 16) is { } agent) args["agent"] = agent;
-        return args;
+        return StartInto(p, new() { ["project"] = project, ["kind"] = kind, ["settings"] = settings });
+    }
+
+    private Dictionary<string, object?>? UpdateSourceArgs(JsonElement p) => IdArgs(p) is { } args ? StartInto(p, args) : null;
+
+    /// <summary>
+    /// What a source's items start: <c>{agent?, model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?}</c>. Null
+    /// is the default, and is passed on as one: it is not the same as absent when a source is changed.
+    /// </summary>
+    private Dictionary<string, object?>? StartInto(JsonElement p, Dictionary<string, object?> args)
+    {
+        foreach (var (name, max) in new[] { ("agent", 16), ("model", MaxModelChars), ("effort", 16) })
+        {
+            if (Bad(p, name, max)) return null;
+            if (p.TryGetProperty(name, out _)) args[name] = Str(p, name, max);
+        }
+        if (p.TryGetProperty("rules", out var list) && list.ValueKind != JsonValueKind.Null)
+        {
+            if (list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > MaxRules) return null;
+            var rules = new List<Dictionary<string, object?>>();
+            foreach (var e in list.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object || Str(e, "tag", MaxTagChars) is not { } tag || Str(e, "agent", 16) is not { } agent
+                    || Bad(e, "model", MaxModelChars) || Bad(e, "effort", 16)) return null;
+                rules.Add(new() { ["tag"] = tag, ["agent"] = agent, ["model"] = Str(e, "model", MaxModelChars), ["effort"] = Str(e, "effort", 16) });
+            }
+            args["rules"] = rules;
+        }
+        if (!p.TryGetProperty("skipPermissions", out var skip) || skip.ValueKind == JsonValueKind.Null) return args;
+        if (skip.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+        args["skipPermissions"] = skip.GetBoolean();
+        return Window.Into(args); // only the user's window may turn it on
     }
 
     private static string? Str(JsonElement p, string name, int max) =>
@@ -95,10 +139,78 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     private static Dictionary<string, object?>? IdArgs(JsonElement p) =>
         Str(p, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null;
 
+    /// <summary>With the revision of the plan the user saw.</summary>
+    private static Dictionary<string, object?>? StartArgs(JsonElement p)
+    {
+        if (IdArgs(p) is not { } args || !p.TryGetProperty("revision", out var r) || r.ValueKind != JsonValueKind.Number || !r.TryGetInt32(out var revision)) return null;
+        args["revision"] = revision;
+        return args;
+    }
+
+    private Dictionary<string, object?>? AnswerArgs(JsonElement p)
+    {
+        if (StartArgs(p) is not { } args || Pairs(p, "answers", "question", "answer", MaxAnswers, MaxAnswerChars) is not { Count: > 0 } answers) return null;
+        args["answers"] = answers;
+        return Window.Into(args);
+    }
+
+    private static Dictionary<string, object?>? FlagArgs(JsonElement p, string flag)
+    {
+        if (IdArgs(p) is not { } args || !p.TryGetProperty(flag, out var l) || l.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+        args[flag] = l.GetBoolean();
+        return args;
+    }
+
+    private static Dictionary<string, object?>? PlanSettingsArgs(JsonElement p)
+    {
+        if (PauseArgs(p) is not { } args) return null;
+        if (p.TryGetProperty("onItsOwn", out var on) && on.ValueKind is JsonValueKind.True or JsonValueKind.False) args["onItsOwn"] = on.GetBoolean();
+        if (!p.TryGetProperty("shared", out var told) || told.ValueKind == JsonValueKind.Null) return args;
+        if (Pairs(p, "shared", "path", "merge", MaxSharedFiles, MaxMergeChars) is not { } shared) return null;
+        args["shared"] = shared;
+        return args;
+    }
+
+    private const int MaxAnswers = 20, MaxAnswerChars = 4000, MaxSharedFiles = 100, MaxMergeChars = 500;
+
+    /// <summary>A list of objects with two texts each; null when it is anything else, or too much.</summary>
+    private static List<Dictionary<string, object?>>? Pairs(JsonElement p, string name, string first, string second, int most, int longest)
+    {
+        if (!p.TryGetProperty(name, out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > most) return null;
+        var pairs = new List<Dictionary<string, object?>>();
+        foreach (var e in list.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object || Str(e, first, longest) is not { } a || Str(e, second, longest) is not { } b) return null;
+            pairs.Add(new() { [first] = a, [second] = b });
+        }
+        return pairs;
+    }
+
     private static Dictionary<string, object?>? PauseArgs(JsonElement p)
     {
         if (Bad(p, "project", MaxKeyChars)) return null;
         return Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : new();
+    }
+
+    private const int MaxBranchChars = 512, MaxTipChars = 64, MaxReasonChars = 500;
+
+    private static Dictionary<string, object?>? ProjectArgs(JsonElement p) =>
+        Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : null;
+
+    private static Dictionary<string, object?>? BranchArgs(JsonElement p)
+    {
+        if (ProjectArgs(p) is not { } args || Str(p, "branch", MaxBranchChars) is not { } branch) return null;
+        args["branch"] = branch;
+        return args;
+    }
+
+    /// <summary>With the commit the user saw, and why it is not wanted. As the window's: the record says that the user dropped it.</summary>
+    private Dictionary<string, object?>? DropArgs(JsonElement p)
+    {
+        if (BranchArgs(p) is not { } args || Str(p, "tip", MaxTipChars) is not { } tip || Str(p, "reason", MaxReasonChars) is not { } reason) return null;
+        args["tip"] = tip;
+        args["reason"] = reason;
+        return Window.Into(args);
     }
 
     private static Dictionary<string, object?>? ReorderArgs(JsonElement p)
@@ -128,9 +240,10 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         if (Bad(p, "prompt", MaxPromptChars)) return null;
         var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
+            || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)
             || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars)) return null;
         var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };
-        foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("priority", 16),
+        foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("model", MaxModelChars), ("effort", 16), ("priority", 16),
                      ("title", MaxTitleChars), ("desktop", MaxDesktopChars) })
             if (Str(p, name, max) is { } v) args[name] = v;
         if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)

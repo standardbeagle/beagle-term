@@ -1,7 +1,18 @@
+using BeagleTerm.Networking;
 using Velopack;
 using Velopack.Sources;
 
 namespace BeagleTerm.App.Updates;
+
+/// <summary>
+/// Velopack's downloader over <see cref="SystemProxyHandler"/>. Each address is asked for once: Velopack's own asks again in
+/// lower case after any failure, which for a proxy that refused is a second try at the same refusal.
+/// </summary>
+internal sealed class SystemProxyDownloader(Func<HttpClientHandler>? handler = null) : HttpClientFileDownloader
+{
+    protected override HttpClientHandler CreateHttpClientHandler() => handler?.Invoke() ?? new SystemProxyHandler();
+    protected override Task<T> TryDownloadThenLowercase<T>(Func<string, Task<T>> downloadFunc, string url) => downloadFunc(url);
+}
 
 internal sealed class VelopackUpdateEngine : IUpdateEngine
 {
@@ -28,7 +39,7 @@ internal sealed class VelopackUpdateEngine : IUpdateEngine
     /// </summary>
     internal static IUpdateSource CreateSource(string? feedBaseOverride)
     {
-        var downloader = new SignedFeedDownloader(new HttpClientFileDownloader(), new UpdateFeedVerifier());
+        var downloader = new SignedFeedDownloader(new SystemProxyDownloader(), new UpdateFeedVerifier());
         return string.IsNullOrWhiteSpace(feedBaseOverride)
             ? new GithubSource(UpdateTrust.ReleasesRepoUrl, accessToken: null, prerelease: true, downloader)
             : new SimpleWebSource(feedBaseOverride, downloader);

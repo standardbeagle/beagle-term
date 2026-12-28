@@ -82,22 +82,27 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>What ran when a daemon went without a word, or with the computer (<see cref="Shutdown.RestartRecord"/>).</summary>
+    internal Shutdown.RestartRecord? RestartRecord { get; set; }
+
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
     /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
-    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<LeftTerminals>? LeftRunning { get; set; }
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
-    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
-        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left ? StillRunningWire(left) : null;
+
+    private static object? StillRunningWire(LeftTerminals left) => left.Any
+        ? new { ids = left.StillRunning, unnamed = left.Unnamed, remoteIds = left.Remote, unnamedRemote = left.UnnamedRemote } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
     /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
     /// </summary>
-    internal DetachedShellRetention ShellRetention { get; } = DetachedShellRetention.FromEnvironment();
+    internal DetachedShellRetention ShellRetention { get; } = new();
 
     // The daemon's client registry, to ask whether a manager's holder is still a live holder
     // (ServerClient.IsLiveHolder). Null (some tests): every attached holder counts as live.
@@ -133,6 +138,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        Register("sm.reconnect", RpcWork.Plumbing, HandleSmReconnect);
+        Register("sm.cancelReconnect", RpcWork.Plumbing, HandleSmCancelReconnect);
         RegisterPrompts();
         RegisterEnhanced();
         RegisterResetForTests(instance);
@@ -216,6 +223,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var previousOwner = sm.ClientId;
         var wasLiveForeign = LiveHolderOf(sm) is { } holder
             && !string.Equals(holder, client.Id, StringComparison.Ordinal);
+        if (sm.GuardedBy == OwnershipGuard.ReturningWindow) client.TakeForReturningWindow(sm.ReturnClock);
         sm.Reattach(client.Id);
         sm.BindNotificationClient(client);
         if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal))
@@ -245,6 +253,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     {
         if (request.GetStringParam("claudeTui") is { } claudeTui)
             sm.ClaudeTuiSetting = claudeTui;
+        if (request.GetStringParam("claudeThreads") is { } claudeThreads)
+            sm.ClaudeThreadsSetting = claudeThreads;
     }
 
     /// <summary>
@@ -276,7 +286,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // still live and holding it must be named in `force`, exactly as sm.attach demands:
             // otherwise a restore or rebind in one window reclaims a shell another window
             // deliberately adopted, and two windows' reconnect loops trade it back and forth.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(existing), cancellationToken))
+            await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(existing), client, request, cancellationToken);
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, existing), cancellationToken))
+                return;
+
+            // One an earlier server had open is connected in place, with its terminals, or the window hears why not.
+            if (existing.WaitingFor is not null && !await ConnectWaitingAsync(client, request, existing, connectionKind, connectionUri, cancellationToken))
                 return;
 
             // Hand the manager over from whoever held it.
@@ -285,6 +300,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ApplySmartCd(request);
 
             var envInfo = existing.GetEnvironmentInfo();
+            var told = existing.TakeRemoteLoss();
             await client.WriteResponseAsync(request.Id, new
             {
                 sessionManagerId = existing.Id,
@@ -295,6 +311,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
+                psRemote = RemoteWire(existing, told),
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
@@ -302,6 +319,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
+            if (client.IsFaulted) existing.KeepRemoteLoss(told);
+            existing.RetryRemoteIfDown(); // after the reply, which introduces the session its states are about
             return;
         }
 
@@ -578,7 +597,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
+        var continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord);
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -601,7 +622,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable,
+                ended = await EndedAsync(request.GetParam("resumeFor"), sm: null, continuable, cancellationToken),
             }, cancellationToken);
             return;
         }
@@ -629,6 +651,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             lost = Array.Empty<object>(),
             stillRunning,
             lostWithHost = PtyHost.LostWithHost.Wire(),
+            ended = await EndedAsync(request.GetParam("resumeFor"), sm, continuable, cancellationToken),
         }, cancellationToken);
     }
 
@@ -833,18 +856,6 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        // A re-run of a command a stop or replace cut off (sm.getHistory's `rerun`): it takes the ledger's record, once
-        // — a second window asking is refused — and the timeline says what this run is before its command entry.
-        if (request.GetStringParam("rerunOf") is { } rerunOf)
-        {
-            if (BeginRerun(Ledger, sm.Console, rerunOf) is null)
-            {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "That command is no longer waiting to be re-run", new { reason = "rerun-gone" }, cancellationToken);
-                return;
-            }
-        }
-
         // cwd is applied INSIDE the command's turn on the runspace (ExecuteAsync syncCwd), not
         // here: here is before the exec gate, and a second command typed while the first runs
         // would put its Set-Location on a busy runspace.
@@ -857,6 +868,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             Command = command,
             Enhanced = enhanced,
+            Succeeded = PersonsTask?.Invoke(client, request),
             // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
             // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
             ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
@@ -961,7 +973,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
             // to run commands on (its holder id travels in the error data, for an informed
             // `force`).
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
+            await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(sm), client, request, ct);
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
                 return false;
 
             var previous = sm.ClientId;
@@ -988,6 +1001,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         => sm.DisconnectedAt is null
             && (_clients is null || ServerClient.IsLiveHolderId(_clients, sm.ClientId))
             ? sm.ClientId : null;
+
+    /// <summary>
+    /// Whom a claim of <paramref name="sm"/> is refused for: its live holder, or the window it is kept for after a live upgrade when
+    /// a terminal's program asks. The window claims it before it has said what it is, so a client that shows no token is let in.
+    /// </summary>
+    private string? HolderToAsk(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm)
+    {
+        CallerIdentity.Of(client, request);
+        return LiveHolderOf(sm)
+            ?? (client.IsProcessCaller && sm.GuardedBy == OwnershipGuard.ReturningWindow ? OwnershipGuard.ReturningWindow : null);
+    }
 
     /// <summary>Fixed public text: a manager <c>sm.attach</c> cannot hand on under a stable key.</summary>
     internal const string NotAttachableMessage =
@@ -1055,7 +1079,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
+        await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(sm), client, request, ct);
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
             return;
 
         var previous = sm.ClientId;
@@ -1085,11 +1110,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
+            // The loss stays the tab's to tell: the window that adopts this shell connects its tab next.
+            psRemote = RemoteWire(sm, sm.RemoteLoss),
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
+        sm.RetryRemoteIfDown();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
@@ -1124,6 +1152,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         "stays busy until it ends; commands sent meanwhile wait behind it. Stopping the session " +
         "gives it up: queued commands fail, and the next connect starts a fresh session.";
 
+    /// <summary>Public text for a command that ended because <c>sm.stop</c> gave its runspace up. Fixed (security rule 3).</summary>
+    internal const string StoppedMessage = "The session was stopped while this command was running.";
+
     /// <summary>
     /// Public text for a running execution that was still unsettled when <c>sm.stop</c> /
     /// <c>sm.disconnect</c> gave its runspace up (it would not stop). Fixed (security rule 3).
@@ -1136,7 +1167,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// The ONE terminal report of an execution: the transcript's Complete entry (with an error
     /// entry first, when there is one) and the matching <c>sm.error</c> / <c>sm.complete</c>.
     /// Whoever claims <see cref="SmExecutionRecord.TrySettle"/> first reports; everyone after is a
-    /// no-op. Never throws: a completion that cannot be written must not fault a drain loop.
+    /// no-op, and so is an <paramref name="abandoned"/> report of a command that has ended meanwhile. Never throws: a completion that cannot be written must not fault a drain loop.
     /// </summary>
     private async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
         string executionId, int exitCode, string? error = null, bool cancelled = false,
@@ -1175,6 +1206,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     var console = sm.Console;
                     error = Secrets.SecretText.RedactOrNull(error);
                     if (error is not null) console.AppendError(error, executionId);
+                    // The rule that says a command failed says that this one did not (CommandFailureVerdict).
+                    if (commandFailure is null && !cancelled && !abandoned) record.Succeeded?.Invoke();
                     console.AppendComplete(exitCode, executionId);
 
                     if (error is not null)
@@ -1207,7 +1240,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
                         outcome = outcome.Wire()
                     }));
-                }))
+                }, givingUp: abandoned))
             {
                 return;
             }
@@ -1242,7 +1275,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
     }
 
-    /// <summary>Drops an execution from the registry once nothing will report on it again.</summary>
+    /// <summary>What to tell when a command has finished without an error, when it is the person's own (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
+
     /// <summary>
     /// Registers a command's terminal as a process (<see cref="ProcessRpcHandler.AdoptCommandTerminal"/>); set by the
     /// server. Null: no terminal is ever offered and programs run on pipes.
@@ -1318,18 +1353,19 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var execCts = record.Cts;
             try
             {
-                // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
-                // the command's own turn, because the command before this one may have changed the folder.
-                var (line, lineIsBash, instead, note) = RunInstead(record.Enhanced, command, bashMode, string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd);
-                var effectiveCommand = lineIsBash
-                    ? sm.TranspileBash(line) ?? line
-                    : line;
-
                 // Only the running execution is recorded in _runningExecutionBySession, so an
                 // untargeted sm.cancel knows which one to stop.
                 _runningExecutionBySession[sessionId] = executionId;
                 try
                 {
+                    // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
+                    // the command's own turn, because the command before this one may have changed the folder.
+                    var (line, lineIsBash, instead, note) = await RunInsteadAsync(record.Enhanced, command, bashMode,
+                        string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd, execCts.Token);
+                    var effectiveCommand = lineIsBash
+                        ? sm.TranspileBash(line) ?? line
+                        : line;
+
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
@@ -1429,6 +1465,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 }
                 finally
                 {
+                    record.MarkEnded();
                     _runningExecutionBySession.TryRemove(
                         new KeyValuePair<string, string>(sessionId, executionId));
                 }
@@ -1518,7 +1555,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // live window's manager is refused. Checked against the manager the caller NAMES (or its
         // own default), whichever form of cancel follows.
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            target.DisconnectedAt is null ? target.ClientId : null, cancellationToken)) return;
+            target.GuardedBy, cancellationToken)) return;
 
         if (string.IsNullOrEmpty(executionId))
         {
@@ -1599,18 +1636,30 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         try
         {
             await Task.Delay(CancelGrace);
-            if (record.IsSettled) return;
-            ServerLog.Log($"cancel: execution {record.SessionId}/{executionId} did not stop within " +
-                $"{CancelGrace.TotalSeconds:0.#}s; reported abandoned, session stays busy until it ends");
-            await SettleAsync(sm, record, executionId, -1,
-                error: record.CancelReason is { } reason ? $"{reason} {AbandonedAfterReasonMessage}" : AbandonedMessage,
-                cancelled: true, abandoned: true);
+            await GiveUpAsync(sm, record, executionId);
         }
         catch (Exception ex)
         {
             ServerLog.Log($"cancel watchdog for {executionId} faulted: {ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// The bound is over: reports the command as not ended, unless it has. One that ended right at the bound is left to
+    /// its own report, which is on its way and says how it ended.
+    /// </summary>
+    internal async Task GiveUpAsync(SessionManagerInstance sm, SmExecutionRecord record, string executionId)
+    {
+        if (record.IsSettled) return;
+        ServerLog.Log($"cancel: execution {record.SessionId}/{executionId} not reported ended within " +
+            $"{CancelGrace.TotalSeconds:0.#}s; given up unless it ends now, session stays busy until it does");
+        await SettleAsync(sm, record, executionId, -1,
+            error: record.CancelReason is { } reason ? $"{reason} {AbandonedAfterReasonMessage}" : AbandonedMessage,
+            cancelled: true, abandoned: true);
+    }
+
+    /// <summary>An accepted execution that has not left the registry yet, for tests that force an order.</summary>
+    internal SmExecutionRecord? ExecutionOf(string executionId) => _runningExecutions.GetValueOrDefault(executionId);
 
     private async Task HandleSmGetHistory(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -1668,65 +1717,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 at = recovery.RecoveredAt.ToString("O"),
                 throughSeq = recovery.ThroughSeq,
                 entries = recovery.Entries,
-                // The commands a stop or replace cut off, and which of them run again (ShutdownLedger): the window
-                // re-runs those through sm.exec {rerunOf}, which takes the record once.
-                rerun = RerunsOf(recovery),
             }
         }, cancellationToken);
     }
 
     /// <summary>
-    /// The ledger's answer for each command still open when the previous daemon went: re-run or not, and why. Only the
-    /// commands a stop or replace recorded (a crash records nothing, and nothing then runs again by itself). Null when none.
-    /// </summary>
-    private object[]? RerunsOf(ConsoleRecovery recovery)
-    {
-        if (Ledger is not { } ledger || recovery.Interrupted.Count == 0) return null;
-        var rows = new List<object>();
-        foreach (var (executionId, command) in recovery.Interrupted)
-        {
-            if (ledger.PeekExec(executionId) is not { } d) continue;
-            rows.Add(new { executionId, command, rerun = d.Restart, why = d.Why, action = d.Action });
-        }
-        return rows.Count == 0 ? null : rows.ToArray();
-    }
-
-    /// <summary>
-    /// The start of a re-run of a command a stop or replace cut off: its ledger record is taken (once — null when there
-    /// is none to take, or the rule says it must not run again), and the timeline gets a System entry naming the run it
-    /// replaces, ahead of the re-run's own Command entry. The marker is what a reload shows the re-run by.
-    /// </summary>
-    internal static Shutdown.LedgerDecision? BeginRerun(Shutdown.ShutdownLedger? ledger, ConsoleProcess console, string rerunOf)
-    {
-        if (rerunOf.Length is 0 or > 64 || ledger?.TakeExec(rerunOf) is not { } taken)
-        {
-            ServerLog.Log($"sm.exec: re-run of {(rerunOf.Length > 64 ? "(too long)" : rerunOf)} refused: no record to take");
-            return null;
-        }
-        console.AppendSystem(new
-        {
-            @event = RerunEvent,
-            rerunOf,
-            action = taken.Action,
-            previousDaemonInstanceId = taken.Cut,
-            at = DateTime.UtcNow,
-        });
-        ServerLog.Log($"sm.exec: re-running {rerunOf} after the server's {taken.Action} ({taken.Why})");
-        return taken;
-    }
-
-    /// <summary>The System entry's event for a re-run after a stop or replace.</summary>
-    internal const string RerunEvent = "rerun-after-restart";
-
-    /// <summary>
-    /// A terminal process a running command opened (<c>sm.terminal</c>) that is interactive: the user typed into it or it
-    /// is waiting on the user. Set by the server; null treats none as interactive.
-    /// </summary>
-    internal Func<string, bool>? TerminalIsInteractive { get; set; }
-
-    /// <summary>
-    /// The PowerShell commands running now, as the shutdown ledger records them at a stop or replace: each is re-run in
-    /// the new session unless the rule says not (a deploy or a push, or one whose terminal had the user at it).
+    /// The PowerShell commands running now, counted as work a stop would cut off. The ledger records none of them: a command
+    /// is not run again by itself, and the block it leaves says that it was cut off and offers its Rerun.
     /// </summary>
     internal IReadOnlyList<Shutdown.LedgerTerminal> RunningWork()
     {
@@ -1734,17 +1731,18 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         foreach (var (executionId, record) in _runningExecutions)
         {
             if (record.IsSettled || record.Command is not { Length: > 0 } command) continue;
-            bool interactive;
-            try { interactive = record.TerminalProcessId is { } pid && TerminalIsInteractive?.Invoke(pid) == true; }
-            catch (Exception) { interactive = true; }
             rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ExecId(executionId), ActivityClassifier.Working, null, command)
             {
                 Kind = Shutdown.LedgerKinds.Exec,
-                Interactive = interactive,
+                Folder = FolderOf(record),
             });
         }
         return rows;
     }
+
+    /// <summary>The folder a command started in, or for a queued one where its session is. Null on another computer: the path is not one of this host.</summary>
+    private string? FolderOf(SmExecutionRecord record) =>
+        _registry.TryGet(record.SessionId, out var sm) && sm.ConnectionKind != ConnectionKind.PsRemote ? record.CwdBefore ?? sm.Cwd : null;
 
     /// <summary>
     /// <c>sm.clearOutput { sessionId, processIds, executionIds?, clearing? }</c> — the user cleared finished output, all of
@@ -1870,7 +1868,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return null;
+            sm.GuardedBy, cancellationToken)) return null;
 
         // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
         // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in.
@@ -1958,7 +1956,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
-        var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
+        var left = LeftRunning?.Invoke() ?? LeftTerminals.None; // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -1990,24 +1989,28 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 // OSC 1337 SetUserVar as the daemon keeps it (UserVarMap); absent when none.
                 userVars = managed.UserVars(),
             });
         }
 
+        var continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord);
         // See ProcessRpcHandler.HandleProcessList: the instance id rides on the LIST so a client
         // can tell "this session exited" from "the daemon that owned it restarted" without a
         // second, non-atomic health round trip.
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning = StillRunningWire(left), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
+                keptTranscripts = KeptPipesTranscripts(request, left),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable,
+                ended = await EndedAsync(request.GetParam("resumeFor"), sm, continuable, cancellationToken),
             },
             cancellationToken);
     }
@@ -2020,20 +2023,23 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
     /// instead of forgetting it, the same verdict the ACP journal gives
     /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
+    /// <para>One a crash left running (<paramref name="left"/>) has a transcript too and is not among them: opened
+    /// read-only it would offer to resume, beside the process that still writes the conversation.</para>
     /// </summary>
-    private List<string>? KeptPipesTranscripts(JsonRpcRequest request)
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, LeftTerminals left)
     {
         if (_transcripts is not { } store) return null;
         if (request.Params is not { ValueKind: JsonValueKind.Object } p
             || !p.TryGetProperty("transcriptsFor", out var asked)
             || asked.ValueKind != JsonValueKind.Array) return null;
         var kept = new List<string>();
+        if (left.Unnamed) return kept; // some process still runs and it is not known which; a chat is never on another computer
         var seen = 0;
         foreach (var el in asked.EnumerateArray())
         {
             if (++seen > MaxTranscriptsFor) break;
             if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
-            if (store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+            if (!left.StillRunning.Contains(id) && store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
         }
         return kept;
     }
@@ -2058,7 +2064,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         var result = await StopAsync(new SmStopSelector(key, id, processId,
                 LegacyOnly: request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True }),
-            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client, request), ct);
+            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client, request), ct, caller: client);
         if (result.RefusedHolder is { } holder)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -2087,6 +2093,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// desktop's recorded work through exactly this path rather than a copy of it.
     /// <paramref name="mayAct"/> answers the ownership question for a live holder
     /// (<see cref="OwnershipGuard"/>); a refusal comes back as <see cref="SmStopResult.RefusedHolder"/>.
+    /// With a <paramref name="caller"/> the terminals it names are asked about too (<see cref="SessionManagerStopRule.UserHolding"/>).
     /// </summary>
     /// <summary>The processes in <paramref name="named"/> count as closed until this is disposed, whichever manager holds them.</summary>
     internal ClosingMarks MarkClosing(IEnumerable<string> named) => new(_registry.Managers.Values, named.ToHashSet(StringComparer.Ordinal));
@@ -2101,8 +2108,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         return selector.SessionManagerId is { } id && _registry.TryGet(id, out _);
     }
 
+    /// <summary>Whether <paramref name="processId"/> is a process here whose program has not ended.</summary>
+    internal bool Runs(string processId)
+        => _registry.Managers.Values.Any(sm => sm.GetProcess(processId) is { HasEnded: false });
+
     internal async Task<SmStopResult> StopAsync(SmStopSelector selector, StopRequest stop,
-        Func<string?, bool> mayAct, CancellationToken ct)
+        Func<string?, bool> mayAct, CancellationToken ct, ServerClient? caller = null)
     {
         var (key, id, processId, legacyOnly) = selector;
         if (processId is not null)
@@ -2110,7 +2121,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var process = _registry.Managers.Values.Select(sm => sm.GetProcess(processId)).FirstOrDefault(p => p is not null);
             if (process is not null)
             {
-                if (!mayAct(process.AttachedClientId)) return SmStopResult.Refused(process.AttachedClientId!);
+                var guardedBy = process.GuardedBy;
+                if (!mayAct(guardedBy)) return SmStopResult.Refused(guardedBy!);
                 await process.StopAsync(ct);
                 await process.DeleteTranscriptAsync(ct);
             }
@@ -2127,6 +2139,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         SessionManagerInstance? named = null;
         var lockKey = key is not null ? SessionManagerRegistry.IndexKeyFor(key, null)
             : _registry.TryGet(id!, out named) ? SessionManagerRegistry.LockKeyOf(named) : null;
+        if (key is not null) _registry.TryGetIndexed(lockKey!, out named);
+        // Not for a stop that is refused below: it must not end what another window has begun.
+        using var ahead = named is { WaitingFor: not null } && !legacyOnly && mayAct(named.GuardedBy)
+            && (caller is null || SessionManagerStopRule.UserHolding(named, stop, caller) is null) ? named.GiveUpConnecting() : null;
         using var keyLock = lockKey is null ? null : await _registry.EnterKeyLockAsync(lockKey, ct);
         string? stoppedId = null;
         try
@@ -2142,8 +2158,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return new SmStopResult(Found: true, Invalid: "The live binding is not a current legacy session");
             if (sm is not null)
             {
-                var holder = sm.DisconnectedAt is null ? sm.ClientId : null;
+                var holder = sm.GuardedBy;
                 if (!mayAct(holder)) return SmStopResult.Refused(holder!);
+                if (caller is not null && SessionManagerStopRule.UserHolding(sm, stop, caller) is { } window)
+                    return SmStopResult.Refused(window);
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
                 // Decided before forgetting anything: a loss recorded for the shell is news no
@@ -2151,7 +2169,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
                 if (!outcome.Whole)
                     return new SmStopResult(Found: true, Retained: true,
-                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept);
+                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept) { Starting = outcome.Starting };
                 await StopAndForgetAsync(sm, stop, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }
@@ -2160,6 +2178,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // No live manager: the key's console history is the shell's record, deleted only
                 // when the caller named that shell (or everything) — never as a side effect.
                 ShellRetention.Forget(lockKey!);
+                RemoteLedger?.Forget(lockKey!);
                 if (_transcripts is { } store)
                     await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
             }
@@ -2192,6 +2211,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseKeyLock?.Invoke();
         await stopTask;
+        // The stop ended the remote session with the rest: a server started later must not look for it.
+        if (sm.Remote is not null && sm.IndexKey is { } remoteKey) RemoteLedger?.Forget(remoteKey);
         // The stop gave the runspace up because a pipeline would not release it. Queued commands
         // have already failed themselves; the stuck one is still "running" here unless an
         // sm.cancel already reported it abandoned. Settle it now, while the manager can still
@@ -2205,6 +2226,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     await SettleAsync(sm, record, executionId, -1,
                         error: record.CancelReason is { } reason ? $"{reason} {StoppedWhileStuckMessage}" : StoppedWhileStuckMessage,
                         cancelled: true, abandoned: true);
+                // Refused when it ended just now, after the stop had given it up: cancelled by the stop, and nothing left
+                // behind. Reported here, because the manager its own report would go through is about to be disposed. Not
+                // asked first whether it is reported: a report that is being made is waited for, or it would be lost too.
+                await SettleAsync(sm, record, executionId, -1, error: record.CancelReason ?? StoppedMessage, cancelled: true);
                 // Its pipeline may never return, and only that return used to drop these: the
                 // manager is being forgotten, so nothing will look the execution up again. By
                 // value, so a racing finally that already removed them is a no-op. The CTS is
@@ -2267,6 +2292,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Not for a disconnect that is refused below: it must not end what another window has begun.
+        using var ahead = sm.WaitingFor is not null && OwnershipGuard.MayAct(sm.GuardedBy, client, request)
+            && SessionManagerStopRule.UserHolding(sm, StopRequest.From(request), client) is null ? sm.GiveUpConnecting() : null;
         using var keyLock = await _registry.EnterKeyLockAsync(
             SessionManagerRegistry.LockKeyOf(sm), cancellationToken);
         var stopped = false;
@@ -2278,9 +2306,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // another live window holds is refused (its holder id in the error data, for an
                 // informed `force`); a DETACHED one has no holder and stays stoppable by anyone.
                 // Checked under the key lock so a reattach cannot slip in between.
-                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-                    sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
                 var stop = StopRequest.From(request);
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request, sm.GuardedBy, cancellationToken)
+                    || await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                        SessionManagerStopRule.UserHolding(sm, stop, client), cancellationToken)) return;
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, cancellationToken);
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
@@ -2354,8 +2383,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // runspace's completion, never behind it — so they are offered while a command holds the runspace too.
         var smartCd = SmartCd.SmartCdEngine.Current is { Enabled: true } engine && RunsOnThisHost(sm)
             && SmartCd.SmartCdCompletions.Parse(input, cursorPosition) is { } smartRequest
-            ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
-            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
+            ? (Request: smartRequest,
+                Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken),
+                Above: SmartCd.SmartCdCompletions.AboveItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
+            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items,
+                Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Above)?)null;
 
         // A bash-mode path is bash's to complete (BashModeCompletion): escaped names, ~, a trailing / on directories.
         // Answered from the session's cwd on this host without the runspace, so it is offered while a command runs too.
@@ -2386,7 +2418,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
             result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),
-                result as BeagleTerm.PowerShell.Types.TabCompletionResult);
+                result as BeagleTerm.PowerShell.Types.TabCompletionResult, await frecency.Above.ConfigureAwait(false));
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
     }

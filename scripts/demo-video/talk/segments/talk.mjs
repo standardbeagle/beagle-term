@@ -1,6 +1,6 @@
 // An agent that talks to the user through the window: a question answered in place, an interview
 // page, a plan to approve, a live table and chart, and a teammate pane it messages and reads.
-// The agent is lib/talker.sh (`release-agent`): every step is a real beaglectl call from a terminal.
+// The agent is lib/talker.sh (`release-agent`): every step is a real bctl call from a terminal.
 import {installCursor, openApp, runCommand, waitForPty, clickOn, glide, waitAnyPty, say} from '../../lib/beagle.mjs';
 
 /** Open the question column for the agent's newest question (its marker on the terminal). */

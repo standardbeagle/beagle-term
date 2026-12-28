@@ -10,6 +10,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { closeAllSessions, runCommand, textarea, readXtermContentIn, typeInXtermIn } from '../fixtures';
+import { dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 // A docked terminal's block stays mounted, hidden in a parked slot: only what is on screen counts here.
@@ -86,7 +87,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       expect(kills, 'the clear sent a process:kill').toEqual([]);
 
       // Back from the dock it is the same live process, and it takes input and answers.
-      await dockCards(page).first().focus();
+      await dockOpen(dockCards(page).first()).focus();
       await page.keyboard.press('Enter');
       await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
       await expect(liveTerminalBlock(page)).toHaveCount(1, { timeout: 15_000 });

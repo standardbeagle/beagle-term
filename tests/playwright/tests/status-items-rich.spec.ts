@@ -1,18 +1,18 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * Rich status items, end to end (docs/features/status-items.md, "Rich items"): a real `bctl status set --rich` from a
  * terminal reaches the status bar as segments with their own tone, meter and click, and its structured tooltip opens
  * as a formatted card — sections, rows with label / value / meter, a muted note — instead of the native tooltip. The
  * same terminal's plain item is still a plain item.
  *
- * `bctl` is the tmux shim under another name (see surface-open-action.spec.ts). The card is screenshotted into the
- * test's output directory (`status-card.png`) so a reviewer can see the type scale. A second desktop exists
+ * The card is screenshotted into the test's output directory (`status-card.png`) so a reviewer can see the type scale. A second desktop exists
  * throughout: the status bar is the window's, so it shows the item there too (`.claude/rules/test-multi-desktop.md`).
  */
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -39,11 +39,13 @@ test.describe('rich status items', () => {
 
   test('segments, meters and a formatted tooltip reach the status bar from bctl', async ({ browser }, testInfo) => {
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl();
     const key = `usage-${token}`;
+    const click = `pwsh -NoLogo -NoProfile -NoExit -Command echo seg-${token}`;
     const rich = JSON.stringify({
       icon: '◆',
       segments: [
-        { text: '✻ 0%', tone: 'bad', title: `alice ${token}: out in ~3h`, click: `echo seg-${token}`, meter: { value: 100, max: 100 } },
+        { text: '✻ 0%', tone: 'bad', title: `alice ${token}: out in ~3h`, click, meter: { value: 100, max: 100 } },
         { text: '◎ 86%', tone: 'ok', meter: { value: 14, max: 100 } }
       ],
       tooltip: [
@@ -74,8 +76,7 @@ test.describe('rich status items', () => {
       // ---- a terminal that sets the items ------------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'setter-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+        `Write-Output 'setter-${token}'; $bc = '${bctl}'; `
         + `$rich = ${psQuote(rich)}`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -91,10 +92,12 @@ test.describe('rich status items', () => {
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'bctl status set failed' }).toMatch(/plain=0/);
 
       // ---- on the bar: two segments, each with its tone and meter ------------------------------
-      const item = page.locator('[data-testid="status-items"] [data-testid="status-item-segmented"]', { hasText: '✻ 0%' });
+      const item = page.locator('[data-testid="status-items"] [data-testid="status-item-segmented"]', { has: page.getByRole('button', { name: new RegExp(token) }) });
       await expect(item, 'the rich item did not reach the status bar').toBeVisible({ timeout: 30_000 });
       const segs = item.getByTestId('status-segment');
       await expect(segs).toHaveCount(2);
+      await expect(segs.nth(0)).toContainText('✻ 0%');
+      await expect(segs.nth(1)).toContainText('◎ 86%');
       await expect(segs.nth(0)).toHaveClass(/tone-bad/);
       await expect(segs.nth(1)).toHaveClass(/tone-ok/);
       await expect(segs.nth(0).getByRole('meter')).toHaveAttribute('aria-valuenow', '100');
@@ -132,7 +135,7 @@ test.describe('rich status items', () => {
       await segs.nth(0).hover();
       await expect(card.getByTestId('status-card-lead')).toHaveText('✻ 0%', { timeout: 5_000 });
       await expect(card).toContainText(`alice ${token}: out in ~3h`);
-      await expect(card).toContainText(`Click to run in a new terminal: echo seg-${token}`);
+      await expect(card).toContainText(`Click to run in a new terminal: ${click}`);
 
       // ---- the bar is the window's: the other desktop shows the item too -----------------------
       await tabs(page).nth(otherTab).click();
@@ -141,16 +144,19 @@ test.describe('rich status items', () => {
       await tabs(page).nth(mainTab).click();
       await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
 
-      // The plain item goes when its terminal clears it; the shim copy is not needed after this.
-      await typeIn(page, term, `& $bc status clear plain-${token}; Remove-Item $bc -ErrorAction SilentlyContinue; "cleared=$LASTEXITCODE"`);
+      // The plain item goes when its terminal clears it.
+      await typeIn(page, term, `& $bc status clear plain-${token}; "cleared=$LASTEXITCODE"`);
       await expect(plain).toHaveCount(0, { timeout: 30_000 });
 
       // ---- a segment's click runs its own command in a new terminal (last: it opens a tile) ----
+      // One that stays open: a program that ended well leaves the lists at once (ended-leave.ts).
       const before = await processTabs(page).count();
       await segs.nth(0).click();
       await expect(card).toHaveCount(0);
       await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the segment\'s click opened no terminal' })
         .toBeGreaterThan(before);
+      await expect.poll(() => screens(page), { timeout: 30_000, message: 'the new terminal did not run the segment\'s command' })
+        .toMatch(new RegExp(`^seg-${token}`, 'm'));
     } catch (error) {
       console.log(`[status-items-rich] terminals at failure:\n${(await screens(page).catch(() => '')).slice(-3000)}`);
       throw error;

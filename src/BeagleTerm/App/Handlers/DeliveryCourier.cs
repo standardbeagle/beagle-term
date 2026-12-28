@@ -24,8 +24,8 @@ namespace BeagleTerm.App.Handlers;
 /// <param name="key">This computer's courier key: the window makes it, the phone service reads it.</param>
 internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null, Func<string?>? key = null) : IDisposable, IAsyncDisposable
 {
-    internal static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
-    internal static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan FirstRetry = RetriedPass.FirstRetry;
+    internal static readonly TimeSpan LastRetry = RetriedPass.LastRetry;
     /// <summary>The same machine id on two machines (a copied disk): nobody could say which of them a message is for.</summary>
     internal const string SameId = "same-id";
     private const string OldHost = "old:";
@@ -34,7 +34,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly object _gate = new();
     private readonly Dictionary<string, End> _ends = new(StringComparer.Ordinal);
-    private readonly Dictionary<(End From, End To), Runner> _pairs = [];
+    private readonly Dictionary<(End From, End To), RetriedPass> _pairs = [];
     private bool _disposed;
 
     /// <summary>How long <see cref="DisposeAsync"/> waits for the passes it cancelled and what they asked. Both end at once unless a bridge does not.</summary>
@@ -65,7 +65,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         public bool Keeps;
         /// <summary>It also takes the answers and settings the user gave while it was away.</summary>
         public bool TakesGiven;
-        public Runner? Introduce;
+        public RetriedPass? Introduce;
     }
 
     /// <summary>The bridge to <paramref name="host"/> (null for this computer) is connected; it replaces an earlier one.</summary>
@@ -79,7 +79,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             if (was is not null) DropLocked(was);
             var names = MessageHosts.Names(host, machineName);
             _ends[key] = end = new End(key, bridge, MessageHosts.Label(host, machineName), names, host is null);
-            end.Introduce = new Runner(ct => IntroduceAsync(end, ct), _time, end.Gone.Token, Start);
+            end.Introduce = new RetriedPass(ct => IntroduceAsync(end, ct), _time, end.Gone.Token, Start, Log);
         }
         end.Introduce.Kick();
     }
@@ -117,7 +117,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     {
         if (!p.TryGetProperty("toHosts", out var ids) || ids.ValueKind != JsonValueKind.Array) return;
         var to = ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal);
-        List<Runner> kick;
+        List<RetriedPass> kick;
         lock (_gate)
         {
             if (!_ends.TryGetValue(host ?? "", out var end) || end.Id is null) return;
@@ -129,7 +129,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     /// <summary><c>delivery.windowGone</c>: the daemon on <paramref name="host"/> let only a window carry to or from some host, and none does now.</summary>
     public void WindowGone(string? host)
     {
-        List<Runner> kick;
+        List<RetriedPass> kick;
         lock (_gate)
         {
             if (!_ends.TryGetValue(host ?? "", out var end) || end.Id is null) return;
@@ -141,7 +141,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     /// <summary><c>delivery.hostChanged</c>: the daemon on <paramref name="host"/> has a new id.</summary>
     public void HostChanged(string? host)
     {
-        Runner? introduce;
+        RetriedPass? introduce;
         lock (_gate) introduce = _ends.GetValueOrDefault(host ?? "")?.Introduce;
         introduce?.Kick();
     }
@@ -249,7 +249,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             if (id is null) return false;
         }
         bool isNew;
-        List<Runner> carry = [];
+        List<RetriedPass> carry = [];
         lock (_gate)
         {
             isNew = end.Id != id || end.Instance != instance;
@@ -264,7 +264,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
 
     private void IntroduceAll()
     {
-        List<Runner> all;
+        List<RetriedPass> all;
         lock (_gate) all = [.. _ends.Values.Where(e => e.Keeps || e.Id is null).Select(e => e.Introduce!)];
         foreach (var runner in all) runner.Kick();
     }
@@ -302,17 +302,17 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private static bool Clashes(IEnumerable<End> same) => same.Select(e => e.Instance).Distinct().Count() > 1;
 
     /// <summary>Every two hosts one of which can keep messages for the other. A host reached by two names counts once.</summary>
-    private List<KeyValuePair<(End From, End To), Runner>> PairsLocked()
+    private List<KeyValuePair<(End From, End To), RetriedPass>> PairsLocked()
     {
         var hosts = _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id).Where(g => !Clashes(g)).Select(First).ToList();
-        var pairs = new List<KeyValuePair<(End, End), Runner>>();
+        var pairs = new List<KeyValuePair<(End, End), RetriedPass>>();
         foreach (var from in hosts.Where(e => e.Keeps))
             foreach (var to in hosts.Where(e => e != from))
             {
                 if (!_pairs.TryGetValue((from, to), out var runner))
                 {
                     var both = CancellationTokenSource.CreateLinkedTokenSource(from.Gone.Token, to.Gone.Token);
-                    _pairs[(from, to)] = runner = new Runner(ct => CarryAsync(from, to, ct), _time, both.Token, Start);
+                    _pairs[(from, to)] = runner = new RetriedPass(ct => CarryAsync(from, to, ct), _time, both.Token, Start, Log);
                 }
                 pairs.Add(new((from, to), runner));
             }
@@ -544,56 +544,4 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             ? string.Join(", ", c.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Take(16).Select(e => e.GetString())) : null;
 
     private static void Log(string line) => DiagnosticLog.Log($"[DeliveryCourier] {line}");
-
-    /// <summary>
-    /// Runs <paramref name="pass"/> one at a time. A kick during a pass runs it once more after, and one during a wait ends the wait.
-    /// A pass that returns false or throws is tried again, later each time.
-    /// </summary>
-    private sealed class Runner(Func<CancellationToken, Task<bool>> pass, TimeProvider time, CancellationToken stop, Action<Func<Task>> start)
-    {
-        private readonly object _gate = new();
-        private bool _running, _again;
-        private TaskCompletionSource? _wait;
-
-        public void Kick()
-        {
-            lock (_gate)
-            {
-                if (stop.IsCancellationRequested) return;
-                _again = true;
-                if (_running) { _wait?.TrySetResult(); return; }
-                _running = true;
-            }
-            start(RunAsync);
-        }
-
-        private async Task RunAsync()
-        {
-            var wait = FirstRetry;
-            while (true)
-            {
-                lock (_gate) _again = false;
-                bool done;
-                try { done = await pass(stop).ConfigureAwait(false); }
-                catch (Exception ex)
-                {
-                    if (!stop.IsCancellationRequested) Log($"a pass failed: {ex.GetType().Name}");
-                    done = false;
-                }
-                TaskCompletionSource asked;
-                lock (_gate)
-                {
-                    if (stop.IsCancellationRequested) { _running = false; return; }
-                    if (_again) continue;
-                    if (done) { _running = false; return; }
-                    _wait = asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-                try { await asked.Task.WaitAsync(wait, time, stop).ConfigureAwait(false); }
-                catch (TimeoutException) { }
-                catch (OperationCanceledException) { }
-                lock (_gate) _wait = null;
-                wait = wait * 2 < LastRetry ? wait * 2 : LastRetry;
-            }
-        }
-    }
 }

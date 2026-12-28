@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.SessionServer.Settings;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Utilities;
 using Xunit;
@@ -33,7 +34,7 @@ public sealed class StorageLimitsTests : IDisposable
     [InlineData("0", 0L)]
     [InlineData("1024", 1024L * 1024 * 1024)]
     public void DiskFloor_ParsesMegabytes_ZeroSwitchesItOff(string? raw, long expected)
-        => Assert.Equal(expected, DiskSpaceGuard.ParseFloor(raw));
+        => Assert.Equal(expected, ServerSettings.FromVariables(n => n == DiskSpaceGuard.FloorEnvVar ? raw : null).MinFreeDiskBytes);
 
     [Fact]
     public void DiskGuard_SaysNoBelowTheFloor_AndReportsEachTransitionOnce()

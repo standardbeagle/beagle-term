@@ -90,6 +90,13 @@ describe('the console header', () => {
     expect(onGoTo).toHaveBeenCalledWith({ executionId: 'e1' });
   });
 
+  it('names two machines that share a label', () => {
+    const machine = (hostKey: string, number: number, label: string) => ({ hostKey, number, label, home: number === 1 });
+    const machines = [machine('local', 1, 'desk'), machine('me@box:22', 2, 'me@box'), machine('me@box:2222', 3, 'me@box')];
+    show([], {}, { machines, target: machines[2] });
+    expect([...document.querySelectorAll('.machine')].map((m) => m.textContent)).toEqual(['me@box', 'desk', 'me@box']);
+  });
+
   it('goes to one that moved to another desktop, and says where it is', () => {
     activity.set('d2', { state: 'needs-input', agent: 'claude' });
     const place = { kind: 'desktop', desktopName: 'Desktop 4' };

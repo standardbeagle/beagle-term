@@ -23,10 +23,12 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 import { hostTitleOf } from './host-name';
 import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
 import { hostWorthShowing } from './card-identity';
+import type { PlanAttentionItem } from './project-plan';
+import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
-export type InboxRequestKind = 'credential' | 'replace' | 'held';
+export type InboxRequestKind = 'credential' | 'replace' | 'held' | 'secret';
 export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restarted' | 'replace-when-idle';
 
 export type InboxItem =
@@ -35,12 +37,15 @@ export type InboxItem =
   | { kind: 'unplaced'; key: string; daemonProcessId: string; ask: string | null }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
-  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
+  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere'; /** The terminal another window holds. */ daemonProcessId?: string }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
-  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
-  /** An unread notice an agent posted to a project's queue (`posts.svelte.ts`). */
-  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
+  /** A panel its program waits on; `notice` is the post it is, on a host that keeps posts. */
+  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string; notice?: { windowKey: string; noticeId: string } }
+  /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
+  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean }
+  /** What only its daemon lists: a question in a plan, an outage, a terminal on a desktop that is not open here (inbox-needs.ts). */
+  | { kind: 'listed'; key: string; wait: PlanAttentionItem };
 
 export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
 
@@ -52,10 +57,12 @@ export type InboxAct =
   | { act: 'show-terminal'; daemonProcessId: string }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
-  /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
+  /** An interview's questions: open them in the window's panel, wherever its terminal is. */
   | { act: 'answer-interview'; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
+  /** Put "Use this secret on this host?" back on screen. */
+  | { act: 'ask-secret'; hostKey: string }
   | { act: 'reconnect'; hostKey: string }
   | { act: 'replace-now'; hostKey: string }
   | { act: 'replace-all'; hostKeys: string[] }
@@ -63,7 +70,7 @@ export type InboxAct =
   | { act: 'keep-older'; hostKey: string }
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
-  | { act: 'open-notices'; windowKey: string; noticeId: string }
+  | { act: 'open-notices'; windowKey: string; noticeId: string; /** It asks the user something: the button says Answer. */ asks?: boolean }
   | { act: 'restart'; interruptionId: string }
   /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
   | { act: 'take-over'; interruptionId: string }
@@ -73,6 +80,8 @@ export type InboxAct =
   | { act: 'clear-ask'; daemonProcessId: string; ask: number | null }
   /** Stop (or start again) raising anything this terminal asks. */
   | { act: 'ignore'; daemonProcessId: string; ignored: boolean }
+  /** Where a wait that only its daemon lists is dealt with: its plan, its notice, its terminal. */
+  | { act: 'open-listed'; wait: PlanAttentionItem }
   /** Put away the record that another window holds this terminal or chat. */
   | { act: 'dismiss-held'; sessionId: string | null; ownerProcessId: string | null }
   /** Hide an ask only this window holds. */
@@ -110,6 +119,8 @@ export interface InboxEntry {
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
   foldedNeeds?: number;
+  /** Those of them that are terminals, by the daemon's id. */
+  foldedTerminals?: string[];
   /** A host or replace card: the connection line it carries. */
   hostLine?: string[];
   /** An agent's background agents, under its row: what each is about, and what it waits on. */
@@ -240,12 +251,16 @@ export interface InboxReview {
   /** Its terminal, to bring forward; null when no open desktop shows it. */
   ref: ActivateRef | null;
   since: number;
-  /** An interview (`beagle-interview/1`): answered in the popup, so its button is Answer. */
+  /** An interview (`beagle-interview/1`): answered in the panel, so its button is Answer. */
   interview?: boolean;
+  /** The post it is, on a host that keeps posts: what its X puts away, on every device. */
+  notice?: { windowKey: string; noticeId: string };
 }
 
-/** An unread notice in a project's queue, as the Inbox lists it. */
+/** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
 export interface InboxProjectNotice {
+  /** It asks the user something (`asksUser`). */
+  asks?: boolean;
   id: string;
   windowKey: string;
   projectName: string;
@@ -253,6 +268,8 @@ export interface InboxProjectNotice {
   kind: 'update' | 'answer' | 'action';
   /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
   section?: 'needs' | 'review' | null;
+  /** It waits to be done elsewhere (`errandWaits`): it cannot be cleared. */
+  stands?: boolean;
   title: string;
   /** How bad its poster says it is; an `error` is drawn as a failure, never with the done tick. */
   severity?: 'info' | 'warning' | 'error';
@@ -264,6 +281,15 @@ export interface InboxProjectNotice {
 /** The longest reply line a review row carries; the rest is in the terminal. */
 const OUTCOME_SAID_MAX = 140;
 
+export interface InboxSecret {
+  connectionKey: string;
+  name: string;
+  denied: boolean;
+  since: number;
+  /** The question it was last part of. */
+  ask: string;
+}
+
 export interface InboxSources {
   /** Open desktops, in the user's order. */
   desktops: readonly InboxDesktop[];
@@ -272,6 +298,8 @@ export interface InboxSources {
   unplaced?: readonly InboxUnplaced[];
   /** The ask a terminal waits on, by its daemon id; null when its daemon gave none. */
   askOf?(activityId: string): number | null;
+  /** Why a terminal waits, in its daemon's words, by its daemon id: what tells its own question's wait from another. */
+  whyWaits?(activityId: string): string | undefined;
   /** The user ignores this terminal's asks (its daemon says so): a question it ended on is not raised either. */
   isIgnored?(activityId: string): boolean;
   /** An ask only this window holds was cleared here. */
@@ -282,6 +310,10 @@ export interface InboxSources {
   replaces: readonly InboxReplace[];
   /** The replace-server dialog is up (§3.6: not put off with Decide later). */
   replaceDialogOpen: boolean;
+  /** Secrets a connected host waits for because the user has not answered whether it may have them. */
+  secrets?: readonly InboxSecret[];
+  /** Hosts whose secret question is on screen. */
+  secretDialogs?: readonly string[];
   hosts: readonly InboxHost[];
   unowned: readonly InboxUnowned[];
   daemonStops: readonly InboxDaemonStop[];
@@ -291,7 +323,7 @@ export interface InboxSources {
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
   reviews?: readonly InboxReview[];
-  /** Unread notices in the projects' queues (`posts.svelte.ts`). */
+  /** The projects' notices that are unread or still ask something (`posts.svelte.ts`). */
   projectNotices?: readonly InboxProjectNotice[];
   /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
@@ -422,7 +454,7 @@ function needsRank(e: InboxEntry): number {
     if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
     return 1;
   }
-  if (it.kind === 'unplaced') return 0;
+  if (it.kind === 'unplaced' || it.kind === 'surface') return 0;
   if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
   if (it.kind === 'host') return 2;
   return 4;
@@ -451,7 +483,7 @@ export function buildInbox(src: InboxSources): InboxLists {
   for (const r of src.replaces) if (r.connectionKey) hostsWithQuestion.add(r.connectionKey);
 
   /** Waiting threads on a down host, counted under its card instead of listed. */
-  const folded = new Map<string, number>();
+  const folded = new Map<string, (string | null)[]>();
 
   const subagentsOf = (activityId: string | null): { subagents?: Subagent[] } => {
     const list = activityId ? src.backgroundOf?.(activityId)?.subagents : undefined;
@@ -493,13 +525,18 @@ export function buildInbox(src: InboxSources): InboxLists {
     return { card, title: card.headline, where: printDesktop ? [desktopName] : [], whereTitle: desktopName };
   };
 
+  /** A terminal that waits only for the answer to a question listed below: the question's row stands for both, counted once. */
+  const waitsOnListed = (id: string | null): boolean => !!id
+    && (src.reviews ?? []).some((r) => r.ownerProcessId === id && waitsForAnswerTo(src.whyWaits?.(id), r.title));
+
   for (const d of src.desktops) {
     const nodes = src.nodesOf(d.id);
 
     for (const n of nodes) {
       if (n.kind === 'panel') continue;
+      if (n.status === 'needs' && !isHeldElsewhere(n) && waitsOnListed(activityIdOf(n))) continue;
       if (n.status === 'disconnected') {
-        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, (folded.get(n.hostKey) ?? 0) + 1);
+        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, [...(folded.get(n.hostKey) ?? []), activityIdOf(n)]);
         continue;
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
@@ -618,34 +655,36 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // --- Review panels: a surface its program is waiting on the user to answer --------------------
 
-  for (const u of src.unplaced ?? []) needs.push(unplacedEntry(u));
+  for (const u of src.unplaced ?? []) if (!waitsOnListed(u.daemonProcessId)) needs.push(unplacedEntry(u));
 
   for (const r of src.reviews ?? []) {
     const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
     const open: InboxAct = { act: 'open-review', ref: r.ref, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId };
-    review.push({
+    needs.push({
       key,
-      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId },
-      section: 'review',
+      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId, ...(r.notice ? { notice: r.notice } : {}) },
+      // Something asks the user and nothing else moves until they answer. It was listed under To review, where
+      // nothing counts it and Ctrl+Alt+J does not go.
+      section: 'needs',
       title: r.title,
-      // Something asks the user and nothing else moves until they answer: the needs orb.
       orb: 'needs',
       phrases: ['waiting for your answer', ...(r.asker ? [r.asker] : [])],
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
       since: r.since,
       act: r.interview ? { act: 'answer-interview', ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId } : open,
-      open
+      open,
+      ...(r.notice ? { clear: { act: 'read-notice', ...r.notice } as InboxAct } : {})
     });
   }
 
-  // --- Project notices: what an agent posted for the user, unread --------------------------------
+  // --- Project notices: unread, or still asking something --------------------------------
 
   for (const n of src.projectNotices ?? []) {
     const section = n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
     // Ambient: only in its queue and the history, never asks for the Inbox.
     if (section === null) continue;
     const key = `project-notice:${n.id}`;
-    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
+    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id, asks: n.asks };
     (section === 'needs' ? needs : review).push({
       key,
       item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
@@ -657,7 +696,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: n.since,
       act: open,
       open,
-      ...(section === 'needs' ? { clear: { act: 'read-notice' as const, windowKey: n.windowKey, noticeId: n.id } } : {})
+      ...(n.stands ? {} : { clear: { act: 'read-notice', windowKey: n.windowKey, noticeId: n.id } as InboxAct })
     });
   }
 
@@ -682,7 +721,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: null,
       open: null,
       hostLine: c.connectionKey ? hostLineOf(c.connectionKey) : undefined,
-      foldedNeeds: c.connectionKey ? takeFolded(c.connectionKey) : undefined
+      ...(c.connectionKey ? takeFolded(c.connectionKey) : {})
     });
   });
 
@@ -707,7 +746,35 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       open: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       hostLine: hostLineOf(r.connectionKey),
-      foldedNeeds: takeFolded(r.connectionKey)
+      ...takeFolded(r.connectionKey)
+    });
+  }
+
+  // A secret question that left the screen unanswered: one card per question. A "no" is an answer, so it asks for nothing.
+  const secretAsks = new Map<string, InboxSecret[]>();
+  for (const s of src.secrets ?? []) if (!s.denied) secretAsks.set(s.ask, [...(secretAsks.get(s.ask) ?? []), s]);
+  for (const [askId, secrets] of secretAsks) {
+    const names = secrets.map((s) => s.name).sort();
+    const hostKey = secrets[0].connectionKey;
+    const key = `secret:${askId}`;
+    if (src.isCleared?.(key)) continue;
+    const host = labelOf(hostKey) ?? hostKey;
+    const onScreen = src.secretDialogs?.includes(hostKey) ?? false;
+    const ask: InboxAct | null = onScreen ? null : { act: 'ask-secret', hostKey };
+    needs.push({
+      clear: { act: 'clear-local', askKey: key },
+      key,
+      item: { kind: 'request', key, request: 'secret', requestId: key, hostKey },
+      section: 'needs',
+      // The host is the second line's: after a long name it was cut off here. That line is short too, so a long host fits beside a wide font.
+      title: names.length === 1 ? `Use ${names[0]}?` : `Use ${names.length} secrets?`,
+      orb: 'needs',
+      phrases: [`${host} is waiting`, ...(names.length > 1 ? [names.join(', ')] : [])],
+      where: [], // the line above names the host
+      status: onScreen ? 'Dialog open' : undefined,
+      since: Math.min(...secrets.map((s) => s.since)),
+      act: ask,
+      open: ask
     });
   }
 
@@ -729,7 +796,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [label],
       act: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
       open: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
-      foldedNeeds: takeFolded(h.key)
+      ...takeFolded(h.key)
     };
     if (entry.section === 'review') entry.since = src.returnedAt(entry.key, src.now);
     (entry.section === 'review' ? review : working).push(entry);
@@ -737,8 +804,9 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // Threads waiting on a host with no card of its own (it is up as far as the rail knows, but the
   // node says disconnected): they still must not vanish, so they get the host's card.
-  for (const [key, count] of folded) {
-    if (count <= 0) continue;
+  for (const key of folded.keys()) {
+    const waiting = takeFolded(key);
+    if (!waiting.foldedNeeds) continue;
     const label = labelOf(key) ?? key;
     review.push({
       key: `host:${key}`,
@@ -751,7 +819,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: src.returnedAt(`host:${key}`, src.now),
       act: { act: 'reconnect', hostKey: key },
       open: { act: 'reconnect', hostKey: key },
-      foldedNeeds: count
+      ...waiting
     });
   }
 
@@ -956,7 +1024,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const act: InboxAct | null = u.holderClientId ? { act: 'take-over', interruptionId: u.id } : open;
     const base = {
       key,
-      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason } as InboxItem,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason, ...(u.sessionId ? { daemonProcessId: u.sessionId } : {}) } as InboxItem,
       section: 'needs' as const,
       orb: 'needs' as const,
       phrases: ['held in another window'],
@@ -1009,11 +1077,11 @@ export function buildInbox(src: InboxSources): InboxLists {
     return hostPhrases(labelOf(key, h.label) ?? key, { ...h.cell });
   }
 
-  function takeFolded(key: string): number | undefined {
-    const n = folded.get(key);
-    if (!n) return undefined;
-    folded.set(key, 0);
-    return n;
+  function takeFolded(key: string): Pick<InboxEntry, 'foldedNeeds' | 'foldedTerminals'> {
+    const ids = folded.get(key);
+    if (!ids?.length) return {};
+    folded.set(key, []);
+    return { foldedNeeds: ids.length, foldedTerminals: ids.filter((id): id is string => id !== null) };
   }
 }
 
@@ -1033,6 +1101,7 @@ export function isBlocked(item: InboxItem): boolean {
       return isBlockedNode(item.node);
     case 'request':
     case 'unplaced':
+    case 'surface':
       return true;
     case 'return':
       return item.reason === 'held-elsewhere';
@@ -1044,8 +1113,8 @@ export function isBlocked(item: InboxItem): boolean {
 }
 
 /**
- * Counts toward the pulse, the Inbox count, Ctrl+Alt+J and attention. Snooze arrives in 2b-ii;
- * until then every blocked item is eligible.
+ * What the window by itself would count. Where it keeps the one list of what waits for the user, that list decides instead
+ * (`inbox-needs.ts`). Snooze arrives in 2b-ii; until then every blocked item is eligible.
  */
 export function isEligible(entry: InboxEntry): boolean {
   return entry.section === 'needs' && isBlocked(entry.item);
@@ -1057,12 +1126,11 @@ export function eligibleOf(lists: InboxLists): InboxEntry[] {
 }
 
 /**
- * The next eligible item after the cursor, in Inbox order, wrapping (§2.4: replaces the old
+ * The next of the items that count after the cursor, in Inbox order, wrapping (§2.4: replaces the old
  * terminal-only walk Ctrl+Alt+J used to take). A cursor no longer listed starts from the top; with one item
  * that is the cursor, it is returned again, since there is nowhere else to go and the user asked.
  */
-export function nextEligible(lists: InboxLists, cursorKey: string | null): InboxEntry | undefined {
-  const all = eligibleOf(lists);
+export function nextEligible(all: readonly InboxEntry[], cursorKey: string | null): InboxEntry | undefined {
   if (all.length === 0) return undefined;
   const at = cursorKey ? all.findIndex((e) => e.key === cursorKey) : -1;
   return all[(at + 1) % all.length];

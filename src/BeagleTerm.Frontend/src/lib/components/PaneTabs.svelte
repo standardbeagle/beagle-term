@@ -21,7 +21,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
-  import { panelsOfPane, closePanelView, type PanelView } from '$lib/stores/panel-views.svelte';
+  import { panelsOfPane, closePanelView, opensBeside, type PanelView } from '$lib/stores/panel-views.svelte';
   import { cliCanLeave, closeCliTab, foldIntoTabs, foldRefusal, peelCli, peelTab, PEEL_TARGETS, putBack, type PeelTarget } from '$lib/stores/pane-tab-peel';
   import { paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
   import { closeActFor } from '$lib/stores/process-close';
@@ -79,7 +79,12 @@
   $effect(() => {
     const k = keys;
     const d = desktopId, h = hostId;
-    if (d && h && enabled) untrack(() => paneTabs.see(d, h, k));
+    if (d && h && enabled) untrack(() => {
+      const beside = panels.filter((p) => p.kind === 'surface' && opensBeside(p.surface) && !paneTabs.knows(d, h, p.key));
+      paneTabs.see(d, h, k);
+      // Its own pane at once, before the pane is drawn with the panel over the prompt it was made at.
+      if (beside.length > 0 && roomBeside()) queueMicrotask(() => beside.forEach((p) => peelTab(d, h, p.key)));
+    });
   });
   // The pane going away (or drawn for another process) takes what its row held with it: a page opened beside it
   // later is not folded into tabs nobody sees. A pane drawn small for a while still holds them.
@@ -87,6 +92,11 @@
     const d = desktopId, h = hostId;
     if (d && h) return () => paneTabs.gone(d, h);
   });
+
+  let rootEl = $state<HTMLElement | null>(null);
+  /** Half of it still holds a prompt one can read; under this the panel is a tab, as every panel is. */
+  const MIN_WIDTH_BESIDE = 640;
+  const roomBeside = () => (rootEl?.offsetWidth || window.innerWidth) >= MIN_WIDTH_BESIDE;
 
   /** A tab's mark: a page, a file view, a chat, a widget, a posted panel. */
   function glyphOf(view: PanelView): string {
@@ -240,7 +250,7 @@
   });
 </script>
 
-<div class="pane-tabs" class:tabbed={panels.length > 0} data-testid="pane-tabs-root" data-host={hostId ?? ''}
+<div bind:this={rootEl} class="pane-tabs" class:tabbed={panels.length > 0} data-testid="pane-tabs-root" data-host={hostId ?? ''}
   data-active-tab={active}>
   {#if panels.length > 0}
     <div class="tab-bar" role="tablist" aria-label="This pane's views" data-testid="pane-tabs">

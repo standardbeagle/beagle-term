@@ -155,6 +155,11 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.True(output.IndexOf("Slow: done", StringComparison.Ordinal) < output.IndexOf("Echo: queued one", StringComparison.Ordinal),
                 "sent only after the running turn's result");
             Assert.Equal(["queued one"], Sent(client, pid));
+            var heard = client.Notifications().ToList();
+            var told = heard.FindIndex(e => Method(e) == "process.queue"
+                && Params(e).TryGetProperty("sent", out var sent) && sent.ValueKind == JsonValueKind.Object);
+            var answered = heard.FindIndex(e => Method(e) == "process.output" && Decode(Params(e)).Contains("Echo: queued one"));
+            Assert.InRange(answered, told + 1, int.MaxValue);
         }
         finally { await server.DisposeAsync(); }
     }
@@ -303,7 +308,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             var row = Assert.Single(queue.GetProperty("threads").EnumerateArray());
             Assert.Equal(thread, row.GetProperty("chatId").GetString());
             var folder = row.GetProperty("cwd").GetString()!;
-            Assert.StartsWith(Path.Combine(_bin, "app-thread-"), folder);
+            Assert.StartsWith(Path.Combine(_bin, ".worktrees", "app-thread-"), folder);
             Assert.Equal("src", Path.GetFileName(folder));
             Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
             Assert.False(File.Exists(Path.Combine(folder, "b.txt")));
@@ -323,11 +328,24 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.Contains("+changed", diff);
             Assert.Contains("+brand new", diff);
             Assert.False(change.GetProperty("truncated").GetBoolean());
+            // No judge runs here: text being typed is asked about without an error, and gets no title.
+            var hint = Ok(await client.RequestAsync("process.threadHint", new { processId = chat, text = "write a changelog for the last release" }), "process.threadHint");
+            Assert.False(hint.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String);
 
             // The same message cannot start a second agent.
             var again = await client.RequestAsync("process.spawn", spawn);
             Assert.Equal("thread-gone", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
 
+            // What it wrote is on no other branch: its row names the branch, and stays until the work is merged or dropped.
+            foreach (var op in new[] { "threadBack", "threadHide" })
+            {
+                var refused = await client.RequestAsync("process.queue", new { processId = chat, op, itemId });
+                Assert.Contains("2 files nobody committed are on thread/", refused.GetProperty("error").GetProperty("message").GetString());
+            }
+            Assert.Equal(thread, Row().GetProperty("chatId").GetString());
+
+            await File.WriteAllTextAsync(Path.Combine(folder, "a.txt"), await File.ReadAllTextAsync(Path.Combine(repo, "src", "a.txt")));
+            File.Delete(Path.Combine(folder, "new.txt"));
             var back = await QueueAsync(client, chat, "threadBack", itemId: itemId);
             Assert.Equal("something else", back.GetProperty("queue").GetProperty("items")[0].GetProperty("text").GetString());
             Assert.Equal(0, back.GetProperty("queue").GetProperty("threads").GetArrayLength());

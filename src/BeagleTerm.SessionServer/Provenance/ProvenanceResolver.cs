@@ -5,9 +5,12 @@ namespace BeagleTerm.SessionServer.Provenance;
 /// <param name="HostKey">How the window that relayed the answer reaches that daemon (a connection key, null for the
 /// asking daemon's own host). <c>&lt;HostKey&gt;/&lt;ProcessId&gt;</c> is a message address.</param>
 /// <param name="HostId">The id that daemon keeps for itself, as that window learned it: the same by every route. Null when unknown.</param>
+/// <param name="StartedBy">The terminals that provably started this one, nearest first, as its own daemon recorded them: what it runs is theirs too.</param>
+/// <param name="AgentOver">The one of those to tell about what it runs, when no agent is at work in this terminal itself.</param>
 internal sealed record TerminalInfo(
     string Host, string ProcessId, string? PaneAddress, string? Name, string? Agent,
-    string? ProjectKey, string? ProjectName, string? DesktopId, string? DesktopName, string? HostKey = null, string? HostId = null);
+    string? ProjectKey, string? ProjectName, string? DesktopId, string? DesktopName, string? HostKey = null, string? HostId = null,
+    IReadOnlyList<string>? StartedBy = null, string? AgentOver = null);
 
 /// <summary>One step of how a process was traced: a host, a process on it, and what led from it to the next.</summary>
 internal sealed record ProvenanceHop(string Host, int? Pid, string? Comm, string Via, string? Detail = null);

@@ -13,9 +13,9 @@
 //
 // Safety: an ask nobody saw is never cleared (`unseen-is-never-cleared`), and a cleared one does not come back
 // (`a-clear-stays`). Clearing never changes the terminal's state, which the driver checks on every look.
-// The unprotected variants: unprotected/needs-you-clear-race.kdl clears whatever the terminal waits on (statewalk check finds
-// asks, see, asksAgain, clearLands), unprotected/needs-you-clear-race-inherited.kdl keeps the clear for whatever the terminal
-// waits on next while no key was typed (asks, see, clearLands, replaces), and unprotected/needs-you-clear-race-forgotten.kdl hands the terminal over without what
+// The unprotected variants: variant `unprotected` clears whatever the terminal waits on (statewalk check finds
+// asks, see, asksAgain, clearLands), variant `inherited` keeps the clear for whatever the terminal
+// waits on next while no key was typed (asks, see, clearLands, replaces), and variant `forgotten` hands the terminal over without what
 // was cleared (asks, see, clearLands, handsOver).
 model "needs-you-clear-race"
 fixture "a-cleared-ask"
@@ -83,3 +83,19 @@ machine "Upgrade" {
 
 invariant "unseen-is-never-cleared" "not (a is ClearedB)"
 invariant "a-clear-stays" "(one is Landed or two is Landed) => not (a is A)"
+
+variant "unprotected" expect="unseen-is-never-cleared" description="the clear names the terminal, not the ask, and clears whatever it waits on" {
+    add "Clear.clearLands" {
+        effect instance="a" from="B" to="ClearedB"
+    }
+}
+
+variant "forgotten" expect="a-clear-stays" description="the next daemon is not told what was cleared" {
+    add "Upgrade.handsOver" {
+        effect instance="a" from="ClearedA" to="A"
+    }
+}
+
+variant "inherited" expect="unseen-is-never-cleared" description="another ask is taken for the cleared one while no key was typed" {
+    change "Ask.replaces" "move" from="ClearedA" to="ClearedB"
+}

@@ -4,7 +4,8 @@ namespace BeagleTerm.SessionServer.SmartCd;
 
 /// <summary>
 /// Tab completion for <c>cd</c> / <c>z</c> / <c>zi</c> (docs/features/smart-cd.md): the directories the word typed so far
-/// means by frecency, ranked ahead of TabExpansion2's own answers. Answered from the daemon's
+/// means by frecency, ranked ahead of TabExpansion2's own answers, and after those the folders above it could name
+/// (<see cref="SmartCdFoldersAbove"/>). Answered from the daemon's
 /// <see cref="SmartCdEngine"/>, never from the runspace: it is ready while a command holds the runspace, and it runs
 /// beside the native completion rather than behind it. A superseded completion's token cancels it (and its zoxide).
 /// </summary>
@@ -67,19 +68,39 @@ internal static class SmartCdCompletions
         }).ToList();
     }
 
+    /// <summary>The folders in the directories above whose name starts with the word: the ones `cd` finds by their whole
+    /// name. Nothing for an empty word, which would list every directory on the way up.</summary>
+    internal static async Task<List<TabCompletionItem>> AboveItemsAsync(SmartCdEngine engine, Request request, string? cwd,
+        SmartCdPowerShellService display, CancellationToken ct)
+    {
+        if (request.Word.Length == 0 || !engine.Enabled) return [];
+        IReadOnlyList<string> folders;
+        try { folders = await engine.FoldersAbove.StartingWithAsync(request.Word, cwd, MaxItems, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return []; }
+        return folders.Where(p => !p.Contains('\'')).Select(p => new TabCompletionItem
+        {
+            CompletionText = Quote(p),
+            ListItemText = display.Display(p),
+            ResultType = "providerContainer",
+            ToolTip = $"{p} · {SmartCdSources.Above}",
+        }).ToList();
+    }
+
     /// <summary>
-    /// The frecency items first, then the native ones that are not the same directory. When the native answer replaces
+    /// The frecency items first, then the native ones, then the folders above, each directory once. When the native answer replaces
     /// a different span than the word (it read the line differently), its answer stands alone.
     /// </summary>
-    internal static TabCompletionResult? Merge(Request request, List<TabCompletionItem> frecency, TabCompletionResult? native)
+    internal static TabCompletionResult? Merge(Request request, List<TabCompletionItem> frecency, TabCompletionResult? native,
+        List<TabCompletionItem>? above = null)
     {
-        if (frecency.Count == 0) return native;
+        above ??= [];
+        if (frecency.Count == 0 && above.Count == 0) return native;
         if (native is not null && (native.ReplacementIndex != request.Start || native.ReplacementLength != request.Length))
             return native;
-        var seen = new HashSet<string>(frecency.Select(f => Unquote(f.CompletionText).TrimEnd('/', '\\')), StringComparer.Ordinal);
-        var merged = new List<TabCompletionItem>(frecency);
-        foreach (var item in native?.Completions ?? [])
-            if (!seen.Contains(Unquote(item.CompletionText).TrimEnd('/', '\\'))) merged.Add(item);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var merged = new List<TabCompletionItem>();
+        foreach (var item in frecency.Concat(native?.Completions ?? []).Concat(above))
+            if (seen.Add(Unquote(item.CompletionText).TrimEnd('/', '\\'))) merged.Add(item);
         return new TabCompletionResult { ReplacementIndex = request.Start, ReplacementLength = request.Length, Completions = merged };
     }
 

@@ -13,24 +13,33 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, prompt?, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?}</c> (<c>held</c>: entered, and held back) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
-/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
+/// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>).</item>
+/// <item><c>backlog.remove {id, ifHeld?, move?}</c> (<c>ifHeld</c>: only one that is still held back; <c>move</c>: only while it is held for that move), <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
+/// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
+/// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
+/// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
+/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
+/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
-/// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
+/// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true only from the user's
+/// window); <c>backlog.updateSource {id, …}</c> changes those of them it names, null for the default, for what is imported from then
+/// on → <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
 /// <c>backlog.sources {sources}</c> when they or their status change.</item>
 /// </list>
 ///
 /// Anyone the daemon accepts may use every method: an agent queueing work for later and pausing a project are both
 /// the point, and none of them stops or reads a running terminal.
 /// </summary>
-internal sealed class BacklogRpcHandler : RpcHandlerBase
+internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 {
     internal const int MaxPromptChars = 16000;
     internal const int MaxKeyChars = 4200;
@@ -45,6 +54,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private readonly ProjectRegistry _projects;
 
     internal BacklogService Service { get; }
+
+    /// <summary>What the user last chose when adding from a window; in memory unless the daemon gives it a file.</summary>
+    internal BacklogChoices Choices { get; init; } = new(null);
 
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
@@ -64,22 +76,43 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Service = service;
         Sources = sources;
         _projects = projects;
-        if (sources is not null) sources.Changed = BroadcastSources;
-        Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
-        Service.Removed = id => Broadcast("backlog.removed", new { id });
-        Service.StateChanged = () => Broadcast("backlog.state", StateWire());
+        if (sources is not null) sources.Changed = () => Announcements.Say(BroadcastSources);
+        // As it stands when it is said: another thread may have changed or removed it since.
+        Service.Changed = i => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
+        });
+        Service.Removed = id => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
+        });
+        Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
+        On("backlog.fit", HandleFit);
         On("backlog.remove", HandleRemove);
         On("backlog.reorder", HandleReorder);
         On("backlog.update", HandleUpdate);
         On("backlog.pause", (c, r, ct) => HandlePause(c, r, true, ct));
         On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
+        On("backlog.limit", HandleLimit);
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
+        On("backlog.setPlan", HandleSetPlan);
+        On("backlog.planNow", HandlePlanNow);
+        On("backlog.answerPlan", HandleAnswerPlan);
+        On("backlog.start", HandleStart);
+        On("backlog.hold", HandleHold);
+        On("backlog.finish", HandleFinish);
+        On("backlog.planSettings", HandlePlanSettings);
+        On("backlog.choseHost", HandleChoseHost);
+        On("backlog.branches", HandleBranches);
+        On("backlog.mergeBranch", HandleMergeBranch);
+        On("backlog.dropBranch", HandleDropBranch);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
+        On("backlog.updateSource", HandleUpdateSource);
         On("backlog.removeSource", HandleRemoveSource);
 
         // A daemon taking another's terminals answers once it has them: until then it knows the queue only as it was.
@@ -96,7 +129,11 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells subscribers the sources changed, once per actual change (a pull that changed nothing says nothing).</summary>
     private void BroadcastSources()
     {
-        if (_subscribers.IsEmpty) return;
+        if (_subscribers.IsEmpty)
+        {
+            _lastSourcesLine = null; // nobody heard this change: whoever comes next has not heard the last line said
+            return;
+        }
         var line = JsonRpcProtocol.SerializeNotification("backlog.sources", new { sources = SourcesWire() });
         if (Interlocked.Exchange(ref _lastSourcesLine, line) == line) return;
         foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
@@ -105,6 +142,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("backlog");
 
     private void Broadcast(string method, object payload)
     {
@@ -122,9 +161,14 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         return new
         {
             id = i.Id,
+            planning = ReadyWire(i),
             project = i.Project,
             projectName = i.ProjectName,
             agent = i.Agent,
+            model = i.Model,
+            effort = i.Effort,
+            // Only for an item that is to run without permission questions: whether its last start did, in words to show.
+            permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             prompt = i.Prompt,
             title = i.Title,
             cwd = i.Cwd,
@@ -139,13 +183,13 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             reason = i.Reason,
             waitingFor = wait,
             waitingText = text,
-            processId = i.ProcessId,
+            processId = i.State == BacklogStates.Starting ? null : i.ProcessId, // there may be no terminal yet
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
             // What its terminal is asking, and since when, in the words every other surface shows (ActivityWhy).
             why = i.State == BacklogStates.Running && i.ProcessId is { } asked ? Service.WhyOf(asked)?.Wire(DateTime.UtcNow) : null,
-            // A running item whose agent is not working: whether it still counts towards the running cap, since when it
-            // is idle, and the words to show (DESIGN.md §5.2). Null while it works.
-            slot = slot is null ? null : new { held = !slot.Finished, idleSince = slot.Since, text = slot.Text },
+            // A running item whose agent is not working: whether it still counts towards the running cap, whether it
+            // is done, since when it is idle, and the words to show (DESIGN.md §5.2). Null while it works.
+            slot = slot is null ? null : new { held = !slot.Free, finished = slot.Finished, idleSince = slot.Since, text = slot.Text },
             attempts = i.Attempts,
             createdAt = i.CreatedAt,
             startedAt = i.StartedAt,
@@ -153,9 +197,24 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             exitCode = i.ExitCode,
             ranIn = i.RanIn,
             worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            // Of its earlier starts, kept because they may hold work.
+            keptWorktrees = i.KeptWorktrees?.Select(k => new { path = k.Worktree.Path, branch = k.Worktree.Branch, state = k.State }).ToArray(),
             host = Service.Host,
         };
     }
+
+    private static string PermissionsText(bool? skipped) => skipped switch
+    {
+        true => "Antigravity runs without permission questions, in a worktree of its own",
+        false => "Antigravity asks for permission: no worktree of its own could be made",
+        null => "Antigravity will run without permission questions if it can have a worktree of its own",
+    };
+
+    /// <summary>What each agent can be started with, so that no client keeps a list of its own.</summary>
+    private static readonly object[] AgentsWire = [.. BacklogAgents.All.Select(a => (object)new
+    {
+        agent = a, models = BacklogAgents.ModelsOf(a), efforts = BacklogAgents.EffortsOf(a), effortInModel = a == BacklogAgents.Agy,
+    })];
 
     internal object PausedWire()
     {
@@ -170,10 +229,44 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         {
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running = Service.RunningCount,
+            threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
+            plans = PlansWire(null),
+            branches = BranchCountsWire(),
+            choices = ChoicesWire(),
         };
+    }
+
+    private object ChoicesWire()
+    {
+        var host = Choices.Host;
+        return new
+        {
+            projects = Choices.Projects.Select(c => new { project = c.Project, agent = c.Agent, priority = c.Priority, at = c.At }).ToArray(),
+            host = host is null ? null : new { host = host.Host, at = host.At },
+        };
+    }
+
+    /// <summary>What the Add form opens with next time: the user added to that host's backlog from a window of this computer.</summary>
+    private async Task HandleChoseHost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user's window can do that", "window-only", ct);
+            return;
+        }
+        if (Clean(request.GetStringParam("host"), BacklogChoices.MaxHostChars) is not { } host || host.Any(char.IsControl))
+        {
+            await RefuseAsync(client, request, "A host is required", "bad-request", ct);
+            return;
+        }
+        await Choices.ChoseHostAsync(host);
+        Broadcast("backlog.state", StateWire());
+        await client.ReplyAsync(request, new { host }, ct);
     }
 
     // ---- handlers --------------------------------------------------------------------------------------------
@@ -200,6 +293,12 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (!BacklogAgents.IsValid(agent))
         {
             await RefuseAsync(client, request, "The agent must be claude or agy", "bad-agent", ct);
+            return;
+        }
+        var (model, effort) = (NotEmpty(request.GetStringParam("model")), NotEmpty(request.GetStringParam("effort")));
+        if (BacklogAgents.Problem(agent, model, effort) is { } wrong)
+        {
+            await RefuseAsync(client, request, wrong, "bad-model", ct);
             return;
         }
         var priority = request.GetStringParam("priority") ?? BacklogPriority.Normal;
@@ -249,14 +348,54 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
 
-        var item = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
-            source ?? new BacklogSource("client", null, null)));
+        var held = request.GetParam("held") is { ValueKind: JsonValueKind.True };
+        if (held && !Service.PlansFirst)
+        {
+            await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back", "unsupported", ct);
+            return;
+        }
+        // From another host: nobody chose its agent and priority for the next item here, and an agent's hold stays an agent's.
+        var moved = request.GetParam("moved") is { ValueKind: JsonValueKind.True };
+        client.TryDeclareWindow(request);
+        // Only the user turns it on; a move takes along what they turned on for the item's source.
+        var skip = agent == BacklogAgents.Agy && request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.True };
+        if (skip && !client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user can let agents run without permission questions, in the window", "window-only", ct);
+            return;
+        }
+        var agentsHold = moved && request.GetParam("heldByUser") is { ValueKind: JsonValueKind.False };
+        // What the user answered where the item was before. Nobody else speaks for them.
+        IReadOnlyList<PlanReply>? answers = null;
+        if (request.GetParam("answers") is { ValueKind: not JsonValueKind.Null } given)
+        {
+            if (!client.IsWindow || Pairs(given, "question", "answer", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)
+            {
+                await RefuseAsync(client, request, "Only the window passes on what the user answered, each with its question", "bad-request", ct);
+                return;
+            }
+            answers = [.. pairs.Select(p => new PlanReply(p.First, p.Second))];
+        }
+        var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
+            source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
+            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip));
+        if (outcome == BacklogService.Outcome.NotSaved)
+        {
+            await RefuseOutcomeAsync(client, request, outcome, ct);
+            return;
+        }
         if (item is null)
         {
             await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} queued items", "too-many", ct);
             return;
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
+        // What an agent queues is not the user's choice, whatever it says the item came from.
+        if (client.IsWindow && !moved)
+        {
+            await Choices.ChoseAsync(item.Project, item.Agent, item.Priority);
+            Broadcast("backlog.state", StateWire());
+        }
         await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
@@ -264,6 +403,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
     {
         var (entry, ambiguous) = _projects.Find(reference);
+        if (entry is not null) entry = _projects.Use(entry.Key);
         if (entry is not null || ambiguous.Count > 0 || !Path.IsPathRooted(reference) || !Directory.Exists(reference))
             return (entry, ambiguous);
         var identity = ResolveRepo(reference);
@@ -273,7 +413,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             if (Opened is { } opened) opened(reference, identity);
             else _projects.Record(reference, identity, opened: true);
         }
-        return (_projects.Get(key), []);
+        return (_projects.Use(key), []);
     }
 
     private static bool TryReadEstimate(JsonRpcRequest request, out BacklogEstimate? estimate)
@@ -324,6 +464,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;
+            _lastSourcesLine = null; // it has not heard the last line said, and may be about to read a list that differs from it
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
         }
         if (request.IsNotification) return;
@@ -342,12 +483,18 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             items = list.Select(Wire).ToArray(),
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running,
+            threads = Service.ThreadCount,
             finishedWaiting,
             capacity = new { provider, state, text },
+            choices = ChoicesWire(),
+            agents = AgentsWire,
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
+            plans = PlansWire(null),
+            branches = BranchCountsWire(),
         }, ct);
     }
 
@@ -372,6 +519,10 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             projectName = src.ProjectName,
             settings = src.Settings,
             agent = src.Agent ?? BacklogAgents.Claude,
+            model = src.Model,
+            effort = src.Effort,
+            rules = src.Rules.Select(r => new { tag = r.Tag, agent = r.Agent, model = r.Model, effort = r.Effort }).ToArray(),
+            skipPermissions = src.SkipPermissions,
             createdAt = src.CreatedAt,
             dismissed = src.Dismissed.Count,
             status = new
@@ -383,7 +534,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
                 skipped = st.Skipped,
                 lastSkip = st.LastSkip,
                 lastSkipAt = st.LastSkipAt,
-                queued = mine.Count(i => i.State == BacklogStates.Queued),
+                queued = mine.Count(i => i.IsWaiting),
                 running = mine.Count(i => i.IsActive),
             },
         };
@@ -399,7 +550,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleSources(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        await client.ReplyAsync(request, new { sources = SourcesWire(), kinds = KindsWire(), host = Service.Host }, ct);
+        await client.ReplyAsync(request, new { sources = SourcesWire(), kinds = KindsWire(), agents = AgentsWire, host = Service.Host }, ct);
     }
 
     private async Task HandleAddSource(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -435,7 +586,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
                 settings[p.Name] = p.Value.GetString() ?? "";
             }
         }
-        var agent = request.GetStringParam("agent");
+        if (await ReadStartAsync(client, request, ct) is not { } start) return;
         var (entry, ambiguous) = ResolveProject(reference!);
         if (entry is null)
         {
@@ -446,13 +597,78 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
                 await RefuseAsync(client, request, "No such project on this host", "unknown-project", ct);
             return;
         }
-        var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, agent);
+        var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, start(new SourceStart()));
         if (outcome.Source is not { } added)
         {
             await RefuseAsync(client, request, outcome.Message ?? "The source was refused", outcome.Reason ?? "bad-request", ct);
             return;
         }
         await client.ReplyAsync(request, new { source = SourceWire(added, Service.List()) }, ct);
+    }
+
+    private static string? NotEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+    /// <summary>
+    /// What the request says a source's items are to start, as a change of what they start now: what it does not name stays, null
+    /// or empty is the default. Another agent without a word about its model does not keep the old one's. Null: refused already.
+    /// </summary>
+    private async Task<Func<SourceStart, SourceStart>?> ReadStartAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var (setsAgent, setsModel, setsEffort) = (request.GetParam("agent"), request.GetParam("model"), request.GetParam("effort"));
+        var rules = request.GetParam("rules");
+        List<BacklogTagRule>? read = null;
+        var wellFormed = Text(setsAgent) && Text(setsModel) && Text(setsEffort);
+        if (rules is { ValueKind: JsonValueKind.Array } list && list.GetArrayLength() <= SourceStart.MaxRules)
+        {
+            read = [];
+            foreach (var e in list.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object || Of(e, "tag") is not { } tag || Of(e, "agent") is not { } by) wellFormed = false;
+                else read.Add(new BacklogTagRule(tag, by, Of(e, "model"), Of(e, "effort")));
+            }
+        }
+        else if (rules is { ValueKind: not JsonValueKind.Null }) wellFormed = false;
+        if (!wellFormed)
+        {
+            await RefuseAsync(client, request, $"The agent, model and effort are names, and rules at most {SourceStart.MaxRules} of {{tag, agent, model?, effort?}}", "bad-request", ct);
+            return null;
+        }
+        var skip = request.GetParam("skipPermissions");
+        client.TryDeclareWindow(request);
+        // An agent must not be able to free the next ones from being asked. Taking it back is anyone's.
+        if (skip is { ValueKind: JsonValueKind.True } && !client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user can let agents run without permission questions, in the window", "window-only", ct);
+            return null;
+        }
+        return now =>
+        {
+            var agent = setsAgent is { } a ? NotEmpty(a.GetString()) : now.Agent;
+            var kept = (agent ?? BacklogAgents.Claude) == (now.Agent ?? BacklogAgents.Claude);
+            return new SourceStart(agent,
+                setsModel is { } m ? NotEmpty(m.GetString()) : kept ? now.Model : null,
+                setsEffort is { } e ? NotEmpty(e.GetString()) : kept ? now.Effort : null,
+                rules is null ? now.Rules : read,
+                skip is { ValueKind: JsonValueKind.True or JsonValueKind.False } s ? s.GetBoolean() : now.SkipPermissions);
+        };
+
+        static bool Text(JsonElement? e) => e is null || e.Value.ValueKind == JsonValueKind.Null || e.Value.ValueKind == JsonValueKind.String && e.Value.GetString()!.Length <= 64;
+        static string? Of(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 and <= 64 } s ? s : null;
+    }
+
+    private async Task HandleUpdateSource(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (Sources is not { } sources)
+        {
+            await RefuseAsync(client, request, "This host keeps no backlog sources", "unsupported", ct);
+            return;
+        }
+        if (await ReadStartAsync(client, request, ct) is not { } change) return;
+        var outcome = sources.Update(id, change, client.IsWindow);
+        if (outcome.Source is { } changed) await client.ReplyAsync(request, new { source = SourceWire(changed, Service.List()) }, ct);
+        else await RefuseAsync(client, request, outcome.Message ?? "The change was refused", outcome.Reason ?? "bad-request", ct);
     }
 
     private async Task HandleRemoveSource(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -468,6 +684,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         else if (outcome.Reason == "source-busy")
             await RefuseAsync(client, request, "An item of that source is running; remove the source once it ends (pause the project meanwhile)",
                 "source-busy", ct);
+        else if (outcome.Reason == "not-saved") await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotSaved, ct);
         else await RefuseAsync(client, request, "No such source", "not-found", ct);
     }
 
@@ -485,13 +702,29 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
+            BacklogService.Outcome.NotReady => RefuseAsync(client, request, "That item is not ready to run yet", "not-ready", ct),
+            BacklogService.Outcome.AsksUser => RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct),
+            BacklogService.Outcome.UsersHold => RefuseAsync(client, request, "The user put it back, and lets it go on in the window", "held", ct),
+            BacklogService.Outcome.AtWork => RefuseAsync(client, request, "Its agent is at work, and the backlog must know which files it changes. End its terminal first", "at-work", ct),
+            BacklogService.Outcome.Edited => RefuseAsync(client, request, "It was changed while it was being moved", "edited", ct),
+            BacklogService.Outcome.Late => RefuseAsync(client, request, "The move took too long", "late", ct),
+            BacklogService.Outcome.Moving => RefuseAsync(client, request, "It is just coming from another host. Try again in a minute", "moving", ct),
+            BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
+            BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
+            BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
 
     private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        var outcome = Service.Remove(id);
+        // A move takes the task elsewhere and leaves nothing of it unsaid; removing it here forgets where its work is.
+        if (request.GetParam("move") is null && Service.Store.Get(id) is { } item && await Service.WorkLeftAsync(item, ct).ConfigureAwait(false) is { } left)
+        {
+            await RefuseAsync(client, request, left, "unmerged", ct);
+            return;
+        }
+        var outcome = Service.Remove(id, request.GetParam("ifHeld") is { ValueKind: JsonValueKind.True }, Clean(request.GetStringParam("move"), MaxIdChars));
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { id, removed = true }, ct);
     }
@@ -655,7 +888,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "The priority, title or prompt is invalid", "bad-request", ct);
             return;
         }
-        var (outcome, item) = Service.Update(id, priority, title, prompt);
+        client.TryDeclareWindow(request);
+        var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }
@@ -675,8 +909,21 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        Service.SetPaused(key, paused);
-        await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+        var outcome = Service.SetPaused(key, paused);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+    }
+
+    private async Task HandleLimit(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (request.GetParam("most") is not { ValueKind: JsonValueKind.Number } told || !told.TryGetInt32(out var most) || most is < 1 or > BacklogSettings.MostRunning)
+        {
+            await RefuseAsync(client, request, $"The limit is a number from 1 to {BacklogSettings.MostRunning}", "bad-request", ct);
+            return;
+        }
+        if (Service.SetMaxRunning(most) is { } problem) await RefuseAsync(client, request, problem, "not-saved", ct);
+        else await client.ReplyAsync(request, new { maxRunning = Service.MaxRunning }, ct);
     }
 
     private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -684,7 +931,10 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        await client.ReplyAsync(request, new { removed = Service.ClearEnded(key) }, ct);
+        var left = await Service.WorkLeftAsync(Service.List().Where(i => !i.IsWaiting && !i.IsActive && (key is null || i.Project == key)), ct).ConfigureAwait(false);
+        var (outcome, removed) = Service.ClearEnded(key, left.Keys.ToHashSet(StringComparer.Ordinal));
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { removed, kept = left.Values.Distinct().ToArray() }, ct);
     }
 
     /// <summary>

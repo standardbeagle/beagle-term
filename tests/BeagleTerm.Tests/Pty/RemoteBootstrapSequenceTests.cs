@@ -21,6 +21,8 @@ public sealed class RemoteBootstrapSequenceTests
         string? remoteHash = Local, bool socket = true, bool binary = true) =>
         new(Rid, "10.0.100", remoteHash, null, socket, binary, socket);
 
+    private static readonly BeagleTerm.Utilities.EarlyBuildMark Early = new("early", DateTimeOffset.UnixEpoch.AddDays(1));
+
     /// <summary>A host whose probe answers come from a queue and whose scripts are recorded.</summary>
     private sealed class ScriptedHost : RemoteConnectionBase
     {
@@ -37,6 +39,10 @@ public sealed class RemoteBootstrapSequenceTests
         public string? EmbeddedDir = "/embedded";
         public Exception? DeployFailure;
         public bool HostUp = true;
+        /// <summary>Whether this transport asks before a first install (SSH does).</summary>
+        public bool Asks;
+        private protected override bool AsksBeforeFirstInstall => Asks;
+        private protected override long? InstallSizeMb(SelectedServer server) => 71;
         public int ProbeCount;
 
         public Task RunAsync() => RunBootstrapSequenceAsync(null, CancellationToken.None);
@@ -147,6 +153,49 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Contains(host.Cleanups, s => s.Contains("rm -rf \"$_LOCK\"", StringComparison.Ordinal));
     }
 
+    /// <summary>Nobody agreed to put the server on this host: the connect ends before the lock, the first thing it would write.</summary>
+    [Fact]
+    public async Task AFirstInstallNobodyAgreedTo_WritesNothing_AndSaysWhatItWouldSend()
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => false, HostReport = HostPreflightTests.Report() };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(HostSetupKind.FirstInstall, ex.Setup!.Kind);
+        Assert.Equal(71, ex.Setup.SizeMb);
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Cleanups);
+        Assert.Empty(host.Deploys);
+        Assert.DoesNotContain("chmod +x", Assert.Single(host.Preflights)); // the check that writes nothing
+    }
+
+    [Fact]
+    public async Task AFirstInstallOnAHostThatCannotRunTheServer_SaysThatInsteadOfAsking()
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => false, HostReport = HostPreflightTests.Report(noLibs: "libssl") };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(HostSetupKind.MissingLibrary, ex.Setup!.Kind);
+        Assert.Empty(host.LockScripts);
+    }
+
+    /// <summary>The question is about a host that has nothing: an agreed install, an installed server and an upgrade go on as before.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AnAgreedInstall_OrAHostThatHasTheServer_IsNotAsked(bool agreed, bool installed)
+    {
+        var host = new ScriptedHost { Asks = true, MayInstall = () => agreed };
+        host.Probes.Enqueue(Probe(remoteHash: installed ? "older" : null, socket: false, binary: installed));
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
+    }
+
     /// <summary>An install from before a library was removed: the start fails, and the host is asked why.</summary>
     [Fact]
     public async Task AStartThatFails_OnAHostThatLostSomething_SaysWhat()
@@ -239,6 +288,27 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Empty(host.Deploys);
     }
 
+    /// <summary>The upgrade was approved, but another window has the lock: the connect attaches to whatever serves, and says so when that is still older.</summary>
+    [Theory]
+    [InlineData("theirs", true)]
+    [InlineData(Local, false)]
+    public async Task ALockHeldElsewhereDuringAnUpgrade_ReportsTheServerThatStayedOlder(string servingAfterTheWait, bool older)
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: "theirs"));
+        host.Probes.Enqueue(Probe(remoteHash: "theirs")); // looked at again after the approval
+        host.Probes.Enqueue(Probe(remoteHash: servingAfterTheWait));
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(3, host.ProbeCount);
+        Assert.Empty(host.Deploys);
+        Assert.Equal(older ? "theirs" : null, host.OlderServer?.RemoteVersion);
+        Assert.Equal(older, host.OlderServer?.UpgradeFailure is not null);
+    }
+
     /// <summary>Approves every question and records which replacements it was told were performed.</summary>
     private sealed class RecordingConfirmer : IServerReplacementConfirmer
     {
@@ -272,6 +342,121 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.True(Assert.Single(host.Deploys).Decision.ReplacesRunningServer);
         Assert.Equal(1, confirmer.Asked);
         Assert.Equal(ServerReplacementQuestion.VersionMismatch, Assert.Single(confirmer.Performed));
+    }
+
+    [Fact]
+    public async Task AHostKeepingAnEarlyBuild_IsAttachedTo_WithNoQuestionAndNoUpgrade()
+    {
+        var confirmer = new RecordingConfirmer();
+        var host = new ScriptedHost { ReplacementConfirmer = confirmer };
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(1, host.ProbeCount);
+        Assert.Equal(0, confirmer.Asked);
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.Null(host.OlderServer); // what the manager starts its automatic upgrade from
+        Assert.Equal(Early, host.EarlyBuild); // what the window shows on the host's tag
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildInstalledWhileTheUserWasAsked_IsNotReplacedOnThatAnswer()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: "older"));
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>The window was updated to the very build the host tries out: still a marked host, and still nothing to do.</summary>
+    [Fact]
+    public async Task AWindowOnTheEarlyBuildItself_AttachesAndStillSaysSo()
+    {
+        var host = new ScriptedHost();
+        var mark = Early with { Build = Local };
+        host.Probes.Enqueue(Probe() with { EarlyBuild = mark });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.LockScripts);
+        Assert.Equal(mark, host.EarlyBuild);
+    }
+
+    /// <summary>The early build was installed as the other flavor than this window would pick now: still that server, attached with its own flavor.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_IsKeptToo(bool attachOnly)
+    {
+        var host = attachOnly ? AttachOnlyHost() : new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "older") with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(host.Flavor);
+        Assert.Empty(host.LockScripts);
+        Assert.Null(host.OlderServer);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>Installed while the user was asked, or while the deploy lock was waited for; the approval was about no known build.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_ThatArrivesDuringTheConnect_IsNotReplaced(int probesBefore)
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        for (var i = 0; i < probesBefore; i++) host.Probes.Enqueue(Probe(remoteHash: null));
+        host.Probes.Enqueue(Probe(remoteHash: null) with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+        Assert.True(host.Flavor);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>.NET was removed under it: attaching with that flavor cannot start, so the window's own build goes there as before.</summary>
+    [Fact]
+    public async Task AnEarlyBuildThatTheHostsDotnetCannotRun_IsNotKept()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: null) with { DotnetVersion = "MISSING", VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.False(host.Flavor);
+        Assert.Single(host.Deploys);
+        Assert.Null(host.EarlyBuild);
+    }
+
+    [Fact]
+    public async Task AnAttachOnlyConnect_SaysThatTheHostRunsAnEarlyBuild()
+    {
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildThatIsDown_IsDeployedOver()
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early", socket: false) with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
+        Assert.Null(host.EarlyBuild);
     }
 
     [Fact]

@@ -67,6 +67,7 @@ var targetSwitches = map[string]bool{
 	"--typed": true, "--interrupt": true, "--no-enter": true, "--no-ping": true, "--when-ready": true, "--now": true,
 	"--all": true, "--top": true, "--bottom": true, "--after-change": true, "--styles": true,
 	"--clear": true, "--comment": true, "--submit": true, "--append": true, "--reuse": true, "--discard": true,
+	"--given-up": true,
 }
 
 // checkTargetWords refuses a blank word where a subcommand names what it acts on.

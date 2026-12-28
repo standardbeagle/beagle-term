@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { answerToGive, canTakeBack, createGivenList, givenHeadline, givenWord, hostDidNotAnswer, keepsAnswerTo, mintGivenId, parseGiven, withGiven, type GivenItem } from './given-list.svelte';
+import { answerToGive, canTakeBack, createGivenList, givenHeadline, givenWord, gotNoReply, hostDidNotAnswer, keepsAnswerTo, mintGivenId, parseGiven, withGiven, type GivenItem } from './given-list.svelte';
 import { parsePost, needsUser } from './post-model';
 import { RpcError, type RpcOutcome } from './rpc';
 
@@ -83,10 +83,25 @@ describe('what the user gave for a computer that is away', () => {
     expect([e('timeout'), e('backend', { code: 'unreachable' }), e('backend', { code: 'answered' }), e('backend'), e('disconnected')]).toEqual([true, true, false, false, false]);
   });
 
+  it('a link that dropped after the request went may have carried it; one that was down before did not', () => {
+    const e = (code: 'timeout' | 'backend' | 'disconnected', payload?: unknown) => gotNoReply(new RpcError(code, 'm', 'c', 'x', payload));
+    expect([e('timeout'), e('backend', { code: 'unreachable' }), e('disconnected'), e('disconnected', { code: 'link-down' }), e('backend', { code: 'answered' })]).toEqual([true, true, true, false, false]);
+    // Held for the link's return and dropped at the deadline: it never went, and nothing can be kept over that link either.
+    const held = new RpcError('timeout', 'm', 'c', 'x', { code: 'link-down' });
+    expect([gotNoReply(held), hostDidNotAnswer(held)]).toEqual([false, false]);
+  });
+
   it('shows the answer that already waits when another window or the phone was first', async () => {
     const { given } = list(no({ code: 'already-waiting', item: wire('first') }, 'You answered this already'));
     expect(await given.give(answerToGive(post(), { choices: ['pg'] }, 'd-2', 'Which one?'))).toBe('You answered this already');
     expect(given.find('answer', HOST, 'q')!.id).toBe('first');
+  });
+
+  it('does not call a thing unsent whose keeping got no reply: it may be kept and go later', async () => {
+    const failed = (payload?: unknown) => ({ ok: false as const, error: new RpcError('timeout', 'delivery:give', 'c', 'not sent', payload) });
+    const { given } = list(failed(), failed({ code: 'link-down' }));
+    expect(await given.give(answerToGive(post(), { choices: ['pg'] }, 'd-1', 'Which one?'))).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+    expect(await given.give(answerToGive(post(), { choices: ['pg'] }, 'd-2', 'Which one?'))).toBe('not sent');
   });
 
   it('taking back undoes what the page showed, back to before the first change', async () => {

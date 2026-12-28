@@ -8,9 +8,9 @@
 // Safety: a program that was continued is answered as resumed (`continued-is-resumed`), and the window hears of the
 // resume and of the next stop, in that order (`both-are-told`). The delivered signal is the resume, so no look has to find
 // the program running; changes are queued as they are noted and told one at a time.
-// The unprotected variants: unprotected/resume-stops-again.kdl waits for a look that finds the program running, and
+// The unprotected variants: variant `unprotected` waits for a look that finds the program running, and
 // statewalk check finds a Resume answered with "not resumed" for a program that went on;
-// unprotected/resume-stops-again-reread.kdl reads the state again when it tells, and statewalk check finds both notices
+// variant `reread` reads the state again when it tells, and statewalk check finds both notices
 // saying what the window had already heard, so it hears neither.
 //
 // Checked only: JobControlParentTests drives the cases with a fake probe, and JobControlParentLinuxTests with a real one.
@@ -87,3 +87,36 @@ machine "Window" {
 
 invariant "continued-is-resumed" "r is NotResumed => p is Stopped"
 invariant "both-are-told" "r is Resumed => ((k is Told and w is SuspendedAgain) or (k in (Unseen, Noted) and w is Running))"
+
+variant "unprotected" expect="deadlock continued-is-resumed" description="Resume waits for a look that finds the program running" {
+    remove "Program.deliver" "effect" instance="r" from="Asked"
+    add "Answer" {
+        action "seenRunning" description="a look finds the program running" {
+            move from="Asked" to="Noted"
+            roles "daemon"
+            requires "p is Running" bound=#true
+        }
+        action "giveUp" description="three seconds of looks have found it stopped" {
+            move from="Asked" to="NotResumed"
+            roles "daemon"
+            requires "p is StoppedAgain" bound=#true
+        }
+    }
+}
+
+variant "reread" expect="deadlock both-are-told" description="whoever tells the window reads the state again" {
+    change "Answer.tellResume" {
+        description "the state is read again: running, so the window is told"
+    }
+    add "Answer.tellResume" {
+        requires "k is Unseen" bound=#true
+    }
+    add "Answer" {
+        action "tellNothing" description="the state is read again: stopped, as the window has heard, so nothing is told" {
+            move from="Noted" to="Resumed"
+            roles "daemon"
+            requires "k in (Noted, Told)" bound=#true
+        }
+    }
+    remove "NextStop.tellStop" "requires" from="r is Resumed"
+}

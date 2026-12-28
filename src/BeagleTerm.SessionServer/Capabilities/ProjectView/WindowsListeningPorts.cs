@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
@@ -11,18 +11,16 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 ///
 /// <para>
 /// The parse is pure and runs on every OS (the tables are fixed little-endian layouts); only <see cref="Read"/>
-/// calls Windows. Bounded: a table larger than <see cref="MaxTableBytes"/> is not read, and its entry count is
+/// calls Windows. Bounded: a table larger than <see cref="WindowsTcpTable.MaxBytes"/> is not read, and its entry count is
 /// checked against the bytes the call returned before a row is touched.
 /// </para>
 /// </summary>
 internal static class WindowsListeningPorts
 {
-    internal const int MaxTableBytes = 4 * 1024 * 1024;
     private const int AfInet = 2;
     private const int AfInet6 = 23;
     private const int TcpTableOwnerPidListener = 3;
     private const uint MibTcpStateListen = 2;
-    private const uint ErrorInsufficientBuffer = 122;
     internal const int Row4Bytes = 24;  // MIB_TCPROW_OWNER_PID: state, localAddr, localPort, remoteAddr, remotePort, owningPid
     internal const int Row6Bytes = 56;  // MIB_TCP6ROW_OWNER_PID: localAddr[16], scope, localPort, remoteAddr[16], scope, remotePort, state, owningPid
 
@@ -34,7 +32,7 @@ internal static class WindowsListeningPorts
         var any = false;
         foreach (var (family, v6) in new[] { (AfInet, false), (AfInet6, true) })
         {
-            if (Table(family) is not { } buffer) continue;
+            if (WindowsTcpTable.Read(family, TcpTableOwnerPidListener) is not { } buffer) continue;
             any = true;
             rows.AddRange(Parse(buffer, v6));
         }
@@ -78,34 +76,4 @@ internal static class WindowsListeningPorts
     /// <summary>Rows grouped by pid, each pid's ports distinct and in order. Pure.</summary>
     internal static Dictionary<int, IReadOnlyList<int>> ByPid(IEnumerable<(int Pid, int Port)> rows) =>
         rows.GroupBy(r => r.Pid).ToDictionary(g => g.Key, g => (IReadOnlyList<int>)g.Select(r => r.Port).Distinct().Order().ToList());
-
-    private static byte[]? Table(int family)
-    {
-        // Sized by asking; the table can grow between the two calls, so ask again (a few times) if it did.
-        uint size = 0;
-        if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, TcpTableOwnerPidListener, 0) is var first
-            && first != ErrorInsufficientBuffer && first != 0) return null;
-        for (var attempt = 0; attempt < 4 && size is > 0 and <= MaxTableBytes; attempt++)
-        {
-            var asked = size;
-            var native = Marshal.AllocHGlobal((int)asked);
-            try
-            {
-                var result = GetExtendedTcpTable(native, ref size, false, family, TcpTableOwnerPidListener, 0);
-                if (result == 0)
-                {
-                    var buffer = new byte[asked];
-                    Marshal.Copy(native, buffer, 0, buffer.Length);
-                    return buffer;
-                }
-                if (result != ErrorInsufficientBuffer) return null;
-            }
-            finally { Marshal.FreeHGlobal(native); }
-        }
-        return null;
-    }
-
-    [DllImport("iphlpapi.dll", SetLastError = false)]
-    private static extern uint GetExtendedTcpTable(IntPtr table, ref uint size, [MarshalAs(UnmanagedType.Bool)] bool order,
-        int family, int tableClass, uint reserved);
 }

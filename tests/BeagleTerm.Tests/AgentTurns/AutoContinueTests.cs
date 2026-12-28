@@ -108,8 +108,15 @@ public class AutoContinueTests
     {
         private readonly int _test = Environment.CurrentManagedThreadId;
         private readonly ManualResetEventSlim _released = new(false);
+        /// <summary>Set once the loop is held.</summary>
+        public readonly ManualResetEventSlim Held = new(false);
         public void Release() => _released.Set();
-        public void Hold() { if (Environment.CurrentManagedThreadId != _test) _released.Wait(Bound); }
+        public void Hold()
+        {
+            if (Environment.CurrentManagedThreadId == _test) return;
+            Held.Set();
+            _released.Wait(Bound);
+        }
         public void Dispose() => _released.Set();
     }
 
@@ -363,6 +370,22 @@ public class AutoContinueTests
         var target = new FakeTarget(time) { Late = late }; // settled at its prompt: it would be typed into at once
         var run = c.Arm(target, Ask, Cut());
         target.UserInputSeq++; // the user types before the loop has looked
+        late.Release();
+        Assert.Equal(Outcome.UserTyped, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task TypingAfterTheLastLook_CountsAsTyped_WhenTheTimeIsUpByTheSameLook()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
+        using var late = new LateLoop();
+        var c = new AutoContinue(new LateLoopClock(time, late)) { Enabled = true };
+        var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
+        var run = c.Arm(target, Ask, Cut());
+        Assert.True(late.Held.Wait(Bound)); // it has looked at the input, and is about to read the clock
+        target.UserInputSeq++;
+        time.Advance(AutoContinue.ArmWait);
         late.Release();
         Assert.Equal(Outcome.UserTyped, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);

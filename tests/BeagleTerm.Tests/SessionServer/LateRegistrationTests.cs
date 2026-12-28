@@ -44,7 +44,7 @@ public class LateRegistrationTests
     public async Task DesktopSubscribe_AfterCleanup_LeavesNoSubscriber()
     {
         using var store = TempStore.Create();
-        var handler = new DesktopRpcHandler(new LayoutService(store));
+        var handler = new DesktopRpcHandler(new LayoutService(store, keepsAWindowTab: false));
         await using var client = NewClient();
         client.MarkDisconnectCleanupStarted();
         handler.CleanupClient(client.Id);

@@ -10,7 +10,8 @@
  *
  * The typed words are the fallback, never the plan: a daemon that predates the method, or a line
  * only a shell can expand (`$(...)`), leaves nothing better — and that is what every spawn did
- * before this existed.
+ * before this existed. A session that has ENDED is not such a case: the line meant something there,
+ * so the tab connects again and is asked again, and failing that nothing is started.
  */
 
 import { tryRequest } from './rpc';
@@ -25,28 +26,71 @@ export interface LaunchArgv {
 /** Silence budget: the host waits briefly for a busy runspace and then expands without it. */
 const RESOLVE_TIMEOUT_MS = 10_000;
 
-/** The host's argv for `line`, or null when it could not say. Never throws. */
-export async function resolveLaunch(
-  line: string,
-  where: { sessionManagerId?: string; cwd?: string } = {}
-): Promise<string[] | null> {
+/** Shown in place of the terminal when the session a line was typed in has ended and no new one could be asked. */
+export const LAUNCH_NOT_CHECKED =
+  'Not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs. Run it again once the tab is connected.';
+
+/** {@link resolveLaunch}: the session has ended, and connecting again did not give one to ask. */
+export class LaunchNotCheckedError extends Error {
+  constructor() {
+    super(LAUNCH_NOT_CHECKED);
+    this.name = 'LaunchNotCheckedError';
+  }
+}
+
+export interface LaunchWhere {
+  sessionManagerId?: string;
+  cwd?: string;
+  /** Connects the tab the line belongs to again: its new session manager, or null. Left out: it has none. */
+  reconnect?: () => Promise<string | null>;
+}
+
+const ENDED = Symbol('ended');
+
+/**
+ * The host's argv for `line`, or null when it could not say.
+ * @throws {LaunchNotCheckedError} the session has ended; the typed words must not be started in its place.
+ */
+export async function resolveLaunch(line: string, where: LaunchWhere = {}): Promise<string[] | null> {
+  const { reconnect, ...at } = where;
+  const first = await askHost(line, at);
+  if (first !== ENDED) return first;
+  // Nothing ran, so asking again is safe: once, on the session the tab gets.
+  const sessionManagerId = reconnect ? await reconnect().catch(() => null) : null;
+  const second = sessionManagerId ? await askHost(line, { ...at, sessionManagerId }) : ENDED;
+  if (second === ENDED) throw new LaunchNotCheckedError();
+  return second;
+}
+
+async function askHost(
+  line: string, where: { sessionManagerId?: string; cwd?: string }
+): Promise<string[] | null | typeof ENDED> {
   if (!line.trim() || !where.sessionManagerId) return null;
   const outcome = await tryRequest<{ argv?: string[] | null }>(
     'pty:resolveLaunch',
     { command: line, sessionManagerId: where.sessionManagerId, ...(where.cwd ? { cwd: where.cwd } : {}) },
     { timeoutMs: RESOLVE_TIMEOUT_MS }
   );
-  if (!outcome.ok) return null;
+  if (!outcome.ok) {
+    return (outcome.error.payload as { code?: unknown } | undefined)?.code === 'session-manager-gone' ? ENDED : null;
+  }
   const argv = outcome.value.argv;
   return Array.isArray(argv) && argv.length > 0 && argv.every((a) => typeof a === 'string') ? argv : null;
 }
 
-/** {@link resolveLaunch}, else the line's own words. An empty line is the session's shell. */
-export async function launchArgv(
-  line: string,
-  where: { sessionManagerId?: string; cwd?: string } = {}
-): Promise<LaunchArgv> {
-  const argv = (await resolveLaunch(line, where)) ?? (line.trim() ? parseCommandLine(line.trim()) : []);
+/**
+ * {@link resolveLaunch}, else the line's own words. An empty line is the session's shell. `error`: start
+ * nothing and show it.
+ */
+export async function launchArgv(line: string, where: LaunchWhere = {}): Promise<LaunchArgv | { error: string }> {
+  let argv: string[] | null;
+  try {
+    argv = await resolveLaunch(line, where);
+  } catch (err) {
+    if (err instanceof LaunchNotCheckedError) return { error: err.message };
+    throw err;
+  }
+  argv ??= line.trim() ? parseCommandLine(line.trim()) : [];
   return { command: argv[0], args: argv.slice(1) };
 }
 

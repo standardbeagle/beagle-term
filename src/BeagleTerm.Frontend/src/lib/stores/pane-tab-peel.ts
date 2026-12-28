@@ -16,7 +16,10 @@
 import { desktopStore } from './desktop.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { resolvePanelView } from './panel-views.svelte';
-import { CLI_TAB, parseTabKey } from '$lib/utils/pane-tabs';
+import { CLI_TAB, parseTabKey, postTabKey, sideTabKey } from '$lib/utils/pane-tabs';
+import { noticeColumn, surfaceItemKey } from './notice-column.svelte';
+import { surfaces } from './surfaces.svelte';
+import { notices } from './posts.svelte';
 import { closeActFor } from './process-close';
 import { dockStore } from './dock.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
@@ -62,6 +65,77 @@ export function peelTab(desktopId: string, hostProcessId: string, key: string, t
   return pid;
 }
 
+/** What a drag of the side panel carries until it is let go: no process yet (`takeOutShown` makes it). */
+export const SIDE_PANEL = 'side-panel';
+
+/** The tab key of what the window's side panel shows, when that can be a panel of its own (a prompt in a dialog cannot). */
+export function shownTabKey(): string | null {
+  const ref = noticeColumn.ref;
+  if (ref) return postTabKey(ref.hostKey, ref.noticeId);
+  const s = surfaces.all.find((x) => surfaceItemKey(x) === noticeColumn.otherKey);
+  return s ? sideTabKey(s.ownerProcessId, s.id) : null;
+}
+
+/** An item of the side panel's list: a post, or the item key of what is none. */
+export type SideItem = { hostKey: string; id: string } | string;
+
+function outKey(item: SideItem): string | null {
+  if (typeof item !== 'string') return postTabKey(item.hostKey, item.id);
+  const s = surfaces.all.find((x) => surfaceItemKey(x) === item);
+  return s ? sideTabKey(s.ownerProcessId, s.id) : null;
+}
+
+/** The panel of its own that shows `key`, on any desktop. */
+function panelOf(key: string): { desktopId: string; processId: string } | null {
+  for (const d of desktopStore.desktops) {
+    const p = d.processes.find((x) => x.type === 'panel' && x.command === key);
+    if (p) return { desktopId: d.id, processId: p.id };
+  }
+  return null;
+}
+
+/** Whether an item is shown in a panel of its own, so the side panel leaves it there: two would each keep a draft of the answer. */
+export function isTakenOut(item: SideItem): boolean {
+  const key = outKey(item);
+  return key !== null && panelOf(key) !== null;
+}
+
+/** Brings the panel of its own that shows an item to the front, wherever it is. False when it has none. */
+export function showTakenOut(item: SideItem): boolean {
+  const key = outKey(item);
+  const at = key ? panelOf(key) : null;
+  if (!at) return false;
+  if (desktopStore.activeDesktopId !== at.desktopId) desktopStore.setActiveDesktop(at.desktopId);
+  if (dockStore.isDocked(at.desktopId, at.processId)) dockStore.undock(at.desktopId, at.processId);
+  desktopStore.foregroundProcess(at.desktopId, at.processId);
+  return true;
+}
+
+/**
+ * Takes what the side panel shows out of it, as a panel like any other: a pane, a card on the dock, a process of another desktop.
+ * `beside`: a pane on the right; absent, the process is only made (a drag places it). Null when it cannot, or no terminal is there
+ * to stand beside.
+ */
+export function takeOutShown(beside = false): string | null {
+  const key = shownTabKey();
+  const desktop = desktopStore.activeDesktop;
+  const view = key ? resolvePanelView(key, desktopStore.desktops.map((d) => d.id)) : null;
+  const host = desktop?.foregroundProcessId ?? desktop?.processes[0]?.id;
+  if (!key || !view || !desktop || !host) return null;
+  const pid = desktopStore.addPanelProcess(desktop.id, { key, name: view.title, host }, { beside: host });
+  if (!pid) return null;
+  if (dockStore.isDocked(desktop.id, pid)) dockStore.undock(desktop.id, pid);
+  if (beside) desktopStore.dropProcessOnPane(desktop.id, pid, desktop.id, host, { dir: 'h' });
+  noticeColumn.close();
+  return pid;
+}
+
+/** Whether a panel process was taken out of the side panel, and so goes back there and not to a pane. */
+export function isFromSidePanel(processId: string): boolean {
+  const kind = parseTabKey(findProcess(processId)?.process.command ?? '')?.kind;
+  return kind === 'post' || kind === 'side';
+}
+
 /** Where a tile (a peeled-out panel, the command beside it) can go: the dock, another desktop, a new one. */
 export function moveTargets(processId: string): { id: string; label: string }[] {
   const found = findProcess(processId);
@@ -86,6 +160,7 @@ export function moveTo(processId: string, target: string): void {
 export function putBackRefusal(panelProcessId: string): string | null {
   const found = findProcess(panelProcessId);
   if (!found || found.process.type !== 'panel') return 'This is not a panel.';
+  if (isFromSidePanel(panelProcessId)) return null;
   const host = found.process.panelHostProcessId;
   if (!host || !findProcess(host)) return 'The pane it came from is gone.';
   return null;
@@ -98,6 +173,18 @@ export function putBackRefusal(panelProcessId: string): string | null {
 export function putBack(panelProcessId: string): boolean {
   if (putBackRefusal(panelProcessId)) return false;
   const found = findProcess(panelProcessId)!;
+  const from = parseTabKey(found.process.command ?? '');
+  if (from?.kind === 'post' || from?.kind === 'side') {
+    // The terminal it stood beside is in front again, not the desktop's first one.
+    const beside = found.process.panelHostProcessId;
+    const front = desktopStore.desktops.find((d) => d.id === found.desktopId)?.foregroundProcessId;
+    if (beside && front === panelProcessId && findProcess(beside)?.desktopId === found.desktopId && !dockStore.isDocked(found.desktopId, beside))
+      desktopStore.foregroundProcess(found.desktopId, beside);
+    desktopStore.removeProcess(found.desktopId, panelProcessId);
+    if (from.kind === 'side') noticeColumn.openOther(surfaceItemKey({ ownerProcessId: from.owner, id: from.id }));
+    else noticeColumn.open({ hostKey: from.hostKey, id: from.id, windowKey: notices.find(from.hostKey, from.id)?.windowKey ?? '' });
+    return true;
+  }
   const host = found.process.panelHostProcessId!;
   const hostAt = findProcess(host)!;
   const key = found.process.command ?? '';

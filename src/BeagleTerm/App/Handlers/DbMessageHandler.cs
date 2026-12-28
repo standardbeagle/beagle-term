@@ -79,7 +79,8 @@ internal sealed class DbMessageHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[DbMessageHandler] {route} failed: {ex.Message}");
             outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
-                DbProxyErrorKinds.BridgeFailure, "Database bridge request failed"));
+                DbProxyErrorKinds.BridgeFailure,
+                ErrorSanitizer.IsUserFacing(ex) ? ex.Message : "Database bridge request failed"));
         }
 
         // One envelope for success and failure alike, on {route}:result — the frontend reads the

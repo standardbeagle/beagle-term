@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ago, buildsDiffer, chipModel, deployErrorText, parseBuildStatus, pendingReason, runningBuild, updateLine,
+  ago, buildsDiffer, channelLine, chipModel, deployErrorText, parseBuildStatus, pendingReason, runningBuild, updateLine,
   type PendingChange
 } from './build-status';
 import type { UpdateState } from '$lib/stores/update.svelte';
@@ -50,6 +50,23 @@ describe('parseBuildStatus', () => {
 
   it('falls back to the daemon when the app did not say', () => {
     expect(runningBuild(parseBuildStatus({ daemon: reply.daemon }))?.version).toBe('1.4.1');
+  });
+});
+
+describe('a development build', () => {
+  const at = new Date(2026, 11, 25, 11, 20);
+  const dev = { version: '1.4.1', commit: null, shortCommit: 'a335bf7', commitDate: at.toISOString(), channel: 'development' };
+
+  it('says so, with its date and time', () => {
+    const today = channelLine(dev, new Date(2026, 11, 25, 14, 0).getTime());
+    expect(today).toMatch(/^Development build, today .*11[:.]20/);
+    expect(channelLine(dev, new Date(2026, 11, 26, 9, 0).getTime())).toMatch(/^Development build, .*25.*11[:.]20/);
+    expect(channelLine({ ...dev, commitDate: null })).toBe('Development build');
+    expect(channelLine({ ...dev, channel: null })).toBeNull();
+  });
+
+  it('is never offered a public release', () => {
+    expect(updateLine({ ...idle, phase: 'available', availableVersion: '1.5.0-beta.1' }, dev)).toBe('Follows development by itself');
   });
 });
 

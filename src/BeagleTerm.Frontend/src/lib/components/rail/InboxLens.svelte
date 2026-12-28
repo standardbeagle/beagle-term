@@ -1,23 +1,26 @@
 <script lang="ts" module>
   import type { InboxAct, InboxEntry } from '$lib/utils/inbox-items';
+  import { attentionAct } from '$lib/utils/plan-overview';
 
   /** A button's words for an act (§3.6). Never "Approve": answering happens in the dialog or chat. */
   export function actLabel(act: InboxAct): string {
     switch (act.act) {
-      case 'open': return 'Open';
+      case 'open': return act.ref.to === 'chat' ? 'Open the chat' : act.ref.to === 'task' ? 'Open the task' : 'Open the terminal';
       case 'go-terminal': return 'Go to terminal';
       case 'show-terminal': return 'Open its terminal';
+      case 'open-listed': return attentionAct(act.wait).label;
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
       case 'show-dialog': return 'Show dialog';
+      case 'ask-secret': return 'Answer';
       case 'reconnect': return 'Reconnect';
       case 'replace-now': return 'Replace…';
       case 'replace-all': return 'Replace all…';
       case 'keep-older': return 'Keep older server';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
-      case 'open-notices': return 'Read';
+      case 'open-notices': return act.asks ? 'Answer' : 'Read';
       case 'take-over': return 'Take over here';
       case 'dismiss':
       case 'dismiss-held': return 'Dismiss';
@@ -27,6 +30,9 @@
       case 'ignore': return act.ignored ? 'Ignore' : 'Stop ignoring';
     }
   }
+
+  /** Both lead to the same place: one button is enough. */
+  export const sameWay = (a: InboxAct, b: InboxAct): boolean => a.act === b.act || ('ref' in a && 'ref' in b && a.ref !== null && a.ref === b.ref);
 
   /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
@@ -47,10 +53,13 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { askText } from '$lib/utils/ask-text';
+  import { isHeldElsewhere } from '$lib/utils/questions';
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
-  import { locateOwner } from '$lib/utils/post-owner';
+  import { goToTerminal as goToTerminalOf, terminalOf as terminalOfPost, type LedTo } from '$lib/utils/post-owner';
+  import { flashTerminal } from '$lib/utils/flash-terminal';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
   import { posts } from '$lib/stores/posts.svelte';
   import { createListFocus } from '$lib/utils/list-focus.svelte';
   import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
@@ -85,6 +94,9 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
   import GivenSection from '../posts/GivenSection.svelte';
+  import { DISMISS_ALL_HINT, dismissAllLabel, noticeHeadline, onlyInforms } from '$lib/stores/post-model';
+  import { openPostInColumn } from '$lib/utils/post-open';
+  import { clock } from '$lib/utils/formats.svelte';
   import { given } from '$lib/stores/given.svelte';
 
   interface Props {
@@ -170,6 +182,11 @@
   }
 
   const ignored = $derived(ignoredTerminals());
+  /** What the user put off: back by itself at its time, or now. */
+  const snoozed = $derived(posts.snoozed);
+
+  /** A message that wants something done, or a terminal another window holds: opening it does not settle it, as it does the other rows of To review. */
+  const staysUntilCleared = (e: InboxEntry): boolean => !!e.clear && ((e.item.kind === 'project-notice' && e.item.action) || isHeldElsewhere(e));
 
   /** Hide one card's ask. The keyboard goes to the next card (else the one before), so a run of them clears by key. */
   function clear(entry: InboxEntry) {
@@ -182,9 +199,26 @@
     if (held && next) void focusKey(next.key);
   }
 
+  /** Brings back what was hidden here; the button goes with it, so the keyboard stays with the list. */
+  function showHidden() {
+    inbox.showHidden();
+    listEl?.focus();
+  }
+
   /** Exactly what is listed at the press: each act names its own ask, so one arriving meanwhile stays. */
   function clearAll() {
     for (const act of lists.needs.flatMap((e) => e.clear ?? e.dismiss ?? [])) run(act, true);
+    listEl?.focus();
+  }
+
+  /** Under To review: the listed messages that ask nothing and want nothing done. */
+  const toDismiss = $derived.by(() => {
+    const listed = new Set(lists.review.flatMap((e) => (e.item.kind === 'project-notice' ? `${e.item.windowKey} ${e.item.noticeId}` : [])));
+    return posts.inInbox.filter((p) => listed.has(`${p.windowKey} ${p.id}`) && onlyInforms(p));
+  });
+
+  function dismissAll() {
+    posts.dismissAll(toDismiss);
     listEl?.focus();
   }
 
@@ -208,7 +242,7 @@
   }
 
   /** Act on the selected item. One the user cannot see selected is selected first, never acted on. */
-  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer): Promise<NavAnswer> {
+  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer | Promise<NavAnswer>): Promise<NavAnswer> {
     const all = await rows();
     const entry = all.find((e) => e.key === stop);
     if (!entry) return NOTHING;
@@ -219,22 +253,36 @@
     return act(entry);
   }
 
-  /** Where the terminal an item is about is: its asker's for a post or a review, else where opening the item goes. */
-  function placeOf(entry: InboxEntry): ActivateRef | null {
+  /** The terminal a post or a review leads to: the one it is about, else its asker's. Undefined for any other item. */
+  function ledTo(entry: InboxEntry): LedTo | undefined {
     const it = entry.item;
-    if (it.kind === 'project-notice' || it.kind === 'surface') {
-      const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
-      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : post && locateOwner(post);
-      return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
+    if (it.kind === 'surface') {
+      const about = surfaces.all.find((s) => s.ownerProcessId === it.ownerProcessId && s.id === it.surfaceId)?.terminal;
+      return about ?? { processId: it.ownerProcessId, name: null };
     }
+    const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
+    return post && terminalOfPost(post);
+  }
+
+  /** Where opening any other item goes. */
+  function placeOf(entry: InboxEntry): ActivateRef | null {
     const open = entry.open ?? entry.act;
     return open && 'ref' in open ? open.ref : null;
   }
 
-  function goToTerminal(entry: InboxEntry): NavAnswer {
+  async function goToTerminal(entry: InboxEntry): Promise<NavAnswer> {
+    const led = ledTo(entry);
+    if (led) {
+      const why = await goToTerminalOf(led);
+      if (why) return `"${entry.title}": ${why}`;
+      onFocusWork?.();
+      return;
+    }
     const place = placeOf(entry);
     if (!place) return `"${entry.title}" has no terminal on an open desktop`;
-    openNode(place, overlayManager);
+    // On a question's own row this is the way to its terminal: another question of that terminal does not come up over it.
+    openNode(place, overlayManager, { ask: entry.item.kind === 'thread' });
+    if (place.to === 'process') flashTerminal(place);
     onFocusWork?.();
   }
 
@@ -352,7 +400,7 @@
       case 'unplaced':
         return 'agent';
       case 'request':
-        return it.request === 'credential' ? 'key' : 'server';
+        return it.request === 'credential' || it.request === 'secret' ? 'key' : 'server';
       case 'host':
       case 'notice':
         return 'server';
@@ -362,6 +410,8 @@
         return 'check';
       case 'project-notice':
         return 'inbox';
+      case 'listed':
+        return it.wait.itemId !== null ? 'task' : it.wait.owner ? 'agent' : it.wait.kind === 'outage' ? 'server' : 'inbox';
     }
   }
 
@@ -447,6 +497,7 @@
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
     if (it.kind === 'unplaced') return it.daemonProcessId;
+    if (it.kind === 'listed') return it.wait.owner?.processId ?? null;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -490,8 +541,9 @@
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>
       <span class="zero-title">Inbox zero</span>
       <span class="zero-sub">
-        {closedCount > 0
-          ? 'Nothing needs you on the desktops open here.'
+        {inbox.hidden > 0 ? 'Nothing else needs you.'
+          : closedCount > 0
+          ? 'Nothing needs you. What ended on a closed desktop is not listed here.'
           : 'Nothing needs you, and nothing ended unseen.'}
       </span>
     </div>
@@ -500,10 +552,10 @@
   {#if lists.needs.length > 0}
     <section aria-labelledby="inbox-sec-needs" data-testid="inbox-needs">
       <div class="sec-row">
-        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n" data-testid="inbox-needs-count">{inbox.count}</span><span class="line"></span></h3>
         {#if lists.needs.some((e) => e.clear || e.dismiss)}
           <button type="button" class="clear-all" onclick={clearAll} data-testid="inbox-clear-all"
-            title="Hide everything listed here. Nothing is answered; a new ask shows again.">Clear all</button>
+            title="Hide everything here that has an X. Nothing is answered; a new ask shows again.">Clear all</button>
         {/if}
       </div>
       <ul>
@@ -521,17 +573,7 @@
             onkeydown={(e) => handleKeydown(e, entry)}
             onfocus={() => { stopKey = entry.key; }}
           >
-            {#if entry.clear || entry.dismiss}
-              <button
-                type="button"
-                class="clear"
-                tabindex={entry.key === stop ? 0 : -1}
-                aria-label={`Clear “${entry.title}”`}
-                title="Clear (Delete). Nothing is answered; a new ask shows again."
-                onclick={() => clear(entry)}
-                data-testid="inbox-clear"
-              ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
-            {/if}
+            {#if entry.clear || entry.dismiss}{@render clearButton(entry)}{/if}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the li owns the keys) -->
             <div class="body" class:clearable={entry.clear || entry.dismiss} onclick={() => run(entry.open)}>
               {@render lead(entry, entry.orb === 'needs')}
@@ -564,7 +606,7 @@
                     data-testid="inbox-ignore"
                   >{actLabel(entry.ignore)}</button>
                 {/if}
-                {#if entry.act && entry.open && entry.act.act !== entry.open.act}
+                {#if entry.act && entry.open && !sameWay(entry.act, entry.open)}
                   <button
                     type="button"
                     class="act quiet"
@@ -588,12 +630,25 @@
           </li>
         {/each}
       </ul>
+      {#if inbox.notListed > 0}
+        <p class="not-listed" data-testid="inbox-not-listed">{inbox.notListed} more {inbox.notListed === 1 ? 'has' : 'have'} waited less long and {inbox.notListed === 1 ? 'is' : 'are'} not listed here.</p>
+      {/if}
     </section>
+  {/if}
+
+  {#if inbox.hidden > 0}
+    <p class="not-listed" data-testid="inbox-hidden">{inbox.hidden} hidden here, still open.
+      <button type="button" class="show-hidden" data-testid="inbox-show-hidden" onclick={showHidden}>Show again</button></p>
   {/if}
 
   {#if lists.review.length > 0}
     <section aria-labelledby="inbox-sec-review" data-testid="inbox-review">
-      <h3 class="sec" id="inbox-sec-review"><span>To review</span><span class="n">{lists.review.length}</span><span class="line"></span></h3>
+      <div class="sec-row">
+        <h3 class="sec" id="inbox-sec-review"><span>To review</span><span class="n">{lists.review.length}</span><span class="line"></span></h3>
+        {#if toDismiss.length > 0}
+          <button type="button" class="clear-all" onclick={dismissAll} data-testid="inbox-dismiss-all" title={DISMISS_ALL_HINT}>{dismissAllLabel(toDismiss.length)}</button>
+        {/if}
+      </div>
       <ul>
         {#each lists.review as entry (entry.key)}
           {@render row(entry)}
@@ -671,8 +726,36 @@
     </section>
   {/if}
 
+  {#if snoozed.length > 0}
+    <section aria-labelledby="inbox-sec-snoozed" data-testid="inbox-snoozed">
+      <h3 class="sec" id="inbox-sec-snoozed"><span>Snoozed</span><span class="n">{snoozed.length}</span><span class="line"></span></h3>
+      <ul>
+        {#each snoozed as p (`${p.hostKey}\u0000${p.id}`)}
+          <li class="ignored" data-testid="inbox-snoozed-item">
+            <button type="button" class="t open" title={noticeHeadline(p)} onclick={(e) => openPostInColumn(p, { focus: true, from: e.currentTarget })}>{noticeHeadline(p)}</button>
+            <span class="back">{clock(Date.parse(p.snoozedUntil!), now)}</span>
+            <button type="button" class="act quiet" aria-label={`Wake “${noticeHeadline(p)}” now`} data-testid="inbox-wake"
+              onclick={() => void posts.snooze([p], null).then((refused) => { if (refused) railStore.notice(refused); })}>Wake now</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   <InboxHistory />
 </div>
+
+{#snippet clearButton(entry: InboxEntry)}
+  <button
+    type="button"
+    class="clear"
+    tabindex={entry.key === stop ? 0 : -1}
+    aria-label={`Clear “${entry.title}”`}
+    title="Clear (Delete). Nothing is answered; a new ask shows again."
+    onclick={() => clear(entry)}
+    data-testid="inbox-clear"
+  ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
+{/snippet}
 
 {#snippet lead(entry: InboxEntry, halo: boolean)}
   <span class="lead" data-s={orbOf(entry)}>
@@ -686,13 +769,14 @@
        §5.3: a list of focusable items with one roving stop; the keys are handled on keydown. -->
   <li
     class="row"
+    class:clearable={staysUntilCleared(entry)}
     tabindex={entry.key === stop ? 0 : -1}
     aria-label={nameOf(entry)}
     data-inbox-key={entry.key}
     data-kind={entry.item.kind}
     onkeydown={(e) => handleKeydown(e, entry)}
     onfocus={() => { stopKey = entry.key; }}
-    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? entry.act); }}
+    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? (isHeldElsewhere(entry) ? null : entry.act)); }}
   >
     {@render lead(entry, false)}
     <span class="tx">
@@ -722,6 +806,7 @@
         onclick={() => run(entry.act)}
       >{actLabel(entry.act)}</button>
     {/if}
+    {#if staysUntilCleared(entry)}{@render clearButton(entry)}{/if}
   </li>
 {/snippet}
 
@@ -743,6 +828,11 @@
     content: '◯';
     font-size: 0.8em;
     opacity: 0.7;
+  }
+  .not-listed {
+    margin: 4px 10px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
   }
   .sub-kind { flex: none; font-weight: 600; }
   .sub-wait { flex: none; color: var(--warning, #d29922); }
@@ -795,8 +885,24 @@
     border-radius: 4px;
     background: transparent;
     color: var(--text-muted);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
+  }
+
+  .show-hidden {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .show-hidden:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .clear {
@@ -865,6 +971,21 @@
     white-space: nowrap;
   }
 
+  .ignored .open {
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ignored .back {
+    flex: none;
+  }
+
   .sec .n {
     font-weight: 400;
     font-variant-numeric: tabular-nums;
@@ -930,6 +1051,12 @@
     background: var(--rail-hover);
   }
 
+  /* The card's context line on that background: --text-subtle there measured 4.1:1 on the light theme. */
+  .body:hover :global(.m),
+  .row:hover :global(.m) {
+    color: var(--rail-meta-front);
+  }
+
   /* The buttons take a second line when the text is large or the list narrow: one that is cut off can't be pressed. */
   .foot {
     display: flex;
@@ -955,6 +1082,7 @@
     border: 1px solid var(--border);
     background: var(--surface-overlay);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
     white-space: nowrap;
@@ -1011,6 +1139,19 @@
     border-radius: 4px;
     cursor: pointer;
     outline: none;
+  }
+
+  /* Its X stands in the corner, as on a card. */
+  .row.clearable {
+    position: relative;
+    padding-right: 30px;
+  }
+
+  @media (pointer: coarse) {
+    .row.clearable {
+      min-height: 44px;
+      padding-right: 46px;
+    }
   }
 
   /* A kind tile with the state orb as its corner badge: what it is, then how it is. */
@@ -1080,13 +1221,12 @@
     text-overflow: ellipsis;
   }
 
-  /* A terminal card's context line (project · agent · host): under the name, quieter than the activity line. */
+  /* A terminal card's context line (project · agent · host): under the name, in the muted colour. No opacity: on a light card it left the text at 3.5:1. */
   .ctx {
     display: flex;
     align-items: baseline;
     gap: 6px;
     min-width: 0;
-    opacity: 0.85;
   }
 
   /* The host, said only when it tells the user something: once, compact, by its alias. */

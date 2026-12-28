@@ -43,7 +43,8 @@ internal static class UnreadTerminal
             && (input & Icrnl) != 0 && (input & (Istrip | Inlcr | Igncr | Iuclc)) == 0
             && UsualKeys.All(k => termios[ControlCharacters + k.Index] == k.Key)
             && ExtraLineEnds.All(i => termios[ControlCharacters + i] is 0 or 0xff);
-        return new TypingMode(true, (local & Icanon) != 0 && (local & Echo) != 0, standard, (input & Iutf8) != 0);
+        return new TypingMode(true, (local & Icanon) != 0 && (local & Echo) != 0, standard, (input & Iutf8) != 0)
+            { HidesLine = (local & (Icanon | Echo)) == Icanon };
     }
 
     /// <summary>
@@ -95,6 +96,27 @@ internal static class UnreadTerminal
         return drained;
     }
 
+    /// <summary>How many typed bytes wait in the terminal for its program. Null when that can't be told. Takes nothing out.</summary>
+    public static int? Unread(IPtyConnection connection)
+    {
+        int? count = null;
+        WithMaster(connection, master =>
+        {
+            var slave = ioctl(master, TiocgPtPeer, ReadWrite | NoCtty | NonBlock | CloseOnExec);
+            if (slave < 0) return false;
+            try
+            {
+                Readable(slave); // waits for a write that is still being worked off, see Drain
+                var waiting = 0;
+                if (ioctl(slave, Fionread, ref waiting) != 0) return false;
+                count = waiting;
+                return true;
+            }
+            finally { close(slave); }
+        });
+        return count;
+    }
+
     private const int TermiosBytes = 64, MostOutput = 1 << 20, MostUnread = 1 << 17;
 
     private static bool WithMaster(IPtyConnection connection, Func<int, bool> action)
@@ -118,7 +140,7 @@ internal static class UnreadTerminal
         return poll(ref asked, 1, 0) > 0 && (asked.Returned & PollIn) != 0;
     }
 
-    private const ulong TiocgPtPeer = 0x5441;
+    private const ulong TiocgPtPeer = 0x5441, Fionread = 0x541B;
     private const int ReadWrite = 2, NoCtty = 0x100, NonBlock = 0x800, CloseOnExec = 0x80000;
     private const short PollIn = 1;
 
@@ -126,6 +148,7 @@ internal static class UnreadTerminal
     private struct PollFd { public int Fd; public short Events, Returned; }
 
     [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, ulong request, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, ulong request, ref int value);
     [DllImport("libc", SetLastError = true)] private static extern int poll(ref PollFd fds, nuint count, int timeout);
     [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte[] buffer, nuint count);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);

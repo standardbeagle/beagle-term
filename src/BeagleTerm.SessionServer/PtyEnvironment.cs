@@ -31,6 +31,7 @@ internal static class PtyEnvironment
         string? toolDir = null,
         Secrets.SecretLeaseCache? secrets = null,
         bool autoSecrets = true,
+        bool agent = false,
         IEnvironmentRefresh? refresh = null,
         string? claudeTui = null)
     {
@@ -50,9 +51,10 @@ internal static class PtyEnvironment
         // The `auto` secrets this daemon holds for its host (docs/design/secrets/SPEC.md §5.3), from
         // its in-memory lease cache — never from the spawn request and never from this process's own
         // environment. Before the session's overlay, so a variable the session set explicitly wins.
-        // Off for a pipes process (`/claude`, SPEC §2: agents get only what is named for them).
+        // Off for a pipes process (`/claude`, SPEC §2: agents get only what is named for them); a terminal started as
+        // an agent (AgentStart) gets those the user allowed agents to have.
         if (autoSecrets)
-            foreach (var (name, value) in (secrets ?? Secrets.SecretLeaseCache.Process).AutoEnvironment())
+            foreach (var (name, value) in (secrets ?? Secrets.SecretLeaseCache.Process).AutoEnvironment(agent))
                 env[name] = value;
 
         if (overlay is not null)

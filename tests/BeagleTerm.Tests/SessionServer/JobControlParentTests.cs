@@ -61,7 +61,11 @@ public class JobControlParentTests
     [InlineData("4242 (a ) T (b) T 100 1 1 0", 100, true)]         // comm with spaces and parens
     [InlineData("garbage", 100, false)]
     public void IsStopped_ReadsStateAndParent_AfterTheLastParenthesis(string stat, int parent, bool expected)
-        => Assert.Equal(expected, JobControlParent.IsStopped(stat, parent));
+    {
+        // The rest of the line as the kernel writes it: flags … rss (fields 9 to 24).
+        var line = ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(stat + " -1 4194560 1 0 0 0 7 3 0 0 20 0 1 0 500 1000 200 18446744073709551615\n"));
+        Assert.Equal(expected, line is { } read && JobControlParent.IsStopped(read, parent));
+    }
 
     [Fact]
     public void FindBash_IsOffOutsideLinux_AndWhenSwitchedOff()

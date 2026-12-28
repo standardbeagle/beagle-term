@@ -127,6 +127,7 @@ public enum ObjectKind
     GitDag,
     GitBisect,
     GitConflict,
+    GitHistory,
     Plugin,
     ApiSession,
     ApiResponse,

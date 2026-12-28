@@ -1,0 +1,213 @@
+// A save in the file editor whose answer is lost (FileEditor.svelte, checkUnanswered): the host may have written the file
+// before the link went, and the window cannot tell which from the silence.
+//
+// Fixture: one open file with an unsaved draft. The host writes only over the version the draft was made from, and somebody
+// else may write the file first.
+//
+// Safety: the user is never asked about a "change on disk" that is their own text (`never-asked-about-own-text`).
+// The editor reads the file again and compares it with what it sent, before it saves once more and before it shows a
+// refusal of that second save. Without the first (variant `unprotected`) statewalk check finds: press, written, answerLost,
+// pressUnchecked. Without the second (`refusal-shown`): press, answerLost, pressAgain, written, refusalShown.
+//
+// Save as (machines Copy and SaveAs) writes a file that is not there yet. Its answer can be lost too, and pressing Save
+// again reads the new path before anything is sent. Cancel during that read ends it: no write is sent after a Cancel
+// (`never-written-after-cancel`). Without the check after the read (variant `cancel-unchecked`) statewalk check finds:
+// pressSaveAs, copyAnswerLost, pressSaveAsAgain, cancelReading, sentAfterCancel. A write sent before the Cancel cannot be
+// recalled: the copy may still appear, and the editor stays on its own file.
+//
+// Checked only: file-editor.test.ts drives the mounted editor through these orders; the window driver draws no component.
+//
+// Not modelled: text typed after the press; the first look at the path of a Save as, and a file
+// already there; a Ctrl+S during a Save as; which of two saves was written; a reload of the window, which
+// forgets that an answer was lost.
+model "editor-save-reply"
+fixture "one-draft-one-file"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "os" role="os"
+
+machine "File" {
+    state "Before" initial=#true terminal=#true observe="the file is as the editor read it"
+    state "Ours" terminal=#true observe="the file has the text that was sent"
+    state "Theirs" terminal=#true observe="somebody else wrote the file"
+    instance "file"
+
+    action "written" description="the host writes the save it was sent" {
+        move from="Before" to="Ours"
+        roles "daemon"
+        requires "save is Sending or save is Unanswered or save is SendingAgain"
+    }
+    action "writtenByAnother" environment=#true description="an agent or another editor writes the file" {
+        move from="Before" to="Theirs"
+        roles "os"
+    }
+}
+
+machine "Save" {
+    state "Unsaved" initial=#true terminal=#true observe="the draft is marked unsaved"
+    state "Sending" observe="the button says Saving"
+    state "SendingAgain" observe="the button says Saving, and an earlier save may still be written"
+    state "Unanswered" terminal=#true observe="the draft is marked unsaved, and the editor knows it may be written"
+    state "Saved" terminal=#true observe="no mark"
+    state "AskedAboutTheirs" terminal=#true observe="the file changed on disk: overwrite, reload or save elsewhere"
+    state "AskedAboutOurs" terminal=#true observe="the same question, about the text the user saved"
+    instance "save"
+
+    action "press" environment=#true description="the user saves" {
+        move from="Unsaved" to="Sending"
+        roles "user"
+    }
+    action "answered" description="the host says it is written" {
+        move from="Sending" to="Saved"
+        roles "daemon"
+        requires "file is Ours"
+    }
+    action "refused" description="the host says the file is no longer the one the draft was made from" {
+        move from="Sending" to="AskedAboutTheirs"
+        roles "daemon"
+        requires "file is Theirs"
+    }
+    action "answerLost" environment=#true description="the link goes before the answer" {
+        move from="Sending" to="Unanswered"
+        roles "os"
+    }
+    action "readOurs" description="the file is read again and has the text that was sent" {
+        move from="Unanswered" to="Saved"
+        roles "daemon"
+        requires "file is Ours"
+    }
+    action "readTheirs" description="the file is read again and has another text" {
+        move from="Unanswered" to="Unsaved"
+        roles "daemon"
+        requires "file is Theirs"
+    }
+    action "pressAgain" environment=#true description="the user saves again, and the file is still as it was" {
+        move from="Unanswered" to="SendingAgain"
+        roles "user"
+        requires "file is Before"
+    }
+    action "answeredAgain" description="the host says the second save is written" {
+        move from="SendingAgain" to="Saved"
+        roles "daemon"
+        requires "file is Ours"
+    }
+    action "refusedOverOurs" description="the earlier save arrived first and the second is refused: the file is read again, nobody is asked" {
+        move from="SendingAgain" to="Unanswered"
+        roles "daemon"
+        requires "file is Ours"
+    }
+    action "refusedAgain" description="somebody else wrote the file" {
+        move from="SendingAgain" to="AskedAboutTheirs"
+        roles "daemon"
+        requires "file is Theirs"
+    }
+    action "answerLostAgain" environment=#true description="the link goes once more" {
+        move from="SendingAgain" to="Unanswered"
+        roles "os"
+    }
+}
+
+// The path that Save as names. Apart from File: a Save as never touches the open file.
+machine "Copy" {
+    state "Absent" initial=#true terminal=#true observe="no file at the new path"
+    state "Written" terminal=#true observe="the new file has the text that was sent"
+    instance "copy"
+
+    action "copyWritten" description="the host writes the new file it was sent, also after a Cancel that came too late" {
+        move from="Absent" to="Written"
+        roles "daemon"
+        requires "not (saveAs is Naming)"
+    }
+}
+
+machine "SaveAs" {
+    state "Naming" initial=#true terminal=#true observe="the form asks for a path; nothing was sent"
+    state "Creating" observe="the button says Saving"
+    state "NoAnswer" terminal=#true observe="the form shows the failure, and the editor knows the copy may be written"
+    state "Rereading" observe="Save was pressed again, and the new path is being read"
+    state "Moved" terminal=#true observe="the editor is on the new file"
+    state "CancelledReading" observe="the form is gone, and the read has not ended"
+    state "Cancelled" terminal=#true observe="the form is gone, and the editor is on its own file"
+    state "SentAfterCancel" terminal=#true observe="a write for the cancelled path left the window"
+    instance "saveAs"
+
+    action "pressSaveAs" environment=#true description="the user saves under a new path" {
+        move from="Naming" to="Creating"
+        roles "user"
+    }
+    action "copyAnswered" description="the host says the new file is written" {
+        move from="Creating" to="Moved"
+        roles "daemon"
+        requires "copy is Written"
+    }
+    action "copyAnswerLost" environment=#true description="the link goes before the answer, and the read after it fails" {
+        move from="Creating" to="NoAnswer"
+        roles "os"
+    }
+    action "pressSaveAsAgain" environment=#true description="the user presses Save again: the new path is read first" {
+        move from="NoAnswer" to="Rereading"
+        roles "user"
+    }
+    action "copyFound" description="the new file has the text that was sent" {
+        move from="Rereading" to="Moved"
+        roles "daemon"
+        requires "copy is Written"
+    }
+    action "copyNotFound" description="nothing is there: the write is sent again" {
+        move from="Rereading" to="Creating"
+        roles "daemon"
+        requires "copy is Absent"
+    }
+    action "copyUnreadable" environment=#true description="the read fails too" {
+        move from="Rereading" to="NoAnswer"
+        roles "os"
+    }
+    action "cancel" environment=#true description="the user cancels after a write was sent, with no read running" {
+        move from="Creating" to="Cancelled"
+        move from="NoAnswer" to="Cancelled"
+        roles "user"
+    }
+    action "cancelReading" environment=#true description="the user cancels while the new path is read again" {
+        move from="Rereading" to="CancelledReading"
+        roles "user"
+    }
+    action "readAfterCancel" description="the read ends, whatever it found: nothing is sent" {
+        move from="CancelledReading" to="Cancelled"
+        roles "daemon"
+    }
+}
+
+invariant "never-asked-about-own-text" "not (save is AskedAboutOurs)"
+invariant "never-written-after-cancel" "not (saveAs is SentAfterCancel)"
+
+variant "unprotected" expect="never-asked-about-own-text" description="the next save goes out without a look at the file" {
+    add "Save" {
+        action "pressUnchecked" environment=#true description="the user saves again, and the host refuses its own earlier write" {
+            move from="Unanswered" to="AskedAboutOurs"
+            roles "user"
+            requires "file is Ours"
+        }
+    }
+}
+
+variant "refusal-shown" expect="never-asked-about-own-text" description="a refused second save is shown without a look at the file" {
+    remove "Save.refusedOverOurs"
+    add "Save" {
+        action "refusalShown" description="the earlier save arrived first, and the user is asked about it" {
+            move from="SendingAgain" to="AskedAboutOurs"
+            roles "daemon"
+            requires "file is Ours"
+        }
+    }
+}
+
+variant "cancel-unchecked" expect="never-written-after-cancel" description="the end of the read is taken as leave to write, without asking whether Save as was cancelled" {
+    add "SaveAs" {
+        action "sentAfterCancel" description="nothing is there, and the write is sent" {
+            move from="CancelledReading" to="SentAfterCancel"
+            roles "daemon"
+            requires "copy is Absent"
+        }
+    }
+}

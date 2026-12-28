@@ -18,8 +18,10 @@ public sealed class FinishTimesTests
             FirstCommitAt: openFor is { } h ? Now - (long)(h * Hour) : null)],
     };
 
+    private static readonly Dictionary<string, long> NoMerges = [];
+
     private static WorkFinish Finish(GitHubWork github) => FinishTimes.With([
-        new WorkPiece("pr:99", "open", "pull-request", null, null) { PullRequests = [new WorkPullRequest(99, "itself")] }], github, Now)[0].Finish!;
+        new WorkPiece("pr:99", "open", "pull-request", null, null) { PullRequests = [new WorkPullRequest(99, "itself")] }], github, NoMerges, Now)[0].Finish!;
 
     [Fact]
     public void WorkIsComparedWithWhatTookLongerThanItHasAlready()
@@ -61,10 +63,24 @@ public sealed class FinishTimesTests
     }
 
     [Fact]
+    public void OfPullRequestsFromOneBranch_EachBeganNoEarlierThanTheMergeBeforeIt()
+    {
+        // Squash merges: each still begins with the first commit of them all.
+        GitHubMergedPullRequest From(string branch, int createdAgo, int mergedAgo, bool fork = false) =>
+            new(1, "m", branch, Now - 100 * Hour, Now - createdAgo * Hour, Now - mergedAgo * Hour, fork);
+        var github = GitHub(100) with { Merged = [From("a", 90, 60), From("a", 55, 50), From("a", 8, 1)] };
+        Assert.Equal(new UsualTime(3, 40 * Hour, 49 * Hour), FinishTimes.Usual(github));
+        // Others, and a fork's of the same name, are measured from their first commit.
+        Assert.Equal(new UsualTime(3, 50 * Hour, 99 * Hour), FinishTimes.Usual(github with { Merged = [From("a", 90, 60, fork: true), From("a", 55, 50), From("b", 8, 1)] }));
+        github = github with { PullRequests = [github.PullRequests[0] with { Branch = "a", CreatedAt = Now }] };
+        Assert.Equal(Now - Hour, Finish(github).StartedAt);
+    }
+
+    [Fact]
     public void AStartInTheFuture_IsNoBasis() =>
         Assert.Equal("no-basis", Finish(GitHub(1, 5, 6, 7) is var g ? g with { PullRequests = [g.PullRequests[0] with { FirstCommitAt = Now + Hour, CreatedAt = Now + Hour }] } : g).State);
 
     [Fact]
     public void WorkWithoutAPullRequest_SaysNothing() =>
-        Assert.Null(FinishTimes.With([new WorkPiece("terminal:%1", "n", "terminal", null, null)], GitHub(1, 5, 6, 7), Now)[0].Finish);
+        Assert.Null(FinishTimes.With([new WorkPiece("terminal:%1", "n", "terminal", null, null)], GitHub(1, 5, 6, 7), NoMerges, Now)[0].Finish);
 }

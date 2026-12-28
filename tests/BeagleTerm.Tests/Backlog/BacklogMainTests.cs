@@ -1,0 +1,552 @@
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>The repositories behind Ready to run, over the host's git: a remote, a checkout of it, and the worktrees items work in.</summary>
+public sealed class BacklogMainTests : IDisposable
+{
+    private readonly TestTempDir _temp = TestTempDir.Create("backlog-main");
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
+    private readonly BacklogMain _main;
+    private string Remote => Path.Combine(_temp.Path, "remote.git");
+    private string Checkout => Path.Combine(_temp.Path, "app");
+    private string Other => Path.Combine(_temp.Path, "other");
+
+    public BacklogMainTests() => _main = new BacklogMain(_time);
+    public void Dispose() => _temp.Dispose();
+
+    private static async Task<string> Git(string dir, params string[] args)
+    {
+        var r = await ProcessRunner.RunCappedAsync("git",
+            ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
+        return r.Stdout.Trim();
+    }
+
+    private static async Task<string> Save(string dir, string file, string text)
+    {
+        var path = Path.Combine(dir, file);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, text);
+        await Git(dir, "add", "--all");
+        await Git(dir, "commit", "-q", "-m", file);
+        return await Git(dir, "rev-parse", "HEAD");
+    }
+
+    /// <summary>The remote, the user's checkout, and somebody else's, who pushes to it. Returns main's first commit.</summary>
+    private async Task<string> NewRepos()
+    {
+        await Git(_temp.Path, "init", "-q", "--bare", "-b", "main", Remote);
+        await Git(_temp.Path, "clone", "-q", Remote, Other);
+        await Git(Other, "checkout", "-q", "-B", "main");
+        var first = await Save(Other, "src/one/a.cs", "1");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(_temp.Path, "clone", "-q", Remote, Checkout);
+        return first;
+    }
+
+    [Fact]
+    public async Task Main_is_the_remotes_and_is_fetched_at_most_once_a_minute()
+    {
+        var first = await NewRepos();
+        Assert.Equal(first, (await _main.ReadAsync(Checkout, null, CancellationToken.None)).Head);
+        var second = await Save(Other, "src/two/b c.cs", "2");
+        await Git(Other, "push", "-q", "origin", "main");
+
+        Assert.Equal(first, (await _main.ReadAsync(Checkout, first, CancellationToken.None)).Head);
+        _time.Advance(BacklogMain.FetchEvery);
+        var now = await _main.ReadAsync(Checkout, first, CancellationToken.None);
+        Assert.Equal(second, now.Head);
+        Assert.Equal(["src/two/b c.cs"], now.Changed);
+        // The checkout itself is the user's.
+        Assert.Equal(first, await Git(Checkout, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task What_cannot_be_told_is_never_nothing_changed()
+    {
+        await NewRepos();
+        Assert.Equal(BacklogMain.Everything, (await _main.ReadAsync(Checkout, new string('d', 40), CancellationToken.None)).Changed);
+
+        Directory.Move(Remote, Remote + ".away");
+        _time.Advance(BacklogMain.FetchEvery);
+        var gone = await _main.ReadAsync(Checkout, null, CancellationToken.None);
+        Assert.Null(gone.Head);
+        Assert.NotNull(gone.Error);
+        // Asked again within the minute it is still not known.
+        Assert.Null((await _main.ReadAsync(Checkout, null, CancellationToken.None)).Head);
+
+        // A folder that lost its git, or never had one.
+        Assert.Equal(BacklogMain.Everything, (await _main.ReadAsync(_temp.Path, new string('d', 40), CancellationToken.None)).Changed);
+        Assert.Equal(BacklogMain.NoGit, (await _main.ReadAsync(_temp.Path, null, CancellationToken.None)).Head);
+    }
+
+    [Fact]
+    public async Task Recent_commits_are_those_of_mains_own_line_with_all_a_merge_brought()
+    {
+        await NewRepos();
+        await Git(Other, "checkout", "-q", "-b", "topic");
+        await Save(Other, "docs/a b.md", "1");
+        await Save(Other, "docs/ü.md", "1");
+        await Git(Other, "checkout", "-q", "main");
+        await Git(Other, "merge", "-q", "--no-ff", "-m", "merge", "topic");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+
+        // Git dates the commits by the real clock.
+        var commits = await new BacklogMain().RecentCommitsAsync(Checkout, TimeSpan.FromDays(1), CancellationToken.None);
+        Assert.Equal(["docs/a b.md|docs/ü.md", "src/one/a.cs"], commits!.Select(c => string.Join('|', c)));
+        var later = new BacklogMain(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(3)));
+        Assert.Empty((await later.RecentCommitsAsync(Checkout, TimeSpan.FromDays(1), CancellationToken.None))!);
+        Assert.Null(await _main.RecentCommitsAsync(_temp.Path, TimeSpan.FromDays(1), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Without_a_remote_the_local_main_counts()
+    {
+        var repo = Path.Combine(_temp.Path, "alone");
+        await Git(_temp.Path, "init", "-q", "-b", "main", repo);
+        var first = await Save(repo, "a", "1");
+        await Git(repo, "checkout", "-q", "-b", "topic");
+        await Save(repo, "b", "2");
+        Assert.Equal(first, (await _main.ReadAsync(repo, null, CancellationToken.None)).Head);
+    }
+
+    [Fact]
+    public async Task An_agents_work_is_what_it_changed_itself_and_not_what_it_took_over_from_main()
+    {
+        var first = await NewRepos();
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        await Save(wt.Path, "src/three/c.cs", "3");
+        await Save(Other, "src/two/b.cs", "2");
+        await Git(Other, "push", "-q", "origin", "main");
+        await _main.ReadAsync(Checkout, null, CancellationToken.None);
+        await Git(wt.Path, "merge", "-q", "--no-edit", "origin/main");
+        await File.WriteAllTextAsync(Path.Combine(wt.Path, "new.txt"), "x");
+
+        var work = (await _main.WorkAsync(wt.Path, CancellationToken.None))!;
+        Assert.Equal(["new.txt", "src/three/c.cs"], work.Paths);
+        Assert.True(work.Uncommitted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Work_has_landed_when_main_has_it_merged_or_squashed_even_if_main_went_on(bool squash)
+    {
+        var first = await NewRepos();
+        var wt = (await new GitBacklogWorktrees().CreateAsync(Checkout, "bl_one", CancellationToken.None, at: first))!;
+        await Save(wt.Path, "src/three/c.cs", "3");
+        var tip = await Save(wt.Path, "src/three/d.cs", "4");
+        await Git(wt.Path, "push", "-q", "origin", "HEAD:topic");
+        Assert.False(await _main.HasLandedAsync(Checkout, tip, CancellationToken.None));
+
+        await Save(Other, "src/two/b.cs", "2");
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", squash ? "--squash" : "--no-edit", "origin/topic");
+        if (squash) await Git(Other, "commit", "-q", "-m", "squashed");
+        await Save(Other, "src/three/c.cs", "changed again by somebody else");
+        await Git(Other, "push", "-q", "origin", "main");
+        await _main.ReadAsync(Checkout, null, CancellationToken.None);
+        Assert.True(await _main.HasLandedAsync(Checkout, tip, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task An_item_whose_agent_worked_on_a_branch_of_its_own_holds_its_files_until_that_branch_is_on_main()
+    {
+        var first = await NewRepos();
+        var folders = new Dictionary<string, string>();
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false,
+            InstanceId = "daemon-1",
+            IsLive = _ => true,
+            Worktrees = new GitBacklogWorktrees(),
+            Main = _main,
+            ProjectRoot = _ => Checkout,
+            // The third is long gone: merged and removed everywhere.
+            BranchesOf = _ => ["main", "own", "gone"],
+            Start = (item, _, cwd, _) =>
+            {
+                folders[item.Id] = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folders[id], "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        await Save(own, "src/four/d.cs", "4");
+        await Git(own, "push", "-q", "origin", "own");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/four/d.cs"], s.Store.Get(id)!.ChangedPaths);
+
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", "origin/own");
+        await Git(Other, "push", "-q", "origin", "main");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Landed, s.Store.Get(id)!.Landing);
+    }
+
+    [Fact]
+    public async Task What_git_does_not_answer_is_never_taken_for_landed_or_gone()
+    {
+        var first = await NewRepos();
+        await Git(Checkout, "branch", "topic");
+        Assert.Null(await _main.BranchAsync(Checkout, "nowhere", CancellationToken.None));
+        Assert.Equal(first, (await _main.BranchAsync(Checkout, "topic", CancellationToken.None))!.Tip);
+        // A folder git cannot read: neither "no such branch" nor "nothing changed".
+        await File.WriteAllTextAsync(Path.Combine(Checkout, ".git", "config"), "[broken");
+        Assert.Equal(new WorkDone(null, BacklogMain.Everything, false), await _main.BranchAsync(Checkout, "topic", CancellationToken.None));
+        Assert.Equal(new WorkDone(null, BacklogMain.Everything, false), await _main.BranchAsync(Checkout, "nowhere", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_branch_that_is_gone_counts_with_its_last_commit(bool merged)
+    {
+        var first = await NewRepos();
+        var branches = new List<string> { "own" };
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, BranchesOf = _ => branches,
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        var tip = await Save(own, "src/four/d.cs", "4");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(tip, s.Store.Get(id)!.BranchTips!["own"]);
+
+        if (merged)
+        {
+            await Git(own, "push", "-q", "origin", "own:main");
+            _time.Advance(BacklogMain.FetchEvery);
+        }
+        await Git(folder, "worktree", "remove", "--force", own);
+        await Git(folder, "branch", "-q", "-D", "own");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        // Thrown away unmerged is the user's to say: it is not on main.
+        Assert.Equal(merged ? BacklogLanding.Landed : BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+        // What is on main can no longer clash with a plan as this item's own work: main's changes are compared with the plans.
+        IReadOnlyList<string> left = merged ? [] : ["src/four/d.cs"];
+        Assert.Equal(left, s.Store.Get(id)!.ChangedPaths);
+    }
+
+    [Fact]
+    public async Task A_branch_changed_after_the_agents_folder_is_gone_counts_with_what_was_merged()
+    {
+        var first = await NewRepos();
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, BranchesOf = _ => ["own"],
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        await Save(own, "src/four/d.cs", "4");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        Assert.False(Directory.Exists(folder));
+
+        var reviewed = await Save(own, "src/four/d.cs", "better");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(reviewed, s.Store.Get(id)!.BranchTips!["own"]);
+
+        await Git(own, "push", "-q", "origin", "own:refs/heads/topic");
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", "--squash", "origin/topic");
+        await Git(Other, "commit", "-q", "-m", "squashed");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "worktree", "remove", "--force", own);
+        await Git(Checkout, "branch", "-q", "-D", "own");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Landed, s.Store.Get(id)!.Landing);
+    }
+
+    [Fact]
+    public async Task Commits_made_after_the_agent_ended_are_not_landed_with_the_older_ones()
+    {
+        var first = await NewRepos();
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Main = _main, ProjectRoot = _ => Checkout,
+            Worktrees = new KeepsFolders(), Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        await Save(folder, "src/one/a.cs", "better");
+        await Git(folder, "push", "-q", "origin", "HEAD:main");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        // Somebody goes on in the folder it left.
+        var later = await Save(folder, "src/one/a.cs", "better still");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+
+        await Git(folder, "push", "-q", "origin", "HEAD:main");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal((BacklogLanding.Landed, later), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.Tip));
+    }
+
+    /// <summary>The real copies, but one its agent has left stays.</summary>
+    private sealed class KeepsFolders : IBacklogWorktrees
+    {
+        private readonly GitBacklogWorktrees _real = new();
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null) =>
+            _real.CreateAsync(checkout, itemId, ct, record, at);
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("kept: in use");
+    }
+
+    [Fact]
+    public async Task An_item_that_landed_makes_room_for_the_next_one_which_works_on_the_new_main()
+    {
+        var first = await NewRepos();
+        var live = new HashSet<string>();
+        var folders = new Dictionary<string, string>();
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false,
+            InstanceId = "daemon-1",
+            IsLive = live.Contains,
+            Worktrees = new GitBacklogWorktrees(),
+            Main = _main,
+            ProjectRoot = _ => Checkout,
+            Start = (item, _, cwd, _) =>
+            {
+                folders[item.Id] = cwd;
+                live.Add("p-" + item.Id);
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        string Add(params string[] touches)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+            var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+            var now = _time.GetUtcNow().UtcDateTime;
+            Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = touches, CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+            return id;
+        }
+        string State(string id) => s.Store.Get(id)!.State;
+
+        var (one, two) = (Add("src/one"), Add("src/one", "src/two"));
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (State(one), State(two)));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, State(one));
+
+        var tip = await Save(folders[one], "src/one/a.cs", "better");
+        await Git(folders[one], "push", "-q", "origin", "HEAD:topic");
+        s.OnExited("p-" + one, 0);
+        live.Clear();
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        // Pushed is not merged: its worktree stays for whoever brings it to main.
+        Assert.Equal((tip, "kept: 1 commit not on main"), (s.Store.Get(one)!.Tip, s.Store.Get(one)!.WorktreeState));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Entered, State(two));
+
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", "origin/topic");
+        await Git(Other, "push", "-q", "origin", "main");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Landed, s.Store.Get(one)!.Landing);
+        // What it waited for changed the very files its plan is about: it is checked again first.
+        Assert.Equal((BacklogStates.Entered, NotReady.CodeChanged), (State(two), s.NotReadyBecause(s.Store.Get(two)!)!.Why));
+    }
+
+    /// <summary>A service with one item at work in a copy of <paramref name="first"/>, whose agent does what <paramref name="facts"/> says.</summary>
+    private async Task<(BacklogService Service, string Id, string Folder)> OneAtWork(string first, Func<BacklogAgentFacts?> facts, params string[] branches)
+    {
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, FactsOf = _ => facts(), BranchesOf = _ => branches,
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        return (s, id, folder);
+    }
+
+    private BacklogAgentFacts Finished() => new("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false, IdleSince: _time.GetUtcNow().UtcDateTime);
+
+    /// <summary>A look at the agents, and one at git, with main read anew.</summary>
+    private async Task Look(BacklogService s, TimeSpan after)
+    {
+        _time.Advance(after);
+        await s.TickAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)] // its agent never said how its turn ended
+    public async Task An_open_agent_that_rests_holds_nothing_once_its_work_is_on_main_and_until_something_changes(bool squash, bool said)
+    {
+        var first = await NewRepos();
+        BacklogAgentFacts? facts = new("working", OwnWord: true);
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        var wait = said ? BacklogService.IdleGrace : BacklogSlot.AnswerGrace;
+        await Save(folder, "src/one/a.cs", "better");
+        await Git(folder, "push", "-q", "origin", "HEAD:topic");
+        facts = said ? Finished() : new("ready");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, wait);
+        Assert.Null(s.Store.Get(id)!.Landing);
+
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", squash ? "--squash" : "--no-ff", "origin/topic");
+        if (squash) await Git(Other, "commit", "-q", "-m", "squashed");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Look(s, BacklogMain.FetchEvery);
+        var item = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed, false), (item.State, item.Landing, item.HoldsFiles));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+
+        // Changed by hand, without a word from the agent.
+        await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "better still");
+        await Look(s, BacklogMain.FetchEvery);
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal((null, true), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.HoldsFiles));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)] // it took main over
+    [InlineData(true, true)] // and had a file there for a while that it never committed
+    public async Task An_open_agent_with_nothing_to_show_holds_its_files_until_the_user_says_that_it_is_done(bool pulled, bool touched)
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        if (touched)
+        {
+            var scratch = Path.Combine(folder, "scratch.txt");
+            await File.WriteAllTextAsync(scratch, "x");
+            await Look(s, TimeSpan.Zero);
+            Assert.Contains("scratch.txt", s.Store.Get(id)!.ChangedPaths!);
+            File.Delete(scratch);
+        }
+        await Save(Other, "src/two/b.cs", "2");
+        await Save(Other, "src/two/c.cs", "3");
+        await Git(Other, "push", "-q", "origin", "main~1:main");
+        if (pulled) await Git(folder, "pull", "-q", "--ff-only", "origin", "main");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        await Look(s, BacklogSlot.AnswerGrace);
+        Assert.Equal((null, true), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.HoldsFiles));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        // It committed something after that.
+        await Save(folder, "src/one/a.cs", "more");
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+    }
+
+    [Fact]
+    public async Task Work_seen_on_a_branch_the_agent_made_itself_counts_as_its_own_when_main_goes_forward_to_it()
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts, "own");
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        await Save(own, "src/one/a.cs", "better");
+        await Look(s, TimeSpan.Zero);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+        // No merge: main is that very commit now, and nothing in git says any more that it was made beside it.
+        await Git(own, "push", "-q", "origin", "own:main");
+        await Look(s, BacklogService.IdleGrace);
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
+    }
+
+    [Theory]
+    [InlineData("nothing")]
+    // It did something after the user spoke, and its terminal ended before anybody saw that.
+    [InlineData("commits")]
+    [InlineData("edits")] // a file it had changed before
+    public async Task What_the_user_said_of_an_open_agent_stands_at_its_end_only_if_nothing_was_done_since(string then)
+    {
+        var first = await NewRepos();
+        var facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        var wentOn = then != "nothing";
+        await Save(folder, "src/one/a.cs", "better");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        if (then == "commits") await Save(folder, "src/one/a.cs", "more");
+        if (then == "edits") await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "more");
+        s.OnExited("p-" + id, 0);
+        using var hang = TestTimeouts.HangToken();
+        // Held until its folder was looked at; that is where it is cleaned up.
+        while (s.Store.Get(id)!.WorktreeState == "active") await Task.Delay(10, hang.Token);
+        Assert.Equal((BacklogStates.Finished, wentOn ? BacklogLanding.Waiting : BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal(wentOn, s.Store.Get(id)!.HoldsFiles);
+    }
+}

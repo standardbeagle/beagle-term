@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.PtyHost;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -62,6 +63,32 @@ public sealed class TranscriptByteBudgetTests : IAsyncLifetime
         await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(0, store.QueuedAppendBytes);
         Assert.Equal(2, (await store.LoadAsync("console", "k"))!.Lines.Count);
+    }
+
+    /// <summary>What the queue refused is missing behind what it took, not in front of it.</summary>
+    [Fact]
+    public async Task OutputTheQueueRefused_IsSaidToBeMissing_WhereItWas()
+    {
+        await using var store = new TranscriptStore(_root, maxQueuedAppendBytes: 1000, maxQueuedControlBytes: 100_000);
+        store.Begin("console", "k", new TranscriptHeader());
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
+        var (entered, release) = await StallWriterAsync(store);
+        using var _e = entered;
+        using var _r = release;
+        var tooMuch = new byte[900];
+        try
+        {
+            store.AppendBase64("console", "k", "one\n"u8, PipeStreamMark.Of(4));
+            store.AppendBase64("console", "k", tooMuch, PipeStreamMark.Of(904));
+            store.AppendBase64("console", "k", tooMuch, PipeStreamMark.Of(1804));
+            store.AppendBase64("console", "k", "two\n"u8, PipeStreamMark.Of(1808));
+        }
+        finally { release.Set(); }
+
+        var lines = (await store.LoadAsync("console", "k"))!.Lines;
+        Assert.Equal(["one\n"u8.ToArray(), PipeStreamMark.Gap(1800).ToArray(), "two\n"u8.ToArray()],
+            lines.Where(l => !PipeStreamMark.Is(l)).Select(Convert.FromBase64String).ToArray());
+        Assert.Equal((lines.Count, 1808L), PipeStreamMark.End(lines));
     }
 
     [Fact]

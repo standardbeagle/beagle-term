@@ -137,7 +137,7 @@ Cell:first-child                 { font-weight: bold; }
           <li class={d.severity}>
             <button type="button" onclick={() => reveal(d)}>
               <span class="where">{d.line}:{d.column}</span>
-              <span class="msg">{d.message}{#if d.recovery} — {d.recovery}{/if}</span>
+              <span class="msg">{d.message}{#if d.recovery}{' '}— {d.recovery}{/if}</span>
             </button>
           </li>
         {/each}

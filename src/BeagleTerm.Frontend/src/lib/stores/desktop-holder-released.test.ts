@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * A pane refused as "held by another window" may have been refused by THIS window's own previous
@@ -53,6 +53,9 @@ vi.mock('$lib/stores/process.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));

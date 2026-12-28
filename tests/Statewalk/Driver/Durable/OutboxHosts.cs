@@ -10,6 +10,7 @@ namespace BeagleTerm.Statewalk;
 /// Two hosts for the outbox models: a lead on the sending one, a mate on the receiving one, each daemon a
 /// <see cref="DaemonOverFiles"/> over its own directory. The courier is the driver: each of its steps is one call, so the order
 /// of the calls is the interleaving. A send never waits for the answer (<c>AnswerWithin</c> is zero).
+/// The window's own courier (<c>DeliveryCourier</c>) is tested in <c>MessageRpcTests.Delivery</c>.
 /// </summary>
 sealed class OutboxHosts : IDisposable
 {
@@ -154,7 +155,7 @@ sealed class OutboxHosts : IDisposable
     }
 
     /// <summary>The sending daemon's own note to the mate, which it waits for (<c>SendFromDaemonToHostAsync</c>).</summary>
-    public Task<bool> NoteAsync(string text) => Near.Messages.SendFromDaemonToHostAsync(FarLabel, _mate, "BeagleTerm", text, CancellationToken.None);
+    public async Task<bool> NoteAsync(string text) => await Near.Messages.SendFromDaemonToHostAsync(FarLabel, _mate, "BeagleTerm", text, CancellationToken.None) == true;
 
     /// <summary>Whether the receiving daemon could take and save an item now (<c>delivery.accept {check}</c>).</summary>
     public async Task<bool> TakesAsync()

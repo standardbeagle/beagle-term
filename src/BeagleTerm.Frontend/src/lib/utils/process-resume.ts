@@ -18,6 +18,7 @@
 
 import { tileArgv } from './desktop-pty-tile';
 import { parseCommandLine, stripShellPrefix } from './command-line';
+import { parseGone, type GoneWork } from './gone-work';
 
 export interface ResumeRule {
   /** Stable key. A user rule with a built-in's id overrides it. */
@@ -329,6 +330,11 @@ export interface RestartRecord {
   cwd?: string | null;
   /** The lost terminal's id on the daemon that went: the restart's spawn names it so the daemon takes its ledger record. */
   continueOf?: string;
+  /**
+   * Nobody pressed anything: the server decided it comes back by itself. It runs exactly as recorded. A resume rule
+   * (`opencode --continue`) turns it into another command, which is only the user's to ask for.
+   */
+  byItself?: boolean;
 }
 
 /**
@@ -467,6 +473,39 @@ export function parseResumable(wire: unknown): Record<string, ResumeCommand> {
 }
 
 /**
+ * What brings a terminal back, by the server's rule that a command never runs a second time by itself:
+ *
+ * - `shell` — it only opened a shell: the shell is opened again.
+ * - `conversation` — an agent whose conversation is known: that is resumed, from its resume record. Its command line is
+ *   not run again; it may hold the first prompt.
+ * - `asked` — whoever started it asked for it to be run again.
+ * - `none` — nothing does. The user is offered it.
+ */
+export type ComesBack = 'shell' | 'conversation' | 'asked' | 'none';
+const COMES_BACK: ReadonlySet<unknown> = new Set<ComesBack>(['shell', 'conversation', 'asked', 'none']);
+
+/** How a terminal is brought back with nobody asking: its recorded command is started, or its conversation is resumed. */
+export type ReturnsBy = 'restart' | 'conversation';
+
+/**
+ * The one reading of "comes back by itself". Null when it doesn't: the server said no, said nothing, or didn't say what
+ * coming back means (an older server, which would have run any command again).
+ */
+export function returnsBy(decision: Pick<Continuable, 'restart' | 'back'> | null | undefined): ReturnsBy | null {
+  if (decision?.restart !== true) return null;
+  switch (decision.back) {
+    case 'conversation': return 'conversation';
+    case 'shell': case 'asked': return 'restart';
+    default: return null;
+  }
+}
+
+/** `back` off the wire, or undefined when it is absent or not a word this page knows. */
+export function parseComesBack(value: unknown): ComesBack | undefined {
+  return COMES_BACK.has(value) ? (value as ComesBack) : undefined;
+}
+
+/**
  * What the daemon decided comes back by itself after a stop or replace cut a terminal off (its shutdown ledger):
  * `restart` it without a click, and — the daemon's part, after the restart names it with `continueOf` — `continue`
  * an agent that was not idle when the shutdown was announced.
@@ -474,6 +513,8 @@ export function parseResumable(wire: unknown): Record<string, ResumeCommand> {
 export interface Continuable {
   restart: boolean;
   continue: boolean;
+  /** What coming back means for it (`ComesBack`); absent from a server too old to say, or a word this page doesn't know. */
+  back?: ComesBack;
   /** The reason in a word (`agent-was-working`, `not-rerunnable`, `auto-restart-off`, …). */
   why: string;
   /**
@@ -482,6 +523,8 @@ export interface Continuable {
    * recorded need not ask the user where to run it.
    */
   cwd?: string;
+  /** It ended with the computer: what it was (`gone-work.ts`). A command is then never started without a press. */
+  gone?: GoneWork;
 }
 
 /** The daemon's `continuable` answer (`sm:processes`, `process:interrupted`): `{ id: decision }`, malformed entries dropped. */
@@ -490,11 +533,15 @@ export function parseContinuable(wire: unknown): Record<string, Continuable> {
   if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
   for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
     if (!value || typeof value !== 'object') continue;
-    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown };
+    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown; gone?: unknown; back?: unknown };
     if (typeof v.restart !== 'boolean') continue;
+    const gone = parseGone(v.gone, v.cwd);
+    const back = parseComesBack(v.back);
     out[id] = {
       restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '',
-      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {})
+      ...(back ? { back } : {}),
+      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {}),
+      ...(gone ? { gone } : {})
     };
   }
   return out;
@@ -511,6 +558,7 @@ export interface LostSessionActions {
   restart?: unknown;
   resume?: unknown;
   resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
+  gone?: (sessionId: string) => GoneWork | undefined;
 }
 
 /**
@@ -521,6 +569,7 @@ export interface LostSessionActions {
  */
 export function lostSessionAction(entry: LostSessionActions | undefined, sessionId: string): 'resume' | 'restart' | null {
   if (!entry || entry.reason !== 'daemon-restarted') return null;
-  if (entry.resume && entry.resumeCommand?.(sessionId)) return 'resume';
+  // A shell opens as a shell: what ran in it is offered there, not started in its place.
+  if (entry.resume && !entry.gone?.(sessionId)?.shell && entry.resumeCommand?.(sessionId)) return 'resume';
   return entry.restart ? 'restart' : null;
 }

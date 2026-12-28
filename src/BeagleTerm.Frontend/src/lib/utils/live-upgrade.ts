@@ -9,13 +9,14 @@
 
 /**
  * `pending`: the upgrade waits for agent chats to finish their turns (the daemon's verdict, `LiveUpgradePolicy.Defers`);
- * the badge says so and offers "Upgrade now". `upgrading` / `upgraded`: it is running / done.
+ * the badge says so and offers "Upgrade now". `waitingForSave`: the server could not save something (`detail`), and the
+ * upgrade is tried again by itself once it can; nothing to press. `upgrading` / `upgraded`: it is running / done.
  */
-export type LiveUpgradePhase = 'pending' | 'upgrading' | 'upgraded';
+export type LiveUpgradePhase = 'pending' | 'waitingForSave' | 'upgrading' | 'upgraded';
 
 export interface LiveUpgradeStatus {
   phase: LiveUpgradePhase;
-  /** Pending only: the host it is for (what "Upgrade now" names) and what it waits for ("waiting for 1 chat"). */
+  /** While it waits: the host it is for (what "Upgrade now" names) and what it waits for ("waiting for 1 chat"). */
   connectionKey?: string;
   detail?: string;
   /** The build the server ran before, when known (a version or a payload hash). */
@@ -37,7 +38,8 @@ export const UPGRADING_CAP_MS = 5 * 60_000;
 
 /**
  * A "pending" that never hears back is dropped after this long. The daemon asks after 30 minutes
- * (`LiveUpgradePolicy.DeferAskAfter`), which ends the pending status with an answer either way.
+ * (`LiveUpgradePolicy.DeferAskAfter`), which ends the pending status with an answer either way. "waitingForSave" is
+ * reported again every minute while it lasts, so this ends it only when the backend is gone.
  */
 export const PENDING_CAP_MS = 35 * 60_000;
 
@@ -59,12 +61,12 @@ export function applyLiveUpgrade(
   if (!key) return undefined;
   const fromVersion = str(p.fromVersion);
   const toVersion = str(p.toVersion);
-  if (p.phase === 'pending') {
+  if (p.phase === 'pending' || p.phase === 'waitingForSave') {
     const detail = str(p.detail);
     return {
       key,
       status: {
-        phase: 'pending',
+        phase: p.phase,
         connectionKey: key,
         ...(detail ? { detail } : {}),
         ...(fromVersion ? { fromVersion } : {}),
@@ -88,12 +90,16 @@ export function applyLiveUpgrade(
   return { key, status: null };
 }
 
+function isWaiting(status: LiveUpgradeStatus): boolean {
+  return status.phase === 'pending' || status.phase === 'waitingForSave';
+}
+
 /** The status still worth showing at `now`, or null once it has settled (or an upgrade never reported back). */
 export function visibleUpgrade(status: LiveUpgradeStatus | null | undefined, now: number): LiveUpgradeStatus | null {
   if (!status) return null;
   const age = now - status.since;
   if (status.phase === 'upgraded') return age < UPGRADED_SETTLE_MS ? status : null;
-  if (status.phase === 'pending') return age < PENDING_CAP_MS ? status : null;
+  if (isWaiting(status)) return age < PENDING_CAP_MS ? status : null;
   return age < UPGRADING_CAP_MS ? status : null;
 }
 
@@ -106,14 +112,15 @@ export function shortBuild(v: string | undefined): string {
   return v;
 }
 
-/** The badge's word: "upgrade pending" / "upgrading" / "upgraded". */
+/** The badge's word: "upgrade pending" / "upgrade waiting" / "upgrading" / "upgraded". */
 export function upgradeLabel(status: LiveUpgradeStatus): string {
+  if (status.phase === 'waitingForSave') return 'upgrade waiting';
   return status.phase === 'pending' ? 'upgrade pending' : status.phase === 'upgrading' ? 'upgrading' : 'upgraded';
 }
 
 /** How long a settle timer for this status should wait before re-reading the clock. */
 export function settleAfterMs(status: LiveUpgradeStatus): number {
-  return status.phase === 'upgraded' ? UPGRADED_SETTLE_MS : status.phase === 'pending' ? PENDING_CAP_MS : UPGRADING_CAP_MS;
+  return status.phase === 'upgraded' ? UPGRADED_SETTLE_MS : isWaiting(status) ? PENDING_CAP_MS : UPGRADING_CAP_MS;
 }
 
 /** The badge's tooltip line: what is happening and the version change. */
@@ -122,6 +129,10 @@ export function upgradeTooltip(status: LiveUpgradeStatus): string {
   if (status.phase === 'pending') {
     return `Upgrade pending (${change}): ${status.detail ?? 'waiting for agent chats'} to finish their turn. ` +
       'It runs when they do; Upgrade now cuts them off and they resume.';
+  }
+  if (status.phase === 'waitingForSave') {
+    return `Upgrade waiting (${change}): ${status.detail ?? 'something could not be saved'}. ` +
+      'It runs by itself once that is saved; everything keeps running on the older session server until then.';
   }
   return status.phase === 'upgrading'
     ? `Upgrading the session server live (${change}); everything keeps running`

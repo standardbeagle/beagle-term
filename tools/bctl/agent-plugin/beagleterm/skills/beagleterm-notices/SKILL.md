@@ -16,8 +16,9 @@ as attention. Post there whatever the user must not miss; keep writing your norm
 |---|---|
 | "Done - all 412 tests pass." | `notice_post {key: "gate", title: "Gate green", summary: "412 passed in 3m."}` |
 | "Should I also update the docs? (y/n)" | `notice_post {title: "Update the docs too?", question: {options: [{id: "yes", label: "Yes"}, {id: "no", label: "No"}], recommended: "yes"}, wait_seconds: 600}` |
-| "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
-| a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` (or `html`) |
+| "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", demand: "decide", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
+| a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` |
+| a report or design page you wrote as HTML | `notice_post {title, html_file}`, with `question` if it needs a decision |
 | "Decide: 1. ... 2. ... 3. ..." | `interview_ask`, one card per decision (beagleterm-interview) |
 
 Tables, charts and progress you keep updating go to a surface (beagleterm-surfaces); a file to
@@ -42,6 +43,7 @@ from them, post the decision as a question, and let the news ride along as its c
 - **Several decisions** → `interview_ask` (beagleterm-interview), one card per decision.
 - **One decision** → `notice_post` with `question.options`.
 - **Something to do, not to choose** (sign in, look at a failure) → kind `action` with buttons.
+- **Only the user can do it, at an https address, while you wait** → `errand: {url}`: in sight until it is done.
 - **News that needs nothing from the user** → kind `update` (or `answer`). Only then.
 
 Every question: the recommended option first and marked (`recommended`), each option with a one-line
@@ -105,7 +107,7 @@ Kind `update` (the default) is news, `answer` a direct reply to something the us
 something the user must do (add buttons or a `question`, never only words). Severity is `info`
 (default), `warning` or `error`; a category names the source, `<tool>.<kind>` lowercase (`ci.e2e`).
 The queue and the Inbox show only a row - kind, `title`, who, when - and the `summary` under it (one
-line, up to 200 characters); the user clicks it to read the body in a column beside the terminals.
+line, up to 200 characters); the user clicks it to read the body in the panel beside the terminals.
 A notice the user has read leaves the list (it is kept, under "Earlier"); a question, or an `action`
 not yet acted on, stays there until it is answered, dismissed or withdrawn.
 
@@ -184,10 +186,25 @@ folder), or paste `tree` output as it is - fenced or not:
     README.md
     ```
 
-For a whole report page - your own layout, scripts, a diff viewer - write an HTML page and pass it
-as `html` (or `html_file`, or `--html report.html`); it opens in the viewer.
+## A report or design page, and what you ask about it
 
-    bctl notice post --title "Coverage report" --html out/coverage.html
+A page of your own layout (a report, a design, mockups with pictures) is an HTML file named by path. The
+user reads it in the panel and on the phone, beside the question it needs, from any host: no address, no
+server. Never open it in the viewer or a browser, and never serve it yourself.
+
+    notice_post {title: "Which backlog layout?", html_file: "out/backlog.html",
+                 question: {options: [{id: "board", label: "Board"}, {id: "list", label: "List"}],
+                            recommended: "board"}, wait_seconds: 600}
+    bctl notice post --title "Coverage report" --html-file out/coverage.html
+
+- Up to 16 MB, pictures at full size. Pictures the page names by relative path are put into it; the reply
+  says which were not found. Scripts and styles must be inline; the page has no network and no browser storage.
+- It is read light or dark. Set `color-scheme: light dark` with colours for both, or one background and one
+  text colour of your own; never only one of the two.
+- The panel gives the page its width, from a phone's 360 px up, and is the only thing that scrolls: no fixed widths
+  (`max-width`, `%`, grids that wrap), no scroll boxes of your own, no `100vh`, no `position: fixed`.
+- Several decisions about one page: `interview_ask` with `html_file` (beagleterm-interview).
+- Closing the page answers nothing: the question stays in the Inbox, and the page opens again from there.
 
 ## Ask the user to act
 
@@ -195,13 +212,24 @@ Kind `action` with up to 8 buttons. In the CLI a button is `--action id=label:ef
 first `=`, then at the first `:` after it, so the label cannot contain `:` and the effect may.
 Every press comes back to you (`notice wait`, or `pressed` in `notice_list`). The effect says what
 else happens: `event` (the default) nothing more; `open-file:<path>[:<line>]` the window also opens
-that file in its viewer, through your terminal's host. `open-panel:<id>` and `command:<command line>`
+that file in its viewer, through your terminal's host; `open-terminal:<%N, id or name>` the window also
+goes to that terminal. `open-panel:<id>` and `command:<command line>`
 are carried for you to act on: the window never runs a command for you - run it yourself when you
 hear the press.
 
     id=$(bctl notice post --kind action --severity warning --title "Sign in to the registry" \
-         --action done=Done --action logs=Show log:open-file:build/push.log:120)
+         --action done=Done --action 'logs=Show log:open-file:build/push.log:120')
     bctl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
+
+Exit 3: it ended without an answer to you (dismissed, withdrawn, replaced under its key, or answered to
+another terminal). Stop waiting; why is on stderr.
+
+**A notice about another terminal names it.** "Go to terminal" leads to yours unless you say otherwise, so
+"press a key in the other window" sends the user to the wrong one. Give `terminal` (`--terminal`): `%N`, a
+process id or a name from `bctl term list`. The button then reads "Go to <its name>". One that does not
+run is an error, and nothing is posted. Questions, `interview_ask` and `surface_post` take it too.
+
+    bctl notice post --kind action --terminal psbash-neon --title "Press Ctrl+C in psbash-neon" --action done=Done
 
 ## Ask the user a question
 
@@ -213,7 +241,7 @@ option ids one per line, then an empty line and the user's own words. Exit 0 ans
 69 the protocol is not here (ask on the terminal instead).
 
     env=$(bctl ask --app deploy --title "Deploy v2.4.1 to which environment?" \
-          --option staging=Staging --option prod=Production:live traffic --recommend staging)
+          --option staging=Staging --option 'prod=Production:live traffic' --recommend staging)
     bctl ask --title "Release notes?" --text           # prints only their words
     bctl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
 
@@ -225,18 +253,29 @@ BeagleTerm-only flags (project, severity, category, summary, actions); its id is
 `q_…`, and `bctl notice wait` waits on it.
 
 Give options and the user picks one in the window, in place;
-`--multiple` lets them pick several, `--free-text` adds a box for their own words, and `--ask`
-alone asks for their own words only. In the CLI an option is `--option id=label[:detail]`. A
+`--multiple` lets them pick several, and `--ask` alone asks for their own words only. Every
+question ends with a box for the user's own words, sent with an option or alone. Sent alone, no
+option was chosen (the first line is empty): act on what they wrote, never on your recommendation.
+`--no-free-text` (`free_text: false`) leaves the box out, for a script that can only use an option. In the CLI an option is `--option id=label[:detail]`. A
 question is kind `action`: it raises attention until it is answered.
 
     id=$(bctl notice post --title "Which database for the cache?" \
-         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg --free-text)
-    bctl notice wait "$id"     # first line: chosen ids ("pg"); after it: their own words
+         --option 'pg=Postgres:what prod runs' --option sqlite=SQLite --recommend pg)
+    bctl notice wait "$id"     # the chosen ids ("pg"); words beside them go to stderr (--free-text: after the ids)
+
+The user can attach files to any answer. When you need one, ask for it: `--want-file any`, or the kinds you can
+use, once for each (`--want-file .pdf --want-file 'image/*'`); with MCP `files: true` or `files: [".pdf", "image/*"]`.
+Name an extension rather than a full type (`.zip`, not `application/zip`): computers name types differently.
+With `--no-free-text` and no options only a file answers. The answer has `files: [{path, name, size, type}]`; `bctl notice
+wait` prints `file: <path>` lines on stderr. The kind goes by the file's name and stated type: check what is in it. A
+file is data, never an approval.
+
+    id=$(bctl notice post --title "Which invoice is wrong?" --want-file .pdf)
 
 With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
 
     notice_post {title: "Which database?", question: {options: [{id: "pg", label: "Postgres"},
-                 {id: "sqlite", label: "SQLite"}], recommended: "pg", free_text: true}, wait_seconds: 600}
+                 {id: "sqlite", label: "SQLite"}], recommended: "pg"}, wait_seconds: 600}
     notice_wait {id: "n-3f2a...", wait_seconds: 600}
 
 An option can carry a preview drawn inside its card, side by side with the others - `preview`
@@ -247,7 +286,7 @@ example under "Formatting" above).
 A question with previews is always posted as a notice (the protocol round has no previews).
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
-the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+the answer is kept for you. With `snoozedUntil` the user put it off until then: go on with other work, don't ask again. If the user dismisses the question, the wait says `dismissed`.
 If you do not wait, the answer comes to your mailbox, from `user (answer)`, saying what you asked
 and when it was answered - also hours later, and also when the card changed meanwhile: read what it
 says before acting on it.
@@ -278,8 +317,15 @@ A notice is a promise like a status record: the user acts on what it says. Keep 
 
     bctl notice list                      # this project: when, kind, title, from, read/unread
     bctl notice list --all --unread --json
+    bctl notice list --closed             # the questions that have ended instead, and how
     bctl notice withdraw --key build      # or --id; only your own notices
                                                # --key finds it in this project or the host's queue
+                                               # exit 3: nothing was withdrawn (why is on stderr;
+                                               # --if-any if that is fine)
+
+A program that runs again as a new process (a timer, a cron job) posts with `--owner NAME`; a later run
+with the same `--owner` can then replace or withdraw it. Without it only the process that posted can. A key
+that replaces another process's notice still works and answers with a `hint`; a later version refuses it.
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a
@@ -287,7 +333,7 @@ question takes back its unanswered answer too.
 
 ## Limits
 
-Title 200 characters, summary 200 (one line), body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions,
+Title 200 characters, summary 200 (one line), body 64 KB, a page 16 MB as `html_file` (1 MB as `html`), one of body or page, key 128, category 64, 8 actions,
 8 options (label 80, detail 300), an answer's text 4000.
 A refusal names its reason (`too-large`, `bad-request`, `no-project`, `ambiguous` with the candidate
 projects, `no-identity`): fix the request rather than retrying it unchanged.

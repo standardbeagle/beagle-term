@@ -40,7 +40,7 @@ internal sealed class DeviceSessions
     private readonly RateLimiter _challenges;
     private readonly object _lock = new();
     private readonly Dictionary<string, (string DeviceId, DateTimeOffset ExpiresAt)> _nonces = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string DeviceId, DateTimeOffset ExpiresAt, DateTimeOffset IssuedAt)> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string DeviceId, DateTimeOffset ExpiresAt, DateTimeOffset IssuedAt, string SessionId)> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _touched = new(StringComparer.Ordinal);
 
     public DeviceSessions(SessionStore store, TimeProvider time)
@@ -48,6 +48,21 @@ internal sealed class DeviceSessions
         _store = store;
         _time = time;
         _challenges = new RateLimiter(30, TimeSpan.FromMinutes(1), time);
+    }
+
+    /// <summary>
+    /// The token of a request, by the cookie's exact name. ASP.NET's own collection does not tell capitals apart, and a script of a
+    /// page on another port can set the name in another spelling: that one would count instead of ours, and the phone could not sign in any
+    /// more. Some browsers may send a planted one under the exact name, so the first that is a session counts,
+    /// however many there are: <see cref="CookieJar.MaxCookieChars"/> is the limit.
+    /// </summary>
+    public string? TokenIn(Microsoft.Extensions.Primitives.StringValues cookies)
+    {
+        const string Ours = CookieName + "=";
+        var tokens = cookies.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries))
+            .Where(c => c.StartsWith(Ours, StringComparison.Ordinal)).Select(c => c[Ours.Length..]).ToArray();
+        // None is live: still the one to end when the phone signs out.
+        return tokens.FirstOrDefault(t => Validate(t) is not null) ?? tokens.FirstOrDefault();
     }
 
     /// <summary><c>POST /api/session/challenge</c>.</summary>
@@ -96,7 +111,7 @@ internal sealed class DeviceSessions
             PruneSessions(now);
             var mine = _sessions.Where(s => s.Value.DeviceId == deviceId).OrderBy(s => s.Value.IssuedAt).ToList();
             for (var i = 0; i <= mine.Count - MaxSessionsPerDevice; i++) _sessions.Remove(mine[i].Key);
-            _sessions[Hash(token)] = (deviceId!, expires, now);
+            _sessions[Hash(token)] = (deviceId!, expires, now, SessionIdOf(token));
         }
         Touch(deviceId!, force: true);
         DiagnosticLog.Log($"[WebSessions] signed in {deviceId}");
@@ -127,6 +142,13 @@ internal sealed class DeviceSessions
         }
         Touch(deviceId, force: false);
         return new DeviceSession(device.Id, device.Label, device.Scopes, expires, SessionIdOf(token));
+    }
+
+    /// <summary>Whether a sign-in still stands. What outlives a request asks this; the device's own rights are the table's to say.</summary>
+    public bool IsLive(string sessionId)
+    {
+        var now = _time.GetUtcNow();
+        lock (_lock) return _sessions.Values.Any(s => s.SessionId == sessionId && s.ExpiresAt > now);
     }
 
     /// <summary><c>POST /api/session/end</c>.</summary>

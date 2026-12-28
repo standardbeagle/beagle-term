@@ -41,7 +41,7 @@ public class PsRemoteTransportConfigTests
     public void Parse_EveryWsmanOption()
     {
         var c = Parse("psremote://CORP%5Cadmin@srv.corp.example:5986?transport=wsman&ssl=1&configuration=JEA.Maintenance" +
-                      "&auth=kerberos&credential=secret:SRV_ADMIN&opentimeout=30&operationtimeout=600&proxy=winhttp");
+                      "&auth=kerberos&credential=secret:SRV_ADMIN&opentimeout=30&operationtimeout=600&idletimeout=259200&proxy=winhttp");
         Assert.Equal(@"CORP\admin", c.Username);
         Assert.Equal(PsRemoteTransport.WSMan, c.Transport);
         Assert.True(c.UseSsl);
@@ -51,6 +51,7 @@ public class PsRemoteTransportConfigTests
         Assert.Equal("SRV_ADMIN", c.CredentialSecret);
         Assert.Equal(30, c.OpenTimeoutSeconds);
         Assert.Equal(600, c.OperationTimeoutSeconds);
+        Assert.Equal(259_200, c.IdleTimeoutSeconds);
         Assert.Equal(PsRemoteProxy.WinHttp, c.Proxy);
     }
 
@@ -58,7 +59,7 @@ public class PsRemoteTransportConfigTests
     [InlineData("psremote://srv")]
     [InlineData("psremote://alice@srv:2222?transport=ssh&keyfile=%2Fhome%2Falice%2F.ssh%2Fid_ed25519")]
     [InlineData("psremote://srv?transport=wsman&ssl=1&skipca=1&skipcn=1&configuration=JEA.Ops&credential=prompt")]
-    [InlineData("psremote://bob@srv:5985?transport=wsman&auth=negotiate&opentimeout=10&proxy=none")]
+    [InlineData("psremote://bob@srv:5985?transport=wsman&auth=negotiate&opentimeout=10&idletimeout=7200&proxy=none")]
     [InlineData("psremote://srv?transport=wsman&session=7b0b4f3e-3c3a-4f0e-9a52-0c1a6c1f2e11")]
     public void Uri_RoundTrips(string uri)
     {

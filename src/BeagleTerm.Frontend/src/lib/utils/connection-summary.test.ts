@@ -135,6 +135,14 @@ describe('a host that answers and cannot run the server', () => {
     expect(n.acts.map((a) => a.act)).toEqual(['reconnect', 'diagnose']);
   });
 
+  it('asks how to connect to a host without the helper, and never calls it broken', () => {
+    const asked = { state: 'failed' as const, failureReason: 'hostsetupneeded', setup: { kind: 'firstinstall', reason: 'r', advice: 'a' } };
+    expect(hostPhrases('devbox', asked)).toEqual(['devbox: helper not installed']);
+    const n = hostNote('devbox', asked)!;
+    expect(n.tone).toBe('warn');
+    expect(n.acts.map((a) => a.act)).toEqual(['send-helper', 'plain-ssh']);
+  });
+
   it('offers what works on a Windows computer, and no Try again', () => {
     const windows = { kind: 'windowshost', reason: 'it is a Windows computer', command: null, advice: 'Open a plain SSH terminal.',
       terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://winbox' };
@@ -464,6 +472,24 @@ describe('createHostReconnect', () => {
     w.connection.set('u@h:22', 'connected');
     await vi.advanceTimersByTimeAsync(100);
     await expect(done).resolves.toBe('connected');
+  });
+
+  it('says the host is asked for again before it sends anything, whichever way it is sent', async () => {
+    // A Cancel still waiting to be confirmed would end the reconnect that starts now.
+    const w = world();
+    w.managers.set('smA', { key: 'u@h:22', state: 'failed' });
+    const order: string[] = [];
+    const d = deps(w, () => order.push('sm'));
+    d.askedAgain = (key) => order.push(`again ${key}`);
+    d.connectionReconnect = async () => { order.push('key'); return false; };
+    const acts = createHostReconnect(d);
+    const first = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    w.managers.set('smA', { key: 'u@h:22', state: 'connected' });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    await acts.reconnectHost('other@h:22');
+    expect(order).toEqual(['again u@h:22', 'sm', 'again other@h:22', 'key']);
   });
 
   it('lifts a disconnect before it retries the panes of that host', async () => {

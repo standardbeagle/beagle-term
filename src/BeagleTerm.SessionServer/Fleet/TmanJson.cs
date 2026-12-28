@@ -145,7 +145,10 @@ internal sealed record TmanQueueReport(
     IReadOnlyList<TmanQueue> Queues,
     TmanPhysical? Physical = null,
     TmanPressure? Pressure = null,
-    DateTimeOffset? Now = null)      // the machine's own clock when it answered
+    DateTimeOffset? Now = null,      // the machine's own clock when it answered
+    string? HostName = null,         // what the machine calls itself: a window's grant for a run there names it
+    bool TakesWindowGrants = false,  // it holds a window's public key, and lets only that window start a run past a protected waiter
+    IReadOnlySet<string>? Features = null)  // the parts of tman a caller may build on, by name; null from a tman that has no such list
 {
     /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
     public TmanQueueReport Shifted(TimeSpan by) => this with
@@ -186,6 +189,8 @@ internal static class TmanJson
         double? hostCores = null;
         long? hostMem = null;
         TmanCost? reserve = null;
+        string? hostName = null;
+        var takesGrants = false;
         TmanPhysical? physical = null;
         TmanPressure? pressure = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
@@ -193,6 +198,8 @@ internal static class TmanJson
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            hostName = Bound(Str(host, "name"), 255);
+            takesGrants = Bool(host, "takesWindowGrants");
             if (Prop(host, "pressure") is { ValueKind: JsonValueKind.Object } pr)
                 pressure = new TmanPressure(Bool(pr, "memory"), Bool(pr, "cpu"));
             if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
@@ -250,8 +257,14 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"));
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"), hostName, takesGrants, Words(root, "features"));
     }
+
+    /// <summary>A list of short words; null when there is none.</summary>
+    private static IReadOnlySet<string>? Words(JsonElement o, string n) =>
+        Prop(o, n) is { ValueKind: JsonValueKind.Array } list
+            ? list.EnumerateArray().Take(64).Where(w => w.ValueKind == JsonValueKind.String).Select(w => w.GetString()!).Where(w => w.Length <= 64).ToHashSet(StringComparer.Ordinal)
+            : null;
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
     public static IReadOnlyList<TmanEntry>? ParseLs(string json)
@@ -418,17 +431,21 @@ internal static class TmanJson
 
     /// <summary>
     /// A run's repository for the window: its <c>repo</c> label (fleet-run and CI set one), else the last
-    /// segment of its project root or working directory — a name, never the path.
+    /// segment of its project root or working directory — a name, never the path, and only a folder's
+    /// (<see cref="NamesRepo"/>). None for an agent's place on a machine, whose folder is where BeagleTerm runs.
     /// </summary>
     internal static string? RepoOf(IReadOnlyDictionary<string, string> labels, string? projectRoot)
     {
-        if (labels.TryGetValue("repo", out var repo) && repo.Length > 0) return Bound(repo, 128);
-        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        if (NamesRepo(labels)) return Bound(labels["repo"], 128);
+        if (string.IsNullOrWhiteSpace(projectRoot) || labels.ContainsKey("agentkind") || labels.GetValueOrDefault("kind") is "agent" or "subagent") return null;
         var trimmed = projectRoot.TrimEnd('/', '\\');
         var cut = trimmed.LastIndexOfAny(['/', '\\']);
         var name = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;
         return name.Length > 0 ? Bound(name, 128) : null;
     }
+
+    /// <summary>Whether a run says which project it is: what tman's <c>prio --label repo=</c> finds it by.</summary>
+    internal static bool NamesRepo(IReadOnlyDictionary<string, string> labels) => labels.TryGetValue("repo", out var repo) && repo.Length > 0;
 
     /// <summary>The executable a command line starts with, without directory or extension.</summary>
     internal static string? ProgramOf(string? command) => Bound(ActivityClassifier.ProgramName(command), 64);

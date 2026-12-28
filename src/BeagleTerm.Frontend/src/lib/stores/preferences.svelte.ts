@@ -60,6 +60,8 @@ export function createPreferenceStore() {
   const loads = new Map<string, LoadState>();
   /** Changed before the stored value answered: `undefined` is a reset. Written once loaded. */
   const pending = new Map<string, PreferenceValue | undefined>();
+  /** Whose stored value did answer: a failed read is `loaded` too. */
+  const read = new Set<string>();
   let lifetime: AbortController | null = null;
 
   function write(id: string, value: PreferenceValue | undefined): void {
@@ -82,8 +84,9 @@ export function createPreferenceStore() {
       if (stored === undefined || stored === schema.default) values.delete(id);
       else values.set(id, stored);
       flushSync();
-    }, { signal, label: 'preferences' }).then(() => {
+    }, { signal, label: 'preferences' }).then((complete) => {
       if (signal.aborted) return;
+      if (complete) read.add(id);
       // A failed read settles too, with the default: one lost reply must not silence every later
       // write for the rest of the session (settings.svelte.ts learned this the hard way).
       loads.set(id, 'loaded');
@@ -158,6 +161,18 @@ export function createPreferenceStore() {
     isModified(id: string): boolean { return values.has(id); },
     /** The stored value has answered (or failed): writes for it go straight out. */
     isLoaded(id: string): boolean { return loads.get(id) === 'loaded'; },
+    /**
+     * Whether a value edited as a whole (a list) may be written: only over one that was read, or it would delete what is
+     * stored. When reading it failed this asks again, so a later try can succeed.
+     */
+    mayReplace(id: string): boolean {
+      if (!lifetime || read.has(id)) return true;
+      if (loads.get(id) === 'loaded') {
+        loads.delete(id);
+        loadOne(id);
+      }
+      return false;
+    },
 
     /** Start reading stored values: every setting contributed so far, and each one contributed later. Idempotent. */
     ensureLoaded(): void {
@@ -172,6 +187,7 @@ export function createPreferenceStore() {
       lifetime = null;
       values.clear();
       loads.clear();
+      read.clear();
       pending.clear();
     }
   };

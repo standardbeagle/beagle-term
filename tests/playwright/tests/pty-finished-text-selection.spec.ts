@@ -51,3 +51,42 @@ test('a selection from inside one finished terminal into the next copies just wh
   expect(copied.copied).toMatch(/^version [^\n]+\n\$ git --version\ngit version /);
   expect(copied.copied).not.toContain('Fullscreen');
 });
+
+test('a finished terminal is in the page once: its text, and the terminal behind it only as tall as it was', async ({
+  localPage: page,
+}) => {
+  test.setTimeout(120_000);
+
+  await runCommand(page, 'git --no-pager help -a'); // ~200 lines, no pager
+  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
+  const text = block.locator('.inline-pty.exited .pty-text');
+  await expect(text).toContainText('git', { timeout: 30_000 });
+
+  const read = () => block.evaluate((el) => {
+    const pre = el.querySelector<HTMLElement>('.pty-text');
+    const range = document.createRange();
+    if (pre) range.selectNodeContents(pre);
+    return {
+      lines: pre?.textContent?.split('\n').length ?? 0,
+      drawnRows: el.querySelectorAll('.xterm-rows > div').length,
+      textBottom: pre ? range.getBoundingClientRect().bottom : 0,
+      blockBottom: el.querySelector('.inline-pty')!.getBoundingClientRect().bottom,
+    };
+  });
+  const ended = await read();
+  expect(ended.lines).toBeGreaterThan(100);
+  expect(ended.drawnRows).toBeLessThan(100);
+  // The block is still as tall as all of its text: the last line is not cut off.
+  expect(ended.textBottom).toBeLessThanOrEqual(ended.blockBottom + 1);
+
+  // Full screen shows the terminal itself, and then every row is there to scroll through.
+  await block.hover();
+  await block.locator('[data-action="fullscreen"]').click();
+  await expect.poll(async () => (await read()).drawnRows).toBeGreaterThanOrEqual(ended.lines);
+
+  // And back: the text again, whole.
+  await block.locator('[data-action="fullscreen"]').click();
+  await expect.poll(async () => (await read()).lines).toBe(ended.lines);
+  const again = await read();
+  expect(again.textBottom).toBeLessThanOrEqual(again.blockBottom + 1);
+});

@@ -33,6 +33,29 @@ public sealed class DispatchOrderingPolicyTests
     }
 
     [Fact]
+    public void AStopOfANamedCommand_IsOnNoChain_AndOneOfWhateverRunsKeepsItsPlace()
+    {
+        static string? Key(string method, object p) => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, p))!, authenticated: true);
+
+        Assert.Null(Key("sm.cancel", new { sessionId = "s1", executionId = "e1" }));
+        Assert.NotNull(Key("sm.cancel", new { sessionId = "s1" }));
+        Assert.Equal(Key("sm.execRouted", new { sessionId = "s1" }), Key("sm.cancel", new { sessionId = "s1" }));
+    }
+
+    [Fact]
+    public void AnAnswerToAPlanThatAsks_KeepsItsPlaceAmongWhatChangesThePlan()
+    {
+        static string? Key(string method) => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, new { id = "sd-1" }))!, authenticated: true);
+
+        var answer = Key("server.replaceWithoutText");
+        Assert.NotNull(answer);
+        Assert.All(["server.announceShutdown", "server.cancelShutdown", "server.upgrade"], (string m) => Assert.Equal(answer, Key(m)));
+        Assert.Null(Key("server.shutdownStatus")); // the window that waits asks on meanwhile
+    }
+
+    [Fact]
     public async Task EveryRegisteredMethodHasAnExplicitOrderingPolicy()
     {
         var server = IsolatedDaemon.Create();

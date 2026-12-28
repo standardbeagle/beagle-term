@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cellStyle, linkRuns, paletteColor, screenRuns, type CellLike, type ScreenBufferLike } from './screen-text';
+import { cellStyle, linkRuns, paletteColor, screenRuns, textPieces, type CellLike, type ScreenBufferLike } from './screen-text';
 
 /** A cell's attributes, the way a test spells them. */
 interface Attrs {
@@ -189,5 +189,29 @@ describe('linkRuns: file paths', () => {
 
   it('links nothing in prose', () => {
     expect(linkRuns([{ text: 'and/or v1.2.3 Node.js', style: '' }])).toEqual([{ text: 'and/or v1.2.3 Node.js', style: '' }]);
+  });
+});
+
+describe('textPieces', () => {
+  it('draws a plain log as one piece, however many lines it has', () => {
+    const rows = screenRuns(buffer(Array.from({ length: 500 }, (_, i) => row(`line ${i}`))), theme);
+    expect(textPieces(rows)).toEqual([{ text: Array.from({ length: 500 }, (_, i) => `line ${i}`).join('\n'), style: '' }]);
+  });
+
+  it('keeps styled runs, links and wrapped breaks as pieces of their own, and every character in order', () => {
+    const rows = screenRuns(buffer([
+      row('plain'),
+      row([...'red'].map((c) => cell(c, { fg: 1 }))),
+      row('see https://a.example/x', { cols: 23 }),
+      row('yz on', { wrapped: true }),
+      row(''),
+      row('end'),
+    ]), theme);
+    const pieces = textPieces(rows);
+    expect(pieces.map((p) => p.text).join('')).toBe(texts(rows).join('\n'));
+    expect(pieces.map((p) => [p.text, p.wrap ? 'wrap' : p.href ? 'link' : p.style ? 'styled' : 'plain'])).toEqual([
+      ['plain\n', 'plain'], ['red', 'styled'], ['\nsee ', 'plain'], ['https://a.example/x', 'link'],
+      ['\n', 'wrap'], ['yz', 'link'], [' on\n\nend', 'plain'],
+    ]);
   });
 });

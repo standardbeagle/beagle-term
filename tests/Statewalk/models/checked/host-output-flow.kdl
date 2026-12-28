@@ -11,8 +11,8 @@
 // is held up with nothing left that can happen is a deadlock, which the check reports.
 // Not modelled: when output counts as taken, and what a session server that crashed had accepted (host-output-ack.kdl); input to a
 // terminal that is held up (host-held-input.kdl); closing a terminal, which reads the rest at once.
-// Unprotected variants: unprotected/host-output-flow.kdl reads on without waiting; unprotected/host-output-flow-no-limit.kdl waits
-// without a limit; unprotected/host-output-flow-silent.kdl only logs what is missing.
+// Unprotected variants: variant `unprotected` reads on without waiting; variant `no-limit` waits
+// without a limit; variant `silent` only logs what is missing.
 //
 // Checked only: the driver has no session server it can hold still. RingRoomTests and HostOutputFlowTests hold each step.
 model "host-output-flow"
@@ -103,3 +103,15 @@ machine "Later" {
 
 invariant "only-the-limit-loses-output" "o is WrittenOver => p is RunsOn"
 invariant "nothing-is-lost-in-silence" "n is Shown => (o is Shown or o is SaidMissing)"
+
+variant "unprotected" expect="only-the-limit-loses-output" description="the host reads on when it is full, as it did before RingRoom.cs" {
+    change "Earlier.isWrittenOver" "requires" from="p is RunsOn" to="d is Behind or d is Gone"
+}
+
+variant "no-limit" expect="deadlock" description="the host waits for as long as nobody takes the output" {
+    remove "Program.runsOn"
+}
+
+variant "silent" expect="nothing-is-lost-in-silence" description="the session server only logs what the host could not keep" {
+    change "Later.isTaken" "requires" from="d is Takes and (o is Shown or o is SaidMissing)" to="d is Takes and (o is Shown or o is SaidMissing or o is WrittenOver)"
+}

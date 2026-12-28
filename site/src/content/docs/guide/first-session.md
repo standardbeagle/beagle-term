@@ -81,7 +81,7 @@ or over SSH:
 
 The first connect takes longer than later ones: BeagleTerm probes the host and uploads its session server to `~/.beagle-term`. A host with a .NET 10 runtime gets the smaller framework-dependent payload. Any other host gets the self-contained payload, so you install nothing there.
 
-Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want persistence, automatic port forwarding, the file tree, and git panels. `/ssh` opens a raw terminal with no session server.
+Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want remote persistence across disconnects, automatic port forwarding, the file tree, and git panels. `/ssh` starts an ordinary `ssh` client on the current tab's host. It survives window close but deploys no session server at the destination, so the terminal ends when the SSH connection closes or the session server running the client stops.
 
 Try the close-and-reopen test again in this tab: the session server on the remote host keeps the command running in the same way. See [how BeagleTerm deploys to WSL and SSH hosts](../features/remoting/).
 

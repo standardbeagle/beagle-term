@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -33,6 +34,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>Where a spawn refused by a draining daemon is held until its host's replace flow moves on.</summary>
     public ReplaceFlows Flows { get; init; } = ReplaceFlows.Default;
 
+    /// <summary>Where the user allowed the helper of a remote terminal to be compiled.</summary>
+    internal RemoteCompileConsent Compile { get; init; } = RemoteCompileConsent.ForThisUser();
+
     /// <summary>
     /// Records a terminal on a desktop (<see cref="IDesktopBackend.RecordAttachmentAsync"/>): how a held spawn that
     /// continued on the new server is kept in place when the page that asked for it is gone — the next restore renders it.
@@ -61,6 +65,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // How far a window's numbered keys have been shown by the program, sent ahead of the output that shows them.
+            ["process.typed"] = "process:typed",
             // An agent terminal waiting in tman's queue for an agent slot before its program starts
             // (docs/features/fleet-allocation.md); carries the spawn's correlationId and the program name only.
             ["process.slotWaiting"] = "process:slotWaiting",
@@ -122,8 +128,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("process:spawn", HandleProcessSpawnAsync);
+        register("process:allow-remote-compile", HandleAllowRemoteCompileAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:take-unread", HandleTakeUnreadAsync);
+        register("process:run-command", HandleRunCommandAsync);
+        register("process:typing", HandleTypingAsync);
         register("process:resize", HandleProcessResizeAsync);
         register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
@@ -142,6 +151,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:open-url", HandleOpenUrlAsync);
         register("process:set-attention", HandleSetAttentionAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
         register("shell:list", HandleShellListAsync);
@@ -152,6 +162,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
         register("process:thread-diff", HandleThreadDiffAsync);
+        register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -318,6 +329,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
         // Declared long-lived (a watcher, a local server): the daemon books it as a service (LaunchBooking).
         if (payload.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True) rpcParams["longLived"] = true;
+        // Meant to keep running (a server started from Serve): run again by itself after the session server stopped it. The
+        // daemon decides (ComesBack); this hop only carries it.
+        if (payload.TryGetProperty("rerun", out var rerun) && rerun.ValueKind == JsonValueKind.True) rpcParams["rerun"] = true;
         // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
         // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
         if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
@@ -326,7 +340,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
-        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf)
+        {
+            rpcParams["continueOf"] = continueOf;
+            Window.Into(rpcParams); // only a window may go on as a cut-off terminal under another command
+        }
         // The tile this starts, and the process it takes the place of: the daemon starts a tile's command once, whichever
         // window asks (TileStarts). This hop only carries it.
         if (JsonPayload.String(payload, "startOf") is { Length: > 0 and <= 128 } startOf) rpcParams["startOf"] = startOf;
@@ -344,6 +362,16 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
         if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
             rpcParams["autoContinue"] = false;
+
+        // A PowerShell remoting session's terminal runs on its computer, whoever asks: a typed line, a new tile, a restart. What
+        // only means something on this one is left out: a neighbour's folder (it starts where the session is) and the launch kind.
+        // A program without a terminal (a /claude chat) has no place there: the session refuses it in its own words.
+        if (RemoteComputerOf(sessionManagerId) is { } computer && rpcParams.GetValueOrDefault("usePty") is not false)
+        {
+            rpcParams["remote"] = new Dictionary<string, object?> { ["mayCompile"] = Compile.Has(computer.ComputerLabel) };
+            rpcParams.Remove("cwdOf");
+            rpcParams.Remove("launch");
+        }
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
@@ -380,6 +408,34 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (continued.OnSessionManager is { } successor) spawned.TryAdd("sessionManagerId", successor);
         scope.ResultAs("process:spawned", spawned);
         if (continued.OnSessionManager is not null) await AnnounceContinuedAsync(continued, spawned, command, rpcParams, placement, ids.CorrelationId);
+    }
+
+    private PsRemoteTransportConfig? RemoteComputerOf(string? sessionManagerId) =>
+        _pipeline.RouteFor(sessionManagerId) is { IsKnown: true, Config: PsRemoteTransportConfig there } ? there : null;
+
+    /// <summary>
+    /// The user's yes to the question a refused spawn asked (<see cref="BridgeRefusals.RemoteCompileCode"/>), for the computer of that
+    /// session. The window then asks for the terminal again.
+    /// </summary>
+    private async Task HandleAllowRemoteCompileAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:allow-remote-compile", ids);
+        if (RemoteComputerOf(SessionManagerIdOf(ids)) is not { } computer)
+        {
+            scope.Error("This tab is not connected to the other computer any more. Connect it and try again.");
+            return;
+        }
+        try
+        {
+            await Compile.AllowAsync(computer.ComputerLabel);
+            scope.Result();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] could not save the answer for a remote computer: {ex.GetType().Name}");
+            scope.Error("Your answer could not be saved, so nothing was started. Is the disk full?");
+        }
     }
 
     /// <summary>What a held spawn's Continue found: the session manager on the new server it started under.</summary>
@@ -657,10 +713,18 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
         // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
         var typist = TypistOf(payload);
-        object rpcParams = turnStart ? new { processId, data, turnStart }
+        // answers: the program's question a terminal's own reply answers; the daemon passes one reply to each on.
+        // typed: the key's number, so the page may send it again when no answer came; its answer goes back to the page.
+        var numbered = typist is not null && payload.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object;
+        object rpcParams = numbered ? new { processId, data, typist, typed = payload.GetProperty("typed") }
+            : turnStart ? new { processId, data, turnStart }
+            : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
-        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // No answer to a write that went out: the program may have it. Without a code the chat took it for not sent, and
+        // asked the user a question the program had the answer to. A numbered key goes again under its number, and is typed once.
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope,
+            unansweredCode: numbered ? BridgeRequestPipeline.Unreachable : BridgeRefusals.DeliveryUncertainCode);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
@@ -668,10 +732,53 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var holder = BridgeRefusals.HolderClientId(reply.Refusal);
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
-                : BridgeRefusals.InputRefusalCode(reply.Refusal);
+                : BridgeRefusals.InputRefusalCode(reply.Refusal)
+                // The page sends a numbered key again after a lost link, or an upgrade that did nothing with it; after no other refusal.
+                ?? (!numbered ? null : BridgeRefusals.IsUpgrading(reply.Refusal) ? BridgeRefusals.UpgradingCode : BridgeRefusals.RefusedCode);
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
-                Fields(("processId", processId), ("holderClientId", holder)));
+                Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
+        {
+            // Without `typed` in it, the session server is an older one that does not know the number: never sent again.
+            _sender.ReplyAs("process:input-ack", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["processId"] = processId,
+                ["typed"] = result.TryGetProperty("typed", out var taken) && taken.ValueKind == JsonValueKind.Object ? (object)taken : null,
+            });
+        }
+    }
+
+    /// <summary>What a key typed now would show and go to (<c>process.typing</c>). Behind the keys already sent.</summary>
+    private async Task HandleTypingAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:typing", ids);
+        var processId = ProcessIdOf(payload);
+        if (processId is null)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+        var reply = await _pipeline.CallAsync(bridge, "process.typing", new { processId, typist = TypistOf(payload) }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result))
+        {
+            scope.Error("process.typing failed",
+                BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode : BridgeRefusals.RefusedCode);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["shows"] = result.TryGetProperty("shows", out var shows) ? shows.GetString() : null,
+            ["place"] = result.TryGetProperty("place", out var place) ? place.GetString() : null,
+            ["at"] = result.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Object ? (object)at : null,
+            ["shown"] = result.TryGetProperty("shown", out var shown) && shown.ValueKind == JsonValueKind.Object ? (object)shown : null,
+        });
     }
 
     private static string? TypistOf(JsonElement payload) =>
@@ -709,6 +816,36 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["processId"] = processId, ["text"] = text, ["withheld"] = withheld
         });
+    }
+
+    /// <summary>
+    /// A whole command for the shell of a terminal ("Run again"): the daemon types it at an empty prompt or says why not,
+    /// and unlike keys it is always answered.
+    /// </summary>
+    private async Task HandleRunCommandAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:run-command", ids);
+        var processId = ProcessIdOf(payload);
+        var line = payload.TryGetProperty("line", out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+        if (processId is null || string.IsNullOrWhiteSpace(line))
+        {
+            scope.Error("Missing required 'processId' and/or 'line' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+
+        var data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(line));
+        var reply = await _pipeline.CallAsync(bridge, "process.input", new { processId, data, command = true }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out _))
+        {
+            scope.Error("The command was not typed", BridgeRefusals.CommandRefusalCode(reply.Refusal));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
     /// <summary>
@@ -1134,11 +1271,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
         if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sessionManagerId, "process.resolvePath", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))
@@ -1151,6 +1289,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["path"] = result.TryGetProperty("path", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : null,
             ["exists"] = result.TryGetProperty("exists", out var ex) && ex.ValueKind == JsonValueKind.True,
         });
+    }
+
+    /// <summary>
+    /// <c>process:open-url {processId, url}</c>: a link a terminal printed, followed on a device that cannot reach the address, is
+    /// opened by the window that holds the terminal, and by no other (<c>process.followUrl</c>).
+    /// </summary>
+    private async Task HandleOpenUrlAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:open-url", ids);
+        if (ProcessIdOf(payload) is not { Length: > 0 } processId
+            || !payload.TryGetProperty("url", out var u) || u.ValueKind != JsonValueKind.String || !Uri.TryCreate(u.GetString(), UriKind.Absolute, out var url))
+        {
+            scope.Error("Missing required 'processId' or 'url' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.followUrl",
+            new Dictionary<string, object?> { ["processId"] = processId, ["url"] = url.AbsoluteUri }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+            scope.Error(reply.Refusal!.Code == JsonRpcProtocol.MethodNotFound
+                ? "BeagleTerm on that computer is too old for this. Update it there."
+                : reply.Refusal.Message ?? "process.followUrl failed");
+        else scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
     /// <summary>
@@ -1337,6 +1499,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
+    /// <c>process:thread-hint {processId, text}</c> → <c>process.threadHint</c> on the chat's host: whether text still being
+    /// typed looks like separate work. Answered <c>{title}</c>. Cancellable: the page asks again when the text changes.
+    /// </summary>
+    private async Task HandleThreadHintAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-hint", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "text") is not { Length: > 0 } text)
+        {
+            scope.Error("Missing required 'processId' and/or 'text' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.threadHint",
+            new Dictionary<string, object?> { ["processId"] = processId, ["text"] = text }, scope, GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The text could not be checked.");
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
     /// <c>process:report-waits {sessionManagerId, source, ttlMs?, terminals}</c> → <c>process.reportWaits</c> on that
     /// session manager's host, as the window: facts the page holds about what that host's terminals wait on (a run
     /// another daemon watches, joined to the terminal that started it). Relayed as given — the daemon bounds every field
@@ -1477,7 +1663,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
@@ -1489,7 +1675,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          // Is it stuck, and on what (the daemon's ActivityWhy), and the newest sign of life it is measured from.
          "why", "lastActivityAt",
          // What the user cleared or ignored of its wait (WaitAttention): without it a reload brings a cleared entry back.
-         "attention"];
+         "attention",
+         // A service's terminal: a client lists it with the services.
+         "service"];
 
     /// <summary>
     /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,

@@ -10,12 +10,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 // Client is a JSON-RPC 2.0 client over Unix domain socket.
 type Client struct {
+	// connMu guards closer against Abandon, which another goroutine calls while Call dials again.
+	connMu    sync.Mutex
+	abandoned bool
+
 	closer io.Closer
 	reader *bufio.Reader
 	writer *bufio.Writer
@@ -84,9 +89,11 @@ const ProcessTokenEnv = "BEAGLE_PROCESS_TOKEN"
 // does not back, so an old bctl that sends none acts as no terminal.
 var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}
 
-// notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
+// git.history.propose and .requestapply say which terminal a proposed rebase comes from, where the user is asked; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).
-func init() { callerTokenMethods = append(callerTokenMethods, "notice.", "browser.") }
+func init() {
+	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply", "git.history.requesttest")
+}
 
 func wantsCallerToken(method string) bool {
 	for _, p := range callerTokenMethods {
@@ -135,29 +142,71 @@ func (c *Client) Close() error {
 	return c.closer.Close()
 }
 
+var errAbandoned = errors.New("the call was given up")
+
+// Abandon ends a Call that runs on another goroutine: its connection closes, and it does not ask again on a new one.
+func (c *Client) Abandon() {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.abandoned = true
+	_ = c.closer.Close()
+}
+
+// moveTo takes over the connection of next, unless the call was abandoned meanwhile.
+func (c *Client) moveTo(next *Client) bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.abandoned {
+		_ = next.Close()
+		return false
+	}
+	_ = c.closer.Close()
+	c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
+	return true
+}
+
 // upgradeWindow is how long Call keeps asking while the daemon is replaced by a newer one.
 const upgradeWindow = 30 * time.Second
 
 // Call sends a JSON-RPC 2.0 request and waits for the response. A daemon that is handing over to a newer one
 // refuses what only the newer one can do, having done nothing: Call asks that one, so nobody sees the upgrade.
+// One with no place for another program has done nothing either: Call asks again for a moment (server_full.go).
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	res, err := c.callOnce(method, params)
-	if c.redial == nil || !notDoneForUpgrade(err) {
+	if c.redial == nil || !notDone(err) {
 		return res, err
 	}
-	deadline := time.Now().Add(upgradeWindow)
-	for pause := 100 * time.Millisecond; notDoneForUpgrade(err) && time.Now().Before(deadline); pause = min(2*pause, 2*time.Second) {
+	start, asked := time.Now(), params
+	// Which of the two it is can change on the way: the newer server can be full.
+	window := func() time.Duration {
+		if serverFull(err) {
+			return serverFullWindow
+		}
+		return upgradeWindow
+	}
+	for pause := 100 * time.Millisecond; notDone(err) && time.Since(start) < window(); pause = min(2*pause, 2*time.Second) {
+		if serverFull(err) {
+			less, inTime := withLessWait(params, time.Since(start)+pause)
+			if !inTime {
+				break
+			}
+			asked = less
+		}
 		time.Sleep(pause)
 		next, dialErr := c.redial()
 		if dialErr != nil {
 			continue // its socket is bound again in a moment
 		}
-		_ = c.closer.Close()
-		c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
-		res, err = c.callOnce(method, params)
+		if !c.moveTo(next) {
+			return nil, errAbandoned
+		}
+		res, err = c.callOnce(method, asked)
 	}
 	return res, err
 }
+
+// notDone is a refusal by a daemon that did nothing, where asking again can work.
+func notDone(err error) bool { return notDoneForUpgrade(err) || serverFull(err) }
 
 // notDoneForUpgrade is a refusal by a daemon that is handing over: nothing was done, and the newer daemon can do it.
 func notDoneForUpgrade(err error) bool {
@@ -198,14 +247,14 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 
 	_, err = c.writer.Write(data)
 	if err != nil {
-		return nil, fmt.Errorf("write request: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write request: %w", err))
 	}
 	_, err = c.writer.WriteString("\n")
 	if err != nil {
-		return nil, fmt.Errorf("write newline: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write newline: %w", err))
 	}
 	if err := c.writer.Flush(); err != nil {
-		return nil, fmt.Errorf("flush: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("flush: %w", err))
 	}
 
 	// Read until the response to THIS request. The daemon heartbeats "$/progress" notifications for
@@ -241,6 +290,13 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 			}
 			continue
 		}
+		if resp.Method == clientLimitNotice {
+			return nil, clientLimitError(line)
+		}
+		if resp.Method == consentWaitingNotice {
+			fmt.Fprintln(consentWaitingOut, consentWaitingText(line))
+			continue
+		}
 		if resp.Method != "" || resp.ID == nil {
 			c.hold(line, resp.Method)
 			continue
@@ -262,6 +318,31 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 		}
 
 		return resp.Result, nil
+	}
+}
+
+// consentWaitingNotice is the daemon's word that the request waits for the user's Allow or Deny. Without it a command
+// that takes minutes looks hung.
+const consentWaitingNotice = "consent.waiting"
+
+// consentWaitingOut is stderr: a command's output stays what it asked for.
+var consentWaitingOut io.Writer = os.Stderr
+
+func consentWaitingText(line []byte) string {
+	var n struct {
+		Params struct {
+			Seconds int `json:"seconds"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(line, &n)
+	const text = "Waiting for the user to answer in the BeagleTerm window"
+	switch s := n.Params.Seconds; {
+	case s <= 0:
+		return text + "."
+	case s%60 == 0 && s > 60:
+		return fmt.Sprintf("%s, for up to %d minutes.", text, s/60)
+	default:
+		return fmt.Sprintf("%s, for up to %d seconds.", text, s)
 	}
 }
 

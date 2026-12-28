@@ -1,0 +1,217 @@
+// The user's goals go from host to host through the window (GoalCarrier.cs). One change that the user makes on this computer, and one other
+// host that comes and goes. A host that connects is compared: both hosts are read, and what differs is put in line for the one that has
+// not got it. The user may make the change while the two are being read, after this computer was: then neither reading shows it.
+//
+// Safety: a connected host that was compared, with nothing in line for it, has the change (`settled-has-it`). So a change is put in line
+// from the moment the host is connected, not only once it was compared, and a host that was away is compared anew, whatever it had before.
+// What fails, or is on its way when the host goes, may have arrived or not: it is brought again, which changes nothing where it arrived.
+//
+// This computer may also give no answer to the change in time, and write it later or never (`Asked`): the window has nothing to put in line.
+// So the hosts are compared again, a comparison that is under way does not count, and nothing is read before this computer has said that
+// what it was asked until then is over (an empty goal.merge, which waits for the changes before it).
+//
+// Unprotected, four ways. A change made while the hosts are read is not put in line, because the comparison is expected to find it:
+// statewalk check finds the reading, the change, the end of the comparison (goal-carrier). A host that is back counts as compared, because it
+// was before: it finds the change made while the host was away (goal-carrier-counts-as-compared). A comparison that was under way ends the
+// doubt about a change without an answer (goal-carrier-doubt-ends). The hosts are read while such a change may still be written
+// (goal-carrier-reads-too-soon).
+//
+// Not here: which of two copies holds (goal-copies), and what has no state of its own: the pause before a new attempt, the number of
+// records a call takes, and an older host, which is asked nothing until it connects again. With more hosts each has a line of its own.
+// Checked only: GoalCarrierTests drive it over the session server's own goals.
+model "goal-carrier"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "host" role="host"
+
+machine "Host" {
+    state "Away" initial=#true terminal=#true observe="not connected; the page says it gets the change when it is connected again"
+    state "Connected" terminal=#true observe="the window has a connection to it"
+    instance "host"
+
+    action "connect" environment=#true description="the host connects, for the first time or again" {
+        move from="Away" to="Connected"
+        roles "host"
+        requires "comparison is NotCompared" bound=#true
+        requires "line is Empty" bound=#true
+    }
+    action "go" environment=#true description="the connection ends, whatever is running" {
+        move from="Connected" to="Away"
+        roles "host"
+    }
+}
+
+machine "Change" {
+    state "None" initial=#true terminal=#true observe="the user has changed nothing"
+    state "Asked" observe="this computer gave no answer in time; it may write the change yet"
+    state "Made" terminal=#true observe="written on this computer"
+    instance "change"
+
+    action "makeWhileConnected" environment=#true description="the user changes a goal; it goes in line, compared or not" {
+        move from="None" to="Made"
+        roles "user"
+        requires "host is Connected" bound=#true
+        effect instance="line" from="Empty" to="Waiting"
+    }
+    action "makeWhileAway" environment=#true description="the user changes a goal while the host is away" {
+        move from="None" to="Made"
+        roles "user"
+        requires "host is Away" bound=#true
+    }
+    action "noAnswer" environment=#true description="the user changes a goal and no answer comes: whatever was read does not count" {
+        move from="None" to="Asked"
+        roles "user"
+        effect instance="comparison" from="ReadBefore" to="NotCompared"
+        effect instance="comparison" from="Compared" to="NotCompared"
+    }
+    action "writeLate" environment=#true description="this computer writes the change after all" {
+        move from="Asked" to="Made"
+        roles "window"
+    }
+    action "writeNever" environment=#true description="it comes to nothing" {
+        move from="Asked" to="None"
+        roles "window"
+    }
+}
+
+machine "Comparison" {
+    state "NotCompared" initial=#true terminal=#true observe="the host was not read since it connected"
+    state "ReadBefore" observe="both were read, this computer before the change"
+    state "ReadAfter" observe="both were read, this computer with the change in it"
+    state "Compared" terminal=#true observe="what differed is in line"
+    instance "comparison"
+
+    action "readBefore" environment=#true description="both hosts are read; there is no change yet" {
+        move from="NotCompared" to="ReadBefore"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "change is None" bound=#true
+    }
+    action "readAfter" environment=#true description="both hosts are read; this computer has the change" {
+        move from="NotCompared" to="ReadAfter"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "change is Made" bound=#true
+    }
+    action "findNothing" environment=#true description="the two readings are the same" {
+        move from="ReadBefore" to="Compared"
+        roles "window"
+        requires "host is Connected" bound=#true
+    }
+    action "findTheChange" environment=#true description="the change is only here, so it is put in line" {
+        move from="ReadAfter" to="Compared"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "line is Empty" bound=#true
+        requires "copy is Without" bound=#true
+        effect instance="line" from="Empty" to="Waiting"
+    }
+    action "findWhatWaits" environment=#true description="the change is only here, and in line already" {
+        move from="ReadAfter" to="Compared"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "line is Waiting" bound=#true
+    }
+    action "findItThere" environment=#true description="the host has the change" {
+        move from="ReadAfter" to="Compared"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "line is Empty" bound=#true
+        requires "copy is Has" bound=#true
+    }
+    action "forgetReadBefore" environment=#true description="the host went: it is compared anew when it is back" {
+        move from="ReadBefore" to="NotCompared"
+        roles "window"
+        requires "host is Away" bound=#true
+    }
+    action "forgetReadAfter" environment=#true description="the host went: it is compared anew when it is back" {
+        move from="ReadAfter" to="NotCompared"
+        roles "window"
+        requires "host is Away" bound=#true
+    }
+    action "forgetCompared" environment=#true description="the host went: it is compared anew when it is back" {
+        move from="Compared" to="NotCompared"
+        roles "window"
+        requires "host is Away" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Empty" initial=#true terminal=#true observe="nothing waits for the host"
+    state "Waiting" observe="the change waits for the host"
+    state "OnItsWay" observe="the host was asked to take it"
+    instance "line"
+
+    action "send" environment=#true description="the host is asked to take what is in its line" {
+        move from="Waiting" to="OnItsWay"
+        roles "window"
+        requires "host is Connected" bound=#true
+        requires "comparison is Compared" bound=#true
+    }
+    action "answer" environment=#true description="the host says that it has it" {
+        move from="OnItsWay" to="Empty"
+        roles "host"
+        requires "host is Connected" bound=#true
+        requires "copy is Has" bound=#true
+    }
+    action "fail" environment=#true description="no answer, or a failure: it is brought again after a pause" {
+        move from="OnItsWay" to="Waiting"
+        roles "host"
+        requires "host is Connected" bound=#true
+    }
+    action "dropWaiting" environment=#true description="the host went: its line goes with it" {
+        move from="Waiting" to="Empty"
+        roles "window"
+        requires "host is Away" bound=#true
+    }
+    action "dropOnItsWay" environment=#true description="the host went while it was asked" {
+        move from="OnItsWay" to="Empty"
+        roles "window"
+        requires "host is Away" bound=#true
+    }
+}
+
+machine "Copy" {
+    state "Without" initial=#true terminal=#true observe="the host has not got the change"
+    state "Has" terminal=#true observe="the host has the change"
+    instance "copy"
+
+    action "take" environment=#true description="the host writes the change; its answer may still be lost" {
+        move from="Without" to="Has"
+        roles "host"
+        requires "line is OnItsWay" bound=#true
+    }
+}
+
+invariant "settled-has-it" "not (host is Connected and change is Made and comparison is Compared and line is Empty and copy is Without)"
+
+variant "unprotected" expect="settled-has-it" description="a change made while the hosts are compared is not put in line, so no reading and no line has it" {
+    change "Change.makeWhileConnected" {
+        description "the user changes a goal; it goes in line"
+    }
+    add "Change.makeWhileConnected" {
+        requires "comparison is Compared" bound=#true
+    }
+    add "Change" {
+        action "makeWhileComparing" environment=#true description="the user changes a goal; the comparison is expected to find it" {
+            move from="None" to="Made"
+            roles "user"
+            requires "host is Connected" bound=#true
+            requires "comparison in (NotCompared, ReadBefore)" bound=#true
+        }
+    }
+}
+
+variant "counts-as-compared" expect="settled-has-it" description="a host that is back counts as compared, so what changed while it was away is not found" {
+    change "Host.connect" "requires" from="comparison is NotCompared" to="comparison in (NotCompared, Compared)"
+    remove "Comparison.forgetCompared"
+}
+
+variant "doubt-ends" expect="settled-has-it" description="a comparison that was under way when a change got no answer ends the doubt, though it was read before the change" {
+    remove "Change.noAnswer" "effect" instance="comparison" from="ReadBefore"
+}
+
+variant "reads-too-soon" expect="settled-has-it" description="the hosts are read while a change without an answer may still be written" {
+    change "Comparison.readBefore" "requires" from="change is None" to="change in (None, Asked)"
+}

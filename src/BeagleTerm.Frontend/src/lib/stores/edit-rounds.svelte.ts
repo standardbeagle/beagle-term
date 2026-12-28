@@ -112,7 +112,7 @@ export const editRounds = {
       version += 1;
     }
     overlays.openEditor(overlay, round.path, {
-      ownerProcessId: pane.processId, line: round.line ?? undefined, column: round.column ?? undefined, focus: true
+      ownerProcessId: pane.processId, line: round.line ?? undefined, column: round.column ?? undefined, focus: true, forRound: true
     });
     return null;
   },

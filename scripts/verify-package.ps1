@@ -14,7 +14,18 @@ param(
     [Parameter(Mandatory = $true)] [string]$Path,
     [string]$Rid = 'win-x64',
     # Artifact checks only. For a package directory whose daemon must not be started here.
-    [switch]$SkipSmoke
+    [switch]$SkipSmoke,
+    # The builders pass it: the app's own session server must be machine code (Precompile.targets). Not the default,
+    # because a package from before that, or one built with BEAGLE_PRECOMPILE=off, is whole without it.
+    [switch]$ExpectPrecompiled,
+    # The builders pass it: the payloads for WSL/SSH hosts are machine code ('on') or not ('off',
+    # BEAGLE_PRECOMPILE_PAYLOAD). Unchecked by default, for the same reason as above.
+    [ValidateSet('on', 'off')][string]$PayloadPrecompiled,
+    # The Windows builders pass it: the package carries the .NET runtime, for the app and for the PTY host. Not the default,
+    # because a release from before that is whole without it.
+    [switch]$ExpectSelfContained,
+    # Only the machine-code checks (scripts/tests/precompiled.test.sh, on a stand-in package).
+    [switch]$PrecompiledOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,10 +36,44 @@ $Path = (Resolve-Path $Path).Path
 $appBin = if ($Rid -like 'win-*') { 'BeagleTerm.exe' } else { 'BeagleTerm' }
 $problems = @()
 
+# Precompile.targets makes our files, PowerShell and ps-bash machine code, for the server beside the app and for the
+# payloads uploaded to WSL/SSH hosts.
+$precompilable = '^(BeagleTerm|XTerm|PsBash|Microsoft\.PowerShell)\.|^System\.Management\.Automation\.dll$'
+function Test-MachineCode([string]$File) {
+    $stream = [System.IO.File]::OpenRead($File)
+    try {
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        return $pe.HasMetadata -and $pe.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size -gt 0
+    } catch [System.BadImageFormatException] { return $false } finally { $stream.Dispose() }
+}
+$runsFirst = @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')
+foreach ($dir in @(if ($PayloadPrecompiled) { Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue })) {
+    if ($PayloadPrecompiled -eq 'on') {
+        $plain = @($runsFirst | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) -or -not (Test-MachineCode (Join-Path $dir.FullName $_)) })
+        if ($plain.Count) { $problems += "session-server/$($dir.Name): $($plain -join ', ') missing or not precompiled, so a host's first connect would wait for the server to be compiled (Precompile.targets)" }
+    } else {
+        $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
+        if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')), but BEAGLE_PRECOMPILE_PAYLOAD is off" }
+    }
+}
+if ($ExpectPrecompiled) {
+    foreach ($name in $runsFirst) {
+        $file = Join-Path $Path $name
+        if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
+        elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
+    }
+}
+if ($PrecompiledOnly) {
+    $problems | ForEach-Object { Write-Host "  - $_" }
+    if ($problems) { exit 1 }
+    Write-Host 'Precompiled files are where they belong'
+    exit 0
+}
+
 # app binary · frontend (no wwwroot = empty window) · PowerShell SDK ·
 # local session server (absent = "Local SessionServer bridge is not available" on every
 # local session, which is what a shipped Windows build did until this check existed).
-# LocalSessionBridge launches the server with `dotnet exec <dll>`, which refuses to start
+# LocalSessionBridge launches the server with `dotnet exec <dll>` or as its own program, and both refuse to start
 # without the .runtimeconfig.json (no runtime to pick) and the .deps.json (no assembly
 # graph) beside it — so the DLL alone is the same dead bridge with a different error.
 foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'wwwroot/changelog.json', 'System.Management.Automation.dll',
@@ -42,6 +87,9 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'w
 # way they outlive a daemon upgrade. Absent, every terminal is spawned directly and an upgrade ends them all
 # (recorded in the shutdown ledger) — a quiet regression nothing else would catch.
 if ($Rid -like 'win-*') {
+    foreach ($required in @('psbash/PsBash.psd1', 'psbash/PsBash.psm1', 'psbash/PsBash.Cmdlets.dll', 'psbash/psbash-core.id')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the bash commands would be unpacked to %TEMP%, where company rules block scripts)" }
+    }
     foreach ($required in @('ptyhost/BeagleTerm.PtyHost.dll', 'ptyhost/BeagleTerm.PtyHost.runtimeconfig.json', 'ptyhost/BeagleTerm.PtyHost.deps.json')) {
         if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the PTY host: terminals would not survive a session server upgrade)" }
     }
@@ -146,6 +194,10 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
             $problems += "session-server/$variant missing $tool"
         }
     }
+    # The tbl command's module. Absent, `| tbl` is "not recognized" in every PowerShell terminal there.
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/tbl/BeagleTerm.Tbl.dll"))) {
+        $problems += "session-server/$variant missing tbl/BeagleTerm.Tbl.dll"
+    }
     # ...and its tmux shim. Absent, nothing breaks loudly: terminals are simply not tmux panes,
     # and an agent that splits panes falls back to running its teammates out of sight.
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
@@ -171,6 +223,8 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
 # on the PATH of the terminals it spawns, so this is the whole "install".
 $ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'bctl.exe' } else { 'bctl' }))
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
+# The tbl command's PowerShell module, which the daemon loads into the PowerShell terminals it starts (PromptTable).
+if (-not (Test-Path (Join-Path $Path 'tbl/BeagleTerm.Tbl.dll'))) { $problems += 'missing tbl/BeagleTerm.Tbl.dll (the tbl command)' }
 # ...and the shim for its old name, which runs that bctl.
 $legacyCtl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
 if (-not (Test-Path $legacyCtl)) { $problems += "missing $(Split-Path $legacyCtl -Leaf) (the shim for bctl's old name)" }
@@ -255,6 +309,24 @@ if ($selfContained) {
     if ($appConfigText -and $appConfigText -notmatch 'includedFrameworks') { $problems += 'the package carries libcoreclr but BeagleTerm.runtimeconfig.json is framework-dependent (mixed publish)' }
 }
 
+if ($ExpectSelfContained -and -not $selfContained) { $problems += 'the package carries no .NET runtime: the app would not start on a machine without .NET' }
+if ($selfContained -and $Rid -like 'win-*') {
+    # A build on another system never starts the package, so a hole in the runtime has to show here.
+    $runtime = @('hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll')
+    if (Test-Path (Join-Path $Path 'beagle-web.runtimeconfig.json')) { $runtime += 'Microsoft.AspNetCore.dll' }
+    foreach ($required in $runtime) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (part of the .NET runtime the package carries)" }
+    }
+    # The host runs from a copy of ptyhost/ outside the package (PtyHostRouting.Install), so it needs a runtime there.
+    foreach ($required in @('BeagleTerm.PtyHost.exe', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll', 'conpty.dll', 'x64/OpenConsole.exe')) {
+        if (-not (Test-Path (Join-Path $Path "ptyhost/$required"))) { $problems += "missing ptyhost/$required (the PTY host could not start on a machine without .NET)" }
+    }
+    foreach ($config in @('ptyhost/BeagleTerm.PtyHost', 'BeagleTerm.SessionServer', 'beagle-web')) {
+        $file = Join-Path $Path "$config.runtimeconfig.json"
+        if ((Test-Path $file) -and (Get-Content $file -Raw) -notmatch 'includedFrameworks') { $problems += "$config.runtimeconfig.json asks for an installed .NET (mixed publish)" }
+    }
+}
+
 function Invoke-PackagedServer([string[]]$ServerArgs, [int]$TimeoutSeconds) {
     if ($selfContained) {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($serverApphost)
@@ -298,10 +370,13 @@ if ($SkipSmoke) {
         $script = Join-Path ([System.IO.Path]::GetTempPath()) "beagle-verify-$([guid]::NewGuid().ToString('N')).ps1"
         try {
             # Computed, so the marker cannot appear by echoing the script's own text.
-            Set-Content -Path $script -Value "'beagle-smoke-' + (20 + 22)"
+            Set-Content -Path $script -Value @("'beagle-smoke-' + (20 + 22)", "'bash-commands-from=' + (Get-Command Invoke-BashLs -ErrorAction SilentlyContinue).DLL")
             $run = Invoke-PackagedServer @('--run', $script) 180
             if ($run.ExitCode -ne 0 -or $run.Out -notmatch 'beagle-smoke-42') {
                 $problems += "packaged session server cannot run PowerShell (--run: exit $($run.ExitCode)): $(($run.Err + $run.Out).Trim())"
+            } elseif ($Rid -like 'win-*' -and -not $run.Out.Contains("bash-commands-from=$(Join-Path $Path 'psbash')", [StringComparison]::OrdinalIgnoreCase)) {
+                # The files can be there and not used: a stamp from another ps-bash build, for one.
+                $problems += "the bash commands do not come from the package's psbash folder: $($run.Out.Trim())"
             } else {
                 $smoke = 'session server started and ran PowerShell'
             }
@@ -309,6 +384,12 @@ if ($SkipSmoke) {
             Remove-Item $script -ErrorAction SilentlyContinue
         }
     }
+}
+
+# The PTY host starts on the runtime beside it: without arguments it says how it is used and exits with 2.
+if (-not $SkipSmoke -and $canRun -and $selfContained -and $Rid -like 'win-*' -and (Test-Path (Join-Path $Path 'ptyhost/BeagleTerm.PtyHost.exe'))) {
+    $said = (& (Join-Path $Path 'ptyhost/BeagleTerm.PtyHost.exe') 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 2 -or $said -notmatch 'usage: BeagleTerm\.PtyHost') { $problems += "packaged PTY host does not start (exit $LASTEXITCODE): $said" }
 }
 
 # The tool actually starts (a wrong-OS or truncated binary is present but dead).

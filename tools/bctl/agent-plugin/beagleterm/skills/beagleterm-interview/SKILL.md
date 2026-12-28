@@ -30,6 +30,9 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
   earlier answer waits for a later round. A `statechart`, `tree`, `chart` or `sketch` question is
   worth three ordinary ones: put at most one or two in a round, and count each as three against the
   hint.
+- **Say what is optional.** Every question is required unless it has `required: false`. The user sees
+  "Optional" on it and can send without it; it comes back in `leftEmpty`, which is settled: do not ask
+  it again. End with `{title: "Anything else?", kind: "text"}` if you want: it is optional by itself.
 - **Skipped means later, not no.** The user can send what they have answered; the rest come back in
   `skipped`. Ask them again in a later round (or decide them yourself if they stop mattering), and
   do not read a skip as an answer.
@@ -37,8 +40,10 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
   the recommendation answers it ("Keep the log in SQLite?"). The user can take all of them at once.
 - **Say what each choice costs** in `body` or an option's `detail`, and why the decision matters in
   `why`. Two to four options is usually right.
-- **Their own words are an answer, not a fallback.** Every question has a note box and choices have
-  "something else"; read those first, they are where the real requirements show up. "You decide"
+- **Their own words are an answer, not a fallback.** Every question has a note box, choices have
+  "something else", and every round ends with a field of its own, returned as `note` beside
+  `answers`. Read those first, they are where the real requirements show up; that last one can come
+  alone, with every question `skipped`. "You decide"
   means exactly that: choose, and say what you chose.
 - **Show it when seeing beats reading.** For layouts, UI variants or diagrams, give each option a
   `preview` (static HTML) and they appear side by side. Code or a sample goes in `previewMarkdown`.
@@ -46,6 +51,12 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
 - **End on a summary.** When the frontier is empty, `interview_summary` lists what you understood,
   one editable line each, tagged with where it came from (`file:docs/x.md`, `git:`, `answer`,
   `guess`). Act only on `confirmed`. Then `interview_done` with what you are doing next.
+
+## A report or design to read first
+
+Give the page with the round: `html_file` (`--html-file`) is a path to an HTML file, up to 16 MB with its
+pictures. The user reads it beside the questions, on the phone too, and it stays through later rounds until
+you pass another. Do not post the page separately, open it in a browser or serve it.
 
 ## An update that needs decisions is a round
 
@@ -67,8 +78,8 @@ you would give, and `why` is one line on what it buys or costs.
         {id: "never", title: "Anything it must never hold?", kind: "text"}]}
 
 It waits up to 600 seconds and returns `status` with `answers` (each with its `label`, `note`,
-`delegated` or `acceptedRecommendation`, `skipped`, and `seconds` spent on it), `text`, one decision
-line per question, `skipped` (the ids sent back unanswered), `seconds` (the round's total) and
+`delegated` or `acceptedRecommendation`, `skipped` or `leftEmpty`, and `seconds` spent on it), `text`, one decision
+line per question, `skipped` (the ids to ask again), `leftEmpty` (optional, left without an answer), `seconds` (the total) and
 `nextRoundHint`. Statuses:
 
 | status | what to do |
@@ -77,6 +88,7 @@ line per question, `skipped` (the ids sent back unanswered), `seconds` (the roun
 | `ended` | The user has heard enough: decide the rest yourself, then `interview_done` |
 | `revisit` | Ask `question` again in the next round, starting from `previous` |
 | `timeout` | The round is still up; call `interview_ask` with no questions to keep waiting |
+| `taken` | Another wait already has the answer: read it with `bctl surface archived <archiveId>` |
 | `dismissed` | The user closed the page; carry on in the terminal |
 
 Kinds: `choice` (one), `multi` (several), `text`, `confirm` (yes/no), `scale` (a slider: `min`,
@@ -127,10 +139,9 @@ confirmed, stays there as the record. Answers reach you the same way however the
 
 While a round waits, your terminal reads as needs-input ("Waiting for your answer: <title>"): the
 desktop's tab lights and the user gets a notification if they are looking elsewhere. In the window
-the interview is a thread in the post column, never a popup over the terminals: your terminal (or
-/claude chat, or its dock card) shows an "Asks you something" marker, and it and the Inbox open the
-column at your round, with earlier rounds listed under it. Nothing opens or takes focus on its own.
-Leaving the column is "not now", never an answer: the round keeps waiting with what they typed.
+the interview is an item in the one panel that lists everything waiting for the user: the panel opens
+for it by itself but never takes the keyboard, and the marker on your terminal (or /claude chat, or
+its dock card) and the Inbox open it there, with earlier rounds listed under it. Closing the panel is "not now", never an answer: the round keeps waiting with what they typed.
 `dismissed` comes only from an explicit Dismiss.
 
     interview_summary {items: [{text: "Events go to SQLite, kept 7 days", provenance: "answer"},

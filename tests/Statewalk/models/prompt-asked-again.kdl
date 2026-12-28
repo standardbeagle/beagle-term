@@ -5,15 +5,17 @@
 // and need their buttons.
 //
 // The protection: from the answer on, the daemon itself looks at the screen, several times a second, whether or not a window
-// does. Only when the question has been away for a whole second, at every look, is it forgotten.
+// does. Only when the question has been away for a whole second, at every look, is it forgotten. A live upgrade hands the
+// answer to the next daemon, which goes on looking.
 //
 // Safety: the question asked again has buttons (`asked-again-is-offered`), and the answered one never gets them back while it
 // stands, so it hears one answer (`answered-is-not-offered`). Without the watch of its own the first breaks: leaves, settles,
-// asks. Without the second it must be away, the other does: leaves, returns.
+// asks. Without the second it must be away, the other does: leaves, returns. Without the answer in the hand-over that one
+// breaks at once: upgrades.
 //
 // Driven on a test clock, with no pause point. Not modelled: a program that asks the same again within the second. The daemon
 // cannot tell it from a frame drawn anew, so that question has no buttons and is answered in its terminal; `returns` is
-// that case too.
+// that case too. Nor a resize, which takes the question away without the program (PromptAnswerTests).
 model "prompt-asked-again"
 fixture "an-answered-prompt-still-up"
 
@@ -63,6 +65,17 @@ machine "Look" {
     }
 }
 
+machine "Daemon" {
+    state "First" initial=#true terminal=#true observe="the daemon that typed the first answer has the terminal"
+    state "Next" terminal=#true observe="a live upgrade has given the terminal to the next daemon"
+    instance "server"
+
+    action "upgrades" environment=#true description="a live upgrade hands the terminal over" {
+        move from="First" to="Next"
+        roles "daemon"
+    }
+}
+
 machine "Press" {
     state "Unsent" initial=#true terminal=#true observe="nobody has pressed again"
     state "Refused" terminal=#true observe="the window was told that the question had been answered; nothing was typed"
@@ -84,3 +97,28 @@ machine "Press" {
 
 invariant "asked-again-is-offered" "screen is AskedAgain => answer is Forgotten"
 invariant "answered-is-not-offered" "screen is Standing => answer is Held"
+
+variant "unprotected" expect="answered-is-not-offered" description="one look that does not find the answered question forgets it, so an empty frame between two drawings gives it its buttons back and it can be answered twice" {
+    add "Screen.leaves" {
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+    remove "Screen.settles" "effect" instance="answer" from="Held"
+}
+
+variant "nobody-looks" expect="asked-again-is-offered" description="the answered question is forgotten only when a window reads the terminal while the question is away, so with no window looking the same question asked again has no buttons" {
+    remove "Screen.settles" "effect" instance="answer" from="Held"
+    change "Look.looks" {
+        description "a window reads the terminal while the question is away"
+    }
+    add "Look.looks" {
+        requires "screen is Back" bound=#true
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+}
+
+variant "not-handed-over" expect="answered-is-not-offered" description="the answer is not in what a live upgrade hands over, so the next daemon offers the question that still stands and it can be answered twice" {
+    add "Daemon.upgrades" {
+        requires "answer is Held" bound=#true
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+}

@@ -24,6 +24,7 @@ import { parseCheckRun } from './checks';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { runLineSources } from '$lib/stores/run-line-sources.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 beforeEach(() => {
   checksStore.reset();
@@ -44,8 +45,14 @@ describe('check runs as info lines (§6.6)', () => {
       openLabel: 'Open checks', openHint: 'opens its checks', opensWork: true
     });
     expect(l.endedAt).toBe(Date.parse('2026-12-06T11:55:00Z'));
+    planView.open('overview');
     l.open();
     expect(openChecksPanel).toHaveBeenCalledWith(run);
+    // Nothing was opened, so the page that lies over the desktop stays; an opened panel is under it.
+    expect(planView.isOpen).toBe(true);
+    openChecksPanel.mockReturnValueOnce({ id: 'panel-1' } as never);
+    l.open();
+    expect(planView.isOpen).toBe(false);
     expect(checkRunLine(parseCheckRun({ id: 'c2', kind: 'build', tool: 'tsc', state: 'running', startedAt: '2026-12-06T11:59:00Z' })!)!.detail)
       .toBe('running');
   });

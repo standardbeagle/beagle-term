@@ -219,7 +219,7 @@
       {/each}
       {#each sections as section (section.sourceId)}
         <div class="section-label" role="presentation">
-          {section.label}{#if project && section.sourceId.startsWith('code')}<span class="where"> · {project.root.split(/[\\/]/).filter(Boolean).pop()}{project.hostLabel ? ` · ${project.hostLabel}` : ''}</span>{/if}
+          {section.label}{#if project && section.sourceId.startsWith('code')}<span class="where">{' '}· {project.root.split(/[\\/]/).filter(Boolean).pop()}{project.hostLabel ? ` · ${project.hostLabel}` : ''}</span>{/if}
         </div>
         {#each section.hits as hit (hit.key)}
           {#if hit.activate}

@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import { closeAllSessions, waitForSession } from './index';
+import { closeAllSessions, reestablishSessionIfClosed, waitForSession } from './index';
 import { installBackendSocketSeam } from './layout-signals';
 import type { Page, BrowserContext } from '@playwright/test';
 import { testTempDir, type TestTempDir } from './temp';
@@ -7,17 +7,23 @@ import { testTempDir, type TestTempDir } from './temp';
 /**
  * Worker-scoped fixtures shared across all spec files in the same worker.
  *
- * `localPage` creates a single local PS session per worker — avoids the
+ * `workerPage` (tests take it as `localPage`) creates a single local PS session per worker — avoids the
  * runspace create/destroy churn that exhausts native handles when 14+ spec
  * files each call gotoApp() independently.
  */
 type WorkerFixtures = {
-  localPage: Page;
+  workerPage: Page;
 };
 
 /** Test-scoped: `tempDir` is the test's own private directory, removed when the test ends (fixtures/temp.ts). */
 type TestFixtures = {
   tempDir: TestTempDir;
+  /**
+   * The worker's one page. A spec before this one may have ended every session (`closeAllSessions`), this page's too:
+   * its next command then goes to a session nobody has, and a terminal it starts stays empty. So each test and hook
+   * that asks for the page gets it with a session.
+   */
+  localPage: Page;
 };
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
@@ -29,7 +35,11 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       dir.dispose();
     }
   },
-  localPage: [async ({ browser }, use) => {
+  localPage: async ({ workerPage }, use) => {
+    await reestablishSessionIfClosed(workerPage);
+    await use(workerPage);
+  },
+  workerPage: [async ({ browser }, use) => {
     await closeAllSessions();
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();

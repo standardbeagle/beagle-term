@@ -124,7 +124,7 @@ if ($Verify) {
     $want = [System.Collections.Generic.HashSet[string]]::new(); $rowsListed = @{}; $rowsRan = @{}
     foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { $m = & $method $Matches[1]; [void]$want.Add($m); $rowsListed[$m]++ } }
     if ($want.Count -lt 1000) { throw "$List names $($want.Count) tests: not the suite's list" }
-    $files = @(Get-ChildItem $Results -Recurse -Filter 'shard-*.trx')
+    $files = @(Get-ChildItem $Results -Recurse -Filter 'shard-*.trx' -ErrorAction SilentlyContinue)     # no shard uploaded any: no folder
     $expect = 2 * $Shards     # a gate and a rest part of each
     if ($files.Count -lt $expect -and $Ended -ne 'success') {
         "::warning::$($files.Count) result files of ${expect}: a shard ended without results, so what ran cannot be checked (that shard is red)"

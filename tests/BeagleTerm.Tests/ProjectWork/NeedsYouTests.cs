@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
@@ -54,12 +55,36 @@ public sealed class NeedsYouTests
         Assert.Equal(("", ""), Decide([Note()], [At(), At("%2", "idle", said: "All done.")]));
     }
 
+    /// <summary>What only the user can do elsewhere is theirs, once, whoever posted it.</summary>
+    [Fact]
+    public void AnErrand_IsTheUsers()
+    {
+        var errand = Note(kind: "action", demand: "blocked") with { Errand = new PostErrand("https://example.com/sign-in") };
+        Assert.Equal(("decision", ""), Decide([errand], [At()]));
+        Assert.Equal("https://example.com/sign-in", NeedsYou.Decide(new([errand], [], [At()]), []).NeedsYou.Single().Url);
+        // Its terminal's own question is another one, also while the errand is put off.
+        Assert.Equal(("decision waiting", ""), Decide([errand], [At(state: "needs-input")]));
+        Assert.Equal(("waiting", ""), Decide([errand with { ReadAt = Now, SnoozedUntil = Now.AddHours(1) }], [At(state: "needs-input")]));
+    }
+
     [Fact]
     public void ANotice_IsTheUsers_OnlyWhenItAsksThem()
     {
         Assert.Equal(("question", ""), Decide([Note(ask: Choice)]));
         // Having read a question does not answer it.
         Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { ReadAt = Now }]));
+        // Put away unanswered, it is not raised again, and neither is its terminal's wait for the answer.
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ClearedAt = Now }], [At(state: "needs-input")]));
+        // Snoozed is off the user's list the same way, a decision too.
+        var later = Now.AddHours(1);
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, SnoozedUntil = later }], [At(state: "needs-input")]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button]) with { ReadAt = Now, SnoozedUntil = later }]));
+        // So is one asked in words, with what its terminal says in its place; a prompt on the screen is another wait.
+        var words = Note(title: "Which branch?") with { ReadAt = Now, SnoozedUntil = later };
+        Assert.Equal(("", ""), Decide([words], [At(state: "idle", said: "Which branch?")]));
+        Assert.Equal(("permission", ""), Decide([words], [At(state: "needs-input", prompt: new PromptView("p", "Do you want to proceed?", [], []))]));
+        // The user putting off a notice that asks them nothing does not take it from the agents.
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button]) with { ReadAt = Now, SnoozedUntil = later }]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button])]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy", actions: [Button], demand: "decide")]));
         Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button])]));
@@ -76,6 +101,13 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(kind: "action", title: "Which plan?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "Shall I merge #12?")]));
         Assert.Equal(("question", ""), Decide([Note(title: "The plan", demand: "decide")]));
+        // Seen is not answered; put away is.
+        foreach (var asked in new[] { Note(title: "Shall I merge #12?"), Note(title: "The plan", demand: "decide") })
+        {
+            Assert.Equal(("question", ""), Decide([asked with { ReadAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, ClearedAt = Now }]));
+            Assert.Equal(("", ""), Decide([asked with { ReadAt = Now, Resolved = new PostResolved(InboxRule.Answered, Now) }]));
+        }
         Assert.Equal(("", "notice"), Decide([Note(title: "No disk left", demand: "blocked")]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Built", actions: [Button]) with { Body = "All green.\nShip it now?\n" }]));
         Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Which plan?") with { Answer = new PostAnswer(null, [], "the first", null, "window", Now) }]));
@@ -94,6 +126,13 @@ public sealed class NeedsYouTests
         // Reading that something waits, or does not work, does not end it.
         foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
             Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+
+        // Nor is it off the user's lists by being read, until they put it away: a window goes by that.
+        store.MarkRead(null, Post.HostProjectKey);
+        Assert.Equal(["outage", "permission"], Decide([.. store.List().Where(p => !store.Cleared(p))]).User.Split(' ').Order());
+        store.MarkRead(null, Post.HostProjectKey, clear: true);
+        Assert.DoesNotContain(store.List(), p => !store.Cleared(p));
+        Assert.Equal(("", ""), Decide(store.List()));
     }
 
     [Fact]
@@ -149,6 +188,9 @@ public sealed class NeedsYouTests
     {
         var prompt = new PromptView("p", "Run rm?", [], []);
         Assert.Equal(("permission", ""), Decide(terminals: [At(state: "needs-input", prompt: prompt)]));
+        // A program's question about its own setup asks for no permission, and is not worded as one.
+        Assert.Equal(("waiting", ""), Decide(terminals: [At(state: "needs-input", prompt: prompt with { IsSetup = true })]));
+        Assert.Equal(("question waiting", ""), Decide([Note(ask: Choice)], [At(state: "needs-input", prompt: prompt with { IsSetup = true })]));
         // Answering the card does not answer the prompt.
         Assert.Equal(("question permission", ""), Decide([Note(ask: Choice)], [At(state: "needs-input", prompt: prompt)]));
         Assert.Equal(("question", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?")]));
@@ -156,6 +198,25 @@ public sealed class NeedsYouTests
         Assert.Equal(("", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput, putAway: true)]));
         Assert.Equal(("", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?", putAway: true)]));
         Assert.Equal(("", ""), Decide([Note(ask: Choice) with { DismissedAt = Now }], [At(inferred: InferredStatus.Working)]));
+    }
+
+    [Fact]
+    public void ANotice_TheUserPutAway_WaitsNoLonger_NorDoesItsTerminalInItsPlace()
+    {
+        foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "Deploy it now?", actions: [Button]), Note(kind: "action", title: "The nightly crashed") })
+            Assert.Equal(("", ""), Decide([n with { ReadAt = Now, ClearedAt = Now }]));
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input")]));
+        // What the terminal comes to ask later is another wait; what it waited for already is not.
+        var earlier = Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now.AddMinutes(-5) };
+        Assert.Equal(("question", ""), Decide([earlier], [At(state: "idle", said: "Shall I merge it?")]));
+        Assert.Equal(("", ""), Decide([earlier with { ClearedAt = Now }], [At(state: "idle", said: "Shall I merge it?")]));
+        var since = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Which branch?", null, Now, null);
+        Assert.Equal(("waiting", ""), Decide([earlier], [At(state: "needs-input", why: since)]));
+        // A guess read off the screen later may be of the same question, which still stands there.
+        Assert.Equal(("", ""), Decide([earlier], [At(inferred: InferredStatus.NeedsInput)]));
+        // A prompt on its screen is another wait.
+        var prompt = new PromptView("p", "Do you want to proceed?", [], []);
+        Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));
     }
 
     [Fact]
@@ -197,6 +258,24 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
+    public void APlansQuestions_AreOneWait_InItsItem()
+    {
+        var item = new BacklogItem
+        {
+            Id = "b1", Project = Web.Key, ProjectName = Web.Name, Agent = BacklogAgents.Claude, Prompt = "do it", Title = "Move the cache", CreatedAt = Now,
+            Plan = new WorkPlan
+            {
+                Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Keep the old one?", "For how long?"], CheckedCommit = new string('a', 40),
+                CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-1),
+            },
+        };
+        var (user, agents) = NeedsYou.Decide(new([Note(ask: Choice)], [], [], [item]), []);
+        Assert.Empty(agents);
+        Assert.Equal([(AttentionKinds.Question, "b1", "Keep the old one?"), (AttentionKinds.Question, null, "Done")], user.Select(i => (i.Kind, i.ItemId, i.Title)));
+        Assert.Equal((Web.Key, Web.Name, new DateTimeOffset(Now.AddHours(-1)).ToUnixTimeMilliseconds()), (user[0].Key, user[0].Project, user[0].Since));
+    }
+
+    [Fact]
     public async Task TheMethod_AnswersForTheHost_AndForOneProject()
     {
         const string origin = "github.com/acme/web";
@@ -210,12 +289,14 @@ public sealed class NeedsYouTests
                 new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login")),
             (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/w/notes"), null, RepoIdentity.NoRepo),
         };
-        var handler = new ProjectWorkRpcHandler(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
+        var handler = new ProjectWorkRpcHandler(new HostWork(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
-            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
             Projects = () => [web, local],
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(everywhere),
             Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
+        })
+        {
+            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
         };
         var output = new MemoryStream();
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });

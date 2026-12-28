@@ -132,6 +132,14 @@ describe('desktop-sync', () => {
     expect(calls.rename).toEqual([['main', 'Y']]);
   });
 
+  it('a shutdown that comes after a missed change still takes the tab away', async () => {
+    const [keep, gone] = [{ id: 'main', name: 'main', processes: [] }, { id: 'old', name: 'old', processes: [] }];
+    const { sync, calls } = make([desktop('main'), desktop('old')], { listing: [keep] });
+    await sync.onChanged(change(1, { op: 'rename', desktops: [keep, gone] }));
+    await sync.onChanged(change(3, { op: 'shutdown', removed: ['old'] }));
+    expect(calls.drop).toEqual(['old']);
+  });
+
   it('re-lists the host on a revision gap instead of applying the change', async () => {
     const { sync, calls } = make([desktop('main')], { listing: [{ id: 'main', name: 'Fresh' }] });
     await sync.onChanged(change(1, { op: 'rename', desktops: [{ id: 'main', name: 'A' }] }));

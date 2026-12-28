@@ -7,7 +7,7 @@
  */
 import { send } from '$lib/stores/messages';
 import { createInputLatencyProbe, type InputLatencySummary } from './input-latency';
-import type { OutputGate } from './output-gate';
+import type { OutputGate, OutputGateMode } from './output-gate';
 
 const gates = new Set<OutputGate>();
 
@@ -39,7 +39,7 @@ function observeLongTasks(): void {
 observeLongTasks();
 
 function report(summary: InputLatencySummary): void {
-  const modes = { live: 0, visible: 0, hidden: 0 };
+  const modes: Record<OutputGateMode, number> = { live: 0, visible: 0, hidden: 0, resting: 0 };
   let heldBytes = 0;
   let lost = 0;
   for (const g of gates) {

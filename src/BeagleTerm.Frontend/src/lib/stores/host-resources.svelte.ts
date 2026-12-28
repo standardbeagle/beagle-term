@@ -7,7 +7,8 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import type { HostResourcesReply } from '$lib/types/host-resources';
 
 export const HOST_RESOURCES_POLL_MS = 15_000;
@@ -42,7 +43,7 @@ function createHostResourcesStore() {
   function start(): () => void {
     if (viewers++ === 0) {
       void refresh();
-      stopPoll = whileVisible(onTick, HOST_RESOURCES_POLL_MS);
+      stopPoll = whileInUse(onTick, HOST_RESOURCES_POLL_MS);
     }
     let stopped = false;
     return () => {

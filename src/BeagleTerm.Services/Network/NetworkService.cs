@@ -88,7 +88,7 @@ public sealed class NetworkService
 
     /// <summary>
     /// The listening TCP sockets as the kernel's own tables list them (Linux), without process names; null where
-    /// the tables cannot be read. One small read and no process started: what a poller reads to tell whether
+    /// they cannot be read. One question to the kernel and no process started: what a poller reads to tell whether
     /// anything changed before it pays for <see cref="GetTcpListenersAsync"/>.
     /// </summary>
     public static IReadOnlyList<ListenerEntry>? ReadKernelTcpListeners() =>

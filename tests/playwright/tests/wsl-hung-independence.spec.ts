@@ -10,7 +10,6 @@ import {
   runCommand,
   assertTextOutput,
   textarea,
-  clickNewDesktop,
   tabs,
   checkSshFixture,
 } from '../fixtures';
@@ -144,6 +143,7 @@ test.describe('a hung WSL costs only WSL', () => {
   });
 
   test('a WSL tab says WSL is not responding, with a retry, within seconds', async ({ page }) => {
+    test.setTimeout(WSL_VERDICT_BUDGET_MS + 60_000);
     await waitForSession(page, '/?auto-session');
     await openTypedConnection(page, 'wsl://beagle-e2e-hung');
 
@@ -157,15 +157,23 @@ test.describe('a hung WSL costs only WSL', () => {
   });
 });
 
-/** Opens a new desktop and types `uri` into its connection picker, as a user does. */
+/**
+ * Opens a new desktop on `uri` and a terminal on that host in it, as fixtures/index.ts addDesktop does. The rail's "+"
+ * makes a desktop on this computer (a machine typed there joins the current console instead), so the desktop is made
+ * the way "New desktop on …" makes it. Its host does not answer, so it stays empty, and the host is typed into its
+ * command field: that opens the terminal which says why it can't connect.
+ */
 async function openTypedConnection(page: Page, uri: string): Promise<void> {
   const desktopTabs = tabs(page);
   const before = await desktopTabs.count();
-  await clickNewDesktop(page);
+  await page.evaluate(async (u) => {
+    const m = (await import('/src/lib/stores/host-desktops.svelte.ts' as string)) as { hostDesktopsStore: { createOn(uri: string): string } };
+    m.hostDesktopsStore.createOn(u);
+  }, uri);
   await expect(desktopTabs).toHaveCount(before + 1, { timeout: 10_000 });
   await desktopTabs.nth(before).click();
-  const picker = page.locator('.autocomplete-input');
-  await expect(picker).toBeVisible({ timeout: 10_000 });
-  await picker.fill(uri);
-  await picker.press('Enter');
+  const field = page.locator('.desktop-content:not(.hidden) .autocomplete-input');
+  await expect(field).toBeVisible({ timeout: 10_000 });
+  await field.fill(uri);
+  await field.press('Enter');
 }

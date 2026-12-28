@@ -9,7 +9,8 @@ import {
   remainingSeconds,
   shownReason,
   terminalGroups,
-  terminalLine
+  terminalLine,
+  unsavedSummary
 } from './shutdown-alert';
 
 const wire = {
@@ -48,6 +49,28 @@ describe('parseShutdownPlan', () => {
   it('counts the working terminals itself when the daemon sent no count', () => {
     const { working: _w, ...rest } = wire;
     expect(parseShutdownPlan(rest, 0)!.working).toBe(1);
+  });
+});
+
+describe('the question about unsaved text', () => {
+  const asking = parseShutdownPlan({ ...wire, untilIdle: true, working: 0, unsaved: [{ processId: 'p2', name: 'bash', state: 'idle' }] }, 0)!;
+
+  it('is a phase of its own, also when nothing is left to wait for, and ends with the wait', () => {
+    expect(alertPhase(asking)).toBe('ask');
+    expect(alertPhase({ ...asking, state: 'proceeding' })).toBe('going');
+    expect(alertPhase({ ...asking, unsaved: [], needsInput: 0 })).toBe('going');
+    expect(parseShutdownPlan(wire, 0)!.unsaved).toEqual([]);
+  });
+
+  it('says what is lost, or that it goes on trying', () => {
+    expect(unsavedSummary(asking, 'devbox', false)).toBe(
+      'Could not save earlier output from 1 terminal on devbox. The server will be replaced once saving succeeds. Replace now?');
+    expect(unsavedSummary({ ...asking, live: true, unsaved: [...asking.unsaved, ...asking.unsaved] }, 'devbox', true)).toBe(
+      'Still trying to save earlier output from 2 terminals on devbox. Upgrades the server once it is saved.');
+    expect(unsavedSummary({ ...asking, cutsWork: true, working: 2 }, 'devbox', false)).toContain(
+      'on devbox. Replacing the server stops 2 running programs. The server will be replaced');
+    expect(unsavedSummary({ ...asking, live: true, cutsWork: true, working: 1 }, 'devbox', false)).toBe(
+      'Could not save earlier output from 1 terminal on devbox. Upgrading the server stops 1 running program. The server will be upgraded once saving succeeds. Upgrade now?');
   });
 });
 
@@ -153,7 +176,7 @@ describe('a live-upgrade plan (the daemon hands its terminals over)', () => {
     const plan = parseShutdownPlan(live, 0)!;
     expect(alertSummary(plan, 'hub', 0)).toBe('The session server on hub will be upgraded when what cannot move is idle - waiting on 1 working - 5 terminals keep running');
     expect(alertSummary({ ...plan, working: 0 }, 'hub', 0)).toBe('Upgrading the session server on hub now - 5 terminals keep running');
-    expect(labelsFor('replace', 1, true)).toMatchObject({ now: 'Upgrade now — restarts 1 terminal that cannot move', whenIdle: 'Upgrade when idle' });
+    expect(labelsFor('replace', 1, true)).toMatchObject({ now: 'Upgrade now — stops 1 terminal that cannot move', whenIdle: 'Upgrade when idle' });
     expect(labelsFor('replace', 0, true).now).toBe('Upgrade now — terminals keep running');
     // Never for a stop, and never without the daemon's word.
     expect(labelsFor('stop', 1, true).now).toBe('Stop now — stops 1 terminal');

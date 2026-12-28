@@ -84,9 +84,38 @@ public sealed class HostPipeEndpointTests : IDisposable
     public void ThePtyHostLock_HasTheNameEarlierBuildsGaveIt_EvenWhenTheSocketsNameIsADigest()
     {
         var root = Path.Combine(_runtime, "install-root");
-        var options = new PtyHostRouting.Options("/run/user/1000/beagle-term/0123456789abcdef.sock", "src", root, null, []) { PlainName = "bpty-v1-abc" };
+        var options = new PtyHostRouting.Options("/run/user/1000/beagle-term/0123456789abcdef.sock", "src", root, null, [])
+        {
+            PlainName = "bpty-v1-abc",
+            CopiesRoot = Path.Combine(_runtime, "copies"), // where the copies go does not move the lock
+        };
 
         Assert.Equal(Path.Combine(root, "bpty-v1-abc.lock"), options.LockPath);
+    }
+
+    /// <summary>Clearing the folder the copies were in may empty it, and the host still keeps its lock there.</summary>
+    [Fact]
+    public void ThePtyHostsLockFolder_IsThere_AfterTheFormerCopiesAreCleared()
+    {
+        string Write(string relative)
+        {
+            var path = Path.Combine(_runtime, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+            return path;
+        }
+        Write("src/" + PtyHostRouting.HostDll);
+        var old = Write("lock-folder/0123456789abcdef/" + PtyHostRouting.HostDll);
+        var options = new PtyHostRouting.Options("p", Path.Combine(_runtime, "src"), Path.Combine(_runtime, "lock-folder"), null, [])
+        {
+            CopiesRoot = Path.Combine(_runtime, "copies"),
+        };
+
+        var dir = PtyHostRouting.MakeReady(options, sweepFormer: true);
+
+        Assert.True(File.Exists(Path.Combine(dir, PtyHostRouting.HostDll)));
+        Assert.False(File.Exists(old));
+        Assert.True(Directory.Exists(options.InstallRoot));
     }
 
     /// <summary>A killed host cannot remove its own socket: whoever ended it does, and never anything that is not a socket path.</summary>

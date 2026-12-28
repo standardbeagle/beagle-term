@@ -66,3 +66,10 @@ machine "Limit" {
 }
 
 invariant "every-limit-is-kept" "count(Limit, Set) > 0 => w1 is Watching"
+
+variant "unprotected" expect="every-limit-is-kept" description="the thread decides to leave, and a limit can be set before it says so" {
+    change "Limit.setMeanwhile" {
+        description "set while the thread leaves: a thread still seems to be there"
+    }
+    change "Limit.setMeanwhile" "move" from="Unset" to="Set"
+}

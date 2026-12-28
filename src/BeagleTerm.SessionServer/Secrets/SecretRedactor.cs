@@ -181,6 +181,55 @@ internal sealed class SecretRedactor
         return current ?? [];
     }
 
+    /// <summary>
+    /// The held values and live process tokens in lines read off a screen, also where a colour change or a line's end splits one:
+    /// the stream cannot see such a value whole. The colours and line ends inside it stay, behind what replaces it.
+    /// </summary>
+    /// <param name="rows">Text whose only escape sequences are colours (<c>ESC [ … m</c>).</param>
+    internal static string RedactRows(RedactionSet set, string rows)
+    {
+        if (set.IsEmpty && !ProcessTokens.AnyLive) return rows;
+        var text = new StringBuilder(rows.Length);
+        var at = new List<int>(rows.Length);
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (rows[i] == '\u001b')
+            {
+                while (i < rows.Length && rows[i] != 'm') i++;
+                continue;
+            }
+            if (rows[i] is '\r' or '\n') continue;
+            text.Append(rows[i]);
+            at.Add(i);
+        }
+        var plain = text.ToString();
+        var hits = new List<(int From, int Length, string With)>();
+        // Longest first, as in the stream: a value inside another one that is masked already is not masked again.
+        foreach (var (needle, replacement) in set.Patterns)
+        {
+            var value = Encoding.UTF8.GetString(needle);
+            for (var from = plain.IndexOf(value, StringComparison.Ordinal); from >= 0; from = plain.IndexOf(value, from + value.Length, StringComparison.Ordinal))
+                Add(from, value.Length, Encoding.UTF8.GetString(replacement));
+        }
+        foreach (var from in ProcessTokens.LiveIn(plain)) Add(from, ProcessTokens.TokenChars, ProcessTokens.Placeholder);
+        if (hits.Count == 0) return rows;
+
+        var result = new StringBuilder(rows.Length);
+        var next = 0;
+        foreach (var (from, length, with) in hits.OrderBy(h => h.From))
+        {
+            result.Append(rows, next, at[from] - next).Append(with);
+            for (var i = from + 1; i < from + length; i++) result.Append(rows, at[i - 1] + 1, at[i] - at[i - 1] - 1);
+            next = at[from + length - 1] + 1;
+        }
+        return result.Append(rows, next, rows.Length - next).ToString();
+
+        void Add(int from, int length, string with)
+        {
+            if (!hits.Any(h => from < h.From + h.Length && h.From < from + length)) hits.Add((from, length, with));
+        }
+    }
+
     /// <summary>The longest suffix (≥ <see cref="MinHeldPrefix"/>) of <paramref name="data"/> that begins some value.</summary>
     private static int HeldTailLength(RedactionSet set, ReadOnlySpan<byte> data)
     {

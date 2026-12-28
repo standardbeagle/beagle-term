@@ -78,14 +78,13 @@ sealed class WaiterDriver : IScenarioDriver
             case "cleanupStarts" or "cleanupMisses":
                 if (_cleanup is not null) return Reply.Unsupported("c1's cleanup runs once");
                 _cleanup = SeamControl.Start("c1", () => { _handler.CleanupClient(_c1.Client.Id); return Task.CompletedTask; });
-                await _seams.SettleAsync("c1", _cleanup);
+                await _seams.ParkedOrEndedAsync("c1", _cleanup);
                 return Reply.Done();
             case "shortenAlone" or "shortenThenRenew":
                 if (_cleanup is null || !_seams.Go("c1")) return Reply.Fault("c1's cleanup was not parked");
                 try { await _cleanup.WaitAsync(TimeSpan.FromSeconds(20)); }
                 catch (TimeoutException) { return Reply.Fault("c1's cleanup did not finish"); }
-                if (_renew is not null) await _seams.SettleAsync("r1", _renew.Reply);
-                return Reply.Done();
+                return _renew is null ? Reply.Done() : await RenewedOrAnsweredAsync(_renew);
             case "renewSent" or "renewBlocked" or "renewTooLate":
                 if (_renew is not null) return Reply.Unsupported("r1 is one renew");
                 _renewedAt = _time.GetUtcNow();
@@ -94,6 +93,7 @@ sealed class WaiterDriver : IScenarioDriver
                 {
                     ["leaseId"] = _l1, ["callerToken"] = _tokens["t1"], ["ttlMs"] = 120_000, ["waitMs"] = 60_000, ["whileConnected"] = true,
                 });
+                if (r.Action != "renewBlocked") return await RenewedOrAnsweredAsync(_renew);
                 await _seams.SettleAsync("r1", _renew.Reply);
                 return Reply.Done();
             case "lapse":
@@ -103,6 +103,11 @@ sealed class WaiterDriver : IScenarioDriver
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
+
+    /// <summary>Waits until r1, whom nothing blocks in the model, long-polls (renewed, then tied to c2) or is answered.</summary>
+    private async Task<Reply> RenewedOrAnsweredAsync(Flight renew) =>
+        await Waits.UntilAsync(() => renew.Reply.IsCompleted || (Renewed && TiedTo() == _c2.Client.Id))
+            ? Reply.Done() : Reply.Fault("r1 neither renewed the lease nor was answered");
 
     private bool Renewed => _table.Get(_l1) is { } l && l.ExpiresAt >= _renewedAt + TimeSpan.FromMinutes(2) && _renew is not null;
 

@@ -10,12 +10,15 @@
    */
   import FleetDockLines from './FleetDockLines.svelte';
   import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
+  import { stuckText, stuckTitle } from '$lib/utils/fleet-view';
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
 
   $effect(() => fleetAllocationStore.start({ watching: true }));
   $effect(() => fleetLeaseStore.start());
 
   const leases = $derived(fleetLeaseStore.leases);
+  // The rows come from the lease table's owner; whether one looks stuck is the aggregating daemon's to say.
+  const stuck = $derived(new Map((fleetAllocationStore.snapshot?.allocations ?? []).filter((a) => a.stuck).map((a) => [a.id, a])));
   let now = $state(Date.now());
   $effect(() => {
     if (leases.length === 0) return;
@@ -60,6 +63,10 @@
               {l.state === 'held' ? l.resource : `waiting #${l.position}: ${l.target}`}{l.reason ? ` - ${l.reason}` : ''}
             </span>
             <span class="sub">{fleetHolderLabel(l)} · {fleetAge(l, now)}</span>
+            {#if stuck.get(l.id)}
+              {@const s = stuck.get(l.id)!}
+              <span class="sub stuck" data-testid="fleet-lease-stuck" title={stuckTitle(s, now)}>{stuckText(s, now)}</span>
+            {/if}
           </div>
           <button type="button" class="action" onclick={() => release(l)} title="Release it (asks first)">Release</button>
         </div>
@@ -111,6 +118,7 @@
   }
 
   .sub { font-size: 10px; color: var(--fg-muted); }
+  .sub.stuck { color: var(--tx-warn); }
 
   .action {
     background: none;

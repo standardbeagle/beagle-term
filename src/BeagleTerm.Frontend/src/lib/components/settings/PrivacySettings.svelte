@@ -10,6 +10,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
+  import SavedScreensSetting from './SavedScreensSetting.svelte';
 
   const choices: { value: ClipboardPolicy; label: string; description: string }[] = [
     { value: 'allow', label: 'Allow', description: 'Answer without asking' },
@@ -99,6 +100,8 @@
   </SettingRow>
 </SettingGroup>
 
+<SavedScreensSetting />
+
 {#snippet statsDesc()}
   A small summary once a day: counts and ranges, never what you type or see. See
   <code>docs/privacy/telemetry.md</code> for every field.
@@ -108,6 +111,7 @@
   {/if}
 {/snippet}
 
+{#if telemetryStore.offered}
 <SettingGroup title="Usage statistics">
   <SettingRow
     label="Send usage statistics"
@@ -125,7 +129,7 @@
       {/if}
     {/snippet}
   </SettingRow>
-  <SettingRow label="What is collected" stacked description="The same list the first-run question showed, and today's summary exactly as it would be sent.">
+  <SettingRow label="What is collected" stacked description={`The same list the "Help improve BeagleTerm?" question shows, and today's summary exactly as it would be sent.`}>
     {#snippet control({ describedBy })}
       <div class="stack">
         <TelemetryFieldList />
@@ -170,7 +174,11 @@
     {/snippet}
     {#snippet footer()}{#if tNotice}<p class="muted" role="status">{tNotice}</p>{/if}{/snippet}
   </SettingRow>
-  <SettingRow label="Feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
+</SettingGroup>
+{/if}
+
+<SettingGroup title="Feedback">
+  <SettingRow label="Send feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
     {#snippet control({ describedBy })}
       <button type="button" class="sk-btn" aria-describedby={describedBy} onclick={() => feedbackDialog.show()}>Send feedback…</button>
     {/snippet}

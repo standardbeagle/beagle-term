@@ -20,13 +20,15 @@ export interface ReportedWait {
   /** Epoch ms the daemon expects a running run to end / a queued one to start (FleetEstimates); absent without history. */
   endsAt?: number;
   startsAt?: number;
-  /** What the estimate rests on: "p90 of 32 runs". */
+  /** What the estimate rests on: "estimated from 32 earlier runs". */
   basis?: string;
 }
 
 export const RUN_NOUN = 'fleet run';
 export const LEASE_NOUN = 'machine lease';
 export const OVERUSE_FLAG = 'using more than it booked';
+/** Read after "a machine lease is …" in the why-line. */
+export const STUCK_FLAG = 'apparently stuck';
 
 /** Whether an allocation is something a terminal waits on: a live run or a lease. */
 export function isWaitable(a: FleetAllocation): boolean {
@@ -77,32 +79,34 @@ export function waitOf(a: FleetAllocation): ReportedWait | null {
     ...(a.machine ? { where: a.machine } : {}),
     ...(state === 'queued' && typeof a.position === 'number' && a.position > 0 ? { position: a.position } : {}),
     ...(state === 'queued' && a.waitReason ? { reason: a.waitReason } : {}),
-    ...(a.overuse ? { flag: OVERUSE_FLAG } : {}),
+    ...(a.overuse ? { flag: OVERUSE_FLAG } : a.stuck ? { flag: STUCK_FLAG } : {}),
     ...(state === 'running' && typeof a.estimatedEndAt === 'number' ? { endsAt: a.estimatedEndAt } : {}),
     ...(state === 'queued' && typeof a.estimatedStartAt === 'number' ? { startsAt: a.estimatedStartAt } : {}),
     ...(basisOf(a) ? { basis: basisOf(a) } : {})
   };
 }
 
-/** "p90 of 32 runs": what a run's estimate rests on, when it has one. */
+/** What a run's estimate rests on, when it has one: its end on earlier runs of the same work, its start on the runs ahead of it. */
 export function basisOf(a: FleetAllocation): string | undefined {
-  return (typeof a.estimatedEndAt === 'number' || typeof a.estimatedStartAt === 'number') && a.predictedRuns
-    ? `p90 of ${a.predictedRuns} runs` : undefined;
+  if (typeof a.estimatedStartAt === 'number') return 'estimated from the runs ahead of it';
+  return typeof a.estimatedEndAt === 'number' && a.predictedRuns ? `estimated from ${a.predictedRuns} earlier runs` : undefined;
 }
 
 /**
- * A run's estimate, for its row: "~6m left (usually up to 11m)", "starts in ~15m", "past its usual 11m"; undefined with no
+ * A run's estimate, for its row: "~6m left (usually up to 11m)", "starts in ~15m", "past its usual 11m", "usually up to 11m"; undefined with no
  * history. The daemon decided the times (FleetEstimates); this only words them at `now`.
  */
 export function runEstimate(a: FleetAllocation, now: number): string | undefined {
-  const usual = typeof a.predictedWallSeconds === 'number' && a.predictedRuns ? formatAge(a.predictedWallSeconds * 1000) : undefined;
+  const usualMs = typeof a.predictedWallSeconds === 'number' && a.predictedRuns ? a.predictedWallSeconds * 1000 : undefined;
+  const usual = usualMs === undefined ? undefined : formatAge(usualMs);
   if (typeof a.estimatedStartAt === 'number' && a.estimatedStartAt > now) return `starts in ~${formatAge(a.estimatedStartAt - now)}`;
   if (typeof a.estimatedEndAt === 'number' && a.estimatedEndAt > now) {
     const left = formatAge(a.estimatedEndAt - now);
     return `${left === 'now' ? 'ending' : `~${left} left`}${usual ? ` (usually up to ${usual})` : ''}`;
   }
-  if ((a.state === 'running' || a.state === 'admitted') && usual) return `past its usual ${usual}`;
-  return undefined;
+  // No end is not proof that it is late: the end can have passed since the daemon last looked. Late is for the daemon to say.
+  if (usual === undefined || a.state === 'waiting') return undefined;
+  return a.pastUsual ? `past its usual ${usual}` : `usually up to ${usual}`;
 }
 
 /** "queued on build-a · #4 in line · memory full", "running on build-a": one run, for a row. */
@@ -112,6 +116,6 @@ export function runLabel(a: FleetAllocation): string {
   const parts = [`${w.state}${w.where ? ` on ${w.where}` : ''}`];
   if (w.position) parts.push(`#${w.position} in line`);
   if (w.reason) parts.push(w.reason);
-  if (w.flag) parts.push(w.flag);
+  if (w.flag) parts.push(a.stuck && !a.overuse ? 'looks stuck' : w.flag);
   return parts.join(' · ');
 }

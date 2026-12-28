@@ -90,12 +90,13 @@ internal sealed class OutputNotificationFrame
         return frame;
     }
 
-    // ── Pipes mode: the frame also names the ring sequence of the last chunk it carries ─────────
+    // ── Output from the ring: the frame also names the sequence of the last chunk it carries ─────
     //
     // {..."data":"<base64>","seq":N}}\n — B11's output watermark. A /claude turn's completion
     // (process.turn) names the sequence of the chunk that held its result line, and the page
-    // measures the turn once it has consumed output through that sequence. A PTY frame and the
-    // drop marker carry none: a screen's ring is consumed, and a sequence means nothing to it.
+    // measures the turn once it has consumed output through that sequence. On a screen a window's
+    // reply to a program's question names the frame that asked (AnsweredQuestions). A paint, a
+    // repaint and the drop marker carry none.
 
     private static readonly byte[] SeqInfix = "\",\"seq\":"u8.ToArray();
     private static readonly byte[] SeqSuffix = "}}\n"u8.ToArray();

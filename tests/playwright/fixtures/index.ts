@@ -858,7 +858,7 @@ export async function restartSessionDaemon(
  *
  * Handles two race conditions:
  * 1. The auto-session $effect may not fire (reactive timing) -- detected by the
- *    connection picker ("No active processes") still being visible after load.
+ *    start page of an empty desktop still being visible after load.
  *    Recovery: reload the page to re-trigger the effect.
  * 2. Backend session creation may be slow under load -- detected by "Connecting..."
  *    placeholder persisting. Recovery: wait with a generous timeout.
@@ -1406,8 +1406,9 @@ export async function resetAppState(page: Page): Promise<void> {
   while (tabCount > 1) {
     // The last tab, unless it is the one being kept (then the one before it).
     const closeIndex = keepIndex === tabCount - 1 ? tabCount - 2 : tabCount - 1;
-    // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
-    // when a new desktop tab is still initializing its session.
+    // The press goes to the button itself, not to where it was a moment ago: a spec can end while the sidebar
+    // still slides open, and a forced click there landed on "More" beside it. Its menu then covered the window
+    // and the click below waited out this hook's 30s.
     const lastTab = tabs(page).nth(closeIndex);
     // Bounded, not the 30s default action timeout. `.tab-close` only renders while
     // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
@@ -1417,7 +1418,7 @@ export async function resetAppState(page: Page): Promise<void> {
     // becomes the thing that breaks the suite. Give up on this tab instead.
     const closed = await lastTab
       .locator(".tab-close")
-      .click({ force: true, timeout: 5_000 })
+      .dispatchEvent("mousedown", {}, { timeout: 5_000 })
       .then(() => true)
       .catch(() => false);
     if (!closed) break;
@@ -1561,8 +1562,7 @@ export async function resetAppState(page: Page): Promise<void> {
   // While a terminal has focus, Ctrl+L is THAT terminal's key, not the app's
   // (Terminal.svelte asks shouldYieldToTerminal first), so a reset that sends it then clears
   // nothing. The Escape above does put focus on the command input, but a freshly spawned inline
-  // PTY focuses itself only once its layout has settled (InlinePtyTerminal's
-  // waitForLayoutAndCreate, after document.fonts.ready and 50ms layout retries) — on a slow
+  // PTY focuses itself only once it has been sized (InlinePtyTerminal's sizeAndCreate) — on a slow
   // runner that lands AFTER the previous test has finished, i.e. here. The block then survived
   // the reset, and the next test's `.inline-pty .xterm` locator resolved to two terminals (the
   // macOS smoke leg's pty.spec strict-mode failures). So the focus check and the key are one
@@ -1636,6 +1636,15 @@ export async function resetAppState(page: Page): Promise<void> {
   await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
     timeout: 5_000,
   });
+
+  // A test that went into its own directory leaves the shell there, and the directory goes with the test: the next
+  // command is then refused ("this session's folder no longer exists"). `multi-desktop` after `claude-threads`.
+  const folder = await page.locator(`${active}[data-testid="prompt-cwd"]`).first().getAttribute("title", { timeout: 1_000 }).catch(() => null);
+  if (folder?.includes("beagle-e2e-tmp")) {
+    await runCommand(page, "cd ~");
+    await sendClear();
+    await expect(blocks).toHaveCount(0, { timeout: 3_000 });
+  }
 
   // Empty the input. Nothing above touches its text, and a test may leave some there on purpose
   // ('Escape … preserves textarea content' leaves 'Get-ChildItem -'). The next test that TYPES

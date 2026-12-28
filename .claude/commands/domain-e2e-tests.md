@@ -13,11 +13,9 @@ You are working on BeagleTerm's end-to-end tests (Playwright). Before making cha
    ```
    Without this, all `createSession` calls fail with "Local bridge is not available".
 
-2. Start backend:
+2. Start backend, with the mock agents and the SSH aliases (stays in the foreground: own terminal):
    ```bash
-   PSHOME=$(dirname $(which pwsh)) nohup dotnet run \
-     --project src/BeagleTerm/BeagleTerm.csproj \
-     -p:SkipFrontend=true -- --dev-server --port 5280 > /tmp/backend.log 2>&1 &
+   tman run --name backend --replace --alias backend-e2e
    ```
 
 3. Start frontend:

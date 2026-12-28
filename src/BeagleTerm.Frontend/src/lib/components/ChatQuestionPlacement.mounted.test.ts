@@ -48,7 +48,7 @@ afterEach(() => {
 const cases = [
   {
     name: 'QuestionDialog',
-    mount: () => mount(QuestionDialog, { target: chat, props: { question: 'Which branch?', onSubmit: vi.fn(), onCancel: vi.fn() } } as never),
+    mount: () => mount(QuestionDialog, { target: chat, props: { question: { question: 'Which branch?', requestId: 'q', input: {}, questions: [{ question: 'Which branch?', options: [], multiSelect: false }] }, onSubmit: vi.fn(), onCancel: vi.fn() } } as never),
     selector: '.question-overlay'
   },
   {

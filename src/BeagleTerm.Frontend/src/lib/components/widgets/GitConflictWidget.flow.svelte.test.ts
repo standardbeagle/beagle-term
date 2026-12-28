@@ -107,6 +107,54 @@ describe('answering a rebase one commit after another', () => {
   });
 });
 
+describe('editing the rebase plan', () => {
+  const plan = (step: number, todo: string[]) => ({
+    ...stoppedAt(step, ['src/a.ts']),
+    rebase: {
+      ...stoppedAt(step, []).rebase, isInteractive: true, totalSteps: 3,
+      todo: todo.map((hash) => ({ action: 'pick', hash, subject: hash }))
+    }
+  });
+  const of = (hash: string) => ({ action: 'pick', hash, subject: hash });
+
+  it('says which plan the edit started from, and shows the host\'s refusal when the rebase moved on', async () => {
+    const moved = 'The rebase has moved on since you started editing.';
+    const call = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+      if (method === 'git:rebase:editTodo') return ok({ success: false, error: moved });
+      if (method === 'git:mergeState') return ok(plan(2, ['ccccccc']));
+      return aborted;
+    });
+    const el = render(GitConflictWidget, plan(1, ['bbbbbbb', 'ccccccc']), call);
+    await vi.waitFor(() => expect(find(el, 'Edit')).toBeTruthy());
+    find(el, 'Edit')!.click();
+    flushSync();
+    handData(plan(2, ['ccccccc']));
+    flushSync();
+
+    find(el, 'Save')!.click();
+
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('git:rebase:editTodo',
+      { entries: [of('bbbbbbb'), of('ccccccc')], expected: [of('bbbbbbb'), of('ccccccc')] }));
+    await vi.waitFor(() => expect(el.textContent).toContain(moved));
+  });
+
+  it('an edit left open does not carry over into the next rebase', async () => {
+    const el = render(GitConflictWidget, plan(1, ['bbbbbbb']), vi.fn(async () => aborted));
+    await vi.waitFor(() => expect(find(el, 'Edit')).toBeTruthy());
+    find(el, 'Edit')!.click();
+    flushSync();
+    expect(find(el, 'Save')).toBeTruthy();
+
+    handData(nothingGoingOn);
+    flushSync();
+    handData(plan(1, ['ddddddd']));
+    flushSync();
+
+    expect(find(el, 'Save')).toBeUndefined();
+    expect(el.textContent).toContain('ddddddd');
+  });
+});
+
 describe('the status panel during a rebase', () => {
   const status = (conflicts: boolean) => ({
     RepoPath: '/repo', Branch: 'topic', Staged: [], Untracked: [],

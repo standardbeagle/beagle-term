@@ -3,7 +3,7 @@ import { EARLIER_FOLD_AFTER, failureTail, lastOutputLine, orderBySeq, planList }
 import type { Execution } from '../types/terminal';
 
 let clock = 0;
-function exec(id: string, opts: { seq?: number; done?: boolean; exit?: number; text?: string; host?: string } = {}): { execution: Execution } {
+function exec(id: string, opts: { seq?: number; done?: boolean; exit?: number; text?: string; host?: string; notice?: true } = {}): { execution: Execution } {
   const t = new Date(++clock * 1000);
   return {
     execution: {
@@ -11,6 +11,7 @@ function exec(id: string, opts: { seq?: number; done?: boolean; exit?: number; t
       ...(opts.done !== false ? { endTime: t, exitCode: opts.exit ?? 0 } : {}),
       ...(opts.seq ? { consoleSeq: opts.seq } : {}),
       ...(opts.host ? { hostKey: opts.host } : {}),
+      ...(opts.notice ? { notice: opts.notice } : {}),
       outputs: opts.text ? [{ type: 'text', block: { content: opts.text, stream: 'stdout', timestamp: '' } }] : []
     } as Execution
   };
@@ -32,6 +33,25 @@ describe('planList', () => {
     const rows = [exec('a', { seq: 1 }), exec('b', { seq: 2 }), exec('c', { seq: 3 })];
     const plan = planList(rows, { userOpened: new Set(['a']) });
     expect([...plan.collapsed]).toEqual(['b']);
+  });
+
+  it('does not collapse the output above a message from the app; a later command still does', () => {
+    const rows = [exec('ls', { seq: 1 }), exec('uploading', { notice: true }), exec('failed', { notice: true })];
+    expect([...planList(rows).collapsed]).toEqual([]);
+    rows.push(exec('pwd', { seq: 2 }));
+    expect([...planList(rows).collapsed]).toEqual(['ls', 'uploading', 'failed']);
+  });
+
+  it('counts commands, not app messages, towards the Earlier fold', () => {
+    const rows = [exec('ls', { seq: 1 }), ...Array.from({ length: EARLIER_FOLD_AFTER }, (_, i) => exec(`n${i}`, { notice: true }))];
+    expect(planList(rows).earlier).toEqual([]);
+
+    // Past the limit the old messages go under the fold with their commands, and only commands are counted.
+    rows.push(...Array.from({ length: EARLIER_FOLD_AFTER }, (_, i) => exec(`c${i}`, { seq: i + 2 })));
+    const plan = planList(rows);
+    expect(plan.earlier).toHaveLength(EARLIER_FOLD_AFTER + 1);
+    expect(plan.earlierCommands).toBe(1);
+    expect(plan.rows[0]?.execution.id).toBe('c0');
   });
 
   it('never collapses or folds a live row', () => {

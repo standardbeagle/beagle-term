@@ -7,6 +7,8 @@
  * notices and every terminal and command just stops. The backend asks it every few seconds and says so after about 30 s.
  * Never restarted without the press: a computer short of memory looks the same, and a restart ends PowerShell sessions
  * and agents.
+ *
+ * And what stops it from starting, in the server's own words (`problem`), which the user can clear.
  */
 import { flushSync } from 'svelte';
 import { on, onConnectionChange } from './messages';
@@ -16,6 +18,8 @@ interface LocalServerWire {
   startingMs?: number | null;
   notAnswering?: boolean;
   keepsTerminals?: boolean;
+  /** What stops it, a sentence for the user (its database is held, its folder or disk refuses writes). */
+  problem?: string | null;
 }
 
 function createLocalServerStore() {
@@ -23,6 +27,7 @@ function createLocalServerStore() {
   let now = $state(0);
   let notAnswering = $state(false);
   let keepsTerminals = $state(false);
+  let problem = $state<string | null>(null);
   let restarting = $state(false);
   let error = $state<string | null>(null);
   let clock: ReturnType<typeof setInterval> | undefined;
@@ -32,6 +37,7 @@ function createLocalServerStore() {
     startedAt = typeof p?.startingMs === 'number' ? now - p.startingMs : null;
     keepsTerminals = p?.keepsTerminals === true;
     notAnswering = p?.notAnswering === true;
+    problem = p?.problem || null;
     if (startedAt === null && !notAnswering) error = null;
     clearInterval(clock);
     if (startedAt !== null) clock = setInterval(() => { now = Date.now(); flushSync(); }, 1_000);
@@ -74,6 +80,8 @@ function createLocalServerStore() {
     /** How long the server has been starting, or null when none is. */
     get startingMs() { return startedAt === null ? null : Math.max(0, now - startedAt); },
     get notAnswering() { return notAnswering; },
+    /** What stops it. While `startingMs` is set it goes on by itself once that is cleared. */
+    get problem() { return problem; },
     get keepsTerminals() { return keepsTerminals; },
     get restarting() { return restarting; },
     get error() { return error; }

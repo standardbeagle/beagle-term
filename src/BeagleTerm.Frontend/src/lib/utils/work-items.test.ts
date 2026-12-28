@@ -32,6 +32,10 @@ describe('how a command ended', () => {
     expect(describeEnd({ exitCode: 127, outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true } })).toMatchObject({ failed: true, alarm: true });
   });
   it('one the user stopped is not a failure', () => expect(describeEnd({ exitCode: 130, cancelled: true })).toEqual({ words: 'stopped', failed: false, alarm: false }));
+  it('one that was cut off with the session server is not a failure', () => {
+    expect(describeEnd({ outcome: { outcome: 'unknown', cause: 'cut-off-not-run-again', alerts: false } }))
+      .toEqual({ words: 'cut off, not run again', failed: false, alarm: false });
+  });
   it('one that ended without a code is kept: nobody knows it went well', () => expect(describeEnd({}).failed).toBe(true));
 });
 

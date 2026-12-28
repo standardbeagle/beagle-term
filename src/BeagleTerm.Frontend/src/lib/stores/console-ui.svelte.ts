@@ -26,6 +26,15 @@ function createConsoleUi() {
   let diagnoseHandler: ((uri: string) => void) | null = null;
   const waiting = new SvelteMap<string, WaitingRow[]>();
 
+  function dropWaiting(cliId: string, find: (rows: WaitingRow[]) => number): void {
+    const rows = waiting.get(cliId) ?? [];
+    const i = find(rows);
+    if (i < 0) return;
+    const next = rows.filter((_, j) => j !== i);
+    if (next.length > 0) waiting.set(cliId, next);
+    else waiting.delete(cliId);
+  }
+
   return {
     /** The active desktop's entry, while it is mounted. Returns the unregister. */
     register(handlers: EntryHandlers): () => void {
@@ -74,17 +83,15 @@ function createConsoleUi() {
       return waiting.get(cliId) ?? [];
     },
 
-    noteWaiting(cliId: string, machine: string, command: string, ask?: Pick<WaitingRow, 'question' | 'actions'>): void {
-      waiting.set(cliId, [...(waiting.get(cliId) ?? []), { machine, command, since: Date.now(), ...(ask ?? {}) }]);
+    /** Returns what takes this very row away again: two machines can wait for the same command. */
+    noteWaiting(cliId: string, machine: string, command: string, ask?: Pick<WaitingRow, 'question' | 'actions'>): () => void {
+      const row: WaitingRow = { machine, command, since: Date.now(), ...(ask ?? {}) };
+      waiting.set(cliId, [...(waiting.get(cliId) ?? []), row]);
+      return () => dropWaiting(cliId, (rows) => rows.indexOf(row));
     },
 
     clearWaiting(cliId: string, command: string): void {
-      const rows = waiting.get(cliId) ?? [];
-      const i = rows.findIndex((r) => r.command === command);
-      if (i < 0) return;
-      const next = rows.filter((_, j) => j !== i);
-      if (next.length > 0) waiting.set(cliId, next);
-      else waiting.delete(cliId);
+      dropWaiting(cliId, (rows) => rows.findIndex((r) => r.command === command));
     }
   };
 }

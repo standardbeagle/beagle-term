@@ -22,7 +22,9 @@ this protocol.
 
 ### Terminal socket (per PTY)
 
-Set only for PTYs on the local transport (`src/BeagleTerm/Pty/PtySession.cs`):
+Set only for a `PtySession` inside the GUI process (`src/BeagleTerm/Pty/PtySession.cs`).
+The app does not create one. Terminals opened by the app run on the session server and get
+none of these variables:
 
 | Variable | Description |
 |----------|-------------|
@@ -31,13 +33,17 @@ Set only for PTYs on the local transport (`src/BeagleTerm/Pty/PtySession.cs`):
 | `BEAGLE_SESSION` | The PTY session id |
 
 The SDK clients under `sdk/` (C, .NET, Go and the Python demo) read `BEAGLE_TERMINAL_SOCKET`
-and `BEAGLE_TERMINAL_AUTH`. The app sets those two as well, with the same values as
-`BEAGLE_SOCKET` and `BEAGLE_KEY`, so an SDK client started in a BeagleTerm terminal needs no setup.
+and `BEAGLE_TERMINAL_AUTH`. `PtySession` sets all five variables, with those two matching
+`BEAGLE_SOCKET` and `BEAGLE_KEY`. Because session-server terminals get none of these
+variables, an SDK client started in a BeagleTerm terminal does not find them and must be
+given a socket and key.
 
 ### Control socket (app level)
 
-Set by the app in its own environment once the socket is listening, and copied into local
-PTYs (`MessageRouter.cs`, `PtySession.cs`):
+Set by the app in its own environment once the socket is listening, and copied only into a
+`PtySession` inside the GUI (`MessageRouter.cs`, `PtySession.cs`). Session-server terminals
+do not get them; a program there finds the control socket through `control.json`, as
+described below the table.
 
 | Variable | Description |
 |----------|-------------|
@@ -111,5 +117,6 @@ ls -la "$BEAGLE_SOCKET"            # per-PTY terminal socket
 ls -la "$BEAGLE_CONTROL_SOCKET"    # app control socket
 ```
 
-The terminal socket variables exist only in local PTYs. A WSL or SSH session does not get
-`BEAGLE_SOCKET`; the control-socket variables are copied only into local PTYs as well.
+Terminals opened by the app are session-server terminals and get none of these variables
+(`BEAGLE_SOCKET` or the control-socket variables), local or remote. Only a `PtySession`
+inside the GUI sets them, and the app creates none.

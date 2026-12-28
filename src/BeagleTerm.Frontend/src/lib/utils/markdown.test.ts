@@ -15,6 +15,13 @@ describe('renderMarkdown sanitization', () => {
     expect(html).not.toContain('alert(1)');
   });
 
+  it('keeps no form, nor what gives a button or link a destination of its own', () => {
+    const html = renderMarkdown('<form action="https://example.com/"><input name="q"><button formaction="https://example.com/">go</button></form>\n\n'
+      + '<svg><a href="#x"><animate attributeName="href" to="https://example.com/"/><set attributeName="href" to="https://example.com/"/><text>t</text></a></svg>');
+    expect(html).not.toMatch(/<form|formaction|<animate|<set|example\.com/i);
+    expect(renderMarkdown('- [x] done')).toContain('type="checkbox"');
+  });
+
   it('neutralises a javascript: URL in a markdown link', () => {
     const html = renderMarkdown('[x](javascript:alert(1))');
     expect(html.toLowerCase()).not.toContain('javascript:');

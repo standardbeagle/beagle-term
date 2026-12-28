@@ -11,7 +11,7 @@
 //
 // Safety: after a look at a terminal at rest that has worked since the wait began, nobody is still waiting
 // (`no-look-misses-a-turn`); idle with no turn since is not what was waited for (`rest-alone-is-not-enough`).
-// The unprotected variant (unprotected/activity-wait.kdl) counts only the states the wait happens to see: statewalk check
+// The unprotected variant counts only the states the wait happens to see: statewalk check
 // finds wait, prompt, stop, look.
 model "activity-wait"
 fixture "claude-watched"
@@ -80,3 +80,33 @@ machine "Look" {
 
 invariant "no-look-misses-a-turn" "(look is Current and wait is Waiting and worked is Yes) => turn is Working"
 invariant "rest-alone-is-not-enough" "wait is Reached => worked is Yes"
+
+variant "unprotected" expect="no-look-misses-a-turn" description="a change counts only if the wait looked while the terminal was in another state - the rule before the terminal counted its changes" {
+    add "Wait.wait" kind="action" {
+        effect instance="seen" from="Yes" to="No"
+    }
+    change "Look.lookAndWaitOn" {
+        description "the wait looks: at rest, and it has never seen it otherwise"
+    }
+    change "Look.lookAndWaitOn" "requires" from="wait is Waiting and (turn is Working or worked is No)" to="wait is Waiting and turn is Rest and seen is No"
+    change "Look.lookAndEnd" {
+        description "the wait looks: at rest, and it has seen it work"
+    }
+    change "Look.lookAndEnd" "requires" from="wait is Waiting and turn is Rest and worked is Yes" to="wait is Waiting and turn is Rest and seen is Yes"
+    add "Look" {
+        action "lookAtWork" environment=#true description="the wait looks: the terminal works" {
+            move from="Due" to="Current"
+            move from="Current" to="Current"
+            roles "waiter"
+            requires "wait is Waiting and turn is Working" bound=#true
+            effect instance="seen" from="No" to="Yes"
+        }
+    }
+    add {
+        machine "Seen" {
+            state "No" initial=#true observe="(the wait has not looked while the terminal worked)"
+            state "Yes" observe="(it has)"
+            instance "seen"
+        }
+    }
+}

@@ -62,6 +62,18 @@ func formAnswer(actionID string, values map[string]any) string {
 
 const noEvents = `{"events":[]}`
 
+// foundAgents is a start.found answer listing these agents, after a source that has none of them.
+func foundAgents(commands ...string) string {
+	entries := []string{`{"id":"powershell:pwsh","source":"powershell","name":"PowerShell","command":"pwsh"}`}
+	state := "nothing"
+	for _, c := range commands {
+		state = "found"
+		entries = append(entries, `{"id":"agents:`+c+`","source":"agents","name":"The `+c+`","command":"`+c+`"}`)
+	}
+	return `{"runId":"s1","revision":2,"sources":[{"id":"powershell","state":"found"},{"id":"agents","state":"` + state +
+		`"}],"entries":[` + strings.Join(entries, ",") + `]}`
+}
+
 func newAgentHereT(t *testing.T, c caller, env map[string]string) (*agentHere, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	var out, errOut bytes.Buffer
@@ -74,6 +86,8 @@ func newAgentHereT(t *testing.T, c caller, env map[string]string) (*agentHere, *
 		errOut:       &errOut,
 		fetchTimeout: 10 * time.Second,
 		waitSeconds:  600,
+		home:         t.TempDir(),
+		goos:         "linux",
 	}, &out, &errOut
 }
 

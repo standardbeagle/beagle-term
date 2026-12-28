@@ -453,7 +453,12 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	// hook is its own process on its own connection, so they can land out of order; the daemon orders them by this,
 	// never by arrival (AgentLifecycle, AgentWork).
 	firedAt := time.Now().UnixMilli()
-	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
+	raw, err := readHookInput(in, hookInputLimit)
+	if err != nil {
+		// The event itself is still reported: it is what the dock's state is made of. Only its details are lost.
+		fmt.Fprintf(errOut, "bctl: activity hook %s: %v; reported without its details\n", event, err)
+		raw = nil
+	}
 	params := map[string]any{"processId": process, "at": firedAt}
 	if event == "stop" || event == "subagent-stop" {
 		if bg, ok := backgroundReportParams(process, strings.NewReader(string(raw))); ok {

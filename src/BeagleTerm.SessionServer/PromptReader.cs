@@ -12,6 +12,8 @@ internal enum PromptKind
     FolderTrust,
     /// <summary>Claude Code asks before it does one thing: run a command, change a file, start on a plan.</summary>
     Permission,
+    /// <summary>Claude Code asks about its own settings, such as setting up auto mode. It asks for no permission.</summary>
+    Setup,
 }
 
 /// <summary>One choice as the program offers it: its exact words, and the text it hangs under them.</summary>
@@ -31,9 +33,10 @@ internal sealed record ReadPrompt(PromptKind Kind, string Question, IReadOnlyLis
 ///
 /// <para>So it reads only menus it knows by shape, and only when the whole dialog is on the screen:</para>
 /// <list type="bullet">
-/// <item>Claude Code only: "Trust this folder?" and the "Do you want to …?" / "Would you like to …?" menus.</item>
+/// <item>Claude Code only: "Trust this folder?", the "Do you want to …?" / "Would you like to …?" menus, and the questions
+/// about its own setup listed in <see cref="SetupQuestions"/>.</item>
 /// <item>The menu is the last thing on the screen; below it come key hints and nothing else.</item>
-/// <item>A permission dialog is read from its own top edge down. The edge starts in the first column. Text inside a
+/// <item>A permission or setup dialog is read from its own top edge down. The edge starts in the first column. Text inside a
 /// dialog never does, so a command that prints a line of dashes cannot hide what stands above it.</item>
 /// <item>A dialog that says it left lines out, one with a choice that opens a text field, and one with characters that do
 /// not show (which can make a command read as another) are not read.</item>
@@ -45,6 +48,19 @@ internal static class PromptReader
     internal const string TrustYes = "Yes, I trust this folder";
     internal const string TrustNo = "No, exit";
 
+    /// <summary>
+    /// What Claude Code asks about its own setup and a menu can answer. Not here: "Teach auto mode about your environment?",
+    /// a form of switches, and the review of what it found, which saves rules for every session and is longer than the screen.
+    /// Nor "Switch to bypass permissions?": it ends all later questions, and nobody has captured what stands with it.
+    /// </summary>
+    private static readonly string[] SetupQuestions =
+    [
+        "Auto mode can learn your environment: set it up?",
+        "You already have auto-mode entries — add to them, or start fresh?",
+        "Use auto mode instead?",
+        "Make auto mode your default permission mode?",
+    ];
+
     private const int MaxDetailLines = 30;
     private const int MaxTrustLines = 12;
     private const int MaxChoices = 9;
@@ -53,10 +69,13 @@ internal static class PromptReader
 
     private static readonly Regex Pointer = R(@"^(\s*)[❯›](\s+)(?:(\d)\.\s+)?(\S.*)$");
     private static readonly Regex Numbered = R(@"^\s*(\d)\.\s+(\S.*)$");
-    /// <summary>One of the hints under a menu, "Esc to cancel · Tab to amend": each names a key first.</summary>
-    private static readonly Regex KeyHint = R(@"^\(?(?:(?:esc|enter|tab|shift|ctrl|alt|space)\b|[↑↓←→])", RegexOptions.IgnoreCase);
+    /// <summary>
+    /// One of the hints under a menu, "Esc to cancel · Tab to amend": each names a key first. An arrow that is no key ("↑/↓ to
+    /// navigate") stands for rows that are not shown: "↓ 3. Cancel", "↑ 10 more lines".
+    /// </summary>
+    private static readonly Regex KeyHint = R(@"^\(?(?:(?:esc|enter|tab|shift|ctrl|alt|space)\b|[↑↓←→][↑↓←→/ ]*to\b)", RegexOptions.IgnoreCase);
     private static readonly Regex Asks = R(@"^(?:Do you want to|Would you like to)\b.*\?$");
-    private static readonly Regex LeftOut = R(@"(?:…|\.{3})\s*\+?\d+ (?:more )?lines?\b|\+\d+ (?:more )?lines?\b|\bto expand\b|\btruncated\b", RegexOptions.IgnoreCase);
+    private static readonly Regex LeftOut = R(@"(?:…|\.{3})\s*\+?\d+ (?:more )?lines?\b|\+\d+ (?:more )?lines?\b|\bto expand\b|\btruncated\b|[↑↓]\s*\d+ more\b|\bneeds a taller window\b|\bprompt is waiting under this one\b", RegexOptions.IgnoreCase);
     private static readonly Regex Path = R(@"^(?:/|~(?:[/\\]|$)|[A-Za-z]:[\\/]|\\\\)");
 
     /// <summary>A link's words after a sentence: they lead nowhere outside the terminal.</summary>
@@ -86,7 +105,9 @@ internal static class PromptReader
         var labels = menu.Choices.Select(c => c.Label).ToList();
         if (labels.Any(l => l.StartsWith("Type ", StringComparison.OrdinalIgnoreCase))) return null;
         var trust = labels.Count == 2 && labels.Contains(TrustYes) && labels.Contains(TrustNo);
+        var setup = trust ? null : Setup(rows, menu);
         var asked = trust ? Trust(rows, menu.Start)
+            : setup is not null ? setup
             : menu.IsNumbered && labels[0].StartsWith("Yes", StringComparison.Ordinal) ? Permission(rows, menu.Start)
             : null;
         if (asked is not var (question, detail)) return null;
@@ -96,7 +117,7 @@ internal static class PromptReader
         foreach (var c in menu.Choices) text.Append("\n\u0001").Append(c.Label).Append('\u0002').Append(c.Note);
         if (text.Length > MaxChars) return null;
         if (!Shows(question) || !detail.All(Shows) || !menu.Choices.All(c => Shows(c.Label) && Shows(c.Note ?? ""))) return null;
-        return new ReadPrompt(trust ? PromptKind.FolderTrust : PromptKind.Permission, question, detail, menu.Choices, menu.Highlighted,
+        return new ReadPrompt(trust ? PromptKind.FolderTrust : setup is not null ? PromptKind.Setup : PromptKind.Permission, question, detail, menu.Choices, menu.Highlighted,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))));
     }
 
@@ -132,8 +153,8 @@ internal static class PromptReader
 
     private static Row RowOf(string line)
     {
-        if (line.Length >= 10 && line[0] is '─' or '━' or '╭' or '╰' or '┌' or '└'
-            && line.AsSpan(1).IndexOfAnyExcept("─━╮╯┐┘") < 0) return new Row(line, IsEdge: true);
+        if (line.Length >= 10 && line[0] is '─' or '━' or '▔' or '╭' or '╰' or '┌' or '└'
+            && line.AsSpan(1).IndexOfAnyExcept("─━▔╮╯┐┘") < 0) return new Row(line, IsEdge: true);
         if (line.Length >= 2 && line[0] is '│' or '|' && line[^1] == line[0]) line = " " + line[1..^1].TrimEnd();
         return new Row(line, IsEdge: false);
     }
@@ -199,6 +220,24 @@ internal static class PromptReader
                 ? (TrustQuestion, detail) : null;
         }
         return null;
+    }
+
+    /// <summary>A known question that is the first thing under the dialog's top edge, over one or more rows, and all that follows it.</summary>
+    private static (string Question, IReadOnlyList<string> Detail)? Setup(List<Row> rows, MenuRows menu)
+    {
+        if (!menu.IsNumbered) return null; // without numbers a choice that stands apart would not be missed
+        var at = menu.Start - 1;
+        while (at >= 0 && !rows[at].IsEdge) at--;
+        if (at < 0) return null; // its beginning is not on the screen
+        at++;
+        while (at < menu.Start && rows[at].IsBlank) at++;
+        var question = "";
+        for (; at < menu.Start && !rows[at].IsBlank && !SetupQuestions.Contains(question, StringComparer.Ordinal); at++)
+            question = (question + " " + rows[at].Text.Trim()).TrimStart();
+        if (!SetupQuestions.Contains(question, StringComparer.Ordinal)) return null;
+        var detail = rows.GetRange(at, menu.Start - at).Where(r => !r.IsBlank).Select(r => r.Text.Trim()).ToList();
+        return detail.Count <= MaxDetailLines && !detail.Any(d => LeftOut.IsMatch(d))
+            && !menu.Choices.Any(c => LeftOut.IsMatch(c.Label) || c.Note is { } note && LeftOut.IsMatch(note)) ? (question, detail) : null;
     }
 
     private static (string Question, IReadOnlyList<string> Detail)? Permission(List<Row> rows, int menu)

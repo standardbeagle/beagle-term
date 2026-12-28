@@ -42,6 +42,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     color: var(--fg-muted);
+    font-family: inherit;
     font-size: 0.8em;
     font-weight: 500;
     cursor: pointer;

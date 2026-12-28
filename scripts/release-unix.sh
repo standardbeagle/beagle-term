@@ -14,8 +14,7 @@
 # The app is self-contained: the archive carries the .NET runtime (and ASP.NET Core for the optional
 # beagle-web add-on), so the machine needs no .NET at all, and LocalSessionBridge starts the local daemon
 # through its apphost rather than `dotnet exec`. BEAGLE_SELF_CONTAINED=0 builds the framework-dependent
-# archive instead (needs the .NET 10 runtime with `dotnet` on PATH), for comparison. Windows stays
-# framework-dependent (Velopack). There is no self-update on Linux or macOS yet; a new version is a new
+# archive instead (needs the .NET 10 runtime with `dotnet` on PATH), for comparison. There is no self-update on Linux or macOS yet; a new version is a new
 # archive (install.sh re-run upgrades in place).
 set -euo pipefail
 

@@ -335,16 +335,16 @@
       },
       "PsBash.Core": {
         "type": "Transitive",
-        "resolved": "0.15.13",
-        "contentHash": "D4q35ZligxWDcHiZO2dJCyK7vklYwTHNdaAgXvpVhw2hgIUd/GEO6eIzuzdj9oLVZkrkWY4FD5+c1Wh8SY4gqg==",
+        "resolved": "0.15.18",
+        "contentHash": "E3g4ymDoY+PTjSHeRTWu7i9S8nDXUyJLQ8F8T2o98KL7o5O3qXkG7vRK5Xw5t5NrYUdScKTJIsJQEuLxuTZIuQ==",
         "dependencies": {
-          "PsBash.Transpiler": "0.15.13"
+          "PsBash.Transpiler": "0.15.18"
         }
       },
       "PsBash.Transpiler": {
         "type": "Transitive",
-        "resolved": "0.15.13",
-        "contentHash": "vlkGaLio6mNJQn/rPrLZG6aAdrk/Ip3J7sJ9IfeUiaAEjyYuv0v9mYzZjvwKccRP7PJb1uqmUCJOVR29sdfnkw==",
+        "resolved": "0.15.18",
+        "contentHash": "T23D2rcB7XJ6ZSrF928y8bsaDe2ZyHkH8uhrHU2XDpr7svBGS3zanPLosLgw09CHpwdNqz+C4gzEPcxfLe9xLA==",
         "dependencies": {
           "Parlot": "1.5.7"
         }
@@ -788,7 +788,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.PowerShell.SDK": "[7.6.11, )",
-          "PsBash.Core": "[0.15.13, )",
+          "PsBash.Core": "[0.15.18, )",
           "StandardBeagle.Strata.Adapters.PSObject": "[0.1.0-alpha.6, )",
           "StandardBeagle.Strata.Css": "[0.1.0-alpha.6, )",
           "StandardBeagle.Strata.Properties.Styling": "[0.1.0-alpha.6, )"

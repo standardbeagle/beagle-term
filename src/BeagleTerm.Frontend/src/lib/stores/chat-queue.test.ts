@@ -45,6 +45,13 @@ describe('parseChatQueue', () => {
     ]);
   });
 
+  it('reads why a thread cannot start yet', () => {
+    const q = parseChatQueue({ items: [
+      { id: 'm', text: 'x', state: 'moving', waiting: '2 of 2 agents running' }, { id: 'n', text: 'y', state: 'moving', waiting: null }
+    ] })!;
+    expect(q.items.map((i) => i.waiting)).toEqual(['2 of 2 agents running', undefined]);
+  });
+
   it('reads a message on its way to a thread, and the threads the chat started', () => {
     const q = parseChatQueue({
       items: [{ id: 'm', text: 'x', state: 'moving', thread: { cwd: '/w', branch: 'thread/m', uncommitted: 2 } }, { id: 'n', text: 'y', state: 'moving' }],
@@ -84,6 +91,14 @@ describe('parseChatQueue', () => {
     const q = parseChatQueue({ items: [{ id: '', text: 'x' }, { text: 'no id' }, { id: 'ok', text: 't', state: 'bogus' }] });
     expect(q?.items).toEqual([{ id: 'ok', text: 't', state: 'queued', createdAt: 0, interrupt: false, threadReady: false }]);
     expect(q?.paused).toBeNull();
+  });
+
+  it('reads that the prompts are not on disk, and leaves it out otherwise', () => {
+    expect(parseChatQueue({ items: [], notSaved: true })?.notSaved).toBe(true);
+    expect(parseChatQueue({ items: [], notSaved: false })).not.toHaveProperty('notSaved');
+    expect(parseChatQueue({ items: [], saveProblem: 'the disk is full', canSendUnsaved: true }))
+      .toMatchObject({ saveProblem: 'the disk is full', canSendUnsaved: true });
+    expect(parseChatQueue({ items: [], saveProblem: null, canSendUnsaved: false })).not.toHaveProperty('canSendUnsaved');
   });
 
   it('reads the item the daemon just sent', () => {
@@ -127,5 +142,12 @@ describe('chipLabel', () => {
   it('shows the first line, trimmed', () => {
     expect(chipLabel('  hello\nworld ')).toBe('hello');
     expect(chipLabel('x'.repeat(100), 10)).toBe('xxxxxxxxx…');
+  });
+
+  it('reads the title of a message that looks separate, and nothing else for it', () => {
+    const read = (suggested: unknown) => parseChatQueue({ items: [{ id: 'a', text: 't', state: 'queued', suggested }] })!.items[0].suggested;
+    expect(read('Release changelog')).toBe('Release changelog');
+    expect(read('')).toBeUndefined();
+    expect(read({})).toBeUndefined();
   });
 });

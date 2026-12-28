@@ -34,7 +34,9 @@ internal sealed class BuildStatusHandler : IMessageHandler
     {
         _sender = sender;
         _askDaemon = askDaemon;
-        _app = app ?? BuildInfo.Of(System.Reflection.Assembly.GetEntryAssembly() ?? typeof(BuildStatusHandler).Assembly);
+        // The web host's own assembly carries no channel; the window's, which it runs on, does.
+        var window = typeof(BuildStatusHandler).Assembly;
+        _app = app ?? BuildInfo.Of(System.Reflection.Assembly.GetEntryAssembly() ?? window) with { Channel = BuildInfo.Of(window).Channel };
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register) => register(Method, HandleAsync);

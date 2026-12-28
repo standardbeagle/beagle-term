@@ -21,7 +21,7 @@ export default async (d) => {
   await page.goto(d.env.UPSTREAM_URL, {waitUntil: 'load', timeout: 180_000});
   await d.sleep(8000);
   d.mark('before');
-  await stackSh('beaglectl shutdown announce --immediately --reason "demo restart"').catch((e) => console.log('  announce:', e.message));
+  await stackSh('bctl shutdown announce --immediately --reason "demo restart"').catch((e) => console.log('  announce:', e.message));
   const note = page.locator('[data-testid^="surface-beagle-autocontinue-"]').first();
   const came = await note.waitFor({timeout: 90_000}).then(() => true).catch(() => false);
   d.mark('after-live');

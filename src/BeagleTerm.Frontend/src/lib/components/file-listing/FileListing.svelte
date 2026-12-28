@@ -16,8 +16,8 @@
   import { getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parentDirectory } from '$lib/utils/host-path';
   import DropZone from '../DropZone.svelte';
-  import { ObjectRowActions, rowPath } from '../object-row-actions.svelte';
-  import { humanSize, primaryAction, summarize, type FileEntry, type SortKey } from './file-entry';
+  import { ObjectRowActions } from '../object-row-actions.svelte';
+  import { humanSize, primaryAction, rowPath, summarize, type FileEntry, type SortKey } from './file-entry';
   import { FileListingState } from './file-listing-state.svelte';
   import { FILE_VIEW_MODES, ListingViewMode, fileViewModeStore } from './file-view-mode.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
@@ -44,19 +44,22 @@
     inViewer?: boolean;
     /** Where a file's View goes instead of the viewer overlay (a folder viewer panel opens it in a panel beside it). */
     onView?: (path: string) => void;
+    /** Reads the folder again after an upload into it (the file viewer's folder). Without it, what was sent joins the rows. */
+    onUploaded?: () => void;
     /** Rows drawn struck through, with `markedLabel` as their tooltip (an X-ray stage's dropped samples). */
     markedIds?: ReadonlySet<string>;
     markedLabel?: string;
   }
 
-  let { objects, sessionManagerId, viewKey, inViewer = false, onView, markedIds, markedLabel }: Props = $props();
+  let { objects, sessionManagerId, viewKey, inViewer = false, onView, onUploaded, markedIds, markedLabel }: Props = $props();
 
   const rowActions = new ObjectRowActions(() => sessionManagerId, () => inViewer, () => onView);
   const ls = new FileListingState(
     () => objects,
     () => sessionManagerId ?? rowActions.producingSessionManagerId(),
     () => ({ ids: markedIds, label: markedLabel }),
-    () => (inViewer ? 'listing' : undefined)
+    () => (inViewer ? 'listing' : undefined),
+    () => viewKey
   );
 
   const pop = new FilePopovers();
@@ -111,6 +114,19 @@
   let longHidesSort = $state(false);
   const dropLabel = $derived(getDropZoneLabel(undefined, uploadTarget));
 
+  /** Sends files to the folder shown, and shows them in it once they are there. */
+  async function uploadHere(send: (targetDir: string) => Promise<string[]>) {
+    // Taken now: the user may open another folder while the files go.
+    const [target, listed] = [uploadTarget, uploadTarget === listedDirectory];
+    const origin = ls.uploadOrigin(rowActions.producingSessionManagerId());
+    const names = await send(target);
+    if (!names.length) return;
+    if (listed && onUploaded) {
+      onUploaded();
+      await ls.readOpenAgain(names, origin);
+    } else await ls.showUploaded(target, names, listed, origin);
+  }
+
   function hasFiles(event: DragEvent): boolean {
     return !!event.dataTransfer?.types.includes('Files');
   }
@@ -135,7 +151,7 @@
     // a listing means THIS directory.
     event.stopPropagation();
     dropDepth = 0;
-    rowActions.drop(event, uploadTarget);
+    void uploadHere((dir) => rowActions.drop(event, dir));
   }
 
   /** "Open" from a folder's menu: expand in place, step into it, or open the next column. */
@@ -211,7 +227,7 @@
   <div class="fl-toolbar">
     {#if listedDirectory}<span class="fl-path" title={listedDirectory}>{listedDirectory}</span>{/if}
     <span class="fl-summary" data-testid="file-listing-summary">
-      {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files} · {/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes} ({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
+      {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files}{' '}·{' '}{/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes}{' '}({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
     </span>
     <span class="fl-spacer"></span>
     {#if hasServeEntries(listingServe)}
@@ -224,9 +240,9 @@
         title="Actions for {listedDirectory}" onclick={openActionsMenu}>⚡ Actions ▸</button>
     {/if}
     {#if isRemote}
-      <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('files', uploadTarget)}
+      <button type="button" class="fl-tool transfer-action" onclick={() => uploadHere((dir) => rowActions.pickAndUpload('files', dir))}
         title="Upload files from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload files</button>
-      <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('folders', uploadTarget)}
+      <button type="button" class="fl-tool transfer-action" onclick={() => uploadHere((dir) => rowActions.pickAndUpload('folders', dir))}
         title="Upload folders from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload folder</button>
     {/if}
     {#if mode !== 'long' || longHidesSort}

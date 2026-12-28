@@ -102,6 +102,42 @@ describe('fileTreeStore watch lifecycle', () => {
     expect(mockSend.mock.calls.filter(([t]) => t === 'filetree:unwatch')).toHaveLength(1);
   });
 
+  describe('two listings of one directory, answered in the other order', () => {
+    const file = (name: string): FileTreeEntry => ({ name, path: `${DIR}/${name}`, kind: 'file', size: 0, mtime: '' });
+    const names = () => fileTreeStore.getEntries(SM, DIR)?.map((e) => e.name);
+    function askTwice() {
+      const asked = [fileTreeStore.list(SM, DIR), fileTreeStore.list(SM, DIR)];
+      const ids = mockSend.mock.calls.filter(([t]) => t === 'filetree:list').map((c) => (c[1] as { correlationId: string }).correlationId);
+      const answer = (i: number, reply: { entries?: FileTreeEntry[]; error?: string }) =>
+        emit('filetree:listResult', { correlationId: ids[i], sessionManagerId: SM, path: DIR, ...reply });
+      return { asked, answer };
+    }
+
+    it('keeps the newer one', async () => {
+      const { asked, answer } = askTwice();
+      answer(1, { entries: [file('a'), file('made-since')] });
+      answer(0, { entries: [file('a')] });
+      await Promise.all(asked);
+      expect(names()).toEqual(['a', 'made-since']);
+    });
+
+    it('an older one that failed does not cover the newer one with an error', async () => {
+      const { asked, answer } = askTwice();
+      answer(1, { entries: [file('a')] });
+      answer(0, { error: 'Access denied' });
+      await Promise.all(asked);
+      expect(fileTreeStore.getError(SM, DIR)).toBeNull();
+    });
+
+    it('takes the older one when the newer one failed', async () => {
+      const { asked, answer } = askTwice();
+      answer(1, { error: 'busy' });
+      answer(0, { entries: [file('a')] });
+      await Promise.all(asked);
+      expect(names()).toEqual(['a']);
+    });
+  });
+
   it('abandon cancels a pending list and prunes, but never touches a live watcher', async () => {
     // Collapse-before-watch path: a list is in flight, no watch was ever issued.
     const promise = fileTreeStore.list(SM, DIR);

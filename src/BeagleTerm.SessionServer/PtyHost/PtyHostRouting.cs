@@ -9,19 +9,29 @@ namespace BeagleTerm.SessionServer.PtyHost;
 /// <summary>
 /// Whether this daemon's terminals live in the PTY host, and the one connection to it
 /// (docs/design/live-upgrade.md §10). On by default on Windows for the real daemon (the only way its
-/// terminals can outlive it); off elsewhere, where descriptor passing does the same job, unless
-/// <c>BEAGLE_PTY_HOST=on</c>. <c>BEAGLE_PTY_HOST=off</c> turns it off. A daemon that cannot reach or
+/// terminals can outlive it). On Linux, where a terminal moves by its descriptor, it is by default for the pipes
+/// processes only (<see cref="Options.Terminals"/>): a <c>/claude</c> chat then goes on through a live upgrade.
+/// <c>BEAGLE_PTY_HOST=on</c> sends everything there, <c>BEAGLE_PTY_HOST=off</c> nothing. A daemon that cannot reach or
 /// start a host, or finds one it cannot drive, spawns its terminals itself exactly as before.
 /// </summary>
 internal static class PtyHostRouting
 {
     internal const string EnvVar = "BEAGLE_PTY_HOST";
     internal const string PipeEnvVar = "BEAGLE_PTY_HOST_PIPE";
-    internal const string HostDirName = "ptyhost";
+    internal const string HostDirName = BeagleTermPaths.PtyHostFolderName;
     internal const string HostDll = "BeagleTerm.PtyHost.dll";
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
+        /// <summary>
+        /// Where the copies the host runs from are kept. The lock and the log stay in <see cref="InstallRoot"/>: a host an
+        /// earlier build started is found by its lock there, and may run for months.
+        /// </summary>
+        public string CopiesRoot { get; init; } = InstallRoot;
+
+        /// <summary>Terminals go there too; false: only pipes processes, and where there is no host to be had nobody is told.</summary>
+        public bool Terminals { get; init; } = true;
+
         /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
         public string? PlainName { get; init; }
 
@@ -36,28 +46,40 @@ internal static class PtyHostRouting
     private static DateTime _retryAfter;
     private static Timer? _logCheck;
 
+    /// <summary>Anything goes to the host.</summary>
     public static bool Enabled => Volatile.Read(ref _options) is not null;
+    /// <summary>Terminals do.</summary>
+    public static bool TakesTerminals => Current is { Terminals: true };
     public static Options? Current => Volatile.Read(ref _options);
 
     /// <summary>The options the real daemon runs with, or null when the host is off for it.</summary>
     public static Options? FromEnvironment()
     {
         var setting = Environment.GetEnvironmentVariable(EnvVar)?.Trim().ToLowerInvariant();
-        var on = setting switch
+        var sourceDir = Path.Combine(AppContext.BaseDirectory, HostDirName);
+        bool? terminals = setting switch
         {
-            "off" or "0" or "false" => false,
+            "off" or "0" or "false" => null,
             "on" or "1" or "true" => true,
-            _ => OperatingSystem.IsWindows(),
+            _ when OperatingSystem.IsWindows() => true,
+            // The self-contained payload has no host.
+            _ when OperatingSystem.IsLinux() && File.Exists(Path.Combine(sourceDir, HostDll)) => false,
+            _ => null,
         };
-        if (!on) return null;
+        if (terminals is not { } withTerminals) return null;
         var installRoot = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
         var name = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
             ? p
             : PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName);
         // A given name too: a plain one is resolved here, once, and not by each side under its own TMPDIR.
         var pipe = HostPipeEndpoint.For(name);
-        return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
-            Path.Combine(installRoot, "ptyhost.log"), []) { PlainName = pipe == name ? null : name };
+        return new Options(pipe, sourceDir, installRoot,
+            Path.Combine(installRoot, "ptyhost.log"), [])
+        {
+            Terminals = withTerminals,
+            PlainName = pipe == name ? null : name,
+            CopiesRoot = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
+        };
     }
 
     /// <summary>Turns routing on (or off, with null). Drops a connection to a different host.</summary>
@@ -73,7 +95,7 @@ internal static class PtyHostRouting
             _client = null;
             _ = c.DisposeAsync().AsTask();
         }
-        if (options is not null) ServerLog.Log($"ptyhost: terminals go to the PTY host at {options.PipeName}");
+        if (options is not null) ServerLog.Log($"ptyhost: {(options.Terminals ? "terminals" : "pipes processes")} go to the PTY host at {options.PipeName}");
     }
 
     /// <summary>
@@ -93,17 +115,76 @@ internal static class PtyHostRouting
         }
     }
 
+    private static readonly Lock TroubleLock = new();
+    private static Action<string?>? _trouble;
+    /// <summary>What was last found, whether anyone was told or not: crash recovery finds a host of another version before a listener is there.</summary>
+    private static string? _standing;
+    private static int _failures;
+
+    /// <summary>
+    /// Who is told that new terminals can't go to the host, in the user's words (<see cref="PtyHostTrouble"/>), and with null that
+    /// they can. Told at once what was found before it listened.
+    /// </summary>
+    /// <param name="notLooked">Told instead when nothing was found yet: a notice still there is a previous server's, whose cause may
+    /// be gone. The first terminal finds out. Without it that is told as null.</param>
+    internal static void ReportTo(Action<string?>? trouble, Action? notLooked = null)
+    {
+        lock (TroubleLock)
+        {
+            _trouble = trouble;
+            if (_client is { IsClosed: false }) trouble?.Invoke(null);
+            else if (TakesTerminals && _standing is { } said) trouble?.Invoke(said);
+            else if (notLooked is not null) notLooked();
+            else trouble?.Invoke(null);
+        }
+    }
+
+    private static void Failed(Exception why)
+    {
+        lock (TroubleLock)
+        {
+            if (PtyHostTrouble.Explain(why, ++_failures) is not { } said) return;
+            _standing = said;
+            if (TakesTerminals) _trouble?.Invoke(said);
+        }
+    }
+
+    /// <summary>For whoever could not pass it on the first time.</summary>
+    private static void SayAgain()
+    {
+        lock (TroubleLock) { if (TakesTerminals && _standing is { } said) _trouble?.Invoke(said); }
+    }
+
+    /// <summary>The one way a connection becomes the daemon's own: from here on new terminals go to the host again.</summary>
+    private static PtyHostClient Took(PtyHostClient client)
+    {
+        lock (TroubleLock)
+        {
+            _client = client;
+            _retryAfter = DateTime.MinValue;
+            _failures = 0;
+            _standing = null;
+            _trouble?.Invoke(null);
+        }
+        return client;
+    }
+
+    /// <summary>Not tried now: a start failed a moment ago, or the host that runs is one this process will never speak to.</summary>
+    private static bool Resting => DateTime.UtcNow < _retryAfter;
+
     /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
     public static async Task<PtyHostClient?> GetAsync(CancellationToken ct)
     {
         var options = Current;
         if (options is null) return null;
         if (_client is { IsClosed: false } live) return live;
-        if (DateTime.UtcNow < _retryAfter) return null;
+        if (Resting) { SayAgain(); return null; }
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_client is { IsClosed: false } again) return again;
+            // The start this waited for failed: its answer is this one's too, and not a second failure.
+            if (Resting) return null;
             try
             {
                 var client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false);
@@ -114,8 +195,7 @@ internal static class PtyHostRouting
                 }
                 if (client is null) throw new TimeoutException("the PTY host did not come up");
                 ServerLog.Log($"ptyhost: connected to pid {client.HostPid} (protocol {client.Protocol}; features {string.Join(",", client.Features)})");
-                _client = client;
-                return client;
+                return Took(client);
             }
             catch (PtyHostIncompatibleException ex)
             {
@@ -123,12 +203,14 @@ internal static class PtyHostRouting
                 // it has; this daemon spawns its own, which a stop then hands to the ledger.
                 ServerLog.Log($"ptyhost: {ex.Message}; spawning terminals directly");
                 _retryAfter = DateTime.MaxValue;
+                Failed(ex);
                 return null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 ServerLog.Log($"ptyhost: unavailable ({ex.GetType().Name}: {ex.Message}); spawning terminals directly for 30s");
                 _retryAfter = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+                Failed(ex);
                 return null;
             }
         }
@@ -151,7 +233,7 @@ internal static class PtyHostRouting
             if (_client is { IsClosed: false } live && live.PipeName == pipeName) return live;
             var client = await ConnectWithRetryAsync(pipeName, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false)
                 ?? throw new IOException("the PTY host holding the handed-over terminals did not answer");
-            if (Current is { } options && (options.PipeName == pipeName || options.PlainName == pipeName)) _client = client;
+            if (Current is { } options && (options.PipeName == pipeName || options.PlainName == pipeName)) Took(client);
             return client;
         }
         finally
@@ -173,8 +255,15 @@ internal static class PtyHostRouting
         {
             if (SilentForTests?.Invoke() == true) return null;
             if (_client is { IsClosed: false } live) return live;
-            try { return _client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false); }
-            catch (PtyHostIncompatibleException) { _retryAfter = DateTime.MaxValue; return null; }
+            // Asking a host that is not there takes half a second, which on Linux every start would wait for.
+            if (!options.Terminals && !HostRuns()) return null;
+            try { return await ConnectToRunningAsync(options, ct).ConfigureAwait(false) is { } running ? Took(running) : null; }
+            catch (PtyHostIncompatibleException ex)
+            {
+                _retryAfter = DateTime.MaxValue;
+                Failed(ex);
+                return null;
+            }
         }
         finally { Gate.Release(); }
     }
@@ -228,17 +317,27 @@ internal static class PtyHostRouting
 
     /// <summary>
     /// Starts a host from a copy of this build's host binaries OUTSIDE the install directory
-    /// (<c>&lt;data&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
+    /// (<c>&lt;program copies&gt;/ptyhost/&lt;content hash&gt;/</c>): an installer renames the app directory under a
     /// running host, and a host must never run from the directory the next install deletes.
     /// </summary>
     internal static void Start(Options options)
     {
-        var dir = Install(options);
+        // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
+        var dir = MakeReady(options, sweepFormer: OperatingSystem.IsWindows());
         var psi = StartInfo(options, dir, PathSettings.Current);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>The copy to run the host from, with the folder of its lock and log there. Clears the copies earlier builds kept in that folder.</summary>
+    internal static string MakeReady(Options options, bool sweepFormer)
+    {
+        var dir = Install(options);
+        if (sweepFormer) ServerImage.SweepFormer(options.InstallRoot, options.CopiesRoot, m => ServerLog.Log(m));
+        Directory.CreateDirectory(options.InstallRoot); // after the sweep, which removes the folder when only copies were in it
+        return dir;
     }
 
     /// <summary>
@@ -286,7 +385,7 @@ internal static class PtyHostRouting
     }
 
     /// <summary>Copies the host binaries to their content-addressed directory (once per distinct build of the host).</summary>
-    internal static string Install(Options options)
+    internal static string Install(Options options, ProgramCopy.Steps? steps = null)
     {
         var source = options.SourceDir;
         if (!File.Exists(Path.Combine(source, HostDll)))
@@ -294,6 +393,7 @@ internal static class PtyHostRouting
         var files = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
             .Where(f => !f.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
             .Select(f => Path.GetRelativePath(source, f).Replace('\\', '/'))
+            .Where(f => !ProgramCopy.IsOwnFile(f))
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -303,60 +403,14 @@ internal static class PtyHostRouting
             sha.AppendData(File.ReadAllBytes(Path.Combine(source, rel)));
         }
         var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
-        var target = Path.Combine(options.InstallRoot, hash);
-        if (File.Exists(Path.Combine(target, HostDll))) return target;
+        var target = Path.Combine(options.CopiesRoot, hash);
+        if (ProgramCopy.IsWhole(target, source, files)) return target;
 
-        Directory.CreateDirectory(options.InstallRoot);
-        var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
-        try
-        {
-            foreach (var rel in files)
-            {
-                var to = Path.Combine(staging, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(Path.Combine(source, rel), to);
-            }
-            MoveIntoPlace(staging, target);
-        }
-        finally
-        {
-            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { }
-        }
+        Directory.CreateDirectory(options.CopiesRoot);
+        var staging = Path.Combine(options.CopiesRoot, $".staging-{Environment.ProcessId}-" + Guid.NewGuid().ToString("N")[..8]);
+        ProgramCopy.Make(source, files, HostDll, target, staging, m => ServerLog.Log($"ptyhost: {m}"), steps: steps);
         ServerLog.Log($"ptyhost: installed host binaries to {target}");
         return target;
-    }
-
-    /// <summary>How long a just-copied host directory may stay locked before the install gives up.</summary>
-    internal static readonly TimeSpan MoveRetryBudget = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// Renames the staged copy into place. On Windows the rename of binaries copied a moment ago is refused
-    /// (<c>Access to the path '.staging-…' is denied</c>) while something still has one of them open — the virus
-    /// scanner reading every new DLL is the usual holder, and every build's host is new to it — so a refused rename
-    /// is tried again for a few seconds before the install fails. Another start that put the same copy in place
-    /// first is a success, not a failure.
-    /// </summary>
-    private static void MoveIntoPlace(string staging, string target)
-    {
-        var sw = Stopwatch.StartNew();
-        var pause = TimeSpan.FromMilliseconds(100);
-        while (true)
-        {
-            if (File.Exists(Path.Combine(target, HostDll))) return; // another start won the race
-            try
-            {
-                Directory.Move(staging, target);
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (File.Exists(Path.Combine(target, HostDll))) return;
-                if (sw.Elapsed >= MoveRetryBudget) throw;
-                ServerLog.Log($"ptyhost: installing the host binaries was refused ({ex.GetType().Name}); retrying");
-                Thread.Sleep(pause);
-                if (pause < TimeSpan.FromSeconds(1)) pause *= 2;
-            }
-        }
     }
 
     private static string Muxer()
@@ -387,6 +441,9 @@ internal static class PtyHostRouting
         _client = null;
         Volatile.Write(ref _options, null);
         _retryAfter = DateTime.MinValue;
+        _trouble = null;
+        _standing = null;
+        _failures = 0;
         if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
     }
 }

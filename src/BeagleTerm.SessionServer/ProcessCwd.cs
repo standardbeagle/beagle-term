@@ -19,6 +19,9 @@ internal interface IProcessCwdReader
     /// asks the tty, <see cref="PtyScreenOwners"/>) or where there is none.
     /// </summary>
     int? ForegroundChildOf(int rootPid);
+
+    /// <summary>The process's whole command line, program first, or null where it cannot be read. It can hold a secret: never logged.</summary>
+    IReadOnlyList<string>? ArgvOf(int pid) => null;
 }
 
 /// <summary>
@@ -119,6 +122,18 @@ internal sealed class LinuxProcessCwd : IProcessCwdReader
     }
 
     public int? ForegroundChildOf(int rootPid) => null;
+
+    public IReadOnlyList<string>? ArgvOf(int pid)
+    {
+        if (pid <= 0) return null;
+        try
+        {
+            // An empty argument is an argument; only the end's terminators (and the padding of a renamed process) are not.
+            var text = File.ReadAllText($"/proc/{pid.ToString(System.Globalization.CultureInfo.InvariantCulture)}/cmdline").TrimEnd('\0');
+            return text.Length > 0 ? text.Split('\0') : null;
+        }
+        catch (Exception) { return null; }
+    }
 }
 
 /// <summary>
@@ -197,6 +212,53 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(nint process, int infoClass, ref ProcessBasicInformation info, int size, out int returned);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(nint process, int infoClass, nint info, int size, out int returned);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CommandLineToArgvW(string commandLine, out int count);
+
+    [DllImport("kernel32.dll")]
+    private static extern nint LocalFree(nint memory);
+
+    private const int ProcessCommandLineInformation = 60;
+
+    /// <summary>
+    /// The command line as the kernel copies it out of the process (<c>ProcessCommandLineInformation</c>, Windows 8.1+): no
+    /// memory of the process is read, so it needs no more than the right to ask, and a 32-bit process answers too.
+    /// </summary>
+    public IReadOnlyList<string>? ArgvOf(int pid)
+    {
+        if (pid <= 0 || !OperatingSystem.IsWindows()) return null;
+        var process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (process == 0) return null;
+        nint buffer = 0, words = 0;
+        try
+        {
+            // A UNICODE_STRING (at most 32767 characters) followed by its text.
+            const int size = 16 + MaxPathBytes + 2;
+            buffer = Marshal.AllocHGlobal(size);
+            if (NtQueryInformationProcess(process, ProcessCommandLineInformation, buffer, size, out _) != 0) return null;
+            var bytes = (ushort)Marshal.ReadInt16(buffer);
+            var text = Marshal.ReadIntPtr(buffer, nint.Size == 8 ? 8 : 4);
+            if (bytes < 2 || text == 0) return null;
+            var line = Marshal.PtrToStringUni(text, bytes / 2);
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            words = CommandLineToArgvW(line, out var count);
+            if (words == 0 || count <= 0) return null;
+            var argv = new string[count];
+            for (var i = 0; i < count; i++) argv[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(words, i * nint.Size)) ?? "";
+            return argv;
+        }
+        catch (Exception) { return null; }
+        finally
+        {
+            if (words != 0) LocalFree(words);
+            if (buffer != 0) Marshal.FreeHGlobal(buffer);
+            CloseHandle(process);
+        }
+    }
 
     public string? CwdOf(int pid)
     {

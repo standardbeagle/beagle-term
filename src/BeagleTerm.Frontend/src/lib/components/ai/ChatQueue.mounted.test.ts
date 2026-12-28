@@ -75,11 +75,31 @@ describe('ChatQueue', () => {
     expect(ops).toEqual([{ op: 'edit', itemId: 'a', text: 'first, revised' }]);
   });
 
-  it('says why a paused queue is paused, with Resume', () => {
+  it('says how many prompts wait and why, with Continue', () => {
     const { el, ops } = render({ items: [item('a', 'first')], paused: 'You stopped the turn.', heldForUpgrade: false, interrupting: null, threads: [], telling: false });
     expect(el.querySelector('[data-testid="chat-queue-paused"]')?.textContent).toContain('You stopped the turn.');
-    button(el, 'Resume').click();
+    expect(el.querySelector('.queue-count')?.textContent).toBe('1 prompt waiting');
+    button(el, 'Continue').click();
     expect(ops).toEqual([{ op: 'resume' }]);
+  });
+
+  it('says that prompts are not on disk, and stops saying it once they are', () => {
+    const queue = { items: [item('a', 'first')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    expect(render({ ...queue, notSaved: true }).el.querySelector('[data-testid="chat-queue-not-saved"]')?.textContent)
+      .toContain("aren't saved to disk yet");
+    if (mounted) unmount(mounted);
+    host?.remove();
+    expect(render(queue).el.querySelector('[data-testid="chat-queue-not-saved"]')).toBeNull();
+  });
+
+  it('says why nothing can be saved, and lets the user send anyway', () => {
+    const { el, ops } = render({
+      items: [item('a', 'first')], paused: 'The queue could not be saved, so nothing was sent.', heldForUpgrade: false, interrupting: null,
+      threads: [], telling: false, notSaved: true, saveProblem: 'the disk is full', canSendUnsaved: true
+    });
+    expect(el.querySelector('[data-testid="chat-queue-not-saved"]')?.textContent).toContain('the disk is full');
+    button(el, 'Send anyway').click();
+    expect(ops).toEqual([{ op: 'sendUnsaved' }]);
   });
 
   it('offers Resend and Discard for an item whose delivery is uncertain, never Send now', () => {
@@ -106,6 +126,15 @@ describe('ChatQueue', () => {
     expect(el.querySelector('.queue-count')?.textContent).toBe('1 queued');
     button(el, 'New thread').click();
     expect(asked).toEqual(['a']);
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'm' }]);
+  });
+
+  it('says why a message still waits for its thread, and Undo sends it here', () => {
+    const waiting = { ...item('m', 'moving on', 'moving'), waiting: '2 of 2 agents running' };
+    const { el, ops } = render({ items: [waiting], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('when there is room: 2 of 2 agents running');
+    expect(el.textContent).not.toContain('Starting its own thread');
     button(el, 'Undo').click();
     expect(ops).toEqual([{ op: 'threadUndo', itemId: 'm' }]);
   });
@@ -162,5 +191,25 @@ describe('ChatQueue', () => {
       expect(el.textContent).toContain('No files changed.');
       expect(el.textContent).not.toContain('Review changes');
     });
+  });
+
+  it('says which waiting message looks separate, and leaves the choice to the user', () => {
+    const queue = { items: [{ ...item('a', 'write a changelog'), suggested: 'Release changelog' }, item('b', 'second')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    const started: string[] = [];
+    const { el, ops } = render(queue, null, { onNewThread: (id: string) => started.push(id) });
+    const chips = el.querySelectorAll('[data-testid="chat-queue-item"]');
+    expect(chips[0].textContent).toContain('Looks separate: Release changelog');
+    expect(chips[1].textContent).not.toContain('Looks separate');
+    button(el, 'New thread').click();
+    button(el, 'Keep here').click();
+    expect(started).toEqual(['a']);
+    expect(ops).toEqual([{ op: 'keepHere', itemId: 'a' }]);
+  });
+
+  it('says why a message moved by itself, with Undo', () => {
+    const { el, ops } = render({ items: [{ ...item('a', 'write a changelog', 'moving'), auto: 'Release changelog' }], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('Looks separate: Release changelog. Starting its own thread');
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'a' }]);
   });
 });

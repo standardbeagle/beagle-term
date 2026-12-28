@@ -7,7 +7,7 @@ import {
   hostLabelPattern, foregroundHostLabel, closeAllSessions,
 } from '../fixtures/index';
 import { runLeader } from '../fixtures/leader';
-import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';
+import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock, dockOpen } from '../fixtures/dock';
 
 /**
  * Docking a started process to the right rail.
@@ -228,8 +228,8 @@ test.describe('Process docking', () => {
 
     // Into the dock: the most recently docked card has the keyboard.
     await page.keyboard.press('Control+Shift+F');
-    const frontCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`);
-    const firstCard = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`);
+    const frontCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`));
+    const firstCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`));
     await expect(frontCard).toBeFocused({ timeout: 5_000 });
     await expect(frontCard).toHaveAttribute('tabindex', '0');
     await expect(firstCard).toHaveAttribute('tabindex', '-1');

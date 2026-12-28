@@ -208,7 +208,7 @@ function createRailStore() {
     get lensRequest() {
       return lensRequest;
     },
-    /** Show a rail lens ('inbox' | 'sessions' | 'projects' | 'backlog' | 'fleet'), expanding the rail. */
+    /** Show a rail lens ('inbox' | 'sessions' | 'projects' | 'fleet'), expanding the rail. */
     showLens(id: string) {
       lensRequest = { id, seq: ++lensRequestSeq };
     },

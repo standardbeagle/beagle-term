@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   againstLabel, canSubmit, carryDrafts, collectRoundAnswers, defaultsText, expiresIn, initialDrafts, moveRank, parseRound,
-  parseRoundDiff, toggleChoice
+  parseRoundDiff, roundFingerprint, toggleChoice
 } from './post-round';
 import { renderNoticeMarkdown } from './markdown';
 
@@ -42,6 +42,32 @@ describe('post-round', () => {
     d = { ...d, env: toggleChoice(r.questions[0], d.env, 'prod'), order: moveRank(d.order, 1, 0) };
     expect(canSubmit(r, d)).toBe(true);
     expect(collectRoundAnswers(r, d)).toEqual({ env: { choices: ['prod'], text: null }, order: { choices: ['b', 'a'], text: null } });
+  });
+
+  it('sends no optional ranking the user left as it was given', () => {
+    const r = parseRound({ ...wire, questions: [{ ...wire.questions[2], required: false }] })!;
+    const d = initialDrafts(r);
+    expect(collectRoundAnswers(r, d)).toEqual({});
+    expect(collectRoundAnswers(r, { order: moveRank(d.order, 1, 0) })).toEqual({ order: { choices: ['b', 'a'], text: null } });
+    // The program changed its order: the ranking follows, and is still nobody's answer.
+    const turned = parseRound({ ...wire, questions: [{ ...wire.questions[2], required: false, options: [{ id: 'b', label: 'B' }, { id: 'a', label: 'A' }] }] })!;
+    expect(collectRoundAnswers(turned, carryDrafts(d, r, turned))).toEqual({});
+  });
+
+  it('drops words whose field an update took away, and notices an update of the text above the questions', () => {
+    const r = parseRound(wire)!;
+    const [env] = wire.questions;
+    const closed = parseRound({ ...wire, questions: [{ ...env, freeText: false }] })!;
+    expect(carryDrafts({ ...initialDrafts(r), env: { choices: ['prod'], text: 'at noon' } }, r, closed).env).toEqual({ choices: ['prod'], text: '' });
+    expect(roundFingerprint({ title: 'Deploy', body: 'to staging' }, r)).not.toBe(roundFingerprint({ title: 'Deploy', body: 'to production' }, r));
+  });
+
+  it('sends what the user wrote with the option they chose, or alone', () => {
+    const r = parseRound(wire)!;
+    const [env] = r.questions;
+    const written = { ...initialDrafts(r), env: { choices: [], text: 'after lunch' } };
+    expect(collectRoundAnswers(r, written).env).toEqual({ choices: [], text: 'after lunch' });
+    expect(collectRoundAnswers(r, { ...written, env: toggleChoice(env, written.env, 'prod') }).env).toEqual({ choices: ['prod'], text: 'after lunch' });
   });
 
   it('keeps work across an update only for the same question id and kind, and only options that still exist', () => {

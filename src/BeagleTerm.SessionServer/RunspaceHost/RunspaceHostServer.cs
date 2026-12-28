@@ -742,7 +742,7 @@ internal sealed class RunspaceHostServer
         InvalidOperationException when ex.Message == SessionManagerInstance.RunspaceAbandonedMessage => new(RunspaceHostProtocol.Errors.Abandoned, ex.Message),
         // A remoting transport fault is a RuntimeException too, but it is no user's command failing.
         System.Management.Automation.Remoting.PSRemotingTransportException => InternalFault(ex),
-        System.Management.Automation.RuntimeException => new("user", ex.Message),
+        System.Management.Automation.RuntimeException refused => new("user", Policy.PowerShellBlock.WithExplanation(ex.Message, refused.ErrorRecord)),
         _ => InternalFault(ex),
     };
 

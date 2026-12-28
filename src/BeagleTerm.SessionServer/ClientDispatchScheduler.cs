@@ -61,6 +61,9 @@ internal sealed class ClientDispatchScheduler
     /// <summary>Public (allowlisted) message for a request the daemon had no room for.</summary>
     internal const string BusyMessage = "Server busy; try again";
 
+    /// <summary><c>data.reason</c> of that answer: nothing was done. <c>bctl</c> reads it, as it does <see cref="NoPlace.Reason"/>.</summary>
+    internal const string BusyReason = "server-busy";
+
     private readonly DispatchCapacity _capacity;
     private readonly TimeSpan _slotTimeout;
     private readonly SemaphoreSlim _slots = new(MaxOutstanding, MaxOutstanding);
@@ -105,10 +108,15 @@ internal sealed class ClientDispatchScheduler
     /// slot wait: it can never be answered busy, because there is no reply channel for the
     /// answer and dropping it loses the user's keystrokes.
     /// </param>
+    /// <param name="serverSlots">
+    /// The server's slots it draws from; null: <see cref="DispatchCapacity.Slots"/>. A window has its own, so that programs
+    /// cannot use up the ones its requests need.
+    /// </param>
     public async Task<bool> RunAsync(string? orderingKey, Func<Task> work, CancellationToken ct,
         Func<ValueTask>? cleanup = null, int retainedChars = 0, Func<Task>? onBusy = null,
-        bool bypassExecutionSlot = false)
+        bool bypassExecutionSlot = false, SemaphoreSlim? serverSlots = null)
     {
+        serverSlots ??= _capacity.Slots;
         if (!TryAdmit(orderingKey, retainedChars, out var reason))
         {
             _log($"dispatch admission refused ({reason}) key={orderingKey ?? "<none>"}");
@@ -143,7 +151,7 @@ internal sealed class ClientDispatchScheduler
                         {
                             await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
                             held = 1;
-                            await _capacity.Slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                            await serverSlots.WaitAsync(deadline.Token).ConfigureAwait(false);
                             held = 2;
                         }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -160,7 +168,7 @@ internal sealed class ClientDispatchScheduler
             }
             finally
             {
-                if (held >= 2) _capacity.Slots.Release();
+                if (held >= 2) serverSlots.Release();
                 if (held >= 1) _slots.Release();
                 try { if (cleanup is not null) await cleanup().ConfigureAwait(false); }
                 finally { Release(orderingKey, retainedChars); }
@@ -242,21 +250,28 @@ internal sealed class ClientDispatchScheduler
             }
         }
 
-        _inFlight.TryAdd(task, 0);
+        // What is in flight is the request AND its bookkeeping: this completes after the entry is gone. Tracked by the
+        // request alone, a drain found finished requests still listed and turned on them, allocating, until the
+        // continuation below got a thread.
+        var forgotten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inFlight.TryAdd(forgotten.Task, 0);
         _ = task.ContinueWith(t =>
         {
-            _inFlight.TryRemove(t, out _);
-            if (orderingKey is null) return;
-            // Drop the chain once it is idle, or a long-lived client accumulates one entry per
-            // session it has ever touched.
-            lock (_gate)
+            if (orderingKey is not null)
             {
-                if (_chains.TryGetValue(orderingKey, out var current)
-                    && ReferenceEquals(current, t))
+                // Drop the chain once it is idle, or a long-lived client accumulates one entry per
+                // session it has ever touched.
+                lock (_gate)
                 {
-                    _chains.Remove(orderingKey);
+                    if (_chains.TryGetValue(orderingKey, out var current)
+                        && ReferenceEquals(current, t))
+                    {
+                        _chains.Remove(orderingKey);
+                    }
                 }
             }
+            _inFlight.TryRemove(forgotten.Task, out _);
+            forgotten.SetResult();
         }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
     }
 
@@ -286,6 +301,7 @@ internal sealed class ClientDispatchScheduler
     /// </summary>
     public async Task DrainAsync(TimeSpan timeout)
     {
+        if (_inFlight.IsEmpty) return;
         using var deadlineCts = new CancellationTokenSource();
         var deadline = Task.Delay(timeout, deadlineCts.Token);
 
@@ -323,10 +339,29 @@ internal sealed class DispatchCapacity
         long maxRetainedChars = DefaultMaxRetainedChars)
     {
         Slots = new SemaphoreSlim(maxExecuting, maxExecuting);
+        WindowSlots = new SemaphoreSlim(maxExecuting, maxExecuting);
+        WaitSlots = new SemaphoreSlim(maxExecuting, maxExecuting);
         MaxRetainedChars = maxRetainedChars;
     }
 
+    /// <summary>For programs that ask for something and go.</summary>
     public SemaphoreSlim Slots { get; }
+
+    /// <summary>For the user's windows, for a stop or an upgrade, and for the <c>auth</c> of whoever has just come.
+    /// A program that waits keeps its slot for as long as it waits, so with one pool for all, enough of them left a
+    /// window's requests without one.</summary>
+    public SemaphoreSlim WindowSlots { get; }
+
+    /// <summary>For programs that wait.</summary>
+    public SemaphoreSlim WaitSlots { get; }
+
+    public SemaphoreSlim SlotsFor(PlaceKind? kind) => kind switch
+    {
+        PlaceKind.Window or PlaceKind.Upkeep or PlaceKind.Arriving => WindowSlots,
+        PlaceKind.Wait => WaitSlots,
+        _ => Slots,
+    };
+
     public long MaxRetainedChars { get; }
     public long RetainedChars => Interlocked.Read(ref _retainedChars);
 

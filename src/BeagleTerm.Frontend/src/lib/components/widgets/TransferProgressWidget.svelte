@@ -132,6 +132,7 @@
         </span>
       {/if}
     </div>
+    {#if entry?.error}<div class="transfer-note" data-testid="transfer-cancel-note">{entry.error}</div>{/if}
   </div>
 {:else if status === 'starting'}
   <div class="widget transfer-ended" data-testid="transfer-starting">
@@ -154,7 +155,7 @@
     <div class="transfer-row transfer-header">
       <span class="transfer-name transfer-filename" data-testid="transfer-name" title="{filename}{entry?.folder ? '/' : ''}">{filename}{entry?.folder ? '/' : ''}</span>
       <span class="transfer-detail transfer-stats">
-        {#if entry?.folder && typeof entry.files === 'number'}{entry.files} file{entry.files === 1 ? '' : 's'} · {/if}{formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
+        {#if entry?.folder && typeof entry.files === 'number'}{entry.files} file{entry.files === 1 ? '' : 's'} ·{' '}{/if}{formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
       </span>
     </div>
     <div class="transfer-bar">

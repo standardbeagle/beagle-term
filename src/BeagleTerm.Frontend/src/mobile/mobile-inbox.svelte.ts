@@ -22,22 +22,30 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, onlyInforms, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
-import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
+import { loadPostPage, type PageProgress, type PageResult } from '$lib/stores/pages';
+import { answerToGive, createGivenList, gotNoReply, hostDidNotAnswer, keepsAnswerTo, mintGivenId, neverLeft, notConfirmed, notSentAway, partNotSent, withGiven } from '$lib/stores/given-list.svelte';
 import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
-import { keysToBase64, refusalText } from './screen-model';
+import { questionInLines, quickAnswersFromLines } from './screen-model';
+import { acceptHeld, keysRequest, messageRequest, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
 import { hostWorthShowing } from '$lib/utils/card-identity';
+import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
+import { ownActs } from '$lib/utils/question-hold.svelte';
+import { createQuestionFiles, fileQuestionOf, postQuestion, takesFiles } from '$lib/utils/question-files';
+import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
+import { holdUpdates } from './update-holds';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -47,6 +55,7 @@ import {
   consentKey,
   clearsByReading,
   waitOf,
+  clearsWithAll,
   dismissible,
   type InboxRow,
   parseConsent,
@@ -60,7 +69,8 @@ import {
   type InboxHost,
   type MobileInbox,
   type RowHost,
-  type TerminalActivity
+  type TerminalActivity,
+  rowInforms
 } from './inbox-model';
 
 export const PREVIEW_INTERVAL_MS = 3000;
@@ -74,18 +84,25 @@ export const CLOCK_TICK_MS = 15_000;
 /** How long a swiped-away row waits, with Undo, before it is cleared on its host. */
 export const UNDO_MS = 5000;
 
-/** A swipe-cleared row still within its Undo window. */
+/** A swipe-cleared row, or all that "Dismiss all" took, still within its Undo window. */
 export interface PendingClear {
   key: string;
   /** What the snackbar says. */
   text: string;
 }
 
+/** A card's reply went in without its Enter. */
+const NOT_SUBMITTED = 'Typed, but its Enter did not take. Open the terminal and press Enter.';
+
 export interface RowStatus {
   busy: boolean;
   error: string | null;
   /** Someone answered it first, on another client: where, in words (no error). */
   settled?: string | null;
+  /** The error says how the question posted at that moment ended: it is not shown on one asked since under the same id. */
+  endedAsk?: { id: string; postedAt: Post['postedAt'] };
+  /** A send refused because a window has the terminal open: what "Type anyway" repeats (`typing.ts`). */
+  held?: HeldSend | null;
 }
 
 interface HostRecord {
@@ -193,6 +210,8 @@ export interface MobileInboxOptions {
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
   approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
+  /** What is on the screen now, terminal, chat and sheet alike: a slow start opens only where it was asked for. */
+  where?: () => string;
 }
 
 /** The daemon has not said which question it waits on: a new wait it has not looked at yet, or a server from before it did. */
@@ -233,7 +252,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let projects = $state<Record<string, HostProject>>({});
   /** Swiped-away rows within their Undo window, oldest first; hidden from the inbox until cleared or undone. */
   let pending = $state<PendingClear[]>([]);
-  const pendingRows = new Map<string, { row: InboxRow; timer: ReturnType<typeof setTimeout> }>();
+  /** What is on its way to its host after that: out of view, and past undoing. */
+  let leaving = $state.raw<readonly InboxRow[]>([]);
+  const pendingRows = new Map<string, { rows: readonly InboxRow[]; still: (r: InboxRow) => boolean; timer: ReturnType<typeof setTimeout> }>();
 
   /** Route id → the remote host it reaches, from `hosts:list` / `hosts:changed` (absent: this computer). */
   const hosts = new Map<string, HostRecord>();
@@ -247,10 +268,18 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
   const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
+  /** The files on questions, sent with their answers. */
+  const questionFiles = createQuestionFiles((method, payload, opts) => transport.request(method, payload, opts), (q) => {
+    const via = listVia.get(q.hostKey) ?? (q.hostKey === LOCAL ? null : q.sessionManagerId);
+    return via ? { sessionManagerId: via } : {};
+  }, holdUpdates);
+
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
   let retry: ReturnType<typeof setTimeout> | null = null;
   let previewInFlight = false;
+  /** How often the link was lost: what was heard before is not what is so now (`sameMoment`). */
+  let drops = 0;
   let stoppedStore = false;
 
   const hostKeyOf = (sessionManagerId: string | null | undefined): string =>
@@ -278,15 +307,18 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const rowHostVia = (routing: string | null): RowHost =>
     routing && hosts.has(routing) ? { key: hosts.get(routing)!.key, via: routing } : THIS_COMPUTER;
 
-  function put(raw: unknown, sessionManagerId: string | null): void {
-    const p = parsePost(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '');
+  /** `before`: what was held of the post, where the list it stood in has been replaced. */
+  function put(raw: unknown, sessionManagerId: string | null, before: Record<string, Post> = posts): void {
+    const p = parseOver(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '', (id) => before[id]);
     if (!p) return;
     const prior = posts[p.id];
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
     // Posted again in place: what was typed was for the one before.
-    if (prior && prior.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
+    const held = prior ?? before[p.id];
+    if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
+    questionFiles.changed(held, p);
   }
 
   /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
@@ -348,9 +380,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     else feed.delete(host);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
-    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== host) kept[id] = p;
+    const before = posts;
+    for (const [id, p] of Object.entries(before)) if (p.hostKey !== host) kept[id] = p;
     posts = kept;
-    for (const raw of outcome.value.posts ?? []) put(raw, via);
+    for (const raw of outcome.value.posts ?? []) put(raw, via, before);
+    for (const [id, p] of Object.entries(before)) if (!(id in posts)) questionFiles.over(postQuestion(p));
     listed = true;
     listError = null;
     flushSync();
@@ -644,6 +678,21 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return bySm;
   }
 
+  /** The prompts of these terminals of one host, as they are now. None (an older daemon, a refusal) is not a broken terminal: the row shows its evidence. */
+  async function readPreviews(sm: string, ids: string[]): Promise<Record<string, string[]>> {
+    const outcome: RpcOutcome<PreviewReply> = await transport.request<PreviewReply>(
+      'process:preview',
+      { processIds: ids, ...(sm ? { sessionManagerId: sm } : {}) },
+      { timeoutMs: 5000 }
+    );
+    const read: Record<string, string[]> = {};
+    if (!outcome.ok) return read;
+    for (const [id, p] of Object.entries(outcome.value.result?.previews ?? outcome.value.previews ?? {})) {
+      if (Array.isArray(p?.lines)) read[id] = (p.lines as unknown[]).filter((l): l is string => typeof l === 'string').slice(-PREVIEW_LINES);
+    }
+    return read;
+  }
+
   async function pollPreviews(): Promise<void> {
     if (previewInFlight || stoppedStore || !visible()) return;
     const targets = previewTargets();
@@ -653,17 +702,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const fresh: Record<string, string[]> = {};
       await Promise.all(
         [...targets].map(async ([sm, ids]) => {
-          const outcome: RpcOutcome<PreviewReply> = await transport.request<PreviewReply>(
-            'process:preview',
-            { processIds: ids, ...(sm ? { sessionManagerId: sm } : {}) },
-            { timeoutMs: 5000 }
-          );
-          // No preview (an older daemon, a refusal) is not a broken terminal: the row shows its evidence.
-          if (!outcome.ok) return;
-          const got = outcome.value.result?.previews ?? outcome.value.previews ?? {};
-          for (const [id, p] of Object.entries(got)) {
-            if (Array.isArray(p?.lines)) fresh[id] = (p.lines as unknown[]).filter((l): l is string => typeof l === 'string').slice(-PREVIEW_LINES);
-          }
+          Object.assign(fresh, await readPreviews(sm, ids));
         })
       );
       if (stoppedStore) return;
@@ -684,7 +723,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  let accepted = $state<string | null>(null);
+  let acceptedTimer: ReturnType<typeof setTimeout> | undefined;
+
   function setRow(key: string, status: RowStatus | null): void {
+    // Busy is this page's own act on the row: what comes next may follow it at once (question-hold).
+    if (status?.busy) ownActs.mark(key);
+    else if (status?.error) ownActs.undo(key);
     if (status) rowStatus = { ...rowStatus, [key]: status };
     else {
       const { [key]: _gone, ...rest } = rowStatus;
@@ -707,35 +752,65 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return error;
   }
 
-  function refusalOf(error: { message: string; payload?: unknown }): string {
-    const p = error.payload && typeof error.payload === 'object' ? (error.payload as Record<string, unknown>) : null;
-    const code = typeof p?.code === 'string' ? p.code : null;
-    return refusalText(code, error.message);
+  /** Types into a terminal from its card, the row busy meanwhile. Resolves to the refusal in words, or null. */
+  async function typeFrom(rowKey: string, send: () => Promise<TypingOutcome>): Promise<string | null> {
+    if (rowStatus[rowKey]?.busy) return null;
+    setRow(rowKey, { busy: true, error: null });
+    const outcome = await send();
+    if (stoppedStore) return null;
+    // Typed without its Enter is said too: the card has no Enter key, the terminal has.
+    const error = outcome.kind === 'sent' ? null : outcome.kind === 'not-submitted' ? NOT_SUBMITTED : outcome.text;
+    setRow(rowKey, error ? { busy: false, error, held: outcome.held } : null);
+    flushSync();
+    return error;
+  }
+
+  /**
+   * What a terminal waits for: an answer given to it must not go to the next thing it asks. Its prompt is read again
+   * when that is asked; where it cannot be, what this phone last heard counts, unless the link was lost since.
+   * A terminal no longer listed is the session server's to refuse.
+   */
+  function sameMoment(at: TerminalActivity): () => Promise<Asks> {
+    const { processId } = at;
+    const waitsFor = (lines: string[] | undefined) => {
+      const a = activity[processId];
+      return a ? JSON.stringify([a.state, a.since, a.outcome?.at, a.state === 'needs-input' ? a.evidence : null, questionInLines(lines)]) : null;
+    };
+    const asked = waitsFor(previews[processId]);
+    const seen = drops;
+    return async () => {
+      const lines = (await readPreviews(at.via ?? at.sessionManagerId ?? '', [processId]))[processId];
+      if (!lines && drops !== seen) return 'unknown';
+      const now = waitsFor(lines ?? previews[processId]);
+      return now === null || now === asked ? 'same' : 'changed';
+    };
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
-  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput }): Promise<string | null> {
+  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput; uploads: readonly string[]; lost: () => void }): Promise<string | null> {
     const key = `post:${p.id}`;
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
     // Kept on the user's computer while the host is away, under the id the live answer has: one that arrived all the same is given once.
-    const keep = async (): Promise<string | null> => {
-      const refused = answer && keepsAnswerTo(p)
-        ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p)))
-        : notSentAway(hostLabelOf(p.hostKey));
-      return settleInput(key, refused);
+    const keep = async (tried: boolean): Promise<string | null> => {
+      const unsaid = (!tried ? notSentAway : answer?.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey));
+      // Files are on that host, and an answer kept here would arrive without them.
+      const notKept = answer && !answer.uploads.length && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
+      // Not kept, but tried before: that try may have arrived.
+      return settleInput(key, notKept && tried ? unsaid : notKept);
     };
-    if (isOffline(p.hostKey)) return keep();
-    const outcome = await transport.request<{ post?: unknown; notice?: unknown }>(method, {
+    if (isOffline(p.hostKey)) return keep(false);
+    const outcome = await transport.request<{ post?: unknown; notice?: unknown; said?: unknown }>(method, {
       ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
       ...payload
     });
     if (stoppedStore) return null;
     if (!outcome.ok) {
       // Not its host's word: the host did not answer, or it went meanwhile and the computer's own daemon spoke for it.
-      if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep();
+      if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep(!neverLeft(outcome.error));
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
       if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
+        if (p2.code !== POSTER_GONE) answer?.lost();
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
         const now = await transport.request<{ post?: unknown }>('post:get', {
           ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
@@ -743,32 +818,55 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
+        const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
+        setRow(key, refused && (method === 'post:action' || (posts[p.id] ?? p).answerable) ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }
-      setRow(key, { busy: false, error: outcome.error.message });
+      const said = answer && gotNoReply(outcome.error)
+        ? (answer.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey)) : outcome.error.message;
+      setRow(key, { busy: false, error: said });
       flushSync();
-      return outcome.error.message;
+      return said;
     }
+    // A daemon that does not say `cleared` answers, and echoes, no more than that it was read.
+    if (payload.clear === true) markReadHere([p]);
     // The daemon answers with the post as it now stands; post:changed brings the same, whichever lands first.
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);
     setRow(key, null);
+    if (method === 'post:action') sayAccepted(posts[p.id] ?? p, String(payload.actionId), outcome.value.said);
     flushSync();
     return null;
   }
 
+  /** Whether the post is still the one that was shown: posted again in place since, it is news. */
+  const isStillShown = (p: Post): boolean => !posts[p.id] || posts[p.id].postedAt === p.postedAt;
+  const stillShown = (shown: readonly Post[]): string[] => shown.filter(isStillShown).map((p) => p.id);
+
+  /** The row of an accepted press leaves Needs you at once, so the page says what came of it for a moment. */
+  function sayAccepted(p: Post, actionId: string, said: unknown): void {
+    const text = acceptedWord({ ...p, pressed: { actionId, at: '', ...(typeof said === 'string' ? { said } : {}) } });
+    if (!text) return;
+    clearTimeout(acceptedTimer);
+    accepted = text;
+    acceptedTimer = setTimeout(() => {
+      accepted = null;
+      flushSync();
+    }, ACCEPTED_MS);
+  }
+
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
-  function dropDismissed(ids: readonly string[]): void {
+  function dropDismissed(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) {
+    for (const id of stillShown(shown)) {
       setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
+      questionFiles.over(postQuestion(p));
       if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
       else delete next[id];
     }
@@ -776,10 +874,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** Cleared questions leave Needs you with their host's word; its post:changed brings the same. */
-  function markReadHere(ids: readonly string[]): void {
+  function markReadHere(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = { ...next[id], readAt: next[id].readAt ?? at };
+    for (const id of stillShown(shown)) if (next[id]) next[id] = asRead(next[id], at, true);
     posts = next;
   }
 
@@ -799,19 +897,22 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
-    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy);
+    // One asked anew while Undo was offered is not the one that was swiped away. Asked anew after this, its host leaves it (`versionsOf`).
+    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy && (r.kind !== 'post' || isStillShown(r.post)));
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
     flushSync();
-    const byHost = new Map<string, { sessionManagerId: string; method: 'post:read' | 'post:dismiss'; group: Array<Extract<InboxRow, { kind: 'post' }>> }>();
+    const byHost = new Map<string, { sessionManagerId: string; method: 'post:read' | 'post:dismiss'; closed: boolean; group: Array<Extract<InboxRow, { kind: 'post' }>> }>();
     const outcomes: Array<Extract<InboxRow, { kind: 'outcome' }>> = [];
     const asks: Array<Extract<InboxRow, { kind: 'terminal' }>> = [];
     for (const r of todo) {
       if (r.kind === 'post') {
         const { sessionManagerId } = r.post;
         const method = clearsByReading(r) ? 'post:read' : 'post:dismiss';
-        const key = `${method} ${sessionManagerId}`;
-        byHost.set(key, { sessionManagerId, method, group: [...(byHost.get(key)?.group ?? []), r] });
+        // Shown as done: one that has asked again since, under the same id, is not dismissed with it.
+        const closed = method === 'post:dismiss' && r.section === 'done';
+        const key = `${method} ${closed} ${sessionManagerId}`;
+        byHost.set(key, { sessionManagerId, method, closed, group: [...(byHost.get(key)?.group ?? []), r] });
       } else if (r.kind === 'outcome') outcomes.push(r);
       else if (r.kind === 'terminal') asks.push(r);
     }
@@ -821,7 +922,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (error) refused ??= error;
     };
     await Promise.all([
-      ...[...byHost.values()].map(async ({ sessionManagerId, method, group }) => {
+      ...[...byHost.values()].map(async ({ sessionManagerId, method, closed, group }) => {
         const ids = group.map((r) => r.post.id);
         // The ask as it is now: one that comes up while the host answers is not the one these rows showed.
         const waits = group.flatMap((r) => {
@@ -832,12 +933,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         if (isOffline(group[0].post.hostKey)) return settleRows(group, notSentAway(hostLabelOf(group[0].post.hostKey)));
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
-          ids
+          ids,
+          ...versionsOf(group.map((r) => r.post)),
+          ...(method === 'post:read' ? { clear: true } : {}),
+          ...(closed ? { closed: true } : {})
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
-        if (method === 'post:read') markReadHere(ids);
-        else dropDismissed(ids);
+        const shown = group.map((r) => r.post);
+        if (method === 'post:read') markReadHere(shown);
+        else {
+          const gone = outcome.value?.ids;
+          dropDismissed(closed && Array.isArray(gone) ? shown.filter((p) => gone.includes(p.id)) : shown);
+        }
         // Refused, the terminal's wait stays, and gets its own row to clear.
         await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);
@@ -896,11 +1004,29 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       hostList.push({ sessionManagerId: null, hostKey: null, label: null, reachable: false, reason: 'The connection dropped. Reconnecting…' });
     }
     const built = buildMobileInbox({ posts: Object.values(posts).map((p) => withGiven(p, given)), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
-    if (!pending.length) return built;
+    if (!pending.length && !leaving.length) return built;
     // A swiped-away row is gone from view while its Undo is offered.
-    const hidden = new Set(pending.map((p) => p.key));
+    const hidden = pendingKeys();
     const keep = (rows: InboxRow[]) => rows.filter((r) => !hidden.has(r.key));
-    return { ...built, needs: keep(built.needs), done: keep(built.done), working: keep(built.working), noStatus: keep(built.noStatus), idle: keep(built.idle) };
+    return { ...built, needs: keep(built.needs), review: keep(built.review), done: keep(built.done), working: keep(built.working), noStatus: keep(built.noStatus), idle: keep(built.idle) };
+  }
+
+  /** The rows gone from view: their Undo is offered, or their host has yet to answer. */
+  const pendingKeys = (): Set<string> =>
+    new Set([...pending.flatMap((p) => { const held = pendingRows.get(p.key); return held ? held.rows.filter(held.still) : []; }), ...leaving].map((r) => r.key));
+
+  /** Takes rows out of view and clears them on their hosts after `UNDO_MS`, those that are `still` what was taken. One Undo for all. */
+  function holdClear(key: string, rows: readonly InboxRow[], text: string, still: (r: InboxRow) => boolean = () => true): void {
+    pendingRows.set(key, { rows, still, timer: setTimeout(() => commitPending(key), UNDO_MS) });
+    pending = [...pending, { key, text }];
+    for (const r of rows) ownActs.mark(r.key);
+    flushSync();
+  }
+
+  /** Redrawn under its id, or asking since: it says something the user has not seen. */
+  function unchanged(r: InboxRow): boolean {
+    const p = r.kind === 'post' ? posts[r.post.id] : undefined;
+    return !!p && onlyInforms(p) && p.updatedAt === (r as Extract<InboxRow, { kind: 'post' }>).post.updatedAt;
   }
 
   /** Clears a swiped row once its Undo window has passed (or at once, when the store stops). */
@@ -909,11 +1035,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (!held) return;
     clearTimeout(held.timer);
     pendingRows.delete(key);
-    void clear([held.row]).finally(() => {
-      if (stoppedStore) return;
-      pending = pending.filter((p) => p.key !== key);
-      flushSync();
-    });
+    pending = pending.filter((p) => p.key !== key);
+    const going = held.rows.filter(held.still);
+    leaving = [...leaving, ...going];
+    // Each host by itself: one that is slow keeps nothing of the others out of view.
+    const hostOf = (r: InboxRow) => (r.kind === 'post' ? r.post.sessionManagerId : null);
+    for (const host of new Set(going.map(hostOf))) {
+      const group = going.filter((r) => hostOf(r) === host);
+      void clear(group).finally(() => {
+        if (stoppedStore) return;
+        leaving = leaving.filter((r) => !group.includes(r));
+        flushSync();
+      });
+    }
+    if (!stoppedStore) flushSync();
   }
 
   function pendingText(row: InboxRow): string {
@@ -928,6 +1063,43 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return out;
   }
 
+  /** Starts a shell in the project's folder and lists it; nothing opens. Null when this page is going away. */
+  async function startTerminal(project: RunProject, shell?: string): Promise<{ processId: string } | { refused: string } | null> {
+    const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
+      project: project.key,
+      ...(shell ? { shell } : {}),
+      ...(project.via ? { sessionManagerId: project.via } : {})
+    });
+    if (stoppedStore) return null;
+    if (!outcome.ok) return { refused: outcome.error.message };
+    const processId = outcome.value.processId;
+    if (!processId) return { refused: 'Your computer did not start the terminal.' };
+    if (!activity[processId]) {
+      const host: RowHost = project.via ? { key: project.hostKey, via: project.via } : THIS_COMPUTER;
+      const row = parseActivity(
+        { processId, sessionManagerId: outcome.value.sessionManagerId ?? null, state: 'idle', project: { key: project.key, name: project.name } },
+        clock(),
+        undefined,
+        host
+      );
+      if (row) activity = { ...activity, [processId]: row };
+    }
+    return { processId };
+  }
+
+  /** False when it is not listed (it has ended): then nothing opens. */
+  function openTerminal(processId: string): boolean {
+    const row = activity[processId];
+    if (!row) return false;
+    opened = processId;
+    openedAs = row;
+    flushSync();
+    return true;
+  }
+
+  const where = options.where ?? (() => opened ?? '');
+  const run = createRunCommand({ start: (p) => startTerminal(p), where, open: openTerminal });
+
   return {
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
     get opened(): TerminalActivity | null {
@@ -940,11 +1112,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
     open(processId: string): boolean {
-      openedAs = activity[processId] ?? null;
-      if (!openedAs) return false;
-      opened = processId;
-      flushSync();
-      return true;
+      return openTerminal(processId);
     },
     close(): void {
       opened = null;
@@ -997,19 +1165,42 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     setDraft,
     rowStatus(key: string): RowStatus | undefined {
-      return rowStatus[key];
+      const s = rowStatus[key];
+      const now = s?.endedAsk && posts[s.endedAsk.id];
+      return now && now.postedAt !== s?.endedAsk?.postedAt ? undefined : s;
     },
-    /** Answer a question: its options, its text, or one of its surface's actions. Resolves to a refusal, or null. */
-    answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+    /** A post as it stands now, by its id. */
+    postOf(id: string): Post | undefined {
+      return posts[id];
+    },
+    /** A post's page, from its host (`pages.ts`). */
+    page(p: Post, onProgress?: PageProgress): Promise<PageResult> {
+      return loadPostPage(p, p.sessionManagerId || null, 'post:get', (method, payload) => transport.request(method, payload), onProgress);
+    },
+    /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
+    async answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+      if (rowStatus[`post:${p.id}`]?.busy) return null;
       const id = mintGivenId();
-      return act(p, 'post:answer', {
+      const on = fileQuestionOf(p);
+      let settled = false;
+      const give = async (uploads: readonly string[]) => ({ refused: await act(p, 'post:answer', {
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {}),
+        ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.partial ? { partial: true } : {}),
+        ...(uploads.length ? { files: uploads.map((uploadId) => ({ uploadId, ...(on ? { question: on } : {}) })) } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
-        ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
-      }, { id, input });
+        ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
+        ...(p.updatedAt && !p.round ? { answerId: id } : {})
+      }, { id, input, uploads, lost: () => { settled = true; } }), settled });
+      return (input.partial ? await give([]) : await questionFiles.send(postQuestion(p), give)).refused;
+    },
+    /** The files on a question that takes some; null for any other. The phone may attach them only with its Transfer files permission. */
+    filesOf(p: Post): ChatAttachments | null {
+      return takesFiles(p) ? questionFiles.of(postQuestion(p)) : null;
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
     get canApprove(): boolean {
@@ -1116,9 +1307,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return error;
     },
+    /** What came of the last press on a notice's button, for the moment it is said; null otherwise. */
+    get accepted(): string | null {
+      return accepted;
+    },
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
-      return act(p, 'post:action', { id: p.id, actionId });
+      return act(p, 'post:action', { id: p.id, actionId, ...(p.updatedAt ? { seen: p.updatedAt } : {}) });
     },
     /** Clears one row from the inbox, on its host (it is gone in the desktop window too). Resolves to a refusal, or null. */
     dismiss(row: InboxRow): Promise<string | null> {
@@ -1130,10 +1325,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     swipeClear(row: InboxRow): void {
       if (!dismissible(row) || pendingRows.has(row.key) || rowStatus[row.key]?.busy) return;
-      const timer = setTimeout(() => commitPending(row.key), UNDO_MS);
-      pendingRows.set(row.key, { row, timer });
-      pending = [...pending, { key: row.key, text: pendingText(row) }];
-      flushSync();
+      holdClear(row.key, [row], pendingText(row));
+    },
+    /** "Dismiss all": the rows that only want to be read, as one swipe with one Undo. The window's rule (`onlyInforms`). */
+    dismissAll(rows: readonly InboxRow[]): void {
+      const todo = rows.filter((r) => rowInforms(r) && !rowStatus[r.key]?.busy);
+      if (todo.length) holdClear(`all:${todo[0].key}`, todo, `${todo.length} ${todo.length === 1 ? 'notice' : 'notices'} dismissed`, unchanged);
     },
     /** Undo a swipe still within its window: the row comes back, nothing was sent. */
     undoClear(key: string): void {
@@ -1142,6 +1339,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       clearTimeout(held.timer);
       pendingRows.delete(key);
       pending = pending.filter((p) => p.key !== key);
+      for (const r of held.rows) ownActs.mark(r.key);
       flushSync();
     },
     /** Swiped rows within their Undo window, oldest first. */
@@ -1153,7 +1351,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * notices read or not (as the desktop's project queue lists them), and what is done.
      */
     rowsForProject(projectKey: string, hostKey: string): InboxRow[] {
-      const hidden = new Set(pending.map((p) => p.key));
+      const hidden = pendingKeys();
       return projectMessageRows(this.inbox, Object.values(posts), projectKey, hostKey).filter((r) => !hidden.has(r.key));
     },
     /**
@@ -1217,31 +1415,24 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
      * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
-      const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
-        project: project.key,
-        ...(shell ? { shell } : {}),
-        ...(project.via ? { sessionManagerId: project.via } : {})
-      });
-      if (stoppedStore) return null;
-      if (!outcome.ok) return outcome.error.message;
-      const processId = outcome.value.processId;
-      if (!processId) return 'Your computer did not start the terminal.';
-      if (!activity[processId]) {
-        const host: RowHost = project.via ? { key: project.hostKey, via: project.via } : THIS_COMPUTER;
-        const row = parseActivity(
-          { processId, sessionManagerId: outcome.value.sessionManagerId ?? null, state: 'idle', project: { key: project.key, name: project.name } },
-          clock(),
-          undefined,
-          host
-        );
-        if (row) activity = { ...activity, [processId]: row };
-      }
-      opened = processId;
-      openedAs = activity[processId] ?? null;
-      flushSync();
+    async newTerminal(
+      project: RunProject,
+      shell?: string,
+      /** Called as it comes up on the screen; not when the user went elsewhere meanwhile. */
+      onOpen?: () => void
+    ): Promise<string | null> {
+      const before = where();
+      const started = await startTerminal(project, shell);
+      if (!started) return null;
+      if ('refused' in started) return started.refused;
+      // The user went elsewhere while a slow host started this one: that stays in front, with what is being typed
+      // there. The new one is in the list.
+      if (where() === before && openTerminal(started.processId)) onOpen?.();
+      else flushSync();
       return null;
     },
+    /** "Run a command": the line, where it runs, and a run that is starting. */
+    run,
     /**
      * One tap from the inbox card into the terminal that asks: a menu's digit or `y`/`n` read from its prompt
      * preview (`quickAnswersFromLines`), sent as the phone's keys (`screen:input`, the respond scope). The session
@@ -1249,14 +1440,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * beside an unsent line at the computer. Resolves to the refusal in words, or null.
      */
     async quickKeys(a: TerminalActivity, keys: string, rowKey: string): Promise<string | null> {
-      if (rowStatus[rowKey]?.busy) return null;
-      setRow(rowKey, { busy: true, error: null });
-      const outcome = await transport.request('screen:input', {
-        processId: a.processId,
-        data: keysToBase64(keys),
-        ...(a.via ? { sessionManagerId: a.via } : {})
-      });
-      return settleInput(rowKey, outcome.ok ? null : refusalOf(outcome.error));
+      const request: TypingRequest = {
+        ...keysRequest({ processId: a.processId, sessionManagerId: a.via }, keys),
+        words: quickAnswersFromLines(previews[a.processId]).find((q) => q.keys === keys)?.label,
+        stillAsked: sameMoment(a)
+      };
+      return typeFrom(rowKey, () => sendTyping(transport, request));
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
@@ -1264,24 +1453,62 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
-      if (!line || rowStatus[rowKey]?.busy) return null;
-      setRow(rowKey, { busy: true, error: null });
-      const outcome = await transport.request<{ status?: string; reason?: string }>(
-        'msg:send',
-        { processId: a.processId, text: line, ...(a.via ? { sessionManagerId: a.via } : {}) },
-        { timeoutMs: 120_000 }
-      );
-      if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
-      const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
+      if (!line) return null;
+      const request: TypingRequest = {
+        ...messageRequest({ processId: a.processId, sessionManagerId: a.via }, line),
+        stillAsked: sameMoment(a)
+      };
+      return typeFrom(rowKey, () => sendTyping(transport, request));
+    },
+    /** "Type anyway" on a card: repeats what was refused there, naming the window that has the terminal open. */
+    async typeAnyway(rowKey: string): Promise<string | null> {
+      const held = rowStatus[rowKey]?.held;
+      return held ? typeFrom(rowKey, () => acceptHeld(transport, held)) : null;
+    },
+    /** Not typed after all: the refusal on a card goes. */
+    dismissHeld(rowKey: string): void {
+      if (rowStatus[rowKey]?.held) setRow(rowKey, null);
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
-      return clear(rows);
+      return clear(rows.filter(clearsWithAll));
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
-      return act(p, 'post:read', { ids: [p.id] });
+      return act(p, 'post:read', { ids: [p.id], clear: true, ...versionsOf([p]) });
+    },
+    /** What only the user can do elsewhere, and stands above everything until it is done. */
+    get errands(): Post[] {
+      return errandsUp(Object.values(posts));
+    },
+    /** The user did it, at a place that does not say so itself. */
+    async errandDone(p: Post): Promise<string | null> {
+      const key = `post:${p.id}`;
+      if (rowStatus[key]?.busy) return null;
+      if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
+      setRow(key, { busy: true, error: null });
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', {
+        ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id], done: true, postedAt: p.postedAt
+      });
+      if (stoppedStore) return null;
+      setRow(key, null);
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
+      flushSync();
+      return outcome.ok ? null : outcome.error.message;
+    },
+    /** Puts away one that failed or ran out. */
+    async errandDismiss(p: Post): Promise<string | null> {
+      if (isOffline(p.hostKey)) return notSentAway(hostLabelOf(p.hostKey));
+      const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', { ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}), ids: [p.id], ...versionsOf([p]) });
+      if (stoppedStore) return null;
+      // Not taken: another was posted in its place, and waits.
+      if (outcome.ok && Array.isArray(outcome.value.ids) && outcome.value.ids.includes(p.id)) dropDismissed([p]);
+      flushSync();
+      return outcome.ok ? null : outcome.error.message;
+    },
+    /** Puts it off until a moment, or brings it back now (null). */
+    snooze(p: Post, until: number | null): Promise<string | null> {
+      return act(p, 'post:snooze', { ids: [p.id], until: until === null ? null : new Date(until).toISOString() });
     },
     /** Never raise this terminal's asks again, or raise them again. Resolves to the refusal, or null. */
     async ignore(a: TerminalActivity, ignored: boolean, rowKey?: string): Promise<string | null> {
@@ -1315,6 +1542,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           if (!ids.length) return;
           const rest = { ...posts };
           for (const id of ids) {
+            if (rest[id]) questionFiles.over(postQuestion(rest[id]));
             delete rest[id];
             setDraft(`post:${id}`, '');
           }
@@ -1354,6 +1582,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         }),
         transport.onLink((status, reconnected) => {
           link = status;
+          if (status !== 'connected') drops++;
           flushSync();
           // The backend may have forgotten this page's subscriptions: list again.
           if (status === 'connected' && reconnected) void refresh();
@@ -1375,6 +1604,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       unsubs = [];
       for (const t of timers) clearInterval(t);
       timers = [];
+      clearTimeout(acceptedTimer);
       if (retry) clearTimeout(retry);
       retry = null;
       if (placesTimer) clearTimeout(placesTimer);

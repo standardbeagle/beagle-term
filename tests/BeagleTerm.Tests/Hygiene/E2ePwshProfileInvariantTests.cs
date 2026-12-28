@@ -15,6 +15,10 @@ namespace BeagleTerm.Tests.Hygiene;
 /// terminal output or input — a tap of every process frame both ways held no such bytes. It tracks the last
 /// character of the version number, 32 times, which fits xterm's DOM renderer measuring a glyph's width in a
 /// helper element that a locator's textContent includes.</para>
+///
+/// <para>A spec about what BeagleTerm adds to a user's own prompt cannot pass <c>-NoProfile</c>: such a prompt is left alone.
+/// It starts pwsh from an agent template, which can give one terminal an environment, and the same template must point
+/// <c>XDG_CONFIG_HOME</c>, where PowerShell looks for the user's profile, at a fresh folder (<c>emptyProfileFolder()</c>).</para>
 /// </summary>
 public class E2ePwshProfileInvariantTests
 {
@@ -22,6 +26,15 @@ public class E2ePwshProfileInvariantTests
     internal static readonly Regex PwshSpawn = new(
         @"(?:\.fill|openPty)\(\s*(?:page\s*,\s*)?(?<q>['""`])/(?:x|tile)\s+pwsh\b(?<args>[^'""`]*)\k<q>",
         RegexOptions.Compiled);
+
+    /// <summary>An agent template in a string literal that starts pwsh; group <c>rest</c> is what follows in that literal.</summary>
+    internal static readonly Regex PwshTemplate = new(
+        @"(?:\\n|\b)command\s+\\?""(?:[^""\\\s]*/)?pwsh(?:\.exe)?\\?""(?<rest>[^'`]*)",
+        RegexOptions.Compiled);
+
+    /// <summary>The template itself gives the terminal an empty profile folder made for it; any other value does not count.</summary>
+    internal static bool HasOwnEmptyProfile(string rest) =>
+        Regex.IsMatch(rest, @"(?:\\n|\b)env\s+""XDG_CONFIG_HOME""\s+""\$\{emptyProfileFolder\(\)\}""");
 
     internal static bool SkipsProfile(string args) =>
         Regex.IsMatch(args, @"(^|\s)-NoProfile\b", RegexOptions.IgnoreCase);
@@ -47,6 +60,13 @@ public class E2ePwshProfileInvariantTests
                     var line = text.AsSpan(0, m.Index).Count('\n') + 1;
                     violations.Add($"{Path.GetRelativePath(root, file).Replace('\\', '/')}:{line}: {m.Value}");
                 }
+                foreach (Match m in PwshTemplate.Matches(text))
+                {
+                    var rest = m.Groups["rest"].Value;
+                    if (TemplateSkipsProfile(rest) || HasOwnEmptyProfile(rest)) continue;
+                    var line = text.AsSpan(0, m.Index).Count('\n') + 1;
+                    violations.Add($"{Path.GetRelativePath(root, file).Replace('\\', '/')}:{line}: {m.Value}");
+                }
             }
         }
 
@@ -54,6 +74,26 @@ public class E2ePwshProfileInvariantTests
         Assert.True(violations.Count == 0,
             "A spec's pwsh loads the E2E box's profile, so when its prompt appears is the profile's business (a conda " +
             "init there takes ~13s). Add -NoProfile:\n  " + string.Join("\n  ", violations));
+    }
+
+    internal static bool TemplateSkipsProfile(string rest) =>
+        Regex.IsMatch(rest, @"^[^\r\n]*?""-NoProfile\\?""", RegexOptions.IgnoreCase);
+
+    [Theory]
+    [InlineData("`command \"pwsh\" \"-NoLogo\"\\nenv \"XDG_CONFIG_HOME\" \"${emptyProfileFolder()}\"\\n`", true)]
+    [InlineData("`command \"pwsh\" \"-NoLogo\" \"-NoProfile\"\\n`", true)]
+    [InlineData("`command \"pwsh\" \"-NoLogo\"\\n`", false)]
+    [InlineData("'command \"/usr/bin/pwsh\"\\n'", false)]
+    [InlineData("`command \"pwsh\"\\nenv \"XDG_CONFIG_HOME\" \"/srv/config\"\\n`", false)]
+    [InlineData("`command \"pwsh\"\\nenv \"OTHER\" \"${emptyProfileFolder()}\"\\n`", false)]
+    // Another launch's folder does not cover this one.
+    [InlineData("`command \"pwsh\"\\n`; const other = `env \"XDG_CONFIG_HOME\" \"${emptyProfileFolder()}\"\\n`", false)]
+    public void ATemplatesPwsh_NeedsAnEmptyProfileFolderOfItsOwn(string source, bool accepted)
+    {
+        var m = PwshTemplate.Match(source);
+        Assert.True(m.Success);
+        var rest = m.Groups["rest"].Value;
+        Assert.Equal(accepted, TemplateSkipsProfile(rest) || HasOwnEmptyProfile(rest));
     }
 
     [Theory]

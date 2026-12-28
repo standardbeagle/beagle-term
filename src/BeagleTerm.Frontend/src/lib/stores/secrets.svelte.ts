@@ -10,7 +10,7 @@
 import { relativeWords } from '$lib/utils/formats.svelte';
 import { tryRequest } from './rpc';
 
-export type SecretDelivery = 'auto' | 'on-request';
+export type SecretDelivery = 'auto' | 'auto-agents' | 'on-request';
 
 export interface SecretInfo {
   name: string;

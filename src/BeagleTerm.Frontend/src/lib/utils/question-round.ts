@@ -1,7 +1,6 @@
 /**
  * Which question panel comes next: the one rule every question surface asks after the user answers,
- * dismisses or skips the question on screen (the window's queue, the notice column, the interview popup
- * through the queue, the phone's Needs you list). Pure and store-free, so the phone's bundle — which may
+ * dismisses or skips the question on screen (the window's panel, the phone's Needs you list). Pure and store-free, so the phone's bundle — which may
  * not load the window's post store — calls the same function the window does.
  *
  * A ROUND is one window's (or one phone page's) pass through what is asking. Skipping is UI state of
@@ -10,7 +9,7 @@
  * question to the back of this round's order.
  *
  * The order:
- *   1. questions not skipped this round, in the caller's priority order (the queue's: longest waiting
+ *   1. questions not skipped this round, in the caller's priority order (the panel's: longest waiting
  *      first), preferring the same group (project) as the question that was on screen, starting from
  *      where that question stood and wrapping round;
  *   2. once none of those is left, the skipped ones, in the order they were skipped (the round cycles

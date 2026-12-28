@@ -41,9 +41,10 @@ internal static class TerminalNaming
     /// <param name="Command">The program it was spawned with.</param>
     /// <param name="Args">Its arguments.</param>
     /// <param name="ShellTitle">A Windows shell's name with its computer, as the start resolved it; null for any other.</param>
+    /// <param name="CommandLine">The command and its arguments as <see cref="TerminalNaming.CommandLine"/> writes them, where the caller has them; else they are put together here.</param>
     internal sealed record Facts(
         string? Given, string? Title, string? RememberedTitle, string? Agent, string? Project, string? Folder,
-        string? Command, IReadOnlyList<string>? Args, string? ShellTitle = null);
+        string? Command, IReadOnlyList<string>? Args, string? ShellTitle = null, string? CommandLine = null);
 
     /// <param name="Name">What the terminal is called.</param>
     /// <param name="Source">Where the name came from: one of the <c>Source*</c> constants.</param>
@@ -65,6 +66,9 @@ internal static class TerminalNaming
         ["kimi"] = "Kimi", ["crush"] = "Crush", ["cursor-agent"] = "Cursor Agent", ["qwen"] = "Qwen Code",
         ["acp"] = "ACP agent",
     };
+
+    /// <summary>The agents that are a command on PATH, in the order the start page offers them.</summary>
+    internal static IEnumerable<string> AgentCommands => AgentNames.Keys.Where(k => k != "acp");
 
     /// <summary>
     /// Titles an agent sets that name only itself — Claude Code's resting <c>Claude Code</c>, a product name — so
@@ -88,7 +92,7 @@ internal static class TerminalNaming
 
     public static Result Resolve(Facts f)
     {
-        var commandLine = CommandLine(f.Command, f.Args);
+        var commandLine = f.CommandLine ?? CommandLine(f.Command, f.Args);
         var program = ProgramOf(f.Command);
         var agent = string.IsNullOrWhiteSpace(f.Agent) ? null : f.Agent.Trim().ToLowerInvariant();
 
@@ -106,7 +110,7 @@ internal static class TerminalNaming
         // A Windows shell on a WSL host says so and names the computer: "PowerShell" alone reads as the distro's own pwsh.
         if ((f.ShellTitle ?? WindowsShells.WindowsShellCommand.TitleOf(f.Command)) is { } windowsShell)
             return new(Cap(windowsShell), SourceShell, commandLine);
-        if (program.Length > 0 && Shells.TryGetValue(program, out var shell) && (f.Args is null || f.Args.Count == 0 || IsLoginShellArgs(f.Args)))
+        if (program.Length > 0 && Shells.TryGetValue(program, out var shell) && (f.Args is null || f.Args.Count == 0 || IsLoginShellArgs(f.Args) || StaysOpen(program, f.Args)))
             return new(shell, SourceShell, commandLine);
         if (program.Length == 0) return new("shell", SourceShell, commandLine);
         return new(ShortCommand(program, f.Args), SourceCommand, commandLine);
@@ -154,13 +158,30 @@ internal static class TerminalNaming
 
     private static string ShortCommand(string program, IReadOnlyList<string>? args)
     {
-        var line = CommandLine(program, args);
+        // Only as many arguments as the name can show: the line may be an agent's whole prompt.
+        var shown = new List<string>();
+        for (var (i, length) = (0, program.Length); i < (args?.Count ?? 0) && length <= MaxCommandChars; i++)
+        {
+            shown.Add(args![i]);
+            length += args[i].Length + 1;
+        }
+        var line = CommandLine(program, shown);
         return line.Length <= MaxCommandChars ? line : line[..(MaxCommandChars - 1)].TrimEnd() + "…";
     }
 
     /// <summary>A shell started as a login or interactive shell (<c>bash -l</c>, <c>pwsh -NoLogo</c>) is still just the shell.</summary>
     private static bool IsLoginShellArgs(IReadOnlyList<string> args) =>
         args.All(a => a.StartsWith('-') && a.Length <= 16);
+
+    /// <summary>A PowerShell that ran something first and stays open (<c>-NoExit</c>), or whose command is encoded: its line says nothing to a person.</summary>
+    private static bool StaysOpen(string program, IReadOnlyList<string> args) =>
+        program is "pwsh" or "powershell"
+        // What stands after the script or the command is its own, not PowerShell's.
+        && args.TakeWhile(a => !PowerShellOption(a, "-file", 2) && !PowerShellOption(a, "-command", 2)).Any(a => PowerShellOption(a, "-noexit", 4) || PowerShellOption(a, "-encodedcommand", 2) || a.Equals("-ec", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>PowerShell takes an option by any beginning of its name that is long enough.</summary>
+    private static bool PowerShellOption(string arg, string name, int least) =>
+        arg.Length >= least && name.StartsWith(arg, StringComparison.OrdinalIgnoreCase);
 
     private static string? CleanGiven(string? given, string program, string? agent)
     {

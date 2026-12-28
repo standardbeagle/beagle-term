@@ -22,9 +22,9 @@ clicks instead of typing, from wherever they are looking.
   worktree's root. The session server decides, not the window.
 - The command is an argv after `--`, never one shell line; spell a shell out (`sh -c '...'`).
 - Without `--install` the action is your terminal's and goes when your terminal ends. `--install`
-  keeps it across restarts, so it asks the user first (an Allow/Deny card on your terminal naming the
-  command); so do replacing or removing an installed action. Declined: `user-declined` — don't retry,
-  keep it as your terminal's. Registering your own id again replaces it.
+  keeps it across restarts, so it asks the user first (Allow or Deny in the window, naming the
+  command, for up to 10 minutes); so do replacing or removing an installed action. `user-declined`: don't retry,
+  keep it as your terminal's. `user-no-answer`: nobody answered. `user-no-window`: BeagleTerm is not open. Registering your own id again replaces it.
 - Ids are 1-64 of `a-z 0-9 . _ -`. An id another terminal holds is refused (`taken`).
 
 As MCP: `action_register {id, title, targets: ["folder"], when: "repo", command: ["gh","pr","view","--web"]}`.
@@ -77,9 +77,9 @@ An example script, registered with `bctl action register count-go --title "Count
     bctl action remove lint-here
 
 `action run --wait` exits non-zero when the run failed. As MCP: `action_list`, `action_run {id,
-path, wait_seconds}`, `action_remove`. BeagleTerm ships `new-agent-here` (another agent in a fresh
-worktree, after one form) and `remove-worktree` (asks before losing any work):
+path, wait_seconds}`, `action_remove`. BeagleTerm ships `start-agent` (an installed agent in a folder the
+user picks), `new-agent-here` (another agent in a fresh worktree, after one form) and `remove-worktree` (asks before losing any work):
 `bctl action run new-agent-here --path ~/src/app` starts it as if the user had chosen it there.
-Their commands are `bctl agent-here new` and `bctl agent-here remove`, which read `BEAGLE_ACTION_PATH`
+Their commands are `bctl agent-here start`, `new` and `remove`, which read `BEAGLE_ACTION_PATH`
 (or `--path`); run through an action, they ask the user in the window.
 `list`, `run` and `remove` take `--host wsl://[Distro]` or `--host ssh://[user@]host` for another host.

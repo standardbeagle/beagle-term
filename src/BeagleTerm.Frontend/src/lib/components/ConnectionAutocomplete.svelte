@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import StartPage from './StartPage.svelte';
+  import type { StartEntry } from '$lib/utils/start-found';
   import { tryRequest } from '$lib/stores/rpc';
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { shellRows, withShells, type ShellHost, type ShellListing } from '$lib/utils/windows-shells';
+  import { tabArrival, type TabArrival } from '$lib/utils/tab-arrival';
   import { isConnectable, looksLikeHost, resolutionTarget, tabName, type HostResolution } from '$lib/utils/host-box';
 
   type Connection = ConnectionEntry;
@@ -156,7 +159,41 @@
 
   $effect(() => { inputRef?.focus(); });
 
+  // --- An empty desktop: the start page, with this input as its command bar (docs/features/start-page.md) ---
+  let startPage = $state<{ enter: () => boolean }>();
+  const tab: TabArrival = { arrived: false };
+  /** The connection list, asked for with an arrow or its button. Typing brings it too; untouched, the page is alone. */
+  let listAsked = $state(false);
+  const listOpen = $derived(listAsked || filter.trim() !== '');
+
+  function take(entry: StartEntry) {
+    if (entry.uri) onSelectConnection({ kind: entry.uri.split('://')[0], name: entry.name, uri: entry.uri });
+    else if (entry.command) onRunCommand(entry.command);
+  }
+
+  /** The keys that differ from the popup's. True: handled. */
+  function emptyDesktopKey(event: KeyboardEvent): boolean {
+    if (listOpen) {
+      if (event.key !== 'Escape') return false;
+      listAsked = false;
+      filter = '';
+      return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      listAsked = true;
+      return true;
+    }
+    if (event.key === 'Tab' && !event.shiftKey && !tab.arrived) return startPage?.enter() ?? false;
+    if (event.key === 'Tab') return false;
+    // Nothing typed and nothing chosen: Enter takes nothing.
+    return event.key === 'Enter';
+  }
+
   function handleKeydown(event: KeyboardEvent) {
+    if (mode === 'empty-desktop' && emptyDesktopKey(event)) {
+      event.preventDefault();
+      return;
+    }
     switch (event.key) {
       case 'ArrowUp':
         event.preventDefault();
@@ -182,70 +219,10 @@
   }
 </script>
 
-{#if mode === 'empty-desktop'}
-<div class="empty-desktop">
-  <div class="empty-message">
-    <div class="empty-title">No active processes.</div>
-    <div class="empty-subtitle">Type a command or pick a target.</div>
-  </div>
-  <div class="autocomplete-container">
-    <input
-      class="autocomplete-input"
-      bind:this={inputRef}
-      bind:value={filter}
-      onkeydown={handleKeydown}
-      placeholder="Type a command or filter connections..."
-    />
-    <div class="autocomplete-list">
-      {#if filteredItems.length > 0}
-        <div class="autocomplete-section">Connections</div>
-        {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
-          <button
-            class="autocomplete-item"
-            class:selected={i === selectedIndex}
-            aria-disabled={item.disabled || undefined}
-            class:unavailable={item.disabled}
-            data-shell={item.shell?.command}
-            onclick={() => choose(item)}
-          >
-            <span class="item-kind">{kindIcon(item.kind)}</span>
-            <span class="item-name">{itemLabel(item)}</span>
-            {#if item.detail}
-              <span class="item-uri">{item.detail}</span>
-            {:else if item.uri}
-              <span class="item-uri">{item.uri}</span>
-            {/if}
-          </button>
-        {/each}
-      {:else if filter.trim()}
-        <div class="autocomplete-hint">Press Enter to run: {filter}</div>
-      {/if}
-      {#if wslNotice}
-        <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
-      {/if}
-      {#each Object.values(shellNotices) as notice (notice)}
-        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
-      {/each}
-      {#if listError}
-        <div class="autocomplete-error" role="alert">
-          {listError}
-          <button class="autocomplete-retry" onclick={() => void loadConnections()}>Retry</button>
-        </div>
-      {/if}
-    </div>
-  </div>
-</div>
-{:else}
-<div class="popup-backdrop" onclick={onClose} onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} role="presentation">
-  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }} role="dialog" aria-modal="true" aria-label="Connection picker" tabindex="-1" use:focusTrap>
-    <input
-      class="autocomplete-input"
-      bind:this={inputRef}
-      bind:value={filter}
-      onkeydown={handleKeydown}
-      placeholder="Type a command or filter..."
-    />
-    <div class="autocomplete-list">
+{#snippet list(headed: boolean)}
+  <div class="autocomplete-list">
+    {#if filteredItems.length > 0}
+      {#if headed}<div class="autocomplete-section">Connections</div>{/if}
       {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
         <button
           class="autocomplete-item"
@@ -264,22 +241,56 @@
           {/if}
         </button>
       {/each}
-      {#if filteredItems.length === 0 && filter.trim()}
-        <div class="autocomplete-hint">Press Enter to run: {filter}</div>
-      {/if}
-      {#if wslNotice}
-        <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
-      {/if}
-      {#each Object.values(shellNotices) as notice (notice)}
-        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
-      {/each}
-      {#if listError}
-        <div class="autocomplete-error" role="alert">
-          {listError}
-          <button class="autocomplete-retry" onclick={() => void loadConnections()}>Retry</button>
-        </div>
-      {/if}
-    </div>
+    {:else if filter.trim()}
+      <div class="autocomplete-hint">Press Enter to run: {filter}</div>
+    {/if}
+    {#if wslNotice}
+      <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
+    {/if}
+    {#each Object.values(shellNotices) as notice (notice)}
+      <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
+    {/each}
+    {#if listError}
+      <div class="autocomplete-error" role="alert">
+        {listError}
+        <button class="autocomplete-retry" onclick={() => void loadConnections()}>Retry</button>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#if mode === 'empty-desktop'}
+<div class="empty-desktop">
+  <div class="empty-page">
+    <StartPage noTerminal bind:this={startPage} onTake={take} onLeave={() => inputRef?.focus()} />
+  </div>
+  <!-- The command bar's place. Its list lies over the page, as the bar's completions do, so nothing moves. -->
+  <div class="empty-bar">
+    {#if listOpen}<div class="empty-list">{@render list(true)}</div>{/if}
+    <input
+      class="autocomplete-input"
+      bind:this={inputRef}
+      bind:value={filter}
+      use:tabArrival={tab}
+      onkeydown={handleKeydown}
+      aria-label="Type a command"
+      placeholder="Type a command"
+    />
+    <button type="button" class="empty-connections" aria-label="Connections" title="Connections (Down arrow)" aria-expanded={listOpen}
+      onclick={() => { listAsked = !listAsked; inputRef?.focus(); }}>▾</button>
+  </div>
+</div>
+{:else}
+<div class="popup-backdrop" onclick={onClose} onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} role="presentation">
+  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }} role="dialog" aria-modal="true" aria-label="Connection picker" tabindex="-1" use:focusTrap>
+    <input
+      class="autocomplete-input"
+      bind:this={inputRef}
+      bind:value={filter}
+      onkeydown={handleKeydown}
+      placeholder="Type a command or filter..."
+    />
+    {@render list(false)}
   </div>
 </div>
 {/if}
@@ -294,30 +305,44 @@
   .empty-desktop {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
     height: 100%;
-    gap: 24px;
   }
 
-  .empty-message {
-    text-align: center;
+  .empty-page {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 var(--spacing-md);
   }
 
-  .empty-title {
-    font-size: calc(18 * var(--px));
-    color: var(--text-muted);
+  .empty-bar {
+    position: relative;
+    display: flex;
+    gap: var(--spacing-sm);
+    margin: var(--spacing-xs) var(--spacing-sm) var(--spacing-sm);
+  }
+
+  .empty-list {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    width: min(560px, 100%);
     margin-bottom: 4px;
+    z-index: 5;
   }
 
-  .empty-subtitle {
-    font-size: calc(14 * var(--px));
-    color: var(--text-subtle);
+  .empty-connections {
+    flex: none;
+    width: 44px;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-muted);
+    cursor: pointer;
   }
 
-  .autocomplete-container {
-    width: 100%;
-    max-width: 560px;
+  .empty-connections:hover {
+    background-color: var(--bg-tertiary);
   }
 
   .autocomplete-input {

@@ -161,6 +161,8 @@ function createFileTreeStore() {
     smId: string | undefined;
     path: string;
     settle: (result: T) => void;
+    /** A listing of this directory asked for later has already arrived: this one's answer is older than what is shown. */
+    superseded?: boolean;
   }
   const pendingLists = new Map<string, Pending<FileTreeListResult>>();
   const pendingStats = new Map<string, Pending<FileTreeStatResult>>();
@@ -201,7 +203,9 @@ function createFileTreeStore() {
         // directory that was unwatched/pruned mid-flight (collapse during a coalesced re-list) is
         // dropped rather than re-populating the pruned key — otherwise it would defeat the
         // prune-on-unwatch bound and mask a needed re-list on the next expand.
-        const wanted = !!asked;
+        // Nor one older than the listing already shown.
+        const wanted = !!asked && !asked.superseded;
+        if (asked && wanted && !error) supersedeOlder(asked);
         // on() runs outside Svelte's event loop — flushSync so the DOM repaints now.
         flushSync(() => {
           if (wanted && smId && path) {
@@ -309,7 +313,7 @@ function createFileTreeStore() {
         // like a server error, so the tree shows it (with a retry) instead of a blank panel.
         for (const p of [...pendingLists.values()]) {
           if (p.smId !== smId) continue;
-          recordListError(smId, p.path, 'session disconnected');
+          if (!p.superseded) recordListError(smId, p.path, 'session disconnected');
           p.settle({ entries: [], truncated: false, error: 'session disconnected' });
         }
         for (const p of [...pendingStats.values()])
@@ -352,6 +356,17 @@ function createFileTreeStore() {
     });
   }
 
+  /**
+   * The host answers listings as each is read, not in the order they were asked (`filetree.list` has no order there), so
+   * the one from before a change can arrive last. Every listing asked before `arrived` is older than it.
+   */
+  function supersedeOlder(arrived: Pending<FileTreeListResult>): void {
+    for (const p of pendingLists.values()) {
+      if (p === arrived) return;
+      if (p.smId === arrived.smId && p.path === arrived.path) p.superseded = true;
+    }
+  }
+
   /** Cancel (settle) any in-flight list/stat for a (session, path) so a late response is ignored. */
   function cancelPending(sessionManagerId: string, path: string): void {
     for (const p of [...pendingLists.values()])
@@ -370,7 +385,7 @@ function createFileTreeStore() {
     // used to record errors, so a timed-out root left the tree blank with nothing to retry).
     const promise = trackPending<FileTreeListResult>(pendingLists, correlationId, sessionManagerId, path,
       { entries: [], truncated: false, error: timedOut },
-      () => recordListError(sessionManagerId, path, timedOut));
+      () => { if (!pendingLists.get(correlationId)?.superseded) recordListError(sessionManagerId, path, timedOut); });
     send('filetree:list', { correlationId, sessionManagerId, path, depth });
     return promise;
   }

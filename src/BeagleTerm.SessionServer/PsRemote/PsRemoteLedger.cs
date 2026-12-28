@@ -10,6 +10,10 @@ namespace BeagleTerm.SessionServer.PsRemote;
 /// daemon, as they survive a network drop.
 ///
 /// <para>
+/// Written when a session is opened and when a new one takes a lost one's place; forgotten when the user ends the
+/// session. The model is tests/Statewalk/models/checked/psremote-session-record.kdl.
+/// </para>
+/// <para>
 /// Holds instance ids only — no host secret, no credential. An id whose session has since ended
 /// on the server is harmless: the reattach reports it missing and a new session opens, which the
 /// console says. Bounded (<see cref="MaxEntries"/>, oldest first out) and written atomically
@@ -80,7 +84,7 @@ internal sealed class PsRemoteLedger
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             File.WriteAllText(tmp, JsonSerializer.Serialize(entries));
-            File.Move(tmp, _path, overwrite: true);
+            SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex)
         {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 
@@ -27,7 +28,7 @@ internal sealed partial class ProcessRpcHandler
         }
         // The message is the chat's: only who may send into the chat may take it out.
         if (_processIndex.TryGetValue(chatId, out var chat)
-            && await OwnershipGuard.RefuseIfForeignAsync(client, request, chat.AttachedClientId, ct, SubjectOf(chat)))
+            && await OwnershipGuard.RefuseIfForeignAsync(client, request, chat.GuardedBy, ct, SubjectOf(chat)))
             return;
         if (await _chatQueue.ClaimThreadAsync(chatId, itemId) is not { } place)
         {
@@ -136,10 +137,58 @@ internal sealed partial class ProcessRpcHandler
         }
     }
 
+    /// <summary>
+    /// <c>process.threadHint {processId, text}</c>: whether text the user is still typing looks like separate work. Answered
+    /// <c>{title}</c>, null when it does not or nothing is judged. The window asks only where the user switched this on; it
+    /// cancels the question when the text changes.
+    /// </summary>
+    private async Task HandleThreadHint(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetStringParam("processId") is not { Length: > 0 } processId || request.GetStringParam("text") is not { Length: > 0 } text)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing required 'processId' and/or 'text' parameter", ct);
+            return;
+        }
+        if (!_processIndex.TryGetValue(processId, out var managed) || !IsClaudeChat(managed))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "This is not a running /claude chat.", ct);
+            return;
+        }
+        // The answer comes from this conversation and costs a model call: the holding window's to ask, as its queue is.
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed))) return;
+        try
+        {
+            await client.ReplyAsync(request, new { title = await _chatQueue.DraftTitleAsync(processId, text, ct) }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.threadHint", ex, ct);
+        }
+    }
+
+    /// <summary>Folders made for a thread that is not listed yet, and when.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _newThreadFolders = new(StringComparer.Ordinal);
+    private static readonly TimeSpan NewThreadFolderKept = TimeSpan.FromMinutes(10);
+
+    private bool KeepNewThreadFolder(BacklogWorktree planned)
+    {
+        _newThreadFolders[planned.Path] = ActivityClock.GetUtcNow().UtcDateTime;
+        return true;
+    }
+
+    /// <summary>Where a thread works, or will once somebody writes to it: its agent is stopped after a short rest, and its folder must be there when it wakes.</summary>
+    internal IEnumerable<string> ThreadFolders()
+    {
+        var before = ActivityClock.GetUtcNow().UtcDateTime - NewThreadFolderKept;
+        foreach (var (path, at) in _newThreadFolders)
+            if (at < before) _newThreadFolders.TryRemove(path, out _);
+        return [.. _newThreadFolders.Keys, .. _chatQueue.ThreadFolders(), .. _rests.ChatIds().Select(id => _rests.Get(id)?.Cwd).OfType<string>()];
+    }
+
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
-        private readonly GitBacklogWorktrees _worktrees = new("thread");
+        private readonly GitBacklogWorktrees _worktrees = new(GitBacklogWorktrees.ThreadPrefix);
 
         public async Task<ChatThreadPlace> CreateAsync(string chatId)
         {
@@ -147,7 +196,7 @@ internal sealed partial class ProcessRpcHandler
                 throw new ChatQueueRefusedException("The chat is not running, so its folder is not known. The prompt is still here.");
             BacklogWorktree? made;
             // A name of its own: the folder of an undone request, or one a restart left behind, may still be there.
-            try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None).ConfigureAwait(false); }
+            try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None, handler.KeepNewThreadFolder).ConfigureAwait(false); }
             catch (InvalidOperationException ex)
             {
                 // git's own first line names paths: for the log, not the reply.
@@ -160,14 +209,22 @@ internal sealed partial class ProcessRpcHandler
             return await PlaceAsync(made, cwd).ConfigureAwait(false);
         }
 
+        public async Task<bool> CanCreateAsync(string chatId)
+        {
+            if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd || !Directory.Exists(cwd)) return false;
+            // A repository with nothing committed has nothing to make a copy of.
+            var head = await RepositoryGit.RunAsync(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], CancellationToken.None).ConfigureAwait(false);
+            return head.ExitCode == 0;
+        }
+
         /// <summary>The chat's own place in the copy, and how much of the project's uncommitted work the copy lacks.</summary>
         private static async Task<ChatThreadPlace> PlaceAsync(BacklogWorktree made, string cwd)
         {
-            var prefix = await GitBacklogWorktrees.GitAsync(cwd, ["rev-parse", "--show-prefix"], CancellationToken.None).ConfigureAwait(false);
+            var prefix = await RepositoryGit.RunAsync(cwd, ["rev-parse", "--show-prefix"], CancellationToken.None).ConfigureAwait(false);
             var inside = prefix.ExitCode == 0 ? Path.TrimEndingDirectorySeparator(Path.Combine(made.Path, prefix.Stdout.Trim())) : made.Path;
             // A folder with nothing committed in it is not in the copy.
             if (!Directory.Exists(inside)) inside = made.Path;
-            var status = await GitBacklogWorktrees.GitAsync(made.Checkout, ["status", "--porcelain"], CancellationToken.None).ConfigureAwait(false);
+            var status = await RepositoryGit.RunAsync(made.Checkout, ["status", "--porcelain"], CancellationToken.None).ConfigureAwait(false);
             var changed = status.ExitCode == 0 ? status.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length : 0;
             return new ChatThreadPlace(inside, made.Path, made.Branch, made.BaseSha, made.Checkout, changed);
         }

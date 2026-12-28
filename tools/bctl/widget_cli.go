@@ -19,6 +19,13 @@ const widgetUsage = `bctl widget — publish a live table, list or chart into th
 
   bctl widget publish <name> --json <document|->   Publish (or replace) the widget <name>; "-" reads stdin
   bctl widget publish <name> --file <path>         ... the document from a file
+  bctl widget publish <name> --json - --prompt     ... for a command at a person's prompt, which has ended when they
+                                                    dismiss it; prints {"state": "published", "window": true|false},
+                                                    or {"state": "refused", "reason", "message"}
+  bctl widget pick <name>                           Publish a table with a tick column (one line of JSON on stdin,
+                                                    every row with an id) and wait for the rows the user sends back:
+                                                    a JSON line per step, last {"state": "returned", "rows": [ids]}, or
+                                                    cancelled | closed | gone | refused. Ctrl+C or closing stdin ends it
   bctl widget remove <name>                         Remove one of yours
   bctl widget list                                  Every published widget on this host (JSON)
   bctl widget <id>                                  Read the data behind a widget the window drew
@@ -30,7 +37,7 @@ The document (refused, with the reason, when it does not fit; unknown fields are
    "rows": [{"id": "inc-1", "status": "error", "cells": {"time": "12:01", "msg": "TypeError: x"}}],
    "actions": [{"id": "open", "label": "Open dashboard", "effect": {"type": "open", "target": "http://localhost:3000"}}]}
   {"kind": "list", "items": [{"id": "dev", "label": "dev server", "detail": ":5173", "badge": "up", "status": "ok"}]}
-  {"kind": "chart", "type": "line|area|bar", "y": {"label": "req/s"}, "series": [{"name": "proxy", "points": [["12:00", 4]]}]}
+  {"kind": "chart", "type": "line|area|bar|scatter|pie", "y": {"label": "req/s"}, "series": [{"name": "proxy", "points": [["12:00", 4]]}]}
 
   status: ok | info | warn | error | muted. Cells are strings, numbers, booleans or null.
   Limits: 24 columns, 500 rows or items, 12 series x 2000 points, 500 chars a cell, 256 KiB.
@@ -40,7 +47,7 @@ drawn above its output. Publish the same name again to update it in place. When 
 stays, marked ended, until the user dismisses it (kept at most a day). Every command takes --host.`
 
 // widgetSubcommands are the words that make `bctl widget` a publisher's command rather than widget.get.
-var widgetSubcommands = map[string]bool{"publish": true, "remove": true, "rm": true, "list": true, "ls": true}
+var widgetSubcommands = map[string]bool{"publish": true, "pick": true, "remove": true, "rm": true, "list": true, "ls": true}
 
 func cmdWidgetPublish(args []string) {
 	if len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
@@ -48,6 +55,9 @@ func cmdWidgetPublish(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
+	if args[0] == "pick" {
+		os.Exit(cmdWidgetPick(host, rest))
+	}
 	c, err := connectForOp(host)
 	if err != nil {
 		fatal(err.Error())
@@ -57,14 +67,13 @@ func cmdWidgetPublish(args []string) {
 }
 
 func init() {
-	declareTargets("widget", map[string]int{"publish": 1, "remove": 1, "rm": 1})
+	declareTargets("widget", map[string]int{"publish": 1, "pick": 1, "remove": 1, "rm": 1})
 }
 
 func runWidget(c caller, sub string, args []string, stdin func() (string, error),
 	readFile func(string) ([]byte, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	call := func(method string, params map[string]any) (json.RawMessage, int) {
 		raw, err := c.Call(method, params)
@@ -80,6 +89,7 @@ func runWidget(c caller, sub string, args []string, stdin func() (string, error)
 	case "publish":
 		jsonArg, rest := takeStringFlag(args, "--json")
 		fileArg, rest := takeStringFlag(rest, "--file")
+		prompt, rest := takeFlag(rest, "--prompt")
 		if len(rest) != 1 || (jsonArg == "") == (fileArg == "") {
 			return fail("usage: bctl widget publish <name> (--json <document|-> | --file <path>)")
 		}
@@ -101,11 +111,29 @@ func runWidget(c caller, sub string, args []string, stdin func() (string, error)
 			text = jsonArg
 		}
 		var doc any
-		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		if err := json.Unmarshal(withoutBOM([]byte(text)), &doc); err != nil {
 			return fail("the document must be JSON: %v", err)
 		}
-		_, code := call("surface.publish", map[string]any{"as": self, "name": rest[0], "carrier": "rpc", "document": doc})
-		return code
+		carrier := "rpc"
+		if prompt {
+			carrier = "prompt"
+		}
+		params := map[string]any{"as": self, "name": rest[0], "carrier": carrier, "document": doc}
+		if !prompt {
+			_, code := call("surface.publish", params)
+			return code
+		}
+		p := &picker{out: out}
+		raw, err := c.Call("surface.publish", params)
+		if err != nil {
+			return p.refused(err)
+		}
+		var reply struct {
+			Window *bool `json:"window"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		p.say(pickLine{State: "published", Window: reply.Window})
+		return 0
 
 	case "remove", "rm":
 		if len(args) != 1 {

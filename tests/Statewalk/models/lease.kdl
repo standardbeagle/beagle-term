@@ -4,7 +4,7 @@
 // (kind e2e, capacity 1), and two leases l1, l2, each asked for by its own terminal, so "the second one
 // waits" and "the waiter is granted the machine when the first ends" both show.
 //
-// Observed through the daemon's own wire, never its tables: `fleet.status` (the lease's state, held or
+// The daemon's handler is observed on its own wire, never in its tables: `fleet.status` (the lease's state, held or
 // queued, and runner-a's held list) while a lease lives, and the `fleet.released` event's `why`
 // (released, released-by-user, holder-exited, expired) once it ends, since an ended lease leaves
 // fleet.status. Refusals are `data.reason` on the JSON-RPC error. A holder whose terminal exited cannot
@@ -19,6 +19,9 @@
 // terminal of the same daemon that holds nothing; `user` is the window acting as the user (force: "user",
 // no token). Not modelled: kind targets over several resources, capacity above 1, the queued lease tied to
 // a waiting connection (whileConnected), restore after the owner's restart, forwarding through a window.
+//
+// Unprotected, a holder whose terminal exits gives the machine back and nobody looks at the line:
+// statewalk check finds lease, leaseWaits, holderExitsHandoff.
 model "fleet-lease"
 fixture "runner-a-e2e"
 
@@ -142,3 +145,10 @@ machine "Lease" {
 invariant "one-holder" "count(Lease, Held) <= 1"
 invariant "held-is-counted" "box.held == count(Lease, Held)"
 invariant "nobody-waits-for-a-free-box" "count(Lease, Queued) >= 1 => count(Lease, Held) == 1"
+
+variant "unprotected" expect="nobody-waits-for-a-free-box" description="the machine of a holder that is gone is given back and nobody looks at who waits, who then waits for good" {
+    remove "Lease.holderExitsHandoff" "effect" machine="Lease" from="Queued"
+    add "Lease.holderExitsHandoff" {
+        add "box.held" "-1"
+    }
+}

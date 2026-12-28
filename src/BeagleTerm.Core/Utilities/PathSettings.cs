@@ -19,6 +19,8 @@ public enum PathSetting
     History,
     /// <summary>Plugins and their <c>plugins.kdl</c>.</summary>
     Plugins,
+    /// <summary>The encrypted last lines of each terminal, shown again after a restart. On this computer only.</summary>
+    Screens,
 }
 
 /// <summary>One setting's names: its key in <c>paths.conf</c> and the variable that overrides it.</summary>
@@ -83,6 +85,7 @@ public sealed class PathSettings
             "session transcripts kept across restarts (\"off\" disables them)", ExactVariable: true),
         new(PathSetting.History, "history", "BEAGLE_HISTORY_FILE", "command history file", ExactVariable: true),
         new(PathSetting.Plugins, "plugins", "BEAGLE_PLUGINS_DIR", "plugins and plugins.kdl"),
+        new(PathSetting.Screens, "screens", "BEAGLE_SCREENS_DIR", "encrypted last lines of each terminal, in a screens folder"),
     ];
 
     /// <summary>The value a setting may take instead of a path: the transcripts switch.</summary>

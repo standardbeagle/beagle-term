@@ -200,3 +200,12 @@ func TestInterview_AnAnswerLeftByARestartedDaemonIsReturned_AndUnreadRoundsComeW
 		t.Fatalf("%v %v", out, err)
 	}
 }
+
+func TestInterview_AnUnreadRoundKeepsTheUsersOwnWords(t *testing.T) {
+	raw := []byte(`{"events":[{"type":"action","actionId":"answer","values":{"round":1,"answers":{},"note":"it needs no log"}}]}`)
+	asked := map[string]any{"round": 1.0, "questions": []any{map[string]any{"id": "store", "title": "Where?", "kind": "text"}}}
+	e := earlierRounds(&surfaceEvents{raw: raw}, asked)[0].(map[string]any)
+	if e["note"] != "it needs no log" {
+		t.Fatalf("%v", e)
+	}
+}

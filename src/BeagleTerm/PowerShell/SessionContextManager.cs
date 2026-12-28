@@ -22,6 +22,18 @@ public sealed class UnknownSessionException : InvalidOperationException
 }
 
 /// <summary>
+/// The host does not know the session a request named: its session server was restarted or replaced, or
+/// the session was closed. Nothing ran and nothing was answered in its place, so the caller may connect
+/// again and ask again. The message is fixed text.
+/// </summary>
+public sealed class SessionEndedException : InvalidOperationException
+{
+    public const string Text = "This session has ended";
+
+    public SessionEndedException() : base(Text) { }
+}
+
+/// <summary>
 /// Manages session contexts for all sessions (local, WSL, SSH).
 /// All sessions are routed through their respective <see cref="ISessionBridge"/>
 /// implementations as <see cref="BridgeSessionContext"/> instances.
@@ -48,6 +60,21 @@ public sealed class SessionContextManager : IDisposable
     private readonly LocalSessionBridgeManager? _localBridgeManager;
     private readonly HashSet<TaskCompletionSource> _contextWaiters = new();
     private volatile bool _disposed;
+
+    // Held while a registration is looked up and changed together: an id is adopted once, and never after it was retired.
+    private readonly object _registrationGate = new();
+
+    /// <summary>
+    /// The transport of a session manager this window is connected to, or null for one it is not. Set by
+    /// <see cref="App.Handlers.SessionManagerRetirement.FollowRegistry"/>, which also takes the context away with the manager.
+    /// <para>
+    /// Only a PowerShell tab asks for its context by itself (<c>createSession</c>, <c>workspace:openTab</c>). A terminal
+    /// tile connects its session manager and nothing more, so a file opened from one named a session nobody had
+    /// registered and its viewer waited for a host that was there all along. A connected manager gets its context the
+    /// first time something names it.
+    /// </para>
+    /// </summary>
+    internal Func<string, TransportConfig?>? ConnectedManager { get; set; }
 
     public SessionContextManager(
         ISessionBridgeManager workspaceBridgeManager,
@@ -98,33 +125,37 @@ public sealed class SessionContextManager : IDisposable
 
         var bridgeManager = ResolveBridgeManager(config);
 
-        // Two GUI processes can share one sessionManagerId (the restore loop reuses an
-        // existing SM for same-host processes), so workspace:openTab may register the
-        // same sessionId twice. Make this idempotent rather than blindly overwriting
-        // _bridgeSessions[sessionId]: a bare overwrite drops the prior
-        // BridgeSessionContext WITHOUT disposing it, leaking its execution queue and
-        // bridge-reconnect subscription.
-        if (_bridgeSessions.TryGetValue(sessionId, out var existing))
+        lock (_registrationGate)
         {
-            if (existing.ConnectionKey == BridgeSessionContext.ComputeConnectionKey(config))
+            // Two GUI processes can share one sessionManagerId (the restore loop reuses an
+            // existing SM for same-host processes), so workspace:openTab may register the
+            // same sessionId twice. Make this idempotent rather than blindly overwriting
+            // _bridgeSessions[sessionId]: a bare overwrite drops the prior
+            // BridgeSessionContext WITHOUT disposing it, leaking its execution queue and
+            // bridge-reconnect subscription.
+            if (_bridgeSessions.TryGetValue(sessionId, out var existing))
             {
-                DiagnosticLog.Log($"RegisterBridgeSession: '{sessionId}' already registered for the same connection — reusing existing context.");
-                return;
+                if (existing.ConnectionKey == BridgeSessionContext.ComputeConnectionKey(config))
+                {
+                    existing.OnDemand = false;
+                    DiagnosticLog.Log($"RegisterBridgeSession: '{sessionId}' already registered for the same connection — reusing existing context.");
+                    return;
+                }
+                // Same id, different transport (should not happen for a shared sessionManagerId,
+                // but guard anyway): dispose the stale context before replacing it.
+                DiagnosticLog.Log($"RegisterBridgeSession: '{sessionId}' re-registered with a different transport — disposing prior context.");
+                existing.Dispose();
             }
-            // Same id, different transport (should not happen for a shared sessionManagerId,
-            // but guard anyway): dispose the stale context before replacing it.
-            DiagnosticLog.Log($"RegisterBridgeSession: '{sessionId}' re-registered with a different transport — disposing prior context.");
-            existing.Dispose();
-        }
 
-        // Remote registrations pass the sessionManagerId as `sessionId` on purpose (see
-        // WorkspaceMessageHandler), so here the two id-spaces already coincide.
-        var context = new BridgeSessionContext(bridgeManager, config, sessionId)
-        {
-            SessionManagerId = sessionId,
-            DaemonListedId = string.IsNullOrEmpty(daemonListedId) ? sessionId : daemonListedId,
-        };
-        _bridgeSessions[sessionId] = context;
+            // Remote registrations pass the sessionManagerId as `sessionId` on purpose (see
+            // WorkspaceMessageHandler), so here the two id-spaces already coincide.
+            var context = new BridgeSessionContext(bridgeManager, config, sessionId)
+            {
+                SessionManagerId = sessionId,
+                DaemonListedId = string.IsNullOrEmpty(daemonListedId) ? sessionId : daemonListedId,
+            };
+            _bridgeSessions[sessionId] = context;
+        }
         WakeContextWaiters();
     }
 
@@ -145,8 +176,35 @@ public sealed class SessionContextManager : IDisposable
         if (_localBridgeManager is null || !_localBridgeManager.IsAvailable)
             throw new InvalidOperationException("Local bridge is not available");
 
+        lock (_registrationGate)
+        {
+            // Something named this manager between its connect and now, so it has its context (Find). That one stays: a
+            // request may be using it, and disposing it would fail that request. It takes the session's id, which its
+            // replies carry and the page knows the session by, so from here on it is registered like any other.
+            if (!string.IsNullOrEmpty(sessionManagerId) && _bridgeSessions.TryGetValue(sessionManagerId, out var made)
+                && made.OnDemand)
+            {
+                made.OnDemand = false;
+                if (sessionManagerId != sessionId)
+                {
+                    made.TakeId(sessionId);
+                    _bridgeSessions[sessionId] = made;
+                    _sessionManagerAliases[sessionManagerId] = sessionId;
+                    _bridgeSessions.TryRemove(sessionManagerId, out _);
+                }
+            }
+            else RegisterLocalContext(_localBridgeManager, sessionId, sessionManagerId);
+        }
+
+        // After BOTH the context and its alias are in place, so a waiter on the session-manager
+        // id that wakes here finds it.
+        WakeContextWaiters();
+    }
+
+    private void RegisterLocalContext(LocalSessionBridgeManager localBridgeManager, string sessionId, string? sessionManagerId)
+    {
         var config = new LocalTransportConfig();
-        var context = new BridgeSessionContext(_localBridgeManager, config, sessionId)
+        var context = new BridgeSessionContext(localBridgeManager, config, sessionId)
         {
             // Local is the case where the two ids genuinely differ: the context is keyed by the
             // id createSession minted while the server keys its sm.* state by the manager id. Record
@@ -159,10 +217,32 @@ public sealed class SessionContextManager : IDisposable
 
         if (!string.IsNullOrEmpty(sessionManagerId) && sessionManagerId != sessionId)
             _sessionManagerAliases[sessionManagerId] = sessionId;
+    }
 
-        // After BOTH the context and its alias are in place, so a waiter on the session-manager
-        // id that wakes here finds it.
-        WakeContextWaiters();
+    /// <summary>
+    /// The context an id names, in either id-space: a registered one, else one made now for a session manager this window
+    /// is connected to (<see cref="ConnectedManager"/>). Null for an id that is neither.
+    /// </summary>
+    private BridgeSessionContext? Find(string id)
+    {
+        if (_bridgeSessions.TryGetValue(ResolveSessionKey(id), out var registered)) return registered;
+        if (ConnectedManager is not { } connected) return null;
+
+        lock (_registrationGate)
+        {
+            // Asked again inside the gate: a retirement leaves the registry first and then takes the gate, so an id
+            // still connected here is retired after this, with the context it gets now.
+            if (_disposed) return null;
+            if (_bridgeSessions.TryGetValue(ResolveSessionKey(id), out registered)) return registered;
+            if (connected(id) is not { } config || _bridges.ManagerFor(config) is not { } manager) return null;
+            return _bridgeSessions[id] = new BridgeSessionContext(manager, config, id) { SessionManagerId = id, DaemonListedId = id, OnDemand = true };
+        }
+    }
+
+    private void RemoveAliasesOf(string key)
+    {
+        foreach (var alias in _sessionManagerAliases.Where(kv => kv.Value == key).Select(kv => kv.Key).ToList())
+            _sessionManagerAliases.TryRemove(alias, out _);
     }
 
     /// <summary>
@@ -288,15 +368,17 @@ public sealed class SessionContextManager : IDisposable
     {
         ArgumentNullException.ThrowIfNull(sessionId);
 
-        var key = ResolveSessionKey(sessionId);
+        BridgeSessionContext? context;
+        lock (_registrationGate)
+        {
+            var key = ResolveSessionKey(sessionId);
 
-        // Drop every alias pointing at this context first, so a late lookup by session-manager id
-        // resolves to nothing rather than to a disposed context.
-        foreach (var alias in _sessionManagerAliases.Where(kv => kv.Value == key).Select(kv => kv.Key).ToList())
-            _sessionManagerAliases.TryRemove(alias, out _);
-
-        if (_bridgeSessions.TryRemove(key, out var context))
-            context.Dispose();
+            // Drop every alias pointing at this context first, so a late lookup by session-manager id
+            // resolves to nothing rather than to a disposed context.
+            RemoveAliasesOf(key);
+            _bridgeSessions.TryRemove(key, out context);
+        }
+        context?.Dispose();
     }
 
     /// <summary>
@@ -309,15 +391,15 @@ public sealed class SessionContextManager : IDisposable
         ArgumentNullException.ThrowIfNull(sessionId);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var remote))
-            return remote;
+        if (Find(sessionId) is { } context)
+            return context;
 
         throw new InvalidOperationException(
             $"Session '{sessionId}' is not registered. All sessions must be routed through a session bridge.");
     }
 
     /// <summary>
-    /// Try to get the context for a session, returning null if not registered.
+    /// Try to get the context for a session, returning null if it is neither registered nor connected.
     /// Use this when the caller can gracefully handle a missing session.
     /// </summary>
     public ISessionContext? TryGetContext(string sessionId)
@@ -325,14 +407,14 @@ public sealed class SessionContextManager : IDisposable
         ArgumentNullException.ThrowIfNull(sessionId);
         if (_disposed) return null;
 
-        return _bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var remote) ? remote : null;
+        return Find(sessionId);
     }
 
     /// <summary>
     /// The one resolver for handlers that receive an OPTIONAL session id.
     /// <list type="bullet">
     /// <item>null / blank — the request named no session, so it means the local one.</item>
-    /// <item>a registered id (either id-space) — that session's context.</item>
+    /// <item>a registered id (either id-space), or a connected session manager — that session's context.</item>
     /// <item>an unknown id — <see cref="UnknownSessionException"/>, never the local context.</item>
     /// </list>
     /// <para>
@@ -350,10 +432,7 @@ public sealed class SessionContextManager : IDisposable
         if (string.IsNullOrWhiteSpace(sessionId))
             return GetLocalContext();
 
-        if (_bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var ctx))
-            return ctx;
-
-        throw new UnknownSessionException(sessionId);
+        return Find(sessionId) ?? throw new UnknownSessionException(sessionId);
     }
 
     /// <summary>
@@ -364,7 +443,7 @@ public sealed class SessionContextManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var local = _bridgeSessions.Values.FirstOrDefault(ctx => ctx.ConnectionKey == "local");
+        var local = _bridgeSessions.Values.FirstOrDefault(ctx => !ctx.OnDemand && ctx.ConnectionKey == "local");
         if (local != null)
             return local;
 
@@ -373,14 +452,14 @@ public sealed class SessionContextManager : IDisposable
     }
 
     /// <summary>
-    /// Get all sessions for a given connection key (e.g., "user@host:22", "local").
+    /// Get the sessions opened here for a given connection key (e.g., "user@host:22", "local").
     /// Used for post-reconnect session reconciliation.
     /// </summary>
     public IReadOnlyList<BridgeSessionContext> GetSessionsByConnectionKey(string connectionKey)
     {
         ArgumentNullException.ThrowIfNull(connectionKey);
         return _bridgeSessions.Values
-            .Where(ctx => ctx.ConnectionKey == connectionKey)
+            .Where(ctx => !ctx.OnDemand && ctx.ConnectionKey == connectionKey)
             .ToList();
     }
 
@@ -398,21 +477,21 @@ public sealed class SessionContextManager : IDisposable
     /// </summary>
     public void UnregisterAll()
     {
-        foreach (var context in _bridgeSessions.Values)
-            context.Dispose();
-        _bridgeSessions.Clear();
-        _sessionManagerAliases.Clear();
+        List<BridgeSessionContext> contexts;
+        lock (_registrationGate)
+        {
+            contexts = [.. _bridgeSessions.Values];
+            _bridgeSessions.Clear();
+            _sessionManagerAliases.Clear();
+        }
+        foreach (var context in contexts) context.Dispose();
     }
 
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
-
-        foreach (var context in _bridgeSessions.Values)
-            context.Dispose();
-        _bridgeSessions.Clear();
-        _sessionManagerAliases.Clear();
+        lock (_registrationGate) _disposed = true;   // Find makes no context after this
+        UnregisterAll();
 
         // Release anyone waiting on a registration that can no longer happen.
         WakeContextWaiters();

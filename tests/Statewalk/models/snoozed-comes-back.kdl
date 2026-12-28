@@ -1,0 +1,192 @@
+// A message, page or question the user put off ("Snooze"): off every list and count until a time, and back by itself.
+//
+// The daemon keeps it with the post (`Post.SnoozedUntil`), so it is the same in every window and on the phone. It is one more
+// answer in the one rule for what is on the lists (`PostStore.Cleared`; the question's own model is checked/question-waits.kdl),
+// not a rule beside it: listed, put off, put away with "Mark read", or gone.
+//
+// While it is put off it asks for no attention: it counts as seen, also when its sender corrects it. When its time is up it comes
+// back as new. Woken by the user it is back at once, and has been seen. An answer works all the while; that, a dismissal, a
+// withdrawal and "Mark read" end it.
+//
+// The protection: the time is in the file, and whichever daemon serves the file when it is up brings the message back. A daemon
+// that starts looks for the ones that came due while none ran, once it has settled: before that, the daemon before it may still be
+// recording answers this one has not read.
+//
+// Safety:
+// - `back-when-due`: with a daemon that serves, no message is put off past its time. A daemon that only sets its alarm when the
+//   user snoozes, and does not look when it starts (variant `unlooked`), breaks it: snoozes, daemonDies,
+//   hourPassesOff, settlesLate. So does one that gives its alarm up when it rings while the daemon is not settled (variant
+//   `gaveUp`): snoozes, findsAnother, hourPassesOff, anotherLetsGoLate.
+// - `quiet-while-put-off`: a message that is put off is not marked as new. A correction handled like any other
+//   (variant `corrected`) breaks it: snoozes, correctsSnoozed.
+//
+// Driven (tests/Statewalk/Driver/Follow/SnoozeDriver.cs): notice.post under a key from a terminal, and post.snooze, post.read,
+// post.answer from the window, over one posts.db; the test clock moves an hour; the daemon dies and another starts over the files.
+// Observed: what a window that was open all along was last told of the post, and the time in the store.
+model "snoozed-comes-back"
+fixture "a-question-to-put-off"
+
+actor "user" role="user"
+
+machine "Message" {
+    state "Listed" initial=#true terminal=#true observe="under Needs you, and counted"
+    state "Snoozed" terminal=#true observe="off every list, with the time it comes back"
+    state "PutAway" terminal=#true observe="off the lists by Mark read, still open to an answer"
+    state "Gone" terminal=#true observe="answered or withdrawn"
+    instance "m"
+
+    action "opens" description="post.read: the user looks at it, wherever it is; that moves nothing" {
+        move from="Listed" to="Listed"
+        move from="Snoozed" to="Snoozed"
+        move from="PutAway" to="PutAway"
+        move from="Gone" to="Gone"
+        roles "user"
+        effect instance="s" from="New" to="Seen"
+    }
+    action "snoozes" description="post.snooze {until: in an hour}; one that is put off gets the new time" {
+        move from="Listed" to="Snoozed"
+        move from="PutAway" to="Snoozed"
+        move from="Snoozed" to="Snoozed"
+        roles "user"
+        effect instance="s" from="New" to="Seen"
+        effect instance="t" from="Off" to="Running"
+        effect instance="t" from="Passed" to="Running"
+    }
+    action "wakes" description="post.snooze without a time: back now" {
+        move from="Snoozed" to="Listed"
+        roles "user"
+        effect instance="t" from="Running" to="Off"
+        effect instance="t" from="Passed" to="Off"
+    }
+    action "marksRead" description="post.read {clear}" {
+        move from="Listed" to="PutAway"
+        move from="Snoozed" to="PutAway"
+        move from="PutAway" to="PutAway"
+        move from="Gone" to="Gone"
+        roles "user"
+        effect instance="s" from="New" to="Seen"
+        effect instance="t" from="Running" to="Off"
+        effect instance="t" from="Passed" to="Off"
+    }
+    action "answers" description="post.answer: taken from a snoozed one like from any other" {
+        move from="Listed" to="Gone"
+        move from="Snoozed" to="Gone"
+        move from="PutAway" to="Gone"
+        roles "user"
+        requires "d is Up" bound=#true
+        effect instance="s" from="New" to="Seen"
+        effect instance="t" from="Running" to="Off"
+    }
+    action "withdraws" environment=#true description="notice.withdraw by its sender" {
+        move from="Listed" to="Gone"
+        move from="Snoozed" to="Gone"
+        move from="PutAway" to="Gone"
+        roles "user"
+        requires "d is Up" bound=#true
+        effect instance="s" from="New" to="Seen"
+        effect instance="t" from="Running" to="Off"
+    }
+    action "corrects" environment=#true description="its sender posts it again under its key, with other words: it is new" {
+        move from="Listed" to="Listed"
+        move from="PutAway" to="Listed"
+        roles "user"
+        requires "d is Up" bound=#true
+        effect instance="s" from="Seen" to="New"
+    }
+    action "correctsSnoozed" environment=#true description="the same while it is put off: the new words are kept, and it comes back at its time" {
+        move from="Snoozed" to="Snoozed"
+        roles "user"
+        requires "d is Up" bound=#true
+    }
+}
+
+machine "Mark" {
+    state "New" initial=#true terminal=#true observe="unread: it may ask for attention"
+    state "Seen" terminal=#true observe="read, or gone"
+    instance "s"
+}
+
+machine "Time" {
+    state "Off" initial=#true terminal=#true observe="no time is set"
+    state "Running" terminal=#true observe="it is set, and ahead"
+    state "Passed" terminal=#true observe="it has passed, and the message is still off the lists"
+    instance "t"
+
+    action "hourPasses" environment=#true description="the time comes while a daemon serves" {
+        move from="Running" to="Off"
+        roles "user"
+        clock by="PT1H"
+        requires "d is Up" bound=#true
+        effect instance="m" from="Snoozed" to="Listed"
+        effect instance="s" from="Seen" to="New"
+    }
+    action "hourPassesOff" environment=#true description="the time comes while none does yet" {
+        move from="Running" to="Passed"
+        roles "user"
+        clock by="PT1H"
+        requires "d in (Starting, Waiting)" bound=#true
+    }
+}
+
+machine "Daemon" {
+    state "Up" initial=#true terminal=#true observe="it serves, and has settled"
+    state "Starting" terminal=#true observe="the one before it is gone, and it has not settled"
+    state "Waiting" terminal=#true observe="it had settled, and has found a terminal that another daemon still holds"
+    instance "d"
+
+    action "daemonDies" environment=#true description="the daemon dies and another starts over its files" {
+        move from="Up" to="Starting"
+        roles "user"
+    }
+    action "settles" environment=#true description="it has taken the terminals over; no message is overdue" {
+        move from="Starting" to="Up"
+        roles "user"
+        requires "t in (Off, Running)" bound=#true
+    }
+    action "settlesLate" environment=#true description="the same, and the time passed while no daemon served" {
+        move from="Starting" to="Up"
+        roles "user"
+        requires "t is Passed" bound=#true
+        effect instance="t" from="Passed" to="Off"
+        effect instance="m" from="Snoozed" to="Listed"
+        effect instance="s" from="Seen" to="New"
+    }
+    action "findsAnother" environment=#true description="it looks for daemons beside it, and one holds a terminal: not settled until that is over" {
+        move from="Up" to="Waiting"
+        roles "user"
+    }
+    action "anotherLetsGo" environment=#true description="that is over; no message is overdue" {
+        move from="Waiting" to="Up"
+        roles "user"
+        requires "t in (Off, Running)" bound=#true
+    }
+    action "anotherLetsGoLate" environment=#true description="the same, and a time passed meanwhile: the alarm goes on looking" {
+        move from="Waiting" to="Up"
+        roles "user"
+        requires "t is Passed" bound=#true
+        effect instance="t" from="Passed" to="Off"
+        effect instance="m" from="Snoozed" to="Listed"
+        effect instance="s" from="Seen" to="New"
+    }
+}
+
+invariant "back-when-due" "not (m is Snoozed and d is Up and t is Passed)"
+invariant "quiet-while-put-off" "not (m is Snoozed and s is New)"
+
+variant "unlooked" expect="back-when-due" description="a daemon that starts does not look for what came due while none ran" {
+    remove "Daemon.settlesLate" "effect" instance="t"
+    remove "Daemon.settlesLate" "effect" instance="m"
+    remove "Daemon.settlesLate" "effect" instance="s"
+}
+
+variant "gaveUp" expect="back-when-due" description="an alarm that rings while the daemon is not settled is not set again" {
+    remove "Daemon.anotherLetsGoLate" "effect" instance="t"
+    remove "Daemon.anotherLetsGoLate" "effect" instance="m"
+    remove "Daemon.anotherLetsGoLate" "effect" instance="s"
+}
+
+variant "corrected" expect="quiet-while-put-off" description="a correction makes the message unread, put off or not" {
+    add "Message.correctsSnoozed" {
+        effect instance="s" from="Seen" to="New"
+    }
+}

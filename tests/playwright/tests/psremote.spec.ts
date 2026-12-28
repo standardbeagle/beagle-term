@@ -14,7 +14,10 @@
  * Skips, visibly, when the fixture is not up.
  */
 import { test, expect } from '../fixtures/shared';
-import { addDesktop, runCommand, tabs, checkSshFixture, isWindows } from '../fixtures';
+import {
+  addDesktop, runCommand, tabs, checkSshFixture, isWindows, statusMenu,
+  textarea, fileEditor, editorSaveBtn, editorCloseBtn,
+} from '../fixtures';
 import type { Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -99,5 +102,78 @@ test.describe('psremote:// — PowerShell remoting session', () => {
       await switchTo(page, remoteIndex);
       await expect(page.locator(`${active}.execution-block`, { hasText: 'remote-os=True' })).toHaveCount(1);
     }
+  });
+
+  /**
+   * The daemon that carries this tab is this computer's, so a path opened by it would be opened HERE. Each step names a
+   * file, folder or repository that really is on this computer: one that got through would be shown, changed or copied.
+   */
+  test('files, the Git panel and uploads are refused by name, and nothing on this computer is touched', async ({ localPage: page, tempDir }) => {
+    const refusal = /This tab reaches 127\.0\.0\.1 through PowerShell remoting.*nothing on this computer was used/;
+    const mine = tempDir.file('mine.txt').replace(/\\/g, '/');
+    fs.writeFileSync(mine, 'kept on this computer');
+    const repo = tempDir.file('repo');
+    execFileSync('git', ['init', '-q', repo]);
+    fs.writeFileSync(path.join(repo, 'local-only.txt'), 'x');
+
+    await addDesktop(page, uri, 120_000);
+
+    await test.step('file tree', async () => {
+      await statusMenu(page, 'filetree');
+      const tree = page.locator('.desktop-content:not(.hidden) .filetree');
+      await expect(tree.getByRole('alert')).toContainText(refusal, { timeout: 20_000 });
+      await expect(tree.locator('.node')).toHaveCount(0);
+      await statusMenu(page, 'filetree');
+    });
+
+    await test.step('editor: open and save', async () => {
+      await textarea(page).fill(`/edit ${mine}`);
+      await textarea(page).press('Enter');
+      await expect(fileEditor(page).locator('.editor-error')).toContainText(refusal, { timeout: 20_000 });
+      await expect(fileEditor(page)).not.toContainText('kept on this computer');
+      await expect(editorSaveBtn(page)).toBeDisabled();
+      await editorCloseBtn(page).click();
+      await expect(fileEditor(page)).toHaveCount(0);
+
+      // The editor never loaded, so its button cannot save: the request it sends is refused as well.
+      const saved = await page.evaluate(async (file) => {
+        const { tryRequest } = await import('/src/lib/stores/rpc.ts' as string);
+        const sessionId = (window as any).__beagleDesktop?.activeSessionManagerId;
+        const r = await tryRequest('file:write', { path: file, content: 'overwritten', sessionId });
+        return { sessionId, ok: r.ok as boolean, message: r.ok ? '' : (r.error.message as string) };
+      }, mine);
+      expect(saved.sessionId, 'the remoting tab has no session manager').toBeTruthy();
+      expect(saved.ok).toBe(false);
+      expect(saved.message).toMatch(refusal);
+      expect(fs.readFileSync(mine, 'utf8')).toBe('kept on this computer');
+    });
+
+    await test.step('Git panel', async () => {
+      // As a chat's "Git panel" opens it: bound to the tab's session, on a folder.
+      await page.evaluate(async (repoPath) => {
+        const { widgetPanelStore } = await import('/src/lib/stores/widget-panels.svelte.ts' as string);
+        const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+        const sessionManagerId = (window as any).__beagleDesktop.activeSessionManagerId;
+        widgetPanelStore.open(desktopStore.activeDesktop.id, 'gitStatus', { sessionManagerId, repoPath });
+      }, repo);
+      const panel = page.locator('.desktop-content:not(.hidden) .widget-panel');
+      await expect(panel.locator('.error-badge')).toHaveAttribute('title', refusal, { timeout: 20_000 });
+      await expect(panel).not.toContainText('local-only.txt');
+      await panel.locator('.panel-btn.close').click();
+      await expect(panel).toHaveCount(0);
+    });
+
+    await test.step('upload', async () => {
+      const target = tempDir.file('uploaded.txt').replace(/\\/g, '/');
+      await textarea(page).fill(`/upload ${mine} ${target}`);
+      await textarea(page).press('Enter');
+      await expect(page.locator('.desktop-content:not(.hidden)').getByText(/Upload failed: This tab reaches 127\.0\.0\.1/).first())
+        .toBeVisible({ timeout: 20_000 });
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    // The tab itself still works.
+    await runCommand(page, '"still-there=$($IsLinux)"');
+    await expect(page.locator(`${active}.execution-block`).last()).toContainText('still-there=True', { timeout: 30_000 });
   });
 });

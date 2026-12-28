@@ -92,6 +92,8 @@ describe('mobile import boundary', () => {
       '/src/lib/stores/messages.ts',
       '/src/lib/stores/rpc.ts',
       '/src/lib/stores/post-model.ts',
+      '/src/lib/components/plan/NextDays.svelte',
+      '/src/lib/stores/backlog.svelte.ts',
       '/src/lib/components/StateRing.svelte',
       '/src/lib/components/rich/RichBody.svelte'
     ]) {

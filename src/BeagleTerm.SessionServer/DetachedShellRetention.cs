@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 
 namespace BeagleTerm.SessionServer;
 
@@ -18,7 +17,7 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 ///
 /// <para>
-/// A limit can still be set — <see cref="EnvVar"/>, in hours — for a host where an unbounded
+/// A limit can still be set — <c>detached-shell-retention-hours</c> in <c>server.kdl</c>, or <see cref="EnvVar"/> — for a host where an unbounded
 /// number of idle runspaces is the worse failure. When it expires a shell, the loss is recorded
 /// against the index key and reported on the next <c>sm.connect</c> under that key
 /// (<c>shellExpired</c> in the reply, and a System entry on the new console's timeline), so a
@@ -35,31 +34,19 @@ internal sealed class DetachedShellRetention
 
     private readonly ConcurrentDictionary<string, ShellExpiry> _expired = new(StringComparer.Ordinal);
 
-    public DetachedShellRetention(TimeSpan? limit) => Limit = limit;
+    private bool _given;
+    private TimeSpan? _limit;
 
-    /// <summary>Reads <see cref="EnvVar"/> once.</summary>
-    public static DetachedShellRetention FromEnvironment()
-        => new(ParseLimit(Environment.GetEnvironmentVariable(EnvVar)));
+    /// <summary>The limit this host is set to (<see cref="Settings.ServerSettings.DetachedShellRetention"/>), asked at each sweep.</summary>
+    public DetachedShellRetention() { }
 
-    /// <summary>
-    /// The configured limit, or null to keep a user's shell until it is shut down. Settable as a
-    /// test seam; production reads it once at daemon start.
-    /// </summary>
-    public TimeSpan? Limit { get; set; }
+    public DetachedShellRetention(TimeSpan? limit) => (_given, _limit) = (true, limit);
 
-    /// <summary>
-    /// Parses a retention in hours. Anything that is not a positive number means "no limit": a
-    /// typo must never turn into a shorter retention than the user asked for.
-    /// </summary>
-    public static TimeSpan? ParseLimit(string? raw)
+    /// <summary>The limit, or null to keep a user's shell until it is shut down.</summary>
+    public TimeSpan? Limit
     {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var text = raw.Trim();
-        if (text.Equals("off", StringComparison.OrdinalIgnoreCase)) return null;
-        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var hours)
-            || double.IsNaN(hours) || double.IsInfinity(hours) || hours <= 0)
-            return null;
-        return TimeSpan.FromHours(Math.Min(hours, TimeSpan.MaxValue.TotalHours / 2));
+        get => _given ? _limit : Settings.ServerSettings.Current.DetachedShellRetention;
+        set => (_given, _limit) = (true, value);
     }
 
     /// <summary>

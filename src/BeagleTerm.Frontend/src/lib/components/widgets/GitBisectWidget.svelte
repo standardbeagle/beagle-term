@@ -2,6 +2,7 @@
   import type { GitClient } from '$lib/stores/git';
   import { extractBisectState, getActionClass, formatLogHash } from './git-bisect';
   import { refillOnChange } from './git-watch';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
 
   interface Props {
     data: Record<string, unknown>;
@@ -10,7 +11,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand the post-action bisect state back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Re-derive on repository changes (off when another widget already watches). */
     autoRefresh?: boolean;
   }
@@ -21,7 +22,7 @@
   $effect(() => {
     if (!connected || !autoRefresh || !onData) return;
     const push = onData;
-    return refillOnChange('gitBisect', client, () => data, (next) => push(next));
+    return refillOnChange('gitBisect', client, () => data, (next, read) => push(next, read));
   });
 
 
@@ -101,7 +102,7 @@
         Action: e.action ?? '',
         Message: e.message ?? ''
       }))
-    });
+    }, { asked: nextRead() });
   }
 
   function handleStart() {

@@ -44,6 +44,7 @@ var pathSettingInfos = []pathSettingInfo{
 	{"transcripts", "BEAGLE_TRANSCRIPT_DIR", "session transcripts kept across restarts (\"off\" disables them)", true},
 	{"history", "BEAGLE_HISTORY_FILE", "command history file", true},
 	{"plugins", "BEAGLE_PLUGINS_DIR", "plugins and plugins.kdl", false},
+	{"screens", "BEAGLE_SCREENS_DIR", "encrypted last lines of each terminal, in a screens folder", false},
 }
 
 type configuredPath struct{ Value, Source string }

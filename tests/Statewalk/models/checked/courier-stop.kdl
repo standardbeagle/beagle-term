@@ -78,3 +78,7 @@ machine "Request" {
 }
 
 invariant "closed-means-nothing-runs" "courier in (Open, Stopping) or (pass is Idle and request in (None, Answered))"
+
+variant "unprotected" expect="closed-means-nothing-runs" description="closing waits for the pass and not for its request" {
+    change "Courier.close" "requires" from="pass is Idle and request in (None, Answered)" to="pass is Idle"
+}

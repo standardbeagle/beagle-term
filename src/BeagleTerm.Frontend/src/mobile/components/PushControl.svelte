@@ -78,8 +78,6 @@
   h2 {
     font-size: 13px;
     font-weight: 650;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--text-muted);
   }
 

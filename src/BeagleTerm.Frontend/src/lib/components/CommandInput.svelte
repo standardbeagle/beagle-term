@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tabArrival, type TabArrival } from '$lib/utils/tab-arrival';
   import { inputMode } from '$lib/stores/input-mode.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform, splitPlacePath } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
@@ -56,6 +57,7 @@
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { stopControlLabel, type StopControl } from '$lib/utils/execution-stop';
+  import { unsentLines, type UnsentLine } from '$lib/stores/unsent-lines';
 
   interface Props {
     /**
@@ -68,9 +70,12 @@
      * the bar's end — never as a row between the output and the bar. The bar's own text already says what runs.
      */
     busy?: { control: StopControl | null; onBackground: () => void; onStopQueue: () => void } | null;
+    /** Tab with nothing typed: where the keyboard goes instead (the start page). False: to the next control, as anywhere. */
+    onEmptyTab?: () => boolean;
   }
 
-  let { desktopId, busy = null }: Props = $props();
+  let { desktopId, busy = null, onEmptyTab }: Props = $props();
+  const tab: TabArrival = { arrived: false };
 
   // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
   // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
@@ -86,7 +91,9 @@
   // The desktop's CLI (docs/features/cli.md). When it is in front, the entry runs the next command on its target
   // machine, in that machine's shell; an extra shell in front keeps its own minimal entry (its own shell, the old
   // PS / bash toggle).
-  const cli = $derived(cliOf(desktopStore.activeDesktop));
+  // THIS bar's desktop, not the one in front: every desktop keeps its bar mounted, and a line that waited for its host
+  // still belongs to the console it was typed in.
+  const cli = $derived(cliOf(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : desktopStore.activeDesktop));
   const isCli = $derived(!!cli && promptProcess?.id === cli.id);
   const cliMachines = $derived(isCli ? consoleStore.machinesOf(cli) : []);
   // `@buildhost3 cmd` names one command's machine; read only at the very start of the line.
@@ -97,6 +104,8 @@
   /** effectiveTarget = oneShot ?? consoleTarget: everything the entry shows reads this one. */
   const effectiveMachine = $derived(isCli ? oneShot ?? consoleStore.targetOf(cli) : undefined);
   const promptSmId = $derived(isCli ? consoleStore.sessionManagerOf(effectiveMachine, cli) : promptProcess?.sessionManagerId);
+  /** Where the command starts in the line: after an `@machine ` that names one. */
+  const oneShotLength = $derived(oneShot && oneShotToken.kind === 'token' ? oneShotToken.tokenLength : 0);
   // `@bu` completes from two characters (Tab takes it).
   const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
   // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
@@ -278,6 +287,11 @@
 
   const overlayManager = getOverlayManager();
 
+  /** This desktop's own bash toggle; the desktop in front can be another one by the time a waiting line is sent. */
+  function ownBashMode(): boolean {
+    return (desktopId ? overlayManager.getOrCreateOverlay(desktopId) : overlayManager.activeOverlay)?.bashMode ?? false;
+  }
+
   /** The page's own link to the backend. Down, a command cannot run anywhere, so none is taken. */
   const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
   /** The line that was submitted while the link was down. It stays in the entry; only the user runs it. */
@@ -313,6 +327,8 @@
    * its `@machine` included: without it a second try would run somewhere else.
    */
   function commandNotTaken(typed: string, processId: string | undefined, refusal: ConsoleRefusal): void {
+    // Said where it was typed, whatever is in front by now.
+    const at = desktopId && processId ? { desktopId, processId } : undefined;
     if (refusal.reason === LINK_DOWN) {
       keepLine(typed, processId);
       heldLine = typed;
@@ -320,10 +336,10 @@
     }
     if (refusal.reason === NO_ANSWER) {
       keepLine(typed, processId);
-      desktopStore.addSystemError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.');
+      desktopStore.addCommandError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.', at);
       return;
     }
-    desktopStore.addSystemError(typed, refusal.message);
+    desktopStore.addCommandError(typed, refusal.message, at);
   }
 
   /**
@@ -346,6 +362,20 @@
     return target ? { ...target, submittedAt: Date.now() } : null;
   }
 
+  /** `@machine /claude`: the slash command itself, and the target on that machine. Null for any other line. */
+  function slashAt(line: string, target: ExecutionTarget): { command: string; target: ExecutionTarget } | null {
+    const token = parseOneShot(line);
+    if (token.kind !== 'token' || !token.rest.trimStart().startsWith('/')) return null;
+    const hit = matchMachine(token, consoleStore.machinesOf(cli));
+    return hit.kind === 'one' ? { command: token.rest, target: { ...target, shell: shellOn(hit.machine, cli) } } : null;
+  }
+
+  /** The machine's shell as a target names it; undefined for the console's own. */
+  function shellOn(machine: ConsoleMachine, cliRow: DesktopProcess | undefined): ExecutionTarget['shell'] {
+    if (machine.home) return undefined;
+    return { sessionManagerId: consoleStore.sessionManagerOf(machine, cliRow), hostKey: machine.hostKey, processId: machine.processId };
+  }
+
   /**
    * Handle command execution with /x interception.
    * If the command is a /x command and the handler is available, it will be
@@ -353,9 +383,11 @@
    *
    * `enhance` is the key that sent the line, for its host to pick between the enhanced view and the standard
    * command (docs/features/enhanced-commands.md); null always runs the standard command.
-   * `from` is a target captured at an earlier keypress, whose line is already out of the input.
+   * `from` is a target captured at an earlier keypress, whose line is already out of the input; `onMachine` is the
+   * CLI's machine at that keypress.
    */
-  async function handleExecute(command: string, enhance: EnhanceKey | null = 'enter', from?: ExecutionTarget | null) {
+  async function handleExecute(command: string, enhance: EnhanceKey | null = 'enter', from?: ExecutionTarget | null,
+    onMachine: ConsoleMachine | undefined = consoleStore.targetOf(cli)) {
     if (holdWhileLinkDown(command, from?.processId)) return;
     // WHERE this command runs is decided now, at the keypress, and carried through the await
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
@@ -367,7 +399,7 @@
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
     // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
     // rather than silently enabling bash transpilation.
-    const bashMode = overlayManager.activeOverlay?.bashMode ?? false;
+    const bashMode = ownBashMode();
 
     // Clear input immediately for instant feedback — don't wait for async resolution
     if (!from) desktopStore.setInput('');
@@ -376,7 +408,8 @@
 
     // Check if there's an execute handler that wants to intercept this command
     if (executeHandler) {
-      const handled = await executeHandler(command, target);
+      const at = target && cli && target.processId === cli.id ? slashAt(command, target) : null;
+      const handled = await executeHandler(at?.command ?? command, at?.target ?? target);
       if (handled) {
         // Command was handled (e.g., /x command for PTY mode)
         return;
@@ -389,7 +422,7 @@
     // The CLI: the command runs on its target machine (or the line's `@machine`), in that machine's shell, in
     // the order the desktop's daemon hands out.
     if (target && cli && target.processId === cli.id && !consoleStore.isUnsupported(cli.id) && consoleStore.settingsOf(cli.id)) {
-      await runOnCliMachine(target, command, submittedAt, enhance);
+      await runOnCliMachine(target, command, submittedAt, enhance, onMachine);
       return;
     }
 
@@ -409,16 +442,28 @@
     // Before the entry is emptied: a line that cannot be sent stays in it.
     if (holdWhileLinkDown(line)) return;
     const cliRow = isCli ? cli : undefined;
+    const onMachine = consoleStore.targetOf(cliRow);
     const known = previewed?.line === line ? previewed.match : undefined;
     const ask = enhanceQuestion(line);
+    const hostKey = effectiveMachine && !effectiveMachine.home ? effectiveMachine.hostKey : undefined;
     clearCompletions();
     desktopStore.setInput('');
     if (!line.trim()) return;
     const target = submitTarget();
     // Elsewhere than the CLI, Ctrl+Enter without a rule is Enter: the host needs no asking.
-    const match = !cliRow ? true : known !== undefined ? known : await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
-    if (match && target) await handleExecute(line, 'other', target);
-    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt);
+    let match: EnhancedPreview | true | null | undefined = !cliRow ? true : known;
+    if (match === undefined) {
+      // The entry is empty already, so Ctrl+C takes the line back while its host is asked, too.
+      const unsent = target ? unsentLines.open(target.processId, () => desktopStore.addWithdrawn(target, ask.command, hostKey, line)) : null;
+      try {
+        match = await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
+      } finally {
+        unsent?.close();
+      }
+      if (unsent?.withdrawn) return;
+    }
+    if (match && target) await handleExecute(line, 'other', target, onMachine);
+    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt, onMachine);
   }
 
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
@@ -461,17 +506,24 @@
    * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
-  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined) {
+  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined, onMachine: ConsoleMachine | undefined) {
     if (!line.trim() || !desktopId) return;
     if (holdWhileLinkDown(line, cliRow.id)) return;
     const token = parseOneShot(line);
     const hit = token.kind === 'token' ? matchMachine(token, consoleStore.machinesOf(cliRow)) : null;
-    const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
+    const machine = hit?.kind === 'one' ? hit.machine : onMachine;
     const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
     if (!machine) return;
-    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
-    if (accepted && 'message' in accepted) { commandNotTaken(line, cliRow.id, accepted); return; }
-    if (accepted && !(await claimed(cliRow, accepted.acceptId, line, cliRow.id))) return;
+    const target: ExecutionTarget = { desktopId, processId: cliRow.id, submittedAt };
+    const unsent = unsentLines.open(cliRow.id, () =>
+      desktopStore.addWithdrawn(target, command, machine.home ? undefined : machine.hostKey, line));
+    try {
+      const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
+      if (accepted && 'message' in accepted) { if (!unsent.withdrawn) commandNotTaken(line, cliRow.id, accepted); return; }
+      if (accepted ? !(await claimed(cliRow, accepted.acceptId, line, target, unsent)) : unsent.withdrawn) return;
+    } finally {
+      unsent.close();
+    }
     const smId = consoleStore.sessionManagerOf(machine, cliRow);
     const sm = smId ? smStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
@@ -496,9 +548,10 @@
       addMachine: (c, other) => addMachineTo(c, other),
       profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
     });
-    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }
-    const target = desktopStore.captureExecutionTarget();
-    if (!target) return;
+    if (!desktopId) return;
+    // On the console that asked: adding a machine takes a moment, and the user may be on another desktop by now.
+    const target: ExecutionTarget = { desktopId, processId: cliRow.id };
+    if ('message' in outcome) { desktopStore.addCommandError(line, outcome.message, target); return; }
     await dispatch(target, outcome.machine, line, performance.now(), null);
   }
   $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
@@ -506,10 +559,10 @@
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
 
-  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number, enhance: EnhanceKey | null) {
+  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number, enhance: EnhanceKey | null, onMachine: ConsoleMachine | undefined) {
     const cliRow = cli!;
     const token = parseOneShot(line);
-    let machine = consoleStore.targetOf(cliRow);
+    let machine = onMachine;
     let command = line;
     if (token.kind === 'token') {
       const hit = matchMachine(token, consoleStore.machinesOf(cliRow));
@@ -517,7 +570,7 @@
         machine = hit.machine;
         command = token.rest;
       } else {
-        const home = consoleStore.targetOf(cliRow);
+        const home = onMachine;
         entryQuestion = {
           text: hit.kind === 'ambiguous' ? `More than one machine is named ${token.name}. Pick it from the machine list.`
             : `No machine named ${token.name}.`,
@@ -533,18 +586,36 @@
     await dispatch(target, machine, command, submittedAt, enhance, false, line);
   }
 
-  /** Whether this window runs the accepted command. A claim that got no answer is said, never taken for a yes. */
-  async function claimed(cliRow: DesktopProcess, acceptId: string, typed: string, processId: string | undefined): Promise<boolean> {
+  const TOO_LATE = 'Ctrl+C came too late: another window of this desktop had already taken it.';
+
+  /** The daemon's row of a line Ctrl+C took back. Another window can have started it by then: that is said. */
+  function giveBack(cliRow: DesktopProcess, acceptId: string, typed: string, target: ExecutionTarget, message = TOO_LATE): void {
+    consoleStore.withdraw(cliRow, acceptId, () => desktopStore.addCommandError(typed, message, target));
+  }
+
+  /**
+   * Whether this window runs the accepted command. A claim that got no answer is said, never taken for a yes. A line
+   * Ctrl+C took back is not claimed, and one taken back while the claim was out is not run.
+   */
+  async function claimed(cliRow: DesktopProcess, acceptId: string, typed: string, target: ExecutionTarget, unsent: UnsentLine): Promise<boolean> {
+    if (unsent.withdrawn) { giveBack(cliRow, acceptId, typed, target); return false; }
     const claim = await consoleStore.claimToRun(cliRow, acceptId);
+    if (unsent.withdrawn) {
+      if (claim === 'taken') desktopStore.addCommandError(typed, TOO_LATE, target);
+      // No answer: this window runs nothing, and whose claim went through is not known.
+      else if (typeof claim === 'object') giveBack(cliRow, acceptId, typed, target, 'BeagleTerm lost its link during Ctrl+C. Another window of this desktop may have run it.');
+      return false;
+    }
     if (claim === 'mine') return true;
     // The owner has the row, so another window may have started it: never "has not run".
-    if (claim !== 'taken') commandNotTaken(typed, processId, { ...claim, reason: NO_ANSWER });
+    if (typeof claim === 'object') commandNotTaken(typed, target.processId, { ...claim, reason: NO_ANSWER });
     return false;
   }
 
   async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, enhance: EnhanceKey | null, asPwsh = false, typed = command) {
     const cliRow = cli;
     if (!cliRow || !machine) return;
+    const bash = consoleStore.shellOf(cliRow, ownBashMode()) === 'ps-bash';
     const status = consoleStore.statusOf(machine, cliRow);
     if (status === 'failed') {
       // Runs nothing, and never re-routes it: the user picks.
@@ -557,60 +628,86 @@
       };
       return;
     }
-    // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
-    if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
-      const smId = consoleStore.sessionManagerOf(machine, cliRow);
-      const st = smId ? await queryBashModeStatus(smId) : null;
-      if (st && !st.loaded) {
-        entryQuestion = {
-          text: `PsBash didn't load on ${machine.label}.`,
-          actions: [
-            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
-          ]
-        };
-        return;
-      }
-    }
-    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
-    if (accepted && 'message' in accepted) {
-      commandNotTaken(typed, target.processId, accepted);
-      return;
-    }
-    const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
-    const run = (sessionManagerId: string | undefined) => {
-      const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
-      const routed: ExecutionTarget = {
-        ...target,
-        ...(onShell ? { shell: onShell } : {}),
-        ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
-      };
-      desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed), enhance ?? undefined);
-    };
-    const sm = consoleStore.sessionManagerOf(machine, cliRow);
-    if (sm || machine.home) {
-      // Claimed before it runs, so a second window dispatching the same row runs it once.
-      if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
-      run(sm);
-      return;
-    }
-    // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
-    consoleUi.noteWaiting(cliRow.id, machine.label, command);
-    const off = consoleStore.onShellSettled((processId) => {
-      if (processId !== machine.processId) return;
-      off();
-      consoleUi.clearWaiting(cliRow.id, command);
-      const ready = consoleStore.sessionManagerOf(machine, cliRow);
-      if (!ready) {
-        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
-        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`);
-        return;
-      }
-      void (async () => {
-        if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
-        run(ready);
-      })();
+    // From here until a host is asked to run it, Ctrl+C takes the line back.
+    let stopWaiting: (() => void) | null = null;
+    let waits = false;
+    const unsent = unsentLines.open(target.processId, () => {
+      stopWaiting?.();
+      desktopStore.addWithdrawn(target, command, machine.home ? undefined : machine.hostKey, typed);
     });
+    try {
+      // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
+      if (bash && !machine.home && !asPwsh) {
+        const smId = consoleStore.sessionManagerOf(machine, cliRow);
+        const st = smId ? await queryBashModeStatus(smId) : null;
+        if (unsent.withdrawn) return;
+        if (st && !st.loaded) {
+          entryQuestion = {
+            text: `PsBash didn't load on ${machine.label}.`,
+            actions: [
+              { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
+              { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
+            ]
+          };
+          return;
+        }
+      }
+      const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
+      if (accepted && 'message' in accepted) {
+        if (!unsent.withdrawn) commandNotTaken(typed, target.processId, accepted);
+        return;
+      }
+      const shellBash = !asPwsh && bash;
+      const run = async (sessionManagerId: string | undefined) => {
+        // Claimed before it runs, so a second window dispatching the same row runs it once.
+        if (accepted ? !(await claimed(cliRow, accepted.acceptId, typed, target, unsent)) : unsent.withdrawn) return;
+        const routed: ExecutionTarget = {
+          ...target,
+          // The machine this line was dispatched to, which an `@machine` or a jump makes another than the prompt's.
+          shell: machine.home ? undefined : { ...shellOn(machine, cliRow), sessionManagerId, hostKey: machine.hostKey },
+          ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
+        };
+        desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed), enhance ?? undefined);
+      };
+      const sm = consoleStore.sessionManagerOf(machine, cliRow);
+      // Taken back while it was accepted: `run` gives the row back, and nothing waits for a machine.
+      if (sm || machine.home || unsent.withdrawn) {
+        await run(sm);
+        return;
+      }
+      const neverConnected = () => {
+        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
+        desktopStore.addCommandError(command, `failed · ${machine.label} never connected`, target);
+      };
+      // It failed, or was closed, while the line was accepted: no news of it will come any more.
+      if (consoleStore.statusOf(machine, cliRow) === 'failed' || (machine.processId && !consoleStore.shellInfo(machine.processId))) {
+        neverConnected();
+        return;
+      }
+      // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
+      waits = true;
+      const clearWaiting = consoleUi.noteWaiting(cliRow.id, machine.label, command);
+      const off = consoleStore.onShellSettled((processId) => {
+        if (processId !== machine.processId) return;
+        off();
+        stopWaiting = null;
+        clearWaiting();
+        const ready = consoleStore.sessionManagerOf(machine, cliRow);
+        if (!ready) {
+          unsent.close();
+          neverConnected();
+          return;
+        }
+        void run(ready).finally(() => unsent.close());
+      });
+      stopWaiting = () => {
+        off();
+        clearWaiting();
+        if (accepted) giveBack(cliRow, accepted.acceptId, typed, target);
+      };
+    } finally {
+      if (!waits) unsent.close();
+    }
   }
 
   let inputElement: HTMLTextAreaElement;
@@ -701,10 +798,15 @@
     }
 
     inFlightHelp?.abort();
+    if (isCli && !promptSmId) {
+      if (commandHelp) commandHelp = null;
+      return;
+    }
+    const typedAt = oneShotLength;
     const request = new AbortController();
     inFlightHelp = request;
     const help = await fetchCommandHelp(
-      desktopStore.activeForegroundProcess?.sessionManagerId, input, cursor, request.signal);
+      promptSmId, input.slice(typedAt), Math.max(0, cursor - typedAt), request.signal);
     if (request.signal.aborted) return;
     inFlightHelp = null;
 
@@ -734,7 +836,7 @@
   function openForm() {
     const line = desktopStore.inputBuffer;
     if (!line.trim()) return;
-    commandForm.open({ line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId });
+    commandForm.open({ line, sessionManagerId: promptSmId });
   }
 
   function dismissCommandHelp() {
@@ -983,18 +1085,24 @@
     // Supersede the previous request. Completions are keystroke-rate, so an outstanding one is
     // answering a question the user has already moved past.
     inFlightCompletion?.abort();
+    // A machine that is not connected yet knows nothing to offer, and another one's answer would be wrong.
+    if (isCli && !promptSmId) {
+      flushSync(() => clearCompletions());
+      return;
+    }
+    const typedAt = oneShotLength;
     const request = new AbortController();
     inFlightCompletion = request;
 
     const outcome = await tryRequest<CompletionsResultPayload>(
       'sm:completions',
       {
-        input,
-        cursorPosition: cursorPos,
-        // sm:* calls route through the bridge registry keyed by sessionManagerId.
+        input: input.slice(typedAt),
+        cursorPosition: Math.max(0, cursorPos - typedAt),
+        // The shell the line will run in, as the prompt shows it. sm:* calls route through the bridge registry keyed by sessionManagerId.
         // activeSessionId is the process .sessionId (a different id space on remote
         // channels) and would miss the registry → fall back to the local bridge.
-        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId,
+        sessionManagerId: promptSmId,
         // In bash mode the daemon completes a path the bash way (escaped names, ~, a / on directories).
         bashMode: completeAsBash,
       },
@@ -1010,7 +1118,8 @@
       if (outcome.error.code !== 'aborted') flushSync(() => { clearCompletions(); completionsAnswered = true; });
       return;
     }
-    applyCompletions(outcome.value.result);
+    const found = outcome.value.result;
+    applyCompletions(found && typedAt ? { ...found, replacementIndex: found.replacementIndex + typedAt } : found);
     // A Tab that had to ask acts on the answer when it lands, as readline's does.
     // The list it opened is this Tab's own, so a first Tab never takes a row from it.
     if (fromTab && completeAsBash && completions.length > 0) flushSync(() => bashTab(false));
@@ -1095,7 +1204,12 @@
     }
     // Tab completion handling
     if (event.key === 'Tab') {
-      event.preventDefault(); // Always prevent browser tab navigation
+      // Nothing to complete: to the start page, else on to the next control, as for someone who came here with Tab.
+      if (completions.length === 0 && !desktopStore.inputBuffer.trim()) {
+        if (!event.shiftKey && !tab.arrived && onEmptyTab?.()) event.preventDefault();
+        return;
+      }
+      event.preventDefault(); // Any other Tab is the bar's own
 
       // Cancel any pending debounce so we don't race two completion requests
       // against the backend session lock (non-blocking Wait(0) rejects the
@@ -1106,8 +1220,7 @@
         if (completeAsBash) bashTab();
         // Apply selected completion (works for single or multiple)
         else applyCompletion();
-      } else if (desktopStore.inputBuffer.trim()) {
-        // Only request completions if there's input
+      } else {
         requestCompletions(true);
       }
       return;
@@ -1680,6 +1793,7 @@
       class="input"
       rows="1"
       value={desktopStore.inputBuffer}
+      use:tabArrival={tab}
       oninput={handleInput}
       onpaste={(e) => {
         const text = e.clipboardData?.getData('text/plain') ?? '';
@@ -1711,8 +1825,10 @@
 
     <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
     {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
+      <!-- For the mouse, and to name the keys: Tab goes to the input itself, and this goes once the input has the focus. -->
       <button
         type="button"
+        tabindex="-1"
         class="focus-hint"
         class:beside-line={desktopStore.inputBuffer !== ''}
         data-testid="focus-hint"
@@ -1724,8 +1840,9 @@
       </button>
     {/if}
     {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
-      <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
-      <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
+      <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type, or the focus leaves the
+           input: Tab passes it, or it would vanish with the focus on it. F1 does the same. -->
+      <button type="button" class="focus-hint idle-hint" tabindex="-1" title="Open the keyboard help (F1)"
         onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
         <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
         <kbd>F1</kbd><span class="focus-hint-label">help</span>
@@ -1744,7 +1861,7 @@
         {#each hints as h (h.name)}
           <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
             onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
-            -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
+            -{h.name}{#if !h.isSwitch}<span class="param-type">{' '}{h.type}</span>{/if}
           </button>
         {/each}
       </div>
@@ -2621,7 +2738,7 @@
   /* The needed ones come first. */
   .param-hints { max-width: 50%; gap: 4px; pointer-events: auto;
     /* One line of whole buttons: one that does not fit goes to a second line, which is not shown. */
-    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(15 * var(--px) + 8px); }
+    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(max(15 * var(--px) + 2px, var(--tap)) + 6px); }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
     font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; height: calc(15 * var(--px) + 2px); line-height: calc(15 * var(--px)); }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }

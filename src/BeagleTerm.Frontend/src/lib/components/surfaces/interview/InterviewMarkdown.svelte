@@ -51,7 +51,8 @@
     background: var(--bg-secondary);
     padding: 6px 8px;
     border-radius: 4px;
-    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     margin: 0 0 6px;
   }
   .md :global(pre code) {

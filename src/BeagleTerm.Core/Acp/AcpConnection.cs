@@ -206,7 +206,7 @@ internal sealed class AcpConnection : IDisposable
         catch (InvalidOperationException) { return; }
         if (Interlocked.Exchange(ref _exitRaised, 1) == 1) return;
 
-        FailAllPending(new IOException($"ACP agent exited with code {code}"));
+        FailAllPending(new AcpAgentGoneException($"ACP agent exited with code {code}"));
         try { Exited?.Invoke(code); }
         catch (Exception ex) { AcpLog($"exit handler error: {ex.Message}"); }
     }
@@ -230,11 +230,12 @@ internal sealed class AcpConnection : IDisposable
         {
             WriteMessage(envelope);
         }
-        catch
+        catch (Exception ex)
         {
             // The request never reached the agent, so no reply will ever match it. Without this
             // the entry sat in _pending until exit, and a caller retrying got a leak per attempt.
             _pending.TryRemove(id, out _);
+            if (ex is IOException or ObjectDisposedException) throw new AcpAgentGoneException("ACP agent input closed", ex);
             throw;
         }
 
@@ -288,6 +289,29 @@ internal sealed class AcpConnection : IDisposable
     {
         try { WriteMessage(envelope); }
         catch (Exception ex) { AcpLog($"reply to agent failed: {CommandLog.Fault(ex)}"); }
+    }
+
+    /// <summary>
+    /// The id of the reply an oversized line begins, read from its head; null for a request or notification (it names
+    /// a method) or a head that does not show one before the first nested object. Agents write the id before the
+    /// result, so the head is enough.
+    /// </summary>
+    internal static long? ReplyIdOf(string head)
+    {
+        if (head.Contains("\"method\"", StringComparison.Ordinal)) return null;
+        // Only an id before the body counts: an "id" inside a result belongs to something else, and failing another
+        // request by it would be worse than the wait this prevents.
+        var body = head.IndexOfAny("{".ToCharArray(), 1);
+        var prefix = body < 0 ? head : head[..body];
+        var m = System.Text.RegularExpressions.Regex.Match(prefix, "\"id\"\\s*:\\s*(\\d{1,18})");
+        return m.Success && long.TryParse(m.Groups[1].Value, out var id) ? id : null;
+    }
+
+    /// <summary>An oversized line was dropped: if it was a reply, its request fails now instead of waiting forever.</summary>
+    private void FailReplyOf(StringBuilder line)
+    {
+        if (ReplyIdOf(line.ToString(0, Math.Min(line.Length, 4096))) is { } id && _pending.TryRemove(id, out var tcs))
+            tcs.TrySetException(new IOException($"the agent's reply to request {id} is over {MaxLineChars} characters"));
     }
 
     private static object? JsonIdToObject(JsonElement id) => id.ValueKind switch
@@ -344,6 +368,8 @@ internal sealed class AcpConnection : IDisposable
                 if (line.Length + tail > MaxLineChars)
                 {
                     AcpLog($"agent emitted a line over {MaxLineChars} chars; it was dropped");
+                    line.Append(buffer, start, Math.Min(tail, 4096));
+                    FailReplyOf(line);
                     line.Clear();
                     overflowed = true;
                     continue;
@@ -357,7 +383,7 @@ internal sealed class AcpConnection : IDisposable
             AcpLog($"read loop ended: {ex.Message}");
         }
 
-        FailAllPending(new IOException("ACP agent output closed"));
+        FailAllPending(new AcpAgentGoneException("ACP agent output closed"));
         if (Volatile.Read(ref _disposed) == 0)
         {
             try { await StopAsync().ConfigureAwait(false); }
@@ -513,7 +539,7 @@ internal sealed class AcpConnection : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _subscriptions.Dispose();
-        FailAllPending(new ObjectDisposedException(nameof(AcpConnection)));
+        FailAllPending(new AcpAgentGoneException("ACP connection closed"));
         lock (_writeLock)
         {
             try { _stdin.Dispose(); } catch { }

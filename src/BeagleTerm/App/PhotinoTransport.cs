@@ -29,12 +29,15 @@ namespace BeagleTerm.App;
 /// </summary>
 public sealed class PhotinoTransport : IMessageTransport, IDisposable
 {
-    private readonly PhotinoWindow _window;
+    private readonly INativeChannel _channel;
     private readonly SerialMessagePump _inbound;
     private readonly SerialMessagePump _outbound;
 
     /// <summary>Nothing reaches <c>SendWebMessage</c> before the page has spoken (<see cref="WebViewStartGate"/>).</summary>
     internal WebViewStartGate StartGate { get; } = new();
+
+    /// <summary>Which inbound messages are the window's own page's; everything else is refused here, before dispatch.</summary>
+    internal WindowPageKey PageKey { get; }
 
     public event Action<string>? MessageReceived;
 
@@ -57,9 +60,29 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
     /// <summary>Outbound characters queued for the UI thread and not yet handed to it (diagnostics).</summary>
     internal long OutboundPendingChars => _outbound.PendingChars;
 
-    public PhotinoTransport(PhotinoWindow window)
+    /// <summary>What this transport needs of the window: its UI thread, its outbound side, and its message logging.</summary>
+    internal interface INativeChannel
     {
-        _window = window;
+        void Invoke(Action work);
+        void Send(string message);
+        int LogVerbosity { get; set; }
+    }
+
+    private sealed class WindowChannel(PhotinoWindow window) : INativeChannel
+    {
+        public void Invoke(Action work) => window.Invoke(work);
+        public void Send(string message) => window.SendWebMessage(message);
+        public int LogVerbosity { get => window.LogVerbosity; set => window.LogVerbosity = value; }
+    }
+
+    /// <param name="ownOrigin">The window shows the packaged page, which reads half its key from our origin (<see cref="WindowPageKey"/>).</param>
+    public PhotinoTransport(PhotinoWindow window, bool ownOrigin = true) : this(new WindowChannel(window), ownOrigin)
+        => window.RegisterWebMessageReceivedHandler(OnMessageReceived);
+
+    internal PhotinoTransport(INativeChannel channel, bool ownOrigin = true)
+    {
+        _channel = channel;
+        PageKey = new WindowPageKey(ownOrigin: ownOrigin);
         _inbound = new SerialMessagePump("PhotinoTransport.inbound", DeliverInbound);
         // A message the outbound pump refuses is gone — a reply, a completion, a slice of a PTY
         // stream — and the page cannot see the gap. Over WebSocket the same overflow reaps the
@@ -67,13 +90,15 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
         // reconnect, so the pump tells the page to reload instead, once the backlog has drained.
         _outbound = new SerialMessagePump("PhotinoTransport.outbound", DeliverOutbound,
             lossNotice: OverflowedNotice, maxBatchChars: MaxBatchChars);
-        _window.RegisterWebMessageReceivedHandler(OnMessageReceived);
     }
 
-    private void OnMessageReceived(object? sender, string message)
+    internal void OnMessageReceived(object? sender, string message)
     {
+        // Any message proves the web view exists, which is all the gate asks.
         StartGate.PageSpoke();
-        _inbound.Post(message);
+        var admitted = PageKey.Admit(message, out var replyDue);
+        if (replyDue && !_outbound.Post(PageKey.Reply)) PageKey.ReplyTaken();
+        if (admitted is not null) _inbound.Post(admitted);
     }
 
     private void DeliverInbound(IReadOnlyList<string> batch)
@@ -91,15 +116,30 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
         // marshal on the UI thread), so the whole batch costs one round trip.
         // Not before the page has spoken: a web view that failed to start is null natively, and a send
         // to it is an access violation (WebViewStartGate). The pump's queue holds the messages meanwhile.
+        // The key reply has left the queue, whatever becomes of this batch: the next hello is answered again.
+        if (batch.Any(message => ReferenceEquals(message, PageKey.Reply))) PageKey.ReplyTaken();
         if (!StartGate.WaitForPage()) return;
-        _window.Invoke(() =>
+        _channel.Invoke(() =>
         {
             foreach (var message in batch)
             {
-                try { _window.SendWebMessage(message); }
+                try
+                {
+                    if (ReferenceEquals(message, PageKey.Reply)) SendPageKey();
+                    else _channel.Send(message);
+                }
                 catch (Exception ex) { DiagnosticLog.Log($"[PhotinoTransport] send failed: {ex.Message}"); }
             }
         });
+    }
+
+    /// <summary>Sends the top document its half of the key with Photino's own logging off: at verbosity 1 it prints every message.</summary>
+    private void SendPageKey()
+    {
+        var verbosity = _channel.LogVerbosity;
+        _channel.LogVerbosity = 0;
+        try { _channel.Send(PageKey.Reply); }
+        finally { _channel.LogVerbosity = verbosity; }
     }
 
     /// <summary>

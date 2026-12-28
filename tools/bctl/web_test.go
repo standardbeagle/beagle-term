@@ -73,7 +73,8 @@ func TestWebStateNeedsALivePidAndAnAnsweringPort(t *testing.T) {
 	if got := webState(readWebInfo(path)); got != "running" {
 		t.Fatalf("live pid + answering port: %s", got)
 	}
-	l.Close()
+	// Not the port just closed: another program may be given it before this asks. Nothing is ever given port 1.
+	write(`{"pid":` + itoa(os.Getpid()) + `,"port":1,"url":"http://127.0.0.1/"}`)
 	if got := webState(readWebInfo(path)); got != "stale" {
 		t.Fatalf("nothing on the port: %s", got)
 	}

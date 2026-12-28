@@ -103,7 +103,9 @@ public partial class SurfaceRpcTests
         if (peer == rig.Cli) node[ProcessTokens.Param] = ProcessTokens.Issue(rig.Agent.Model.Id);
         var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!;
         await rig.Handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
-        return JsonDocument.Parse(Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n')[0]).RootElement.Clone();
+        // A window that shows this daemon's surfaces hears of the change too, before its reply.
+        return Encoding.UTF8.GetString(peer.Sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement).First(m => m.TryGetProperty("id", out _));
     }
 
     private static JsonElement Result(JsonElement reply) =>

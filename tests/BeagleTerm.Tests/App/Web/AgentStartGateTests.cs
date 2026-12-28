@@ -34,8 +34,9 @@ public sealed class AgentStartGateTests
         Assert.True(WebHost.Gate.Allows("backlog:add"));
         Assert.True(DeviceGate.MaySend("backlog:add:result"));
         Assert.True(DeviceGate.MaySend("backlog:add:error"));
-        // Beside starting an agent: running again, or stopping, a program the user already hooked up (addon:switch).
-        Assert.Equal(["addon:switch", "backlog:add"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
+        // Beside starting an agent: running again, or stopping, a program the user already hooked up (addon:switch), and
+        // what concerns work that waits: its order, its plan and its start.
+        Assert.Equal(["addon:switch", "backlog:add", "backlog:answerPlan", "backlog:hold", "backlog:planNow", "backlog:start", "plan:move", "service:restart", "service:start", "service:stop"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -43,12 +44,83 @@ public sealed class AgentStartGateTests
     {
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:list", P(new { project = "repo:/w/web", sessionManagerId = Route })));
         Assert.True(DeviceGate.MaySend("backlog:list:result"));
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:branches", P(new { project = "repo:/w/web", sessionManagerId = Route })));
+        Assert.True(DeviceGate.MaySend("backlog:branches:result"));
         foreach (var push in new[] { "backlog:changed", "backlog:removed", "backlog:state" })
         {
             Assert.True(DeviceGate.Pushes.Contains(push));
             Assert.True(DeviceGate.MaySend(push));
         }
     }
+
+    [Theory]
+    [InlineData("plan:overview")]
+    [InlineData("plan:attention")]
+    [InlineData("plan:work")]
+    [InlineData("plan:machines")]
+    [InlineData("plan:accounts")]
+    [InlineData("plan:backlog")]
+    [InlineData("plan:fit")]
+    public void ThePlan_IsAnObserveRead(string type)
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { hostKey = "local", project = "repo:/w/web" })));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+    }
+
+    [Theory]
+    [InlineData("goal:list")]
+    [InlineData("goal:history")]
+    public void TheUsersGoals_AreAnObserveRead(string type)
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { id = "g1" })));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+    }
+
+    /// <summary>The user sets goals in the window on their computer. No permission a device can be given changes one.</summary>
+    [Theory]
+    [InlineData("goal:create")]
+    [InlineData("goal:edit")]
+    [InlineData("goal:delete")]
+    [InlineData("goal:restore")]
+    [InlineData("goal:link")]
+    [InlineData("goal:unlink")]
+    [InlineData("goal:take")]
+    [InlineData("goal:refuse")]
+    [InlineData("goal:merge")]
+    [InlineData("piece:correct")]
+    public void NoDeviceChangesAGoal(string type)
+    {
+        Assert.NotNull(DeviceGate.Refuse([.. DeviceGate.Scopes.Keys], type, P(new { hostKey = "local", id = "g1", revision = 1 })));
+        Assert.False(WebHost.Gate.Allows(type));
+        Assert.False(DeviceGate.MaySend(type + ":result"));
+    }
+
+    /// <summary>What the page "Next days" sends to move an item, and to undo that.</summary>
+    [Theory]
+    [InlineData("""{"correlationId":"c1","hostKey":"local","id":"b","beforeId":"a","order":"o1"}""")]
+    [InlineData("""{"correlationId":"c1","hostKey":"me@box:22","id":"b","position":"top","priority":"urgent","order":"o1"}""")]
+    [InlineData("""{"correlationId":"c1","hostKey":"local","id":"b","priority":"normal","rank":2000,"from":{"priority":"normal","rank":500}}""")]
+    public void MovingWaitingWork_AndUndoingIt_IsTheStartAgentsScopesAlone(string json)
+    {
+        var payload = JsonDocument.Parse(json).RootElement;
+        Assert.Null(DeviceGate.Refuse(Starter, "plan:move", payload));
+        Assert.Equal("scope", DeviceGate.Refuse(Phone, "plan:move", payload));
+        Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal, DeviceGate.Approve, DeviceGate.Files, DeviceGate.Chats], "plan:move", payload));
+        Assert.True(DeviceGate.MaySend("plan:move:result"));
+        Assert.True(DeviceGate.MaySend("plan:move:error"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("""{"hostKey":"local","id":"b","position":"top","order":"o1","project":"repo:/w/web"}""")]
+    [InlineData("""{"hostKey":"local","id":"b","position":"top","order":"o1","sessionManagerId":"host:me@box:22"}""")]
+    [InlineData("""{"hostKey":"local","id":"b","position":"top","order":"o1","force":null}""")]
+    [InlineData("""{"hostKey":"local","id":"b","position":"top","order":"o1","Order":"o2"}""")]
+    [InlineData("""{"hostKey":"local","id":"b","priority":"normal","rank":1,"from":{"priority":"normal","rank":2,"state":"queued"}}""")]
+    [InlineData("""{"hostKey":"local","id":"b","priority":"normal","rank":1,"from":"top"}""")]
+    public void AMoveThatCarriesAnythingElse_IsRefused(string json) =>
+        Assert.Equal("agents", DeviceGate.Refuse(Starter, "plan:move", JsonDocument.Parse(json).RootElement));
 
     /// <summary>
     /// A path would make the session server record a new project wherever it points, and a name may be another
@@ -71,17 +143,38 @@ public sealed class AgentStartGateTests
     }
 
     [Theory]
+    [InlineData("backlog:planNow")]
+    [InlineData("backlog:start")]
+    [InlineData("backlog:hold")]
+    [InlineData("backlog:answerPlan")]
+    public void PlanningAndStartingWhatIsInTheBacklog_IsTheSameScopes(string type)
+    {
+        var payload = P(new { sessionManagerId = Route, id = "bl_1", revision = 1, correlationId = "c" });
+        Assert.Null(DeviceGate.Refuse(Starter, type, payload));
+        Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal, DeviceGate.Approve], type, payload));
+        Assert.Equal("agents", DeviceGate.Refuse(Starter, type, P(new { id = "bl_1", window = true })));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+    }
+
+    [Theory]
+    [InlineData("backlog:finish")]
+    [InlineData("backlog:planSettings")]
+    [InlineData("backlog:setPlan")]
     [InlineData("backlog:remove")]
     [InlineData("backlog:retry")]
     [InlineData("backlog:reorder")]
     [InlineData("backlog:update")]
     [InlineData("backlog:pause")]
+    [InlineData("backlog:limit")]
     [InlineData("backlog:resume")]
     [InlineData("backlog:clear")]
+    [InlineData("backlog:choseHost")]
     [InlineData("backlog:listSources")]
     [InlineData("backlog:addSource")]
     [InlineData("backlog:removeSource")]
     [InlineData("backlog:sources")]
+    [InlineData("backlog:mergeBranch")]
+    [InlineData("backlog:dropBranch")]
     public void EveryOtherBacklogWrite_IsOnNoList(string type)
     {
         Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { id = "bl_1", project = "repo:/w/web" })));

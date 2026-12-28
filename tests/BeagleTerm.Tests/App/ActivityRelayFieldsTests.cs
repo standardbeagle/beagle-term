@@ -16,10 +16,12 @@ public sealed class ActivityRelayFieldsTests
     [InlineData("commandLine")]
     [InlineData("spawnName")]
     [InlineData("turnStartedAt")]
+    [InlineData("stateSince")]
     [InlineData("project")]
     [InlineData("folder")]
     [InlineData("mail")]
     [InlineData("attention")]
+    [InlineData("service")]
     public void TheListingRelay_CarriesWhatTheCardsAreNamedFrom(string field) =>
         Assert.Contains(field, ProcessHandler.ActivityRowFields);
 }

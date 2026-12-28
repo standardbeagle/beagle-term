@@ -50,6 +50,18 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:mergeState"] = GitCapabilityMethods.MergeState,
             ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
             ["git:historyPreview"] = GitCapabilityMethods.HistoryPreview,
+            ["git:historyChanges"] = GitCapabilityMethods.HistoryChanges,
+            ["git:historyEdit"] = GitCapabilityMethods.HistoryEdit,
+            ["git:historySettle"] = GitCapabilityMethods.HistorySettle,
+            ["git:historyGoTo"] = GitCapabilityMethods.HistoryGoTo,
+            ["git:historyApply"] = GitCapabilityMethods.HistoryApply,
+            ["git:historyGoBack"] = GitCapabilityMethods.HistoryGoBack,
+            ["git:historyTest"] = GitCapabilityMethods.HistoryTest,
+            ["git:historyTestStop"] = GitCapabilityMethods.HistoryTestStop,
+            ["git:historyTestResults"] = GitCapabilityMethods.HistoryTestResults,
+            ["git:historyPush"] = GitCapabilityMethods.HistoryPush,
+            ["git:historyRestorePoints"] = GitCapabilityMethods.HistoryRestorePoints,
+            ["git:historyForget"] = GitCapabilityMethods.HistoryForget,
             ["git:conflictFile"] = GitCapabilityMethods.ConflictFile,
             ["git:merge"] = GitCapabilityMethods.Merge,
             ["git:merge:abort"] = GitCapabilityMethods.MergeAbort,
@@ -74,6 +86,9 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:branch:delete"] = GitCapabilityMethods.BranchDelete
         };
 
+    /// <summary>Which of the user's windows this is: the one on this computer, or one on another device.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     private readonly MessageSender _sender;
     private readonly Func<string?, Task<(ISessionBridge Bridge, string? Cwd)?>> _resolveSession;
 
@@ -85,7 +100,7 @@ internal sealed class GitMessageHandler : IMessageHandler
             // Cwd is nullable on purpose: a session that cannot report where it is must produce
             // a visible error, not a git invocation in some other directory. The payload may
             // still carry its own cwd, which is why this is not an early return.
-            return (await context.GetSessionBridgeAsync().ConfigureAwait(false),
+            return (await context.GetHostBridgeAsync().ConfigureAwait(false),
                 await SessionCwd.ResolveAsync(context).ConfigureAwait(false));
         })
     {
@@ -135,14 +150,14 @@ internal sealed class GitMessageHandler : IMessageHandler
                     // Reporting that beats running git in whatever directory happened to be
                     // lying around: the wrong repository answers just as confidently.
                     ? new GitProxyResult(null, "Session working directory unavailable")
-                    : await new GitProxy(session.Value.Bridge)
+                    : await new GitProxy(session.Value.Bridge) { Window = Window }
                         .InvokeAsync(capabilityMethod, payload, cwd)
                         .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[GitMessageHandler] {capabilityMethod} failed: {ex.Message}");
-            outcome = new GitProxyResult(null, "Git request failed");
+            outcome = new GitProxyResult(null, ErrorSanitizer.IsUserFacing(ex) ? ex.Message : "Git request failed");
         }
 
         var response = new Dictionary<string, object?>(StringComparer.Ordinal);

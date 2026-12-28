@@ -1,6 +1,6 @@
 // e2e: linux
 /**
- * The sidebar's view switcher in a narrow sidebar: its five icons stand apart, and the Inbox tab's icon and count are
+ * The sidebar's view switcher in a narrow sidebar: its icons stand apart, and the Inbox tab's icon and count are
  * whole at every sidebar width and text size. The count is a number where there is room beside the icon, a dot on the
  * icon's corner where there is none.
  *
@@ -19,7 +19,7 @@ const needing = (more: number, now: number) => Array.from({ length: more }, (_, 
 });
 
 for (const [rail, text, count, shown] of [
-  [180, 14, 1, 'dot'], [180, 32, 1, 'dot'], [180, 14, 12, 'dot'], [196, 14, 1, 'number'], [196, 14, 12, 'dot'],
+  [180, 14, 1, 'number'], [180, 32, 1, 'number'], [180, 14, 12, 'dot'], [180, 32, 12, 'dot'], [196, 14, 1, 'number'], [196, 14, 12, 'number'],
   [206, 14, 12, 'number'], [230, 14, 12, 'number'], [231, 14, 12, 'number'], [244, 14, 1, 'number'], [264, 14, 12, 'number'], [264, 32, 12, 'number']
 ] as const) {
   test(`rail ${rail}, text ${text}, ${count} waiting: every icon stands apart and the count, a ${shown}, is whole`, async ({ browser, baseURL }) => {

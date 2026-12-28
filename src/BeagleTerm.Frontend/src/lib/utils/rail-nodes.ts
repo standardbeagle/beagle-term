@@ -648,7 +648,7 @@ export function countPhrase(counts: Record<string, number>): string {
 
 /**
  * The close toast (§4.3). Always names the desktop. With nothing live: `Closed "scratch"`. With
- * work: `Closed "web". 2 agents keep working; 1 is waiting on you and you won't be told here.`
+ * work: `Closed "web". 2 agents keep working; 1 is waiting on you.`
  */
 export function closeToastText(name: string, summary: DesktopCloseSummary | null | undefined): string {
   const head = `Closed "${name}"`;
@@ -659,7 +659,7 @@ export function closeToastText(name: string, summary: DesktopCloseSummary | null
   if (liveN > 0) sentences.push(`${countPhrase(summary.live)} ${liveN === 1 ? 'keeps' : 'keep'} working`);
   if (blockedN > 0) {
     const who = liveN > 0 ? `${blockedN}` : countPhrase(summary.blocked);
-    sentences.push(`${who} ${blockedN === 1 ? 'is' : 'are'} waiting on you and you won't be told here`);
+    sentences.push(`${who} ${blockedN === 1 ? 'is' : 'are'} waiting on you`);
   }
   return `${head}. ${sentences.join('; ')}.`;
 }

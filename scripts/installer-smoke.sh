@@ -59,6 +59,7 @@ shot() {
 # Every app location under OUT so the logs can be uploaded; nothing else on the machine steers it.
 export BEAGLE_LOG_DIR="$OUT/logs"
 export BEAGLE_CRASH_DIR="$OUT/crash"
+export BEAGLE_SCREENS_DIR="$OUT/screens"
 export BEAGLE_UPDATE=off
 mkdir -p "$BEAGLE_LOG_DIR" "$BEAGLE_CRASH_DIR"
 

@@ -1,5 +1,6 @@
 import type { RunOutcome } from '../utils/run-outcome';
 import type { OtherMachine } from '../stores/console.svelte';
+import type { HostSetup } from '$lib/stores/connection.svelte';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -57,6 +58,7 @@ export type ObjectKind =
   | 'gitDag'
   | 'gitBisect'
   | 'gitConflict'
+  | 'gitHistory'
   | 'plugin'
   | 'fileEntry'
   | 'fileSearchResult'
@@ -240,7 +242,7 @@ export interface ExecutionRenderState {
    * Without it the block came back as an empty box where its output had been. `marks` are its
    * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark).
    */
-  screen?: { data: string; cols: number; marks?: { line: number; code?: number }[] };
+  screen?: { data: string; cols: number; /** Set for a full-screen program's screen: it has no scrollback, so it needs its rows. */ rows?: number; marks?: { line: number; code?: number }[] };
   /**
    * Where the program says it is now (OSC 7 / OSC 9;9), over the directory it was started in
    * (the pty output's `cwd`). Shown in the block header and kept here so a remount, a dock or a
@@ -281,6 +283,11 @@ export interface Execution {
   startTime: Date;
   /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
   submittedAt?: Date;
+  /**
+   * A message from the app, not a command: it collapses nothing above it and does not count towards the Earlier fold.
+   * Absent on the answer to a typed line (`/help`, an unknown command), which counts as that command.
+   */
+  notice?: true;
   /** Opened from a button or menu (Split right, Resume, Start again), not by a typed line: what is typed ahead is not for it. */
   untyped?: true;
   endTime?: Date;
@@ -310,6 +317,11 @@ export interface Execution {
    * command from before the restart is never mistaken for one this daemon ran.
    */
   recovered?: boolean;
+  /**
+   * The session server went while this command ran, so it never finished. It was not run again and won't be by itself:
+   * the block says so and offers Rerun. Ended, and not a failure.
+   */
+  cutOff?: boolean;
   /**
    * The user pressed Stop on this block and it has not settled yet. The cancel went to the
    * block's OWN session manager; nothing about it depends on a reply (see execution-actions
@@ -346,6 +358,11 @@ export interface Execution {
 export interface TileStart {
   startOf: string;
   replaces?: string;
+  /**
+   * The user asked for this program to be kept running (a server started from Serve): the daemon may run it again
+   * after a stop or update cut it off. Sent for nothing else; no other command ever runs a second time by itself.
+   */
+  rerun?: true;
 }
 
 /** A console machine whose connect failed, as its entry in the output names it (stores/console-add.ts). */
@@ -353,7 +370,12 @@ export interface ConnectFailed {
   cliId: string;
   hostKey: string;
   other: OtherMachine;
+  /** The host has no session server and the user is asked first (utils/first-install-text.ts). */
+  setup?: HostSetup;
 }
+
+/** What a terminal whose program never ran was to run (`process:exited`). */
+export interface FailedLaunch { command: string; args?: string[] | null; cwd?: string | null }
 
 export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
@@ -364,7 +386,12 @@ export type TerminalOutput =
        * On the note a block ends with when its agent-slot wait ended without starting: the id the
        * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
        */
-      startAgain?: { /** None for a tile, whose block holds its own request. */ respawnId?: string } }
+      startAgain?: { /** None for a tile, whose block holds its own request. */ respawnId?: string;
+        /** The daemon process that was started and whose program never ran; the new start takes its place. */ replaces?: string;
+        /** What that process was to run, for a block that was restored and does not hold it. */ launch?: FailedLaunch;
+        /** The message is a question: may its helper be compiled on that computer. "Allow and start" is the yes. */ remoteCompile?: true };
+      /** The line that ran in this shell before the computer restarted, offered as "Run again" (`gone-work.ts`). */
+      runAgain?: string }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
       /**
        * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),

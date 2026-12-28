@@ -11,7 +11,7 @@
 //
 // Safety: a terminal stays while the user looks at it (`stays-while-looked-at`): one torn down under them takes their
 // selection and scroll position with it, and is drawn a second time for nothing.
-// The unprotected variant (unprotected/terminal-built-once.kdl) keys the row on the object, as before: the answer tears
+// The unprotected variant keys the row on the object, as before: the answer tears
 // down the terminal that asked.
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. output-groups.test.ts and
@@ -73,3 +73,12 @@ machine "Look" {
 }
 
 invariant "stays-while-looked-at" "l is Looking => t is Built"
+
+variant "unprotected" expect="stays-while-looked-at" description="the row is keyed on the object, which the answer replaces" {
+    change "Process.answer" {
+        description "process:spawned arrives and is written on the record, whose copy is a new row"
+    }
+    add "Process.answer" {
+        effect instance="t" from="Built" to="Absent"
+    }
+}

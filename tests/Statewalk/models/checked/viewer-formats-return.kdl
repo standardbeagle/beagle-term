@@ -3,7 +3,7 @@
 // open elsewhere and used before that. A restart of the host is both dropping.
 //
 // Safety: the window in use speaks (`the-window-in-use-speaks`): a window that comes back says how long ago it was last
-// used, so it has its place again whoever returns first. The unprotected variant (unprotected/viewer-formats-return.kdl)
+// used, so it has its place again whoever returns first. The unprotected variant
 // comes back without it, as a window nobody has used: statewalk check finds drop then return, and the host writes in the
 // zone of `b` until the user next touches `a`.
 //
@@ -61,3 +61,7 @@ machine "LastUse" {
 }
 
 invariant "the-window-in-use-speaks" "not (a is Connected and b is Connected and u-a is Never and u-b is Known)"
+
+variant "unprotected" expect="the-window-in-use-speaks" description="the window in use comes back without the time of its last use" {
+    change "WindowInUse.return-a" "effect" instance="u-a" from="Forgotten" to="Never"
+}

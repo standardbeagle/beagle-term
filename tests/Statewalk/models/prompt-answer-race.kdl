@@ -81,3 +81,20 @@ machine "Press" {
 
 invariant "one-answer" "count(Question, AnsweredTwice) == 0"
 invariant "right-question" "count(Question, AnsweredWrong) == 0"
+
+variant "unprotected" expect="deadlock one-answer right-question" description="a press is typed on its first check, whatever the screen shows by then" {
+    change "Press.second" {
+        description "the question was answered since the press was checked, and this one is typed too"
+    }
+    change "Press.second" "move" from="Checked" to="Given"
+    add "Press.second" {
+        effect instance="prompt" from="Answered" to="AnsweredTwice"
+    }
+    change "Press.stale" {
+        description "the program asked something else since the press was checked, and the press answers that"
+    }
+    change "Press.stale" "move" from="Checked" to="Given"
+    add "Press.stale" {
+        effect instance="prompt" from="Changed" to="AnsweredWrong"
+    }
+}

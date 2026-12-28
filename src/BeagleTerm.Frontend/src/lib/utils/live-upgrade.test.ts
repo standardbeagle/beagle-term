@@ -45,6 +45,21 @@ describe('what the badge shows', () => {
   });
 });
 
+describe('an upgrade waiting for a save', () => {
+  const status = applyLiveUpgrade({ connectionKey: 'local', phase: 'waitingForSave', detail: 'the disk is full', fromVersion: '1.0', toVersion: '1.1' }, 3)!.status!;
+
+  it('says so on that host, names the reason, and that it runs by itself', () => {
+    expect(upgradeLabel(status)).toBe('upgrade waiting');
+    expect(upgradeTooltip(status)).toContain('the disk is full');
+    expect(upgradeTooltip(status)).toContain('runs by itself once that is saved');
+  });
+
+  it('stays for as long as the backend goes on saying it', () => {
+    expect(visibleUpgrade(status, 3 + PENDING_CAP_MS - 1)).toBe(status);
+    expect(settleAfterMs(status)).toBe(PENDING_CAP_MS);
+  });
+});
+
 describe('an upgrade waiting for agent chats', () => {
   it('is a pending status on that host, naming what it waits for, and keeps the key Upgrade now sends', () => {
     expect(applyLiveUpgrade({ connectionKey: 'local', phase: 'pending', detail: 'waiting for 1 chat', fromVersion: '1.0', toVersion: '1.1' }, 3))

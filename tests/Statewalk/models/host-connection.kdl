@@ -11,7 +11,7 @@
 // Safety: a host something needs is never just dropped (`needed-is-never-dropped`): it is connected, being tried, or
 // waiting on the user. What runs with nobody asking only ever attaches (`unattended-only-attaches`). Nothing
 // contacts a host that waits on the user, that the user stopped, or that nothing needs (`waiting-contacts-nothing`).
-// The unprotected variant (unprotected/host-connection.kdl) is the old rule, the end of the ramp is the end:
+// The unprotected variant is the old rule, the end of the ramp is the end:
 // statewalk check finds linkLost, rampEnds.
 //
 // This is the shared rule, and WSL's. SSH's Reconnect now differs: host-connection-ssh.kdl. A link that drops as the
@@ -227,3 +227,16 @@ machine "Pane" {
 invariant "needed-is-never-dropped" "pane is Needed => not (host is LeftAlone)"
 invariant "unattended-only-attaches" "host in (Away, AwayNoServer, NeedsSetup) => host.may == 'attach-only'"
 invariant "waiting-contacts-nothing" "host in (NeedsUser, Failed, Stopped, Disconnected, LeftAlone) => host.may == 'nothing'"
+
+variant "unprotected" expect="needed-is-never-dropped" description="the end of the ramp is the end, needed or not" {
+    change "Host.rampEnds" {
+        description "the rest of the 30 attempts find no host: that is the end, as before"
+    }
+    remove "Host.rampEnds" "move" from="Reconnecting"
+    add "Host.rampEnds" {
+        move from="Reconnecting" to="LeftAlone" {
+            set "may" "'nothing'"
+        }
+    }
+    remove "Host.rampEnds" "requires" from="pane is Needed"
+}

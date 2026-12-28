@@ -39,15 +39,24 @@ function Get-AllProcesses {
 
 # Every process running from $AppDir, except this script and the processes that started it (their command
 # lines may well name the directory).
+#
+# A parent is only a number, and Windows gives the number of a process that has ended to a new one. Some ancestor has
+# always ended (the one that started wininit or explorer, at the latest), so the window itself can carry its number:
+# taken for an ancestor it was left out, and the install replaced the app under it. A process younger than its child
+# did not start it.
 function Get-ProcessesUnderDir([string]$AppDir) {
     $all = @(Get-AllProcesses)
     $byId = @{}
     foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $mine = @{}
     $id = $PID
-    while ($id -and -not $mine.ContainsKey($id)) {
+    $child = $null
+    while ($id -and $byId.ContainsKey($id) -and -not $mine.ContainsKey($id)) {
+        $p = $byId[$id]
+        if ($child -and $child.CreationDate -and $p.CreationDate -and $p.CreationDate -gt $child.CreationDate) { break }
         $mine[$id] = $true
-        $id = if ($byId.ContainsKey($id)) { [int]$byId[$id].ParentProcessId } else { 0 }
+        $child = $p
+        $id = [int]$p.ParentProcessId
     }
     @($all | Where-Object { -not $mine.ContainsKey([int]$_.ProcessId) -and (Test-UnderDir $_ $AppDir) })
 }
@@ -87,6 +96,14 @@ function Get-AppDaemons([string]$AppDir) {
     $under = @(Get-ProcessesUnderDir $AppDir | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })
     $ids = @($under | ForEach-Object { [int]$_.ProcessId })
     @($under) + @(Get-ImageDaemons $AppDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
+}
+
+# Runs the session server of the build in $Dir with $Arguments: its own program when the .NET runtime ships beside it
+# (this machine may have no dotnet), through dotnet for a build from before that.
+function Invoke-DirServer([string]$Dir, [string[]]$Arguments) {
+    $exe = Join-Path $Dir 'BeagleTerm.SessionServer.exe'
+    if ((Test-Path -LiteralPath (Join-Path $Dir 'coreclr.dll')) -and (Test-Path -LiteralPath $exe)) { & $exe @Arguments 2>&1 }
+    else { & dotnet (Join-Path $Dir 'BeagleTerm.SessionServer.dll') @Arguments 2>&1 }
 }
 
 function Format-ProcessList($Processes) {

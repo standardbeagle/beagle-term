@@ -1,0 +1,164 @@
+// The notice that new terminals won't outlive the session server (PtyHostRouting.ReportTo, Failed and Took; PtyHostTrouble;
+// HostNotices.TerminalHost and TerminalHostNotLooked). Terminals live in the PTY host, a program of its own. When it can't be had,
+// they open inside the server and end with it, and nothing looks wrong until then, so the user is told why. A server learns it
+// only by trying: when a terminal is opened, or when it looks for what a crash left. The notice and the user's dismissal are
+// stored, and outlive the server that wrote them.
+//
+// Two causes stand for all: the host does not start, which counts from the second failure in a row, and a host of another
+// version answers, which this one can't speak to and doesn't try again until it ends itself.
+//
+// Safety: a cause the server knows is said, or was dismissed by the user as it stands (`a-known-cause-is-said`). Nothing is
+// claimed while terminals go to the host (`a-working-host-is-not-doubted`), nor by a server that has not found out
+// (`only-what-was-found-is-claimed`): the cause may have gone with the server before it. What the user dismissed is not brought up
+// again by the next terminal or the next server (`dismissed-is-not-said-again`), but the dismissal ends once terminals
+// survive again, or the next trouble would be silent (`a-dismissal-does-not-outlive-its-cause`).
+//
+// Between the start of a server and its first report the last one's notice may still stand; here that is one step.
+//
+// Not modelled (unit tests): a notice that could not be stored, which the next report writes (HostNoticesTests); a Windows rule, said at the
+// first failure (PtyHostTroubleTests); several terminals that wait for one start, which is one failure (PtyHostTroubleTests); a
+// notice that stays up after its cause has gone, until the host is asked for again. A host of another version normally listens
+// under a name of its own and isn't met at all: only one given by BEAGLE_PTY_HOST_PIPE is shared.
+// Checked only: HostNoticesTests and PtyHostTroubleTests drive it.
+model "terminal-host-notice"
+fixture "a-server-that-has-not-looked"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Host" {
+    state "Fine" initial=#true terminal=#true observe="the host runs, or starts when it is asked for"
+    state "Fails" terminal=#true observe="it does not start"
+    state "Other" terminal=#true observe="a host of another version answers under this one's name"
+    instance "h"
+
+    action "breaks" environment=#true description="the host's program is gone, or the computer has no room for it" {
+        move from="Fine" to="Fails"
+        move from="Other" to="Fails"
+        roles "daemon"
+    }
+    action "otherStarts" environment=#true description="another version of BeagleTerm starts its host" {
+        move from="Fine" to="Other"
+        move from="Fails" to="Other"
+        roles "daemon"
+    }
+    action "mends" environment=#true description="the cause has gone: the other version's host has ended, or this one starts again" {
+        move from="Fails" to="Fine"
+        move from="Other" to="Fine"
+        roles "daemon"
+    }
+}
+
+machine "Server" {
+    state "NotLooked" initial=#true terminal=#true observe="it has just started, and has not asked for the host"
+    state "FailedOnce" terminal=#true observe="one start of the host failed: it may be a busy computer, so only the log says it"
+    state "Goes" terminal=#true observe="new terminals go to the host"
+    state "KnowsFails" terminal=#true observe="new terminals open inside the server: the host does not start"
+    state "KnowsOther" terminal=#true observe="new terminals open inside the server: a host of another version runs"
+    instance "s"
+
+    action "reach" description="a terminal is opened, or the server looks for what a crash left: the host answers" {
+        move from="NotLooked" to="Goes"
+        move from="FailedOnce" to="Goes"
+        move from="KnowsFails" to="Goes"
+        move from="KnowsOther" to="Goes"
+        roles "daemon"
+        requires "h is Fine"
+        effect machine="Notice" from="UpFails" to="None"
+        effect machine="Notice" from="UpOther" to="None"
+        effect machine="Notice" from="PutFails" to="None"
+        effect machine="Notice" from="PutOther" to="None"
+        effect machine="Dismissal" from="OfFails" to="Nothing"
+        effect machine="Dismissal" from="OfOther" to="Nothing"
+    }
+    action "failFirst" description="a terminal is opened, and the host does not start" {
+        move from="NotLooked" to="FailedOnce"
+        move from="Goes" to="FailedOnce"
+        roles "daemon"
+        requires "h is Fails"
+    }
+    action "failAgain" description="a terminal is opened, and the host does not start, not for the first time" {
+        move from="FailedOnce" to="KnowsFails"
+        move from="KnowsFails" to="KnowsFails"
+        roles "daemon"
+        requires "h is Fails"
+        effect machine="Notice" from="None" to="UpFails"
+        effect machine="Notice" from="PutOther" to="UpFails"
+        effect machine="Dismissal" from="OfOther" to="Nothing"
+    }
+    action "meetOther" description="a terminal is opened, or the server looks for what a crash left: a host of another version answers" {
+        move from="NotLooked" to="KnowsOther"
+        move from="FailedOnce" to="KnowsOther"
+        move from="Goes" to="KnowsOther"
+        move from="KnowsFails" to="KnowsOther"
+        move from="KnowsOther" to="KnowsOther"
+        roles "daemon"
+        requires "h is Other"
+        effect machine="Notice" from="None" to="UpOther"
+        effect machine="Notice" from="UpFails" to="UpOther"
+        effect machine="Notice" from="PutFails" to="UpOther"
+        effect machine="Dismissal" from="OfFails" to="Nothing"
+    }
+    action "nextServer" environment=#true description="an update or a crash: the next server has not looked, and takes back what stands, but not what was dismissed" {
+        move from="NotLooked" to="NotLooked"
+        move from="FailedOnce" to="NotLooked"
+        move from="Goes" to="NotLooked"
+        move from="KnowsFails" to="NotLooked"
+        move from="KnowsOther" to="NotLooked"
+        roles "daemon"
+        effect machine="Notice" from="UpFails" to="None"
+        effect machine="Notice" from="UpOther" to="None"
+    }
+}
+
+machine "Notice" {
+    state "None" initial=#true terminal=#true observe="there is none"
+    state "UpFails" terminal=#true observe="it is up, and says that the host does not start"
+    state "UpOther" terminal=#true observe="it is up, and says that another version's terminals still run"
+    state "PutFails" terminal=#true observe="the user dismissed the one about the start: it is kept, closed"
+    state "PutOther" terminal=#true observe="the user dismissed the one about the other version: it is kept, closed"
+    instance "n"
+
+    action "dismissFails" description="the user dismisses it" {
+        move from="UpFails" to="PutFails"
+        roles "user"
+        effect machine="Dismissal" from="Nothing" to="OfFails"
+    }
+    action "dismissOther" description="the user dismisses it" {
+        move from="UpOther" to="PutOther"
+        roles "user"
+        effect machine="Dismissal" from="Nothing" to="OfOther"
+    }
+}
+
+// What the user has dismissed since terminals last survived, or since another cause was said: the user's memory, not the product's.
+machine "Dismissal" {
+    state "Nothing" initial=#true terminal=#true observe="nothing"
+    state "OfFails" terminal=#true observe="that the host does not start"
+    state "OfOther" terminal=#true observe="that another version's host runs"
+    instance "d"
+}
+
+invariant "a-known-cause-is-said" "(s is KnowsFails => n in (UpFails, PutFails)) and (s is KnowsOther => n in (UpOther, PutOther))"
+invariant "a-working-host-is-not-doubted" "s is Goes => not (n in (UpFails, UpOther))"
+invariant "only-what-was-found-is-claimed" "s in (NotLooked, FailedOnce) => not (n in (UpFails, UpOther))"
+invariant "dismissed-is-not-said-again" "not (d is OfFails and n is UpFails) and not (d is OfOther and n is UpOther)"
+invariant "a-dismissal-does-not-outlive-its-cause" "(n is PutFails => d is OfFails) and (n is PutOther => d is OfOther)"
+
+variant "unprotected" expect="only-what-was-found-is-claimed" description="the next server leaves the last one's notice up, though nobody knows whether it still holds" {
+    remove "Server.nextServer" "effect" machine="Notice" from="UpFails"
+}
+
+variant "forgets-the-dismissal" expect="dismissed-is-not-said-again" description="the next server takes back a dismissed notice too, so the same cause is said after every start" {
+    add "Server.nextServer" {
+        effect machine="Notice" from="PutFails" to="None"
+    }
+}
+
+variant "keeps-the-dismissal" expect="a-dismissal-does-not-outlive-its-cause" description="a dismissed notice stays when terminals survive again, and the next trouble is silent" {
+    remove "Server.reach" "effect" machine="Notice" from="PutFails"
+}
+
+variant "any-dismissal-counts" expect="a-known-cause-is-said" description="a notice dismissed for one cause also silences another, which needs another step" {
+    remove "Server.meetOther" "effect" machine="Notice" from="PutFails"
+}

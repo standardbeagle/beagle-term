@@ -1,7 +1,36 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createServedHtml, isHtmlPath, servedPageUrl, type ServedHtmlDeps } from './served-html';
+import { createServedHtml, isHtmlPath, selfContained, servedPageUrl, type ServedHtmlDeps } from './served-html';
 import { createServedPageLinks, SERVED_PAGE_KIND, type ServedPageLink } from './served-page-links.svelte';
 import type { ServeDetection, ServeEntry } from './serve.svelte';
+
+describe('selfContained', () => {
+  const page = (inner: string) => `<!doctype html><title>t</title>${inner}`;
+
+  it('takes a page with everything in it', () => {
+    for (const inner of [
+      '<style>:root{color-scheme:light dark} .a{background:url(data:image/png;base64,AAAA)} .b{fill:url(#g)}</style><p>x</p>',
+      '<img src="data:image/png;base64,AAAA/fetch(+BB=="><img src=data:image/gif;base64,AA==>',
+      '<a href="https://example.com">a link is not loaded</a> <a href="#part">nor this</a>',
+      '<script>document.querySelector("p").onclick = () => prefetch(1)</script><p>we import (and fetch) goods</p>',
+      '<link rel="icon" href="data:,">', '<a href="mailto:a@example.com">write</a>', '<button onclick="this.hidden = true">hide</button>'
+    ]) expect(selfContained(page(inner)), inner).toBe(true);
+  });
+
+  it('leaves to the server whatever loads, stores or goes somewhere', () => {
+    for (const inner of [
+      '<img src="shot.png">', '<img src=shot.png>', "<img srcset='a.png 1x, b.png 2x'>", '<video poster="p.jpg"></video>',
+      '<script src="app.js"></script>', '<script src="https://cdn.example.com/a.js"></script>', '<link rel="stylesheet" href="a.css">', '<link rel=stylesheet href=a.css>',
+      '<style>@import "a.css";</style>', '<style>.a{background:url(bg.png)}</style>', '<style>.a{background:url("bg.png")}</style>',
+      '<base href="/x/">', '<iframe src="other.html"></iframe>', '<form action="/go"></form>',
+      '<script>fetch("data.json")</script>', '<script type="module">import a from "./a.js"</script>', '<script>localStorage.setItem("a", "b")</script>',
+      '<script>new Worker("w.js")</script>', '<svg><image xlink:href="a.png"/></svg>',
+      '<a href="other.html">next</a>', '<a class=x href=../index.html>up</a>', '<meta http-equiv=refresh content="0;url=b.html">',
+      '<script>location.href = "b.html"</script>', '<button onclick="location=1">go</button>', '<script>new Image().src = u</script>',
+      '<script>img.setAttribute("src", u)</script>', '<script>navigator.sendBeacon("/x")</script>', '<script>eval(code)</script>',
+      '<button onclick="window.print()">Print</button>', '<script>alert(1)</script>', '<script>document.cookie = "a=1"</script>'
+    ]) expect(selfContained(page(inner)), inner).toBe(false);
+  });
+});
 
 const STATIC: ServeEntry = {
   id: 'static', label: 'Static files', command: 'python3', args: ['-m', 'http.server', '35831', '--bind', '127.0.0.1'],

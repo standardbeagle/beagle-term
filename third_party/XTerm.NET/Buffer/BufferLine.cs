@@ -35,6 +35,10 @@ public class BufferLine : IEnumerable<BufferCell>
     private LineAttribute _lineAttribute;
     private bool _isPromptStart;
 
+    /// <summary>The cells a narrower width cut off this line, from column <see cref="_cutAt"/> on; null when none were.</summary>
+    private BufferCell[]? _cutCells;
+    private int _cutAt;
+
     public int Length => _length;
 
     public bool IsWrapped
@@ -134,6 +138,7 @@ public class BufferLine : IEnumerable<BufferCell>
             if (index >= 0 && index < _length)
             {
                 _cells[index] = value;
+                CellsChanged(index, index + 1);
                 if (_links is not null)
                     _links[index] = null;
                 if (_tiles is not null)
@@ -151,6 +156,7 @@ public class BufferLine : IEnumerable<BufferCell>
         if (index >= 0 && index < _length)
         {
             _cells[index] = cell;
+            CellsChanged(index, index + 1);
             if (_links is not null)
                 _links[index] = null;
             if (_tiles is not null)
@@ -167,6 +173,7 @@ public class BufferLine : IEnumerable<BufferCell>
         if (index >= 0 && index < _length)
         {
             _cells[index] = cell;
+            CellsChanged(index, index + 1);
             SetLinkUnchecked(index, hyperlink);
             if (_tiles is not null)
                 _tiles[index] = 0;
@@ -276,6 +283,7 @@ public class BufferLine : IEnumerable<BufferCell>
         }
         else
         {
+            KeepCutCells(cols);
             var newCells = new BufferCell[cols];
             Array.Copy(_cells, newCells, cols);
             _cells = newCells;
@@ -298,6 +306,59 @@ public class BufferLine : IEnumerable<BufferCell>
         _length = cols;
     }
 
+    /// <summary>True when a narrower width cut this line and what it cut off is still kept.</summary>
+    public bool IsCut => _cutCells is not null;
+
+    /// <summary>
+    /// The line's text, right-trimmed, with what a narrower width cut off it. What is written or erased beyond the cut later
+    /// counts here too; writing the last column before the cut, or before the margin, ends what was kept from beyond it.
+    /// </summary>
+    public string WholeText()
+    {
+        if (_cutCells is null) return TranslateToString(trimRight: true);
+        var sb = new StringBuilder();
+        for (int i = 0; i < WholeLength; i++)
+        {
+            var content = WholeCell(i).Content;
+            // A column that is on screen takes as many characters here as there, so both texts keep the same offsets.
+            sb.Append(i < _length && _cells[i].Content.Length != content.Length ? _cells[i].Content : content);
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    private int WholeLength => _cutCells is null ? _length : Math.Max(_length, _cutAt + _cutCells.Length);
+
+    private BufferCell WholeCell(int index) =>
+        _cutCells is not null && index >= _cutAt && index - _cutAt < _cutCells.Length ? _cutCells[index - _cutAt] : _cells[index];
+
+    private void KeepCutCells(int cols)
+    {
+        var cutAt = _cutCells is null ? cols : Math.Min(_cutAt, cols);
+        var end = WholeLength;
+        while (end > cutAt && WholeCell(end - 1) is var cell && (cell.IsSpace() || cell.IsEmpty())) end--;
+        var kept = end > cutAt ? new BufferCell[end - cutAt] : null;
+        for (int i = cutAt; i < end; i++)
+            kept![i - cutAt] = WholeCell(i);
+        _cutCells = kept;
+        _cutAt = cutAt;
+    }
+
+    /// <summary>Tells the kept cells of a change to columns <paramref name="from"/> up to <paramref name="to"/>.</summary>
+    private void CellsChanged(int from, int to)
+    {
+        if (_cutCells is null) return;
+        if (from < _cutAt && to >= _cutAt)
+        {
+            _cutCells = null;
+            return;
+        }
+        // The same at the present margin: what was kept from beyond it no longer continues this row.
+        if (from < to && to >= _length && _cutCells.Length > _length - _cutAt)
+            Array.Resize(ref _cutCells, _length - _cutAt);
+        for (int i = Math.Max(from, _cutAt); i < to && i - _cutAt < _cutCells.Length; i++)
+            _cutCells[i - _cutAt] = _cells[i];
+    }
+
     /// <summary>
     /// Makes this line what <c>new BufferLine(Length, fillCell) { IsWrapped = isWrapped }</c>
     /// would be, without allocating — for reusing a line evicted from scrollback.
@@ -305,6 +366,7 @@ public class BufferLine : IEnumerable<BufferCell>
     internal void ResetToBlank(BufferCell fillCell, bool isWrapped)
     {
         Array.Fill(_cells, fillCell, 0, _length);
+        _cutCells = null;
         _links = null;
         _tiles = null;
         _isWrapped = isWrapped;
@@ -325,6 +387,7 @@ public class BufferLine : IEnumerable<BufferCell>
         {
             _cells[i] = fillCell;
         }
+        CellsChanged(Math.Max(startCol, 0), Math.Min(endCol, _length));
 
         if (_links is not null)
         {
@@ -398,6 +461,7 @@ public class BufferLine : IEnumerable<BufferCell>
                 }
             }
         }
+        CellsChanged(destCol, Math.Min(destCol + length, _length));
         Cache = null;
     }
 
@@ -445,6 +509,8 @@ public class BufferLine : IEnumerable<BufferCell>
         var newLine = new BufferLine(_length);
         newLine._isWrapped = _isWrapped;
         newLine._lineAttribute = _lineAttribute;
+        newLine._cutCells = (BufferCell[]?)_cutCells?.Clone();
+        newLine._cutAt = _cutAt;
         for (int i = 0; i < _length; i++)
         {
             newLine._cells[i] = _cells[i];
@@ -474,6 +540,8 @@ public class BufferLine : IEnumerable<BufferCell>
         _tiles = (long[]?)line._tiles?.Clone();
         _isWrapped = line._isWrapped;
         _lineAttribute = line._lineAttribute;
+        _cutCells = (BufferCell[]?)line._cutCells?.Clone();
+        _cutAt = line._cutAt;
         this.Cache = line.Cache;
     }
 

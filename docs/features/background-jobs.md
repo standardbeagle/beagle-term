@@ -14,16 +14,16 @@ reference site's "Background tasks and the dock" page.
 
 ## The dock
 
-The status bar's **DOCK** button shows and hides it, and is highlighted while the dock holds
-anything. Hiding it while it holds work keeps it hidden: a job, a task or a background command
+**Show the dock** / **Hide the dock** in the status bar's **More** menu (or `Ctrl+Shift+F`)
+shows and hides it. When the dock is hidden and holds something, the **More** button shows a
+dot. Hiding it while it holds work keeps it hidden: a job, a task or a background command
 arriving does not bring it back.
 
 It is one list of items, each a miniature or an icon:
 
 | Item | Source | Component |
 |------|--------|-----------|
-| Docked process | A terminal docked or backgrounded on this desktop | `DockCard.svelte` |
-| Agent chat | A backgrounded agent chat | `BackgroundChatIndicators.svelte` |
+| Docked process | A terminal or agent chat docked or backgrounded on this desktop | `DockCard.svelte` |
 | Background work | A command moved to the background, a PowerShell job, a terminal no desktop shows | `DockWorkItem.svelte` |
 
 The desktop's `/task` workers have a column of their own
@@ -39,9 +39,10 @@ It leads with its project, has a drawing of what it is (server, tests, linter, b
 monitor, job) in the project's colour, and says how long it has run.
 
 - **Kind and first view are the session server's answer**, `process.describeWork`
-  (`WorkKindRule`): what it knows of the program first, a short list of names last. Monitors,
-  linters, tests and scripts start as miniatures with the end of their output; servers and jobs
-  as icons. A `dock` line in [project config](/features/project-config) overrides it, and
+  (`WorkKindRule`): what it knows of the program first, a short list of names last. Builds,
+  monitors, linters, tests, scripts and agents start as miniatures with the end of their output;
+  servers, jobs, terminals and plain commands start as icons. A `dock` line in
+  [project config](/features/project-config) overrides it, and
   **Always show as ...** in an item's menu overrides both, for that command
   (`dock.itemViews`).
 - **Pressing an item opens its output** beside the dock (`WorkOutputPanel.svelte`), with Refresh,
@@ -63,8 +64,10 @@ output here leaves it in the job: `Receive-Job` still gets it.
 
 A backgrounded or docked terminal is a card with its activity ring, its status or progress
 when the program reports one, and a live miniature of its last lines. Clicking the card brings
-the process to the front; **↗** undocks it. Rename, kill and the rest live on the process's tab
-in the taskbar, as for any process.
+the process to the front; **↗** undocks it. **×** shuts the process down. The
+**⋯** menu offers **Shut down…**, **Bring to front** and, where available, options to move the
+process to another column. Terminals running Claude Code also offer **Open as chat panel**.
+Rename and the rest live on the process's tab in the taskbar, as for any process.
 
 ## PTY slash commands
 

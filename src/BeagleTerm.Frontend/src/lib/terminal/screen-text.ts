@@ -245,3 +245,36 @@ export function screenRuns(buffer: ScreenBufferLike, theme: ScreenTheme): Screen
   }
   return rows;
 }
+
+/** A stretch of the block's text drawn as one node. */
+export interface TextPiece extends TextRun {
+  /** The break the terminal made by wrapping a row: no text of the program's (ScreenRow.wrapped). */
+  wrap?: boolean;
+}
+
+/**
+ * The rows as the fewest pieces that draw them: plain text runs on across rows, breaks included, so a plain log of
+ * 5,000 lines is one text node and not several per line.
+ */
+export function textPieces(rows: ScreenRow[]): TextPiece[] {
+  const pieces: TextPiece[] = [];
+  let plain = '';
+  const flush = () => {
+    if (plain) pieces.push({ text: plain, style: '' });
+    plain = '';
+  };
+  rows.forEach((row, i) => {
+    if (i > 0 && row.wrapped) {
+      flush();
+      pieces.push({ text: '\n', style: '', wrap: true });
+    } else if (i > 0) plain += '\n';
+    for (const run of row.runs) {
+      if (run.href || run.path || run.style) {
+        flush();
+        pieces.push(run);
+      } else plain += run.text;
+    }
+  });
+  flush();
+  return pieces;
+}

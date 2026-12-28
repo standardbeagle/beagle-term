@@ -81,10 +81,10 @@ internal sealed class TransportResolver : ITransportResolver
         return false;
     }
 
-    public bool CancelPendingReplace(string connectionKey)
+    public bool CancelPendingReplace(string connectionKey, string? planId = null)
     {
         var cancelled = false;
-        foreach (var manager in _managers) cancelled |= manager.CancelPendingReplace(connectionKey);
+        foreach (var manager in _managers) cancelled |= manager.CancelPendingReplace(connectionKey, planId);
         return cancelled;
     }
 
@@ -103,6 +103,20 @@ internal sealed class TransportResolver : ITransportResolver
         foreach (var manager in _managers)
             cancelled |= manager.CancelConnect(connectionKey);
         return cancelled;
+    }
+
+    public bool SetInstallAllowed(string connectionKey, bool allowed)
+    {
+        var known = false;
+        foreach (var manager in _managers) known |= manager.SetInstallAllowed(connectionKey, allowed);
+        return known;
+    }
+
+    public IReadOnlyList<string>? PlainTerminal(string connectionKey)
+    {
+        foreach (var manager in _managers)
+            if (manager.PlainTerminal(connectionKey) is { } terminal) return terminal;
+        return null;
     }
 
     public void CancelReconnect(string connectionKey)
@@ -125,6 +139,18 @@ internal sealed class TransportResolver : ITransportResolver
             foreach (var manager in _managers)
                 foreach (var (key, id) in manager.DisconnectedByUser)
                     all[key] = id;
+            return all;
+        }
+    }
+
+    public IReadOnlyDictionary<string, BeagleTerm.Utilities.EarlyBuildMark> EarlyBuilds
+    {
+        get
+        {
+            var all = new Dictionary<string, BeagleTerm.Utilities.EarlyBuildMark>(StringComparer.Ordinal);
+            foreach (var manager in _managers)
+                foreach (var (key, mark) in manager.EarlyBuilds)
+                    all[key] = mark;
             return all;
         }
     }

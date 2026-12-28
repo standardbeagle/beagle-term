@@ -178,6 +178,23 @@ public sealed class FleetRunOutcomeTests
     }
 
     [Fact]
+    public void Stats_SayHowManyOtherRunsMayBeHolds_OfHoursCountedBeforeThoseWereLeftOut()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddHours(-2);
+        h.Ingest("build-x", "build-x", 32, Records(Run("o", at, kind: "other"), Run("b", at, kind: "build")), T0);
+        // An hour saved before the field existed, as the file has it.
+        var old = System.Text.Json.JsonSerializer.Deserialize<FleetRunHour>(
+            $$"""{"Machine":"build-x","Host":"build-x","Hour":{{FleetRunHistory.HourOf(at.AddHours(-1))}},"Runs":9,"Kinds":{"other":7,"build":2},"OutcomeVersion":1}""")!;
+        var restarted = new FleetRunHistory();
+        restarted.Load([.. h.Rows(), old], T0);
+        var day = FleetRunStats.Build(restarted.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Days.Single();
+        Assert.Equal(7, day.OtherMayBeHolds);                                       // not the new hour's own "other" run
+        Assert.Equal(8, day.Kinds["other"]);                                        // marked, never taken away
+        Assert.Equal(11, day.Runs);
+    }
+
+    [Fact]
     public void Stats_SayHowFarBookingsOverstateUse()
     {
         var h = new FleetRunHistory();

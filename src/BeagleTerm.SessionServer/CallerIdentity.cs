@@ -198,14 +198,38 @@ internal static class CallerIdentity
 internal sealed class CallerDirectory(ConcurrentDictionary<string, ServerClient> clients)
 {
     /// <summary>Asks the user in the window; null until the surface store exists.</summary>
-    public UserConsent? Consent { get; set; }
+    public UserConsent? Consent
+    {
+        get => _consent;
+        set
+        {
+            _consent = value;
+            if (value is not null) value.Waiting = TellWaiting;
+        }
+    }
+
+    private UserConsent? _consent;
+
+    private void TellWaiting(string clientId, TimeSpan longest)
+    {
+        if (Find(clientId) is { } asker)
+            _ = asker.WriteLineAsync(JsonRpcProtocol.SerializeNotification(UserConsent.WaitingMethod,
+                new { seconds = (int)longest.TotalSeconds }), CancellationToken.None);
+    }
 
     /// <summary>A live process's display name (pane title, else program), for a consent question.</summary>
     public Func<string, string?>? NameOf { get; set; }
 
+    public void TellWindows(string line)
+    {
+        foreach (var client in clients.Values)
+            if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);
+    }
+
     public ServerClient? Find(string? clientId) =>
         clientId is not null && clients.TryGetValue(clientId, out var c) ? c : null;
 
-    /// <summary>Whether <paramref name="clientId"/> is a connected window — the user.</summary>
-    public bool IsWindow(string? clientId) => Find(clientId)?.IsWindow == true;
+    /// <summary>Whether <paramref name="clientId"/> is a connected window, or one that is on its way back — the user.</summary>
+    public bool IsWindow(string? clientId) =>
+        clientId == OwnershipGuard.ReturningWindow || Find(clientId) is { } c && (c.IsWindow || c.IsReturningWindow);
 }

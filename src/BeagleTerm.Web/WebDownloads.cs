@@ -680,10 +680,10 @@ internal sealed class WebDownloads : IDisposable
 
     private static readonly (int Status, string Error) Gone = (410, "gone");
     /// <summary>32 bytes, base64url.</summary>
-    private const int LinkChars = 43;
+    internal const int LinkChars = 43;
 
-    private static byte[] Hash(string link) => SHA256.HashData(Encoding.UTF8.GetBytes(link));
+    internal static byte[] Hash(string link) => SHA256.HashData(Encoding.UTF8.GetBytes(link));
 
-    private static string Random(int bytes) =>
+    internal static string Random(int bytes) =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }

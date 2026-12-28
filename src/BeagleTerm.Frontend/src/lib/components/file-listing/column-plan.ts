@@ -24,6 +24,15 @@ export const MORE_ONLY_CH = 4;
  * the name's 1ch right padding, rounded up.
  */
 export const ROW_FIXED_CH = 7;
+/** The gutter's own part of `ROW_FIXED_CH`. */
+const GUTTER_CH = 4;
+/** The gutter while the window is used by touch: two 24 px buttons and the space between (`--fl-gutter`). */
+const TOUCH_GUTTER_PX = 50;
+
+/** What the wider touch gutter takes from the columns, at `chPx` per character. */
+export function touchGutterExtraCh(chPx: number): number {
+  return Math.max(0, Math.ceil(TOUCH_GUTTER_PX / chPx) - GUTTER_CH);
+}
 
 export type DateForm = 'full' | 'short' | 'none';
 

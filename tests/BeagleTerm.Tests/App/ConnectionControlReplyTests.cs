@@ -45,6 +45,8 @@ public sealed class ConnectionControlReplyTests : IDisposable
     [InlineData("connection:cancelReconnect")]
     [InlineData("connection:reconnect")]
     [InlineData("connection:detach")]
+    [InlineData("connection:allowInstall")]
+    [InlineData("connection:plainSsh")]
     public async Task EachControl_AnswersOnItsResultChannel_WithTheRequestsIds(string type)
     {
         await _routes[type](JsonDocument.Parse("""{ "connectionKey": "user@host:22", "correlationId": "c1" }""").RootElement);

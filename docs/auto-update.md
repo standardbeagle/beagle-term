@@ -21,13 +21,23 @@ The Windows app updates itself from signed releases. Nothing is applied without 
   The public key is `UpdateTrust.PublicKeySpkiBase64`; the private key is the `BEAGLE_UPDATE_SIGNING_KEY` secret.
   **Losing the private key strands every install** (they can never accept another update): keep an offline backup.
 - **Schedule:** one check 45 s after launch, then every 6 h (`UpdateService`). A failed check is quiet and retried.
-- **UI:** a status-bar button — *Update to X* (downloads) → *Restart to update* (asks twice). The restart ends the
-  local session daemon, because it holds the install directory open; that is why it is an explicit act.
+- **UI:** a status-bar button: *Update to X* (downloads), then *Restart to update*. Programs in local terminals keep running:
+  the local session server runs from its own copy of the build (`ServerImage`), so the install directory can be replaced under
+  it, and the new app upgrades it live. A server that does run from the install directory (the copy could not be made,
+  `BEAGLE_SERVER_IMAGE=off`, or a build from before the copies started it) holds it open and is stopped first, which ends the
+  local sessions. The button then says so and asks a second time (`InstallHolders`, `UpdateState.EndsSessions`).
+  `installer-smoke.yml` replaces the directory with a run's own package while a program runs.
+  The updater does end every program that was started from the install directory. That includes BeagleTerm's own tools in a
+  terminal, such as an agent's `bctl mcp` or a waiting `bctl events watch`, and a command wrapped in `bctl` may end with it.
+- **When it does not go in:** Windows refuses to replace the directory while a program has a file in it open or a terminal's
+  current folder is in it. The updater then starts the old version again, and that one says so (`UpdateAttempt`).
 
 ## Remote hosts (WSL / SSH)
 
 Nothing extra. The updated GUI carries the new session-server payloads; the next connect to a host sees a different
-payload hash and redeploys through the existing replace-the-server flow (`IServerReplacementConfirmer`).
+payload hash and upgrades the session server live without prompting when nothing on the host would be cut off. By
+default, a prompt (`IServerReplacementConfirmer`) appears when work would be cut off or a live upgrade is refused.
+Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for every upgrade of a running session server.
 
 ## Shipping a release
 
@@ -39,29 +49,31 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
    carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
    `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone bctl binaries and
-   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The Windows job publishes
-   only after every other build has passed, so a release is complete or absent. After publishing,
-   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it. The release
+   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The builds hold no secrets.
+   `installer-smoke.yml` installs the run's own packages on clean hosted Linux, macOS and Windows machines
+   (on Windows over the newest published release, a real upgrade); a red smoke test ends the run with nothing
+   published. Then the run waits once for the `release` environment's reviewer: the `publish` job signs the update
+   feed (`scripts/sign-release-set.ps1`), checks the signature against the key in the app, and uploads the tested
+   files. With code signing on (`docs/release/signing.md`) the macOS and Windows builds wait for the reviewer too. After publishing it runs again on the published release. The release
    notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
 
-Dry run (nothing signed or published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
-and verifies the Linux, macOS and bctl assets, then runs `installer-smoke.yml` against that run's artifacts. To
+Dry run (no secrets, nothing published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
+and verifies every asset, the Windows installer included, then runs `installer-smoke.yml` against that run's artifacts and rehearses the feed signing with a throwaway key. To
 smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
 
-**macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS
-build nor its installer smoke test has ever run. Right after the repository goes public, before the first release tag,
-run the dry run above and confirm its `macos` and `smoke` jobs are green. Until then the macOS archives are untested.
-A tag pushed while the repository is still private skips the macOS job (and the hosted installer smoke tests) and
-publishes a prerelease without macOS archives, saying so at the top of its notes; once public, a skipped macOS job fails
-the release again.
+**macOS** builds and its smoke test need GitHub's hosted runners, which are refused while the repository is private.
+A tag pushed while it is private skips the macOS job (and the hosted installer smoke tests) and publishes a prerelease
+without macOS archives, saying so at the top of its notes; while it is public, a skipped macOS job fails the release.
+The other Linux jobs run on hosted runners too while the repository is public, so a busy build machine does not hold
+up a release.
 
 ### winget
 
 For a stable tag, the Windows job writes the three winget manifests for `StandardBeagle.BeagleTerm`
 (`scripts/winget-manifest.ps1`: installer type `exe`, per-user scope, `--silent`, the Setup.exe URL on the releases
 repository and its SHA-256) and uploads them as the run's `winget-manifests-<version>` artifact, laid out as
-`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. Nothing is submitted
-automatically. To submit:
+`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. When `WINGET_TOKEN` is
+set, the `winget` job submits the PR itself. Without `WINGET_TOKEN`, nothing is submitted; to submit by hand:
 
 1. Download the artifact: `gh run download <run-id> -n winget-manifests-<version> -D winget`.
 2. Test it on Windows: `winget validate winget/manifests/s/StandardBeagle/BeagleTerm/<version>`, then

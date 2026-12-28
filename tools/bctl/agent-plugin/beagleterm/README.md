@@ -1,6 +1,6 @@
 # beagleterm agent plugin
 
-Teaches coding agents what BeagleTerm can do: sixteen skills (`skills/`) and the `bctl mcp`
+Teaches coding agents what BeagleTerm can do: seventeen skills (`skills/`) and the `bctl mcp`
 server (`.mcp.json`). It is a Claude Code plugin; the skills follow the Agent Skills format, so
 Codex, opencode, Gemini CLI and Copilot CLI read them too.
 
@@ -26,8 +26,8 @@ beagleterm@beagleterm`. From GitHub, in Claude Code:
 
     /plugin install beagleterm --marketplace standardbeagle/beagle-term
 
-The MCP server needs `bctl` on PATH. Outside BeagleTerm it fails to connect and the skills
-still load.
+The MCP server needs `bctl` on PATH. Outside BeagleTerm the MCP server starts and the skills load;
+a tool call fails when no session server can be reached.
 
 ## Evals
 

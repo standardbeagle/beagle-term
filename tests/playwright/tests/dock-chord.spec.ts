@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: linux and windows: starts a .cmd program there
 /**
  * Ctrl+Shift+D and the leader's Send to dock send ONE thing to the dock: the terminal that has the keyboard, or the one in
  * front. Reported as "ctrl shift D highlighted a docked item and ctrl B then d undocked some random terminals", with
@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { closeAllSessions, isWindows, runCommand, statusMenu, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 import { runLeader } from '../fixtures/leader';
+import { dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 
@@ -162,7 +163,7 @@ test.describe('the dock chords', () => {
       const tile = await startDocked(page, 'one');
       await startDocked(page, 'two');
       await page.keyboard.press('Control+Shift+F');
-      const card = page.locator(`aside.dock-sidebar .dock-card[data-process-id="${tile}"]`);
+      const card = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${tile}"]`));
       await card.focus();
       await expect(card).toBeFocused();
       const before = await state(page);

@@ -7,7 +7,8 @@ namespace BeagleTerm.PowerShell;
 /// The process's one current folder, shared by every session in it: which session's folder it is, and until when.
 ///
 /// <para>
-/// ps-bash opens a relative redirect, and finds <c>pushd</c>'s folder, by the process. So a line that runs holds a
+/// .NET code a line calls with a relative name (<c>[IO.File]::ReadAllText('f')</c>) goes by the process. ps-bash itself
+/// asks the session since 0.15.14; before, its redirects and <c>pushd</c> went by the process too. So a line that runs holds a
 /// <see cref="Stay"/>: the process goes to its session's folder, follows it when the session moves, and when the line
 /// ends goes to the folder of a line that is still running, or, after the last one, to
 /// <see cref="LaunchDirectory.ForDaemon"/>. It never stays behind: on Windows a process's current folder cannot be

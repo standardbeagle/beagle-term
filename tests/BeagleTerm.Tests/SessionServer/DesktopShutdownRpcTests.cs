@@ -35,7 +35,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
         _sm = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index));
         _store = TempStore.Create();
-        _desktops = new DesktopRpcHandler(new LayoutService(_store))
+        _desktops = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true),
         };
@@ -127,6 +127,54 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     /// Shutting B down ends B's pane; A's shell and the agent it runs are kept and reported kept,
     /// and keeping them does not hold B's rows.
     /// </summary>
+    /// <summary>An inline terminal that was cut off and started again: its record names the one before until the window has written.</summary>
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_EndsWhatAnInlineTerminalWasRestartedAs_UnlessAnotherDesktopShowsIt(bool shownElsewhere)
+    {
+        var id = await Connect("shell");
+        var pty = new RecordingPty();
+        AddChild(_managers[id], "again", pty);
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "work", id = "before", kind = "pty", ownerProcessId = "shell" });
+        if (shownElsewhere) await AddProcess("main", new { id = "tile", name = "x", type = "pty", daemonProcessId = "again" });
+        _desktops.WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true,
+            continuedBy: p => (p == "before" ? "again" : null, false), onAnother: _desktops.IsOnAnotherDesktop);
+
+        var reply = await Desktop("desktop.shutdown", new { id = "work" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.Equal(!shownElsewhere, pty.Killed);
+        Assert.DoesNotContain("work", await DesktopIds());
+    }
+
+    /// <summary>Its stop went well and it was started again while the next was being stopped: the rows stay, and say so.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_OfATileStartedAgainAfterItsOwnStop_KeepsTheDesktop()
+    {
+        var id = await Connect("elsewhere");
+        await Desktop("desktop.create", new { id = "main", name = "Main" });
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "tile", name = "x", type = "pty", daemonProcessId = "first" });
+        var asked = 0;
+        _desktops.WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true, startOf: _ =>
+        {
+            if (++asked == 1) return ("first", false);
+            if (_managers[id].GetProcess("second") is null) AddChild(_managers[id], "second", new RecordingPty());
+            return ("second", false);
+        });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "work" });
+
+        Assert.Equal("changed", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Contains("work", await DesktopIds());
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task Shutdown_LeavesAnotherDesktopsShellAndProcessesAlive()
@@ -280,7 +328,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     [Fact]
     public async Task Shutdown_OnARemoteDaemon_ARecordTheCallerRoutedHere_IsThisHostsToEnd()
     {
-        var remote = new DesktopRpcHandler(new LayoutService(_store))
+        var remote = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false),
         };
@@ -366,7 +414,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         await Desktop("desktop.create", new { id = "d1" });
         await AddProcess("d1", new { id = "far", name = "pwsh", type = "powershell", sourceKind = "workspace", sourceUri = "workspace://me@h:22" });
 
-        var bare = new DesktopRpcHandler(new LayoutService(_store));
+        var bare = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false));
         var refused = await Call(bare, "desktop.shutdown", new { id = "d1" });
         Assert.Equal("work-running", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
 
@@ -387,7 +435,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
 
     private async Task<JsonElement> ShutDownOnAReplacedDaemon(OwnHostProof own, string sourceUri, string? daemonInstanceId = null)
     {
-        var replaced = new DesktopRpcHandler(new LayoutService(_store))
+        var replaced = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false))
         {
             WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false, own: own),
         };

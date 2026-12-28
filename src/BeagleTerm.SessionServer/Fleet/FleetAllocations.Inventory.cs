@@ -143,9 +143,10 @@ internal sealed partial class FleetAllocations
             {
                 if (AddPoller(spec) is { } poller && _startPolling) poller.Start();
             }
-            else if (!ReferenceEquals(current, local) && before.TryGetValue(spec.Name, out var was) && !SameReach(was, spec))
+            else if (!ReferenceEquals(current, local) && before.TryGetValue(spec.Name, out var was) && !SamePoller(was, spec))
             {
-                // Reached another way: a poller is bound to its transport, so a new one replaces it. Holds are not
+                // Reached another way, or its disk is read now and was not (or the reverse): a poller is bound to its transport and
+                // its disk reader, so a new one replaces it. Holds are not
                 // touched — their tman processes run on; later tman calls for them find the new transport by name.
                 if (ReplacePoller(spec.Name, current, spec) is { } poller && _startPolling) poller.Start();
             }
@@ -205,8 +206,8 @@ internal sealed partial class FleetAllocations
         && (string.Equals(h.Spec.Machine, machine, StringComparison.OrdinalIgnoreCase)
             || (_pollers.TryGetValue(h.Spec.Machine, out var p) && ReferenceEquals(p, poller))));
 
-    private static bool SameReach(FleetMachineSpec a, FleetMachineSpec b) =>
-        a.Reach == b.Reach && a.Ssh == b.Ssh && a.Wsl == b.Wsl;
+    private static bool SamePoller(FleetMachineSpec a, FleetMachineSpec b) =>
+        a.Reach == b.Reach && a.Ssh == b.Ssh && a.Wsl == b.Wsl && a.ReadsDisk == b.ReadsDisk;
 
     private FleetMachinePoller? ReplacePoller(string name, FleetMachinePoller current, FleetMachineSpec spec)
     {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -22,7 +23,7 @@ internal sealed partial class ProcessRpcHandler
 {
     internal const int MaxTags = 16;
     internal const int MaxTagChars = 64;
-    private static readonly Regex TagPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly Regex TagPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}\z", RegexOptions.CultureInvariant);
 
     private readonly ConcurrentDictionary<string, string[]> _tags = new();
 
@@ -88,7 +89,7 @@ internal sealed partial class ProcessRpcHandler
             var tag = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
             if (tag is null || !TagPattern.IsMatch(tag))
                 return (null, $"A tag is 1-{MaxTagChars} letters, digits, '.', '_', ':' or '-' (e.g. team:refactor)");
-            if (IsReservedTag(tag) && !(daemonSelf && IsAddonTag(tag)))
+            if (IsReservedTag(tag) && !(daemonSelf && IsSupervisedTag(tag)))
                 return (null, $"'{tag}' is set by the daemon, never by a client");
             if (!list.Contains(tag)) list.Add(tag);
             if (list.Count > MaxTags) return (null, $"At most {MaxTags} tags");
@@ -97,9 +98,11 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Sets a new process's tags before anything is said about it (process.started carries them).</summary>
-    private void SetInitialTags(string processId, IReadOnlyList<string>? tags)
+    internal void SetInitialTags(ManagedProcess managed, IReadOnlyList<string>? tags)
     {
-        if (tags is { Count: > 0 }) _tags[processId] = tags.ToArray();
+        if (tags is not { Count: > 0 }) return;
+        _tags[managed.Id] = tags.ToArray();
+        managed.IsService = tags.Any(IsServiceTag);
     }
 
     /// <summary>
@@ -153,34 +156,134 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>
-    /// A tag only the daemon sets, refused from every client: <see cref="ReadonlyTag"/>, and an add-on's
-    /// (<see cref="AddonTagPrefix"/>). The add-on supervisor adopts and ends processes by their tag
+    /// A tag only the daemon sets, refused from every client: <see cref="ReadonlyTag"/>, and an add-on's or a service's
+    /// (<see cref="AddonTagPrefix"/>, <see cref="ServiceTagPrefix"/>, <see cref="OutsideServiceTagPrefix"/>). The add-on supervisor adopts and ends processes by their tag
     /// (<c>Addons/AddonSupervisor</c>), so a client that could add one would make it end or adopt any terminal, and one
     /// that could remove one would make it start a second copy. Only the daemon's own spawn sets it.
     /// </summary>
-    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal) || IsAddonTag(tag);
+    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal) || IsSupervisedTag(tag);
 
-    /// <summary>The prefix of an add-on's process tag (<c>AddonRules.Tag</c>).</summary>
+    /// <summary>The prefix of an add-on's process tag (<see cref="Addons.SupervisedKind.Tag"/>).</summary>
     internal const string AddonTagPrefix = "addon:";
 
+    /// <summary>The prefix of the tag of a service this daemon runs.</summary>
+    internal const string ServiceTagPrefix = "service:";
+
+    /// <summary>The prefix of the tag of a terminal an outside supervisor runs a service in: shown, never taken back or ended.</summary>
+    internal const string OutsideServiceTagPrefix = "service-outside:";
+
+    /// <summary>The prefix of the tag of a test that runs on a commit of a draft (<see cref="HistoryTests.HistoryTestRuns"/>).</summary>
+    internal const string HistoryTestTagPrefix = "history-test:";
+
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
+
+    internal static bool IsServiceTag(string tag) => tag.StartsWith(ServiceTagPrefix, StringComparison.Ordinal)
+        || tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal);
+
+    private static bool IsSupervisedTag(string tag) => IsAddonTag(tag) || IsServiceTag(tag)
+        || IsHistoryTestTag(tag);
+
+    private static bool IsHistoryTestTag(string tag) => tag.StartsWith(HistoryTestTagPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The daemon itself keeps this process running: an add-on, or a service of its own. Not the terminal an outside supervisor
+    /// runs a service in, which is one the user opened and may work with.
+    /// </summary>
+    internal bool IsSupervised(string processId) => TagsOf(processId).Any(t => IsAddonTag(t) || t.StartsWith(ServiceTagPrefix, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Marks a live terminal as the one an outside supervisor runs a service in, in place of any it was before; false when it
+    /// is gone or has no room for a tag.
+    /// </summary>
+    internal bool TagOutsideService(string processId, string tag)
+    {
+        while (TryGetLiveProcess(processId, out var managed))
+        {
+            var had = _tags.TryGetValue(processId, out var current) ? current : null;
+            if (had?.Contains(tag, StringComparer.Ordinal) == true) return true;
+            var next = (had ?? []).Where(t => !t.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal)).Append(tag).ToArray();
+            if (next.Length > MaxTags) return false;
+            if (!(had is null ? _tags.TryAdd(processId, next) : _tags.TryUpdate(processId, next, had))) continue;
+            // It may have exited while we wrote: an exited process keeps no tags.
+            if (!TryGetLiveProcess(processId, out _)) { ForgetTags(processId); return false; }
+            managed.IsService = true;
+            ReportTags(processId, next);
+            UntagOutsideServices(t => t == tag, except: processId); // the terminal it was in before is an ordinary one again
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Takes the outside-service tags <paramref name="gone"/> names off every live terminal but one.</summary>
+    internal void UntagOutsideServices(Func<string, bool> gone, string? except = null)
+    {
+        foreach (var process in LiveProcesses())
+        {
+            if (process.Id == except) continue;
+            while (_tags.TryGetValue(process.Id, out var had) && had.Any(Goes))
+            {
+                var next = had.Where(t => !Goes(t)).ToArray();
+                if (!_tags.TryUpdate(process.Id, next, had)) continue;
+                process.IsService = next.Any(IsServiceTag);
+                ReportTags(process.Id, next);
+                break;
+            }
+        }
+
+        bool Goes(string tag) => tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal) && gone(tag);
+    }
+
+    /// <summary>One of <see cref="UndeclaredServices"/> failed: its name, its command and its exit code, null when nobody saw how it ended.</summary>
+    internal Action<string, IReadOnlyList<string>, int?>? UndeclaredFailed { get; set; }
+
+    /// <summary>
+    /// The services' line is the only place that showed it, so its failure is said, as that of a service nothing starts again.
+    /// Not one the user or this server stopped.
+    /// </summary>
+    private void TellIfUndeclaredFailed(ManagedProcess? process, int? exitCode, RunOutcome outcome)
+    {
+        if (exitCode == 0 || outcome.Outcome == RunOutcome.Cancelled || process is not { StaysOn: true, IsService: false, Stopped: false, NeverRan: false }) return;
+        var command = AskedCommandOf(process);
+        try { UndeclaredFailed?.Invoke(TerminalNameOf(process).Name, command is { } c ? [c.Command, .. c.Args] : [process.Model.Command], exitCode); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: the failure of {process.Model.Id} was not said: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>The live programs that stay on and have no service's entry, as <c>service.list</c> shows them.</summary>
+    internal IReadOnlyList<Addons.AddonView> UndeclaredServices()
+    {
+        var now = DateTime.UtcNow;
+        return LiveProcesses().Where(p =>
+        {
+            if (p.IsService) return false;
+            p.CurrentActivity(now); // looks its agent up
+            return p.StaysOn;
+        }).OrderBy(p => p.Model.StartedAt).Select(p => new Addons.AddonView(TerminalNameOf(p).Name,
+            AskedCommandOf(p)?.Command ?? p.Model.Command,
+            Posts.PostRpcHandler.HostName(), Enabled: true, Service: false, Addons.AddonStates.Running, p.Id,
+            new DateTimeOffset(DateTime.SpecifyKind(p.Model.StartedAt, DateTimeKind.Utc)), RetryAt: null, LastError: null, LastErrorAt: null,
+            LastOutput: null, RecentCrashes: 0, Says: Addons.DaemonAddonHost.WordOf(p))).ToList();
+    }
 
     /// <summary>
     /// The program an operation's terminal was started to run, as it was asked (<c>bctl op start -- prog args</c>, before any
     /// booking wrapped it); null for a terminal that is not an operation. What Settings > Add-ons offers to keep running.
     /// </summary>
-    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId)
+    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId) =>
+        TryGetLiveProcess(processId, out var managed) ? AskedCommandOf(managed) : null;
+
+    private static (string Command, IReadOnlyList<string> Args)? AskedCommandOf(ManagedProcess managed)
     {
-        if (!TryGetLiveProcess(processId, out var managed) || managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
+        if (managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
             || !spec.TryGetProperty("command", out var c) || c.GetString() is not { Length: > 0 } command) return null;
         var args = spec.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Array
             ? a.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString()! : x.GetRawText()).ToList() : [];
         return (command, args);
     }
 
-    /// <summary>A handed-over terminal's tags: an add-on's only from a donor that kept that tag to itself.</summary>
+    /// <summary>A handed-over terminal's tags: an add-on's, a service's or a test's only from a donor that kept that tag to itself.</summary>
     internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
-        handed.AddonTagsReserved ? handed.Tags : handed.Tags?.Where(t => !IsAddonTag(t)).ToArray();
+        handed.Tags?.Where(t => (handed.AddonTagsReserved || !IsAddonTag(t)) && (handed.ServiceTagsReserved || !IsServiceTag(t))
+            && (handed.HistoryTestTagsReserved || !IsHistoryTestTag(t))).ToArray();
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

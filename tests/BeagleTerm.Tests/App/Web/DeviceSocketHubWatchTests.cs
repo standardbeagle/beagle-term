@@ -146,6 +146,27 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         Assert.Equal((WebSocketCloseStatus.PolicyViolation, "too slow"), a.ClosedWith);
     }
 
+    /// <summary>Each is a tab on the computer. The bound is the device's, whichever of its sockets asks, and ends with the minute.</summary>
+    [Fact]
+    public async Task ADevice_MayHaveTheComputerOpenSoManyPagesAMinute()
+    {
+        static string Open(int i) => Frame("process:open-url", new { processId = "p1", url = "http://localhost:5173/", correlationId = "c" + i });
+        var (a, _) = Connect("dev-a");
+        var (again, _) = Connect("dev-a");
+        var (b, _) = Connect("dev-b");
+        for (var i = 0; i < DeviceSocketHub.PagesPerMinute; i++) a.Deliver(Open(i));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.PagesPerMinute);
+        again.Deliver(Open(100));
+        var refused = await again.NextAsync(e => e.GetProperty("type").GetString() == "error");
+        Assert.Equal(("c100", "limit"), (refused.GetProperty("payload").GetProperty("correlationId").GetString(), refused.GetProperty("payload").GetProperty("code").GetString()));
+        b.Deliver(Open(101));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.PagesPerMinute + 1);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        a.Deliver(Open(102));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.PagesPerMinute + 2);
+        Assert.DoesNotContain(Routed(), r => r.Contains("c100", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task EverySocket_IsSentTheHelloFirst()
     {

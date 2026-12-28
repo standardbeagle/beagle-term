@@ -1,0 +1,154 @@
+// Applying a rebase draft that puts a changed file into a commit, and of a second file only a chosen change
+// (GitHistoryApplyService), raced by a commit in another terminal, the user saving the files again, and the session server dying.
+//
+// The files are staged first, of the second one only the chosen change, then a commit with exactly that goes on top of the branch, and from there the branch moves as in
+// history-apply-race. When it cannot, that commit is taken off again and the index is as before.
+//
+// The protections: the branch moves only from the commit the last step left, and a commit on top that could not be taken off
+// is told. An index entry that the branch has by now stays: the other terminal's commit took it.
+//
+// Files saved again since the user looked do not go in: the places of the chosen changes could mean other lines by now.
+//
+// Safety: only what the user saw goes in (`only-what-was-seen`), a commit made in another terminal is never dropped (`other-commit-kept`), when the user is told that nothing changed
+// the index is as before (`refused-as-before`), it never undoes the other commit (`theirs-not-undone`), and what the user saved last is on disk (observed with every state of `Disk`).
+//
+// The other terminal uses `git commit`, which takes what we staged.
+//
+// Driven with two pause points, `staged` and `on-top`. The way back has the same two steps in the other order; its kills are in
+// GitHistoryApplyServiceTests, and so is a version staged in between. Not modelled: files that git has to change (history-apply-files-race).
+model "history-apply-uncommitted"
+fixture "a-draft-with-a-changed-file"
+
+actor "daemon" role="daemon"
+
+machine "Apply" {
+    state "Ready" initial=#true terminal=#true observe="the result is on screen"
+    state "Staged" observe="the index has the text that the user saw"
+    state "OnTop" observe="a commit with that text is at the end of the branch"
+    state "Applied" terminal=#true observe="the user is told that it is applied"
+    state "Refused" terminal=#true observe="the user is told that nothing changed"
+    state "RefusedTold" terminal=#true observe="the user is told that nothing was applied, and which commit is still on the branch"
+    state "Died" terminal=#true observe="the session server died before it could answer"
+    instance "apply"
+
+    action "stage" environment=#true description="put the text into the index" {
+        move from="Ready" to="Staged"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "disk is Seen" bound=#true
+        effect instance="index" from="AsBefore" to="Taken"
+    }
+    action "stageRefusedSaved" environment=#true description="the files were saved again: do nothing" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "disk is SavedAgain" bound=#true
+    }
+    action "stageRefused" environment=#true description="the branch has moved: do nothing" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnOld" bound=#true
+    }
+    action "putOnTop" environment=#true description="the branch is where it was: put the commit on top" {
+        move from="Staged" to="OnTop"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="branch" from="AtOld" to="OnTop"
+    }
+    action "putOnTopRefused" environment=#true description="the branch has moved: leave the index, because their commit has what we staged" {
+        move from="Staged" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnOld" bound=#true
+        requires "index is InTheirs" bound=#true
+    }
+    action "go" environment=#true description="the branch goes to the new commits" {
+        move from="OnTop" to="Applied"
+        roles "daemon"
+        requires "branch is OnTop" bound=#true
+        effect instance="branch" from="OnTop" to="AtNew"
+    }
+    action "goRefused" environment=#true description="somebody committed on top of ours, so neither step can be done" {
+        move from="OnTop" to="RefusedTold"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+    }
+    action "dies" environment=#true description="the session server is killed" {
+        move from="Staged" to="Died"
+        move from="OnTop" to="Died"
+        roles "daemon"
+    }
+}
+
+machine "Branch" {
+    state "AtOld" initial=#true terminal=#true observe="the branch is where the draft saw it"
+    state "OtherOnOld" terminal=#true observe="another terminal's commit is on the old history"
+    state "OnTop" terminal=#true observe="it ends with the commit that holds the file; once Apply is over, the preview says so"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on that one"
+    state "AtNew" terminal=#true observe="the new history"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new history"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    instance "branch"
+
+    action "otherCommits" environment=#true description="a commit from another terminal" {
+        move from="OnTop" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+    action "otherCommitsFirst" environment=#true description="a commit from another terminal, before anything is staged" {
+        move from="AtOld" to="OtherOnOld"
+        roles "daemon"
+        requires "index is AsBefore" bound=#true
+    }
+    action "otherCommitsOurs" environment=#true description="a commit from another terminal, with what we staged" {
+        move from="AtOld" to="OtherOnOld"
+        roles "daemon"
+        requires "index is Taken" bound=#true
+        effect instance="index" from="Taken" to="InTheirs"
+    }
+}
+
+machine "Index" {
+    state "AsBefore" initial=#true terminal=#true observe="the index has the file as the old history does"
+    state "Taken" terminal=#true observe="the index has the text that the user saw"
+    state "InTheirs" terminal=#true observe="it has that text, and so has the other terminal's commit on the old history"
+    state "Unseen" terminal=#true observe="it has a text that the user did not see when they chose"
+    state "Undoes" terminal=#true observe="it has the earlier text, and the next commit would undo the other terminal's"
+    instance "index"
+}
+
+machine "Disk" {
+    state "Seen" initial=#true terminal=#true observe="the file is as the user saw it"
+    state "SavedAgain" terminal=#true observe="the file is as the user saved it last"
+    instance "disk"
+
+    action "save" environment=#true description="the user saves the files again" {
+        move from="Seen" to="SavedAgain"
+        roles "daemon"
+        requires "apply in (Ready, Staged, OnTop)" bound=#true
+    }
+}
+
+invariant "other-commit-kept" "branch in (AtOld, OtherOnOld, OnTop, OtherOnTop, AtNew, OtherOnNew)"
+invariant "refused-as-before" "apply is Refused => index in (AsBefore, InTheirs)"
+invariant "theirs-not-undone" "index in (AsBefore, Taken, Unseen, InTheirs)"
+invariant "only-what-was-seen" "index in (AsBefore, Taken, InTheirs, Undoes)"
+
+variant "no-old-value" expect="other-commit-kept" description="the branch is moved without its old value, so another terminal's commit is dropped" {
+    change "Apply.goRefused" "move" from="OnTop" to="Applied"
+    add "Apply.goRefused" {
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+}
+
+variant "index-put-back" expect="theirs-not-undone" description="the index is put back without a look at what the branch has by now" {
+    add "Apply.putOnTopRefused" {
+        effect instance="index" from="InTheirs" to="Undoes"
+    }
+}
+
+variant "saved-again-goes-in" expect="only-what-was-seen" description="the files go in as they are now, although they were saved again" {
+    change "Apply.stageRefusedSaved" "move" from="Ready" to="Staged"
+    add "Apply.stageRefusedSaved" {
+        effect instance="index" from="AsBefore" to="Unseen"
+    }
+}

@@ -124,7 +124,7 @@ function createHooked() {
     }
     if (item.kind === 'mcp') {
       const list = acpMcpServers.list.map((s) => (`mcp:user:${s.name}` === item.id ? { ...s, off: !on } : s));
-      return acpMcpServers.save(list) ? null : 'Could not save the list.';
+      return acpMcpServers.save(list);
     }
     if (item.kind === 'plugin') {
       send(on ? 'plugins:enable' : 'plugins:disable', { name: item.name });
@@ -153,9 +153,10 @@ function createHooked() {
     async remove(item: PlacedItem): Promise<string | null> {
       if (item.kind === 'program') return ask(item.host!, 'addon:remove', { name: item.name });
       if (item.kind === 'action') return ask(item.host!, 'action:remove', { id: item.id.slice('action:'.length) });
-      if (item.kind === 'mcp') return acpMcpServers.save(acpMcpServers.list.filter((s) => `mcp:user:${s.name}` !== item.id)) ? null : 'Could not save the list.';
+      if (item.kind === 'mcp') return acpMcpServers.save(acpMcpServers.list.filter((s) => `mcp:user:${s.name}` !== item.id));
       if (item.kind === 'status') {
-        if (!statusCommands.save(statusCommands.list.filter((c) => c.host !== item.host || `status:${c.id}` !== item.id))) return 'Could not save the list.';
+        const refused = statusCommands.save(statusCommands.list.filter((c) => c.host !== item.host || `status:${c.id}` !== item.id));
+        if (refused) return refused;
         statusItemsStore.configureAll();
         await refresh();
         return null;

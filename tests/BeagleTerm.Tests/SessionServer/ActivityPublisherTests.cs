@@ -499,7 +499,7 @@ public class ActivityPublisherTests
     [Fact]
     public async Task AWindowThatHeardAProcess_IsToldWhenItIsGone()
     {
-        // process.exited reaches the owner alone; a window that is not the owner would otherwise keep
+        // process.exited reaches the windows and the owner; one that missed it would otherwise keep
         // the last state it heard for the life of the page.
         var (pub, pty, _, proc, _, clients) = Rig("claude");
         var (_, windowSink) = Window(clients);
@@ -741,6 +741,14 @@ public class ActivityPublisherTests
     // ── The ended turn: kept by the daemon, so a window that comes back still has it ───────────────
 
     private static readonly DateTime T0 = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void AServicesTurnThatEnds_IsNoNews()
+    {
+        var (publisher, _, _, _, _, _) = Rig("claude");
+        publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), T0, service: true);
+        Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "Done."), T0.AddSeconds(30), service: true));
+    }
 
     [Fact]
     public void ATurnThatEnds_LeavesWhatItSaid_UntilItIsRead()

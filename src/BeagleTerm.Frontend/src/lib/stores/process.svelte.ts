@@ -11,6 +11,8 @@ import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/se
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
+import type { AnswerName } from '$lib/terminal/question-answers';
+import type { TypedNumber } from '$lib/terminal/typing-queue';
 import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
 
 interface ProcessCreatedPayload {
@@ -88,6 +90,10 @@ export interface SendInputOptions {
   turnStart?: boolean;
   /** Who types, so keys the program never read can come back to them (unread-typing.svelte.ts). */
   typist?: string;
+  /** The question of the program that this, a terminal's own reply, answers (terminal/question-answers.ts). */
+  answers?: AnswerName;
+  /** The key's number: it may be sent again, and `process:input-ack` answers it (terminal/typing-queue.ts). */
+  typed?: TypedNumber;
 }
 
 /** What was typed into a program and never read, once it has ended. */
@@ -536,9 +542,9 @@ function createProcessStore() {
    * only wants what it missed. The caller resets its terminal first (the paint assumes a fresh
    * one) and binds the returned correlation id, as for an attach, so a refusal reaches it.
    */
-  function resyncProcess(processId: string, cols?: number, rows?: number): string {
+  function resyncProcess(processId: string, cols?: number, rows?: number, sessionManagerId?: string): string {
     const payload: Record<string, unknown> = { processId };
-    const smId = processes.get(processId)?.sessionManagerId;
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
@@ -669,13 +675,15 @@ function createProcessStore() {
     // Session server expects base64-encoded bytes in process.input
     const base64 = bytesToBase64(new TextEncoder().encode(data));
     const correlationId = crypto.randomUUID();
-    const payload: Record<string, string | boolean> = { processId, data: base64, correlationId };
+    const payload: Record<string, unknown> = { processId, data: base64, correlationId };
     // An explicit id wins; otherwise the process's own manager. Omitting both makes the backend
     // route to the DEFAULT session manager, i.e. a remote process's input lands on the wrong host.
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
     if (opts?.turnStart) payload.turnStart = true;
     if (opts?.typist) payload.typist = opts.typist;
+    if (opts?.answers) payload.answers = opts.answers;
+    if (opts?.typed) payload.typed = opts.typed;
     send('process:input', payload);
     return correlationId;
   }
@@ -688,6 +696,12 @@ function createProcessStore() {
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     return tryRequest<UnreadTypingAnswer>('process:take-unread',
       { processId, typist, ...(smId ? { sessionManagerId: smId } : {}) });
+  }
+
+  /** Runs `line` in the terminal's shell: the daemon types it at an empty prompt, or answers why it did not. */
+  function runCommand(processId: string, line: string, sessionManagerId?: string): Promise<RpcOutcome<unknown>> {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    return tryRequest('process:run-command', { processId, line, ...(smId ? { sessionManagerId: smId } : {}) });
   }
 
   /**
@@ -739,13 +753,13 @@ function createProcessStore() {
    * Flow control (terminal/output-flow.ts): the terminal consumed `bytes` more output, or with
    * `stop` it will ack no more. Fire-and-forget — never answered.
    */
-  function ackOutput(processId: string, ack: { bytes: number } | { stop: true }): void {
-    const smId = processes.get(processId)?.sessionManagerId;
+  function ackOutput(processId: string, ack: { bytes: number } | { stop: true }, sessionManagerId?: string): void {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     send('process:ack-output', smId ? { processId, ...ack, sessionManagerId: smId } : { processId, ...ack });
   }
 
-  function resizeProcess(processId: string, cols: number, rows: number): void {
-    const smId = processes.get(processId)?.sessionManagerId;
+  function resizeProcess(processId: string, cols: number, rows: number, sessionManagerId?: string): void {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     // The cell size rides along when known (terminal/cell-pixels.ts): the daemon sizes inline images
     // and the PTY's pixel size with it.
     const cell = cellPixelFields();
@@ -1122,6 +1136,7 @@ function createProcessStore() {
     killProcess,
     sendInput,
     takeUnread,
+    runCommand,
     resizeProcess,
     ackOutput,
     onOutput,

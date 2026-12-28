@@ -50,64 +50,78 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
     /// </summary>
     private const RegexOptions Opts = RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
 
-    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) => new(pattern, Opts | extra);
+    private static Pattern R(string pattern, RegexOptions extra = RegexOptions.None) => new(pattern, extra);
+
+    /// <summary>
+    /// A pattern whose automaton is built at its first match. Each one keeps about a quarter of a megabyte for the
+    /// daemon's life, and a host that runs one tool's checks needs a handful of them.
+    /// </summary>
+    internal sealed class Pattern(string pattern, RegexOptions extra)
+    {
+        private readonly Lazy<Regex> _regex = new(() => new Regex(pattern, Opts | extra));
+
+        internal bool Built => _regex.IsValueCreated;
+        public Match Match(string line) => _regex.Value.Match(line);
+        public bool IsMatch(string line) => _regex.Value.IsMatch(line);
+        public MatchCollection Matches(string line) => _regex.Value.Matches(line);
+    }
 
     // --- MSBuild / tsc (non-pretty): File(line,col): error CODE: message [project]
-    private static readonly Regex ParenDiag = R(@"^\s*(?<file>[^\s(][^(]*?)\((?<line>\d+)(?:,(?<col>\d+))?(?:[,-]\d+)*\)\s*:\s*(?<sev>error|warning|info)\s*(?<code>[A-Za-z]+\d+)?\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$", RegexOptions.IgnoreCase);
+    private static readonly Pattern ParenDiag = R(@"^\s*(?<file>[^\s(][^(]*?)\((?<line>\d+)(?:,(?<col>\d+))?(?:[,-]\d+)*\)\s*:\s*(?<sev>error|warning|info)\s*(?<code>[A-Za-z]+\d+)?\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$", RegexOptions.IgnoreCase);
     // MSBUILD : error MSB1009: ..., CSC : error CS2001: ...
-    private static readonly Regex ToolDiag = R(@"^\s*(?<file>[^\s:]+?)\s*:\s*(?<sev>error|warning)\s+(?<code>[A-Z]+\d+)\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$");
-    private static readonly Regex DotnetErrorCount = R(@"^\s*(?<n>\d+)\s+Error\(s\)\s*$");
-    private static readonly Regex DotnetWarningCount = R(@"^\s*(?<n>\d+)\s+Warning\(s\)\s*$");
-    private static readonly Regex DotnetTerminalSummary = R(@"^\s*Build (?:succeeded|failed)(?: with (?:(?<e>\d+) error\(s\))?(?: and )?(?:(?<w>\d+) warning\(s\))?)?", RegexOptions.IgnoreCase);
+    private static readonly Pattern ToolDiag = R(@"^\s*(?<file>[^\s:]+?)\s*:\s*(?<sev>error|warning)\s+(?<code>[A-Z]+\d+)\s*:\s*(?<msg>.*?)(?:\s+\[[^\]]+\])?\s*$");
+    private static readonly Pattern DotnetErrorCount = R(@"^\s*(?<n>\d+)\s+Error\(s\)\s*$");
+    private static readonly Pattern DotnetWarningCount = R(@"^\s*(?<n>\d+)\s+Warning\(s\)\s*$");
+    private static readonly Pattern DotnetTerminalSummary = R(@"^\s*Build (?:succeeded|failed)(?: with (?:(?<e>\d+) error\(s\))?(?: and )?(?:(?<w>\d+) warning\(s\))?)?", RegexOptions.IgnoreCase);
     // Failed!  - Failed:     1, Passed:    10, Skipped:     0, Total:    11, Duration: 2 s - App.Tests.dll
-    private static readonly Regex VsTestSummary = R(@"^\s*(?:Passed|Failed)!\s*-\s*Failed:\s*(?<f>\d+),\s*Passed:\s*(?<p>\d+),\s*Skipped:\s*(?<s>\d+)");
+    private static readonly Pattern VsTestSummary = R(@"^\s*(?:Passed|Failed)!\s*-\s*Failed:\s*(?<f>\d+),\s*Passed:\s*(?<p>\d+),\s*Skipped:\s*(?<s>\d+)");
     // Test summary: total: 11, failed: 1, succeeded: 10, skipped: 0, duration: 2.1s
-    private static readonly Regex MtpSummary = R(@"^\s*Test summary:\s*total:\s*\d+,\s*failed:\s*(?<f>\d+),\s*succeeded:\s*(?<p>\d+),\s*skipped:\s*(?<s>\d+)", RegexOptions.IgnoreCase);
+    private static readonly Pattern MtpSummary = R(@"^\s*Test summary:\s*total:\s*\d+,\s*failed:\s*(?<f>\d+),\s*succeeded:\s*(?<p>\d+),\s*skipped:\s*(?<s>\d+)", RegexOptions.IgnoreCase);
     // Classic VSTest: "  Failed App.Tests.MathTests.Adds [3 ms]"
-    private static readonly Regex VsTestFailed = R(@"^\s+Failed\s+(?<name>[^\s\[][^\[]*?)\s+\[[^\]]*\]\s*$");
-    private static readonly Regex MtpFailed = R(@"^\s*failed\s+(?<name>\S.*?)\s+\(\d[\d.]*\s*m?s\)\s*$");
+    private static readonly Pattern VsTestFailed = R(@"^\s+Failed\s+(?<name>[^\s\[][^\[]*?)\s+\[[^\]]*\]\s*$");
+    private static readonly Pattern MtpFailed = R(@"^\s*failed\s+(?<name>\S.*?)\s+\(\d[\d.]*\s*m?s\)\s*$");
 
     // --- tsc --pretty: src/a.ts:3:7 - error TS2322: message
-    private static readonly Regex TscPretty = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s+-\s+(?<sev>error|warning)\s+(?<code>TS\d+):\s*(?<msg>.*)$");
-    private static readonly Regex FoundErrors = R(@"^Found (?<n>\d+) errors?\b");
+    private static readonly Pattern TscPretty = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s+-\s+(?<sev>error|warning)\s+(?<code>TS\d+):\s*(?<msg>.*)$");
+    private static readonly Pattern FoundErrors = R(@"^Found (?<n>\d+) errors?\b");
     // vitest
-    private static readonly Regex VitestTests = R(@"^\s*Tests\s+(?<body>.+?)\s*\((?<total>\d+)\)\s*$");
-    private static readonly Regex VitestFail = R(@"^\s*FAIL\s+(?<file>\S+)(?:\s+>\s+(?<name>.+?))?\s*$");
+    private static readonly Pattern VitestTests = R(@"^\s*Tests\s+(?<body>.+?)\s*\((?<total>\d+)\)\s*$");
+    private static readonly Pattern VitestFail = R(@"^\s*FAIL\s+(?<file>\S+)(?:\s+>\s+(?<name>.+?))?\s*$");
     // jest
-    private static readonly Regex JestTests = R(@"^\s*Tests:\s+(?<body>.+?),\s*\d+\s+total\s*$");
-    private static readonly Regex JestFailed = R(@"^\s+●\s+(?<name>.+?)\s*$");
+    private static readonly Pattern JestTests = R(@"^\s*Tests:\s+(?<body>.+?),\s*\d+\s+total\s*$");
+    private static readonly Pattern JestFailed = R(@"^\s+●\s+(?<name>.+?)\s*$");
     // eslint (stylish)
-    private static readonly Regex EslintFile = R(@"^(?<file>(?:[A-Za-z]:\\|/)\S.*?)\s*$");
-    private static readonly Regex EslintEntry = R(@"^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<code>[@\w/.-]+))?\s*$");
-    private static readonly Regex EslintSummary = R(@"[✖x]\s+\d+\s+problems?\s+\((?<e>\d+)\s+errors?,\s*(?<w>\d+)\s+warnings?\)");
+    private static readonly Pattern EslintFile = R(@"^(?<file>(?:[A-Za-z]:\\|/)\S.*?)\s*$");
+    private static readonly Pattern EslintEntry = R(@"^\s+(?<line>\d+):(?<col>\d+)\s+(?<sev>error|warning)\s+(?<msg>.+?)(?:\s{2,}(?<code>[@\w/.-]+))?\s*$");
+    private static readonly Pattern EslintSummary = R(@"[✖x]\s+\d+\s+problems?\s+\((?<e>\d+)\s+errors?,\s*(?<w>\d+)\s+warnings?\)");
     // svelte-check: a location line, then "Error: message (code)"; or the machine format.
-    private static readonly Regex BareLocation = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s*$");
-    private static readonly Regex SvelteMessage = R(@"^(?<sev>Error|Warn|Warning|Hint):\s+(?<msg>.+?)(?:\s+\((?<code>[\w-]+)\))?\s*$");
-    private static readonly Regex SvelteMachine = R(@"^\d+\s+(?<sev>ERROR|WARNING)\s+""(?<file>[^""]+)""\s+(?<line>\d+):(?<col>\d+)\s+""(?<msg>.*)""\s*$");
-    private static readonly Regex SvelteSummary = R(@"svelte-check found (?<e>\d+) errors? and (?<w>\d+) warnings?");
+    private static readonly Pattern BareLocation = R(@"^(?<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?<line>\d+):(?<col>\d+)\s*$");
+    private static readonly Pattern SvelteMessage = R(@"^(?<sev>Error|Warn|Warning|Hint):\s+(?<msg>.+?)(?:\s+\((?<code>[\w-]+)\))?\s*$");
+    private static readonly Pattern SvelteMachine = R(@"^\d+\s+(?<sev>ERROR|WARNING)\s+""(?<file>[^""]+)""\s+(?<line>\d+):(?<col>\d+)\s+""(?<msg>.*)""\s*$");
+    private static readonly Pattern SvelteSummary = R(@"svelte-check found (?<e>\d+) errors? and (?<w>\d+) warnings?");
 
     // --- cargo / clippy: a header, then " --> file:line:col"
-    private static readonly Regex CargoHeader = R(@"^(?<sev>error|warning)(?:\[(?<code>[\w:]+)\])?:\s+(?<msg>.+)$");
-    private static readonly Regex CargoArrow = R(@"^\s*-->\s+(?<file>.+?):(?<line>\d+):(?<col>\d+)\s*$");
-    private static readonly Regex CargoTestResult = R(@"^test result: \w+\. (?<p>\d+) passed; (?<f>\d+) failed; (?<s>\d+) ignored");
-    private static readonly Regex CargoNoise = R(@"generated \d+ warnings?|test failed, to rerun");
-    private static readonly Regex CargoTestFailed = R(@"^test (?<name>\S+) \.\.\. FAILED\s*$");
+    private static readonly Pattern CargoHeader = R(@"^(?<sev>error|warning)(?:\[(?<code>[\w:]+)\])?:\s+(?<msg>.+)$");
+    private static readonly Pattern CargoArrow = R(@"^\s*-->\s+(?<file>.+?):(?<line>\d+):(?<col>\d+)\s*$");
+    private static readonly Pattern CargoTestResult = R(@"^test result: \w+\. (?<p>\d+) passed; (?<f>\d+) failed; (?<s>\d+) ignored");
+    private static readonly Pattern CargoNoise = R(@"generated \d+ warnings?|test failed, to rerun");
+    private static readonly Pattern CargoTestFailed = R(@"^test (?<name>\S+) \.\.\. FAILED\s*$");
 
     // --- go
-    private static readonly Regex GoDiag = R(@"^(?<file>(?:\./|[A-Za-z]:)?[^\s:]*\.go):(?<line>\d+):(?:(?<col>\d+):)?\s+(?<msg>.+)$");
-    private static readonly Regex GoTestLog = R(@"^\s+(?<file>[\w./\\-]+_test\.go):(?<line>\d+):\s+(?<msg>.+)$");
-    private static readonly Regex GoTestOutcome = R(@"^--- (?<what>FAIL|PASS|SKIP): (?<name>\S+)");
+    private static readonly Pattern GoDiag = R(@"^(?<file>(?:\./|[A-Za-z]:)?[^\s:]*\.go):(?<line>\d+):(?:(?<col>\d+):)?\s+(?<msg>.+)$");
+    private static readonly Pattern GoTestLog = R(@"^\s+(?<file>[\w./\\-]+_test\.go):(?<line>\d+):\s+(?<msg>.+)$");
+    private static readonly Pattern GoTestOutcome = R(@"^--- (?<what>FAIL|PASS|SKIP): (?<name>\S+)");
 
     // --- python
-    private static readonly Regex PytestSummary = R(@"^=+\s+(?<body>\d+ [\w ,]+?)\s+in\s+[\d.]+s");
-    private static readonly Regex PytestFailed = R(@"^(?:FAILED|ERROR)\s+(?<loc>\S+?)(?:\s+-\s+(?<msg>.*))?\s*$");
-    private static readonly Regex PytestLocation = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+(?<msg>\w*(?:Error|Exception|Failed)\b.*)$");
-    private static readonly Regex Ruff = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?<col>\d+):\s+(?<code>[A-Z]{1,4}\d{2,4})\s+(?:\[\*\]\s+)?(?<msg>.+)$");
+    private static readonly Pattern PytestSummary = R(@"^=+\s+(?<body>\d+ [\w ,]+?)\s+in\s+[\d.]+s");
+    private static readonly Pattern PytestFailed = R(@"^(?:FAILED|ERROR)\s+(?<loc>\S+?)(?:\s+-\s+(?<msg>.*))?\s*$");
+    private static readonly Pattern PytestLocation = R(@"^(?<file>[^\s:]+\.py):(?<line>\d+):\s+(?<msg>\w*(?:Error|Exception|Failed)\b.*)$");
+    private static readonly Pattern Ruff = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?<col>\d+):\s+(?<code>[A-Z]{1,4}\d{2,4})\s+(?:\[\*\]\s+)?(?<msg>.+)$");
 
     // --- generic: gcc/clang/mypy
-    private static readonly Regex GenericDiag = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<sev>fatal error|error|warning)\s*:\s*(?<msg>.*?)(?:\s+\[(?<code>[\w-]+)\])?\s*$");
+    private static readonly Pattern GenericDiag = R(@"^(?<file>(?:[A-Za-z]:)?[^:\s][^:]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<sev>fatal error|error|warning)\s*:\s*(?<msg>.*?)(?:\s+\[(?<code>[\w-]+)\])?\s*$");
 
-    private static readonly Regex CountPart = R(@"(?<n>\d+)\s+(?<what>failed|passed|skipped|skip|todo|errors?|pending)\b", RegexOptions.IgnoreCase);
+    private static readonly Pattern CountPart = R(@"(?<n>\d+)\s+(?<what>failed|passed|skipped|skip|todo|errors?|pending)\b", RegexOptions.IgnoreCase);
 
     private readonly HashSet<CheckDiagnostic> _seen = [];
     private readonly HashSet<string> _seenTests = new(StringComparer.Ordinal);

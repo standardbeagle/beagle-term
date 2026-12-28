@@ -20,16 +20,19 @@ import (
 // start the next one, and starts it on that host. This passes facts (a prompt, a cwd, a priority) and
 // prints what the daemon answers.
 
-const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when there is room
+const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when they are ready and there is room
 
-  bctl backlog add [--project P] [--agent claude|agy] [--title T] [--cwd DIR]
+  bctl backlog add [--project P] [--agent claude|agy] [--model M] [--effort E]
+                        [--title T] [--cwd DIR]
                         [--priority urgent|high|normal|low] [--desktop D] [--cores N] [--mem MB]
                         [--source KIND:REF] [--url URL] [--json]
                         (-- PROMPT… | --prompt-file F | stdin)
                                     Queue an agent session; prints its id. The prompt is everything
                                     after --, the file --prompt-file names (- is stdin), or stdin when
                                     neither is given (up to 16000 characters). Without --project the
-                                    project is the one your working directory is in.
+                                    project is the one your working directory is in. Without --model
+                                    and --effort the agent runs as its CLI is set; source list prints
+                                    the models and efforts this host takes.
   bctl backlog list [--project P] [--all] [--json]
                                     The queue, grouped by project: state, priority, title, what each
                                     queued item waits for, and the terminal a started one runs in.
@@ -46,25 +49,43 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     item. --order: only if the queue is still the one a plan showed
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
+  bctl backlog limit N         At most N agents at once (1 to 64), from now on and after a restart; when
+                                    there are fewer than now, none is ended and no new one starts until
+                                    enough have finished
   bctl backlog retry ID        Queue a failed or finished item again
   bctl backlog clear [--project P]     Forget finished and failed items (their terminals and
                                     worktrees are left alone)
-  bctl backlog source add KIND [--project P] [--agent claude|agy] [NAME=VALUE…]
+  bctl backlog source add KIND [--project P] [--agent claude|agy] [--model M] [--effort E]
+                        [--rule TAG=AGENT[:MODEL[:EFFORT]] …] [NAME=VALUE…]
                                     Import another tracker's ready work into a project's queue, e.g.
                                     source add worktrack workspace=alpha tag=agent. Each item's lease
                                     in that tracker is taken just before it starts, renewed while it
                                     runs, and completed or given back when it ends.
-  bctl backlog source list     The sources, with what each last pull found, and the kinds
-                                    this host has with the settings each takes
+                                    --rule: a task with that tag starts on that agent and model
+                                    instead; the first that fits counts, in the order given, e.g.
+                                    --rule neon=agy:gemini-4-neon-high
+  bctl backlog source set ID [--agent claude|agy] [--model M] [--effort E]
+                        [--rule TAG=AGENT[:MODEL[:EFFORT]] … | --no-rules] [--ask-permissions]
+                                    Change what it starts, for the items it imports from now on.
+                                    --model default and --effort default leave it to the agent's CLI;
+                                    --rule replaces all its rules. --ask-permissions takes back the
+                                    leave to run agy without permission questions, which only the
+                                    user can give, in the window
+  bctl backlog source list     The sources, with what each last pull found, the kinds
+                                    this host has with the settings each takes, and the models and
+                                    efforts of each agent
   bctl backlog source remove ID
                                     Stop importing (its queued items leave the backlog; refused while
                                     one of them runs)
+` + backlogReadyUsage + `
 
 Every command takes --host and --json.`
 
 const (
 	backlogMaxPrompt = 16000
 	backlogMaxTitle  = 120
+	// backlogMostRunning is the daemon's own bound (BacklogSettings.MostRunning).
+	backlogMostRunning = 64
 	// backlogMaxPromptBytes bounds what is read from a file or stdin before the character count:
 	// 16000 characters are at most four bytes each in UTF-8.
 	backlogMaxPromptBytes = backlogMaxPrompt * 4
@@ -97,9 +118,9 @@ func parseBacklogSource(s string) (backlogSource, error) {
 
 // backlogAdd is everything an add carries before it becomes params; the CLI and the MCP tool fill it.
 type backlogAdd struct {
-	Project, Cwd, Agent, Prompt, Title, Priority, Desktop string
-	Cores, MemMb                                          int
-	Source                                                backlogSource
+	Project, Cwd, Agent, Model, Effort, Prompt, Title, Priority, Desktop string
+	Cores, MemMb                                                         int
+	Source                                                               backlogSource
 }
 
 // params validates the add and builds backlog.add's params. callerCwd is sent as cwd when neither a
@@ -127,7 +148,7 @@ func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
 		return nil, fmt.Errorf("source kind %q: 1-32 of A-Z a-z 0-9 _ . -", a.Source.Kind)
 	}
 	params := map[string]any{"prompt": a.Prompt, "source": a.Source}
-	for k, v := range map[string]string{"project": a.Project, "agent": a.Agent, "title": a.Title,
+	for k, v := range map[string]string{"project": a.Project, "agent": a.Agent, "model": a.Model, "effort": a.Effort, "title": a.Title,
 		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd} {
 		if v != "" {
 			params[k] = v
@@ -175,12 +196,89 @@ func backlogRefusalText(err error) string {
 	return msg
 }
 
+// backlogStart is what an agent is started on; no model or effort is what its CLI is set to.
+type backlogStart struct {
+	Agent  string  `json:"agent"`
+	Model  *string `json:"model"`
+	Effort *string `json:"effort"`
+}
+
+// String is "agy gemini-4-neon-high", "claude opus, high effort".
+func (s backlogStart) String() string {
+	text := s.Agent
+	if m := deref(s.Model); m != "" {
+		text += " " + m
+	}
+	if e := deref(s.Effort); e != "" {
+		text += ", " + e + " effort"
+	}
+	if text == "" {
+		return "-"
+	}
+	return text
+}
+
+// backlogTagRule sends a source's items with Tag to an agent, model and effort of their own.
+type backlogTagRule struct {
+	Tag string `json:"tag"`
+	backlogStart
+}
+
+// parseBacklogRule reads TAG=AGENT[:MODEL[:EFFORT]], split at the last "=", so a tag may hold one.
+func parseBacklogRule(s string) (map[string]any, error) {
+	at := strings.LastIndex(s, "=")
+	parts := strings.Split(s[at+1:], ":")
+	if at < 1 || len(parts) > 3 || !oneOf(parts[0], backlogAgents) {
+		return nil, fmt.Errorf("--rule %q: want TAG=AGENT[:MODEL[:EFFORT]], AGENT being one of %s", s, strings.Join(backlogAgents, ", "))
+	}
+	rule := map[string]any{"tag": s[:at], "agent": parts[0]}
+	for i, name := range []string{"model", "effort"} {
+		if len(parts) > i+1 && parts[i+1] != "" {
+			rule[name] = parts[i+1]
+		}
+	}
+	return rule, nil
+}
+
+// takeSourceStart takes --agent, --model, --effort and --rule: what a source's items start, with only what was given.
+func takeSourceStart(args []string) (map[string]any, []string, error) {
+	params := map[string]any{}
+	for _, name := range []string{"agent", "model", "effort"} {
+		var v string
+		if v, args = takeStringFlag(args, "--"+name); v == "default" && name != "agent" {
+			params[name] = nil
+		} else if v != "" {
+			params[name] = v
+		}
+	}
+	if a, ok := params["agent"].(string); ok && !oneOf(a, backlogAgents) {
+		return nil, nil, fmt.Errorf("agent %q: one of %s", a, strings.Join(backlogAgents, ", "))
+	}
+	given, args := takeStringFlags(args, "--rule")
+	var rules []any
+	for _, g := range given {
+		rule, err := parseBacklogRule(g)
+		if err != nil {
+			return nil, nil, err
+		}
+		rules = append(rules, rule)
+	}
+	if rules != nil {
+		params["rules"] = rules
+	}
+	return params, args, nil
+}
+
 // backlogItem is the part of an item the list prints.
 type backlogItem struct {
-	ID          string  `json:"id"`
-	Project     string  `json:"project"`
-	ProjectName string  `json:"projectName"`
-	Agent       string  `json:"agent"`
+	ID          string `json:"id"`
+	Project     string `json:"project"`
+	ProjectName string `json:"projectName"`
+	backlogStart
+	// Permissions is set when agy was to run without permission questions: whether it does, in the daemon's words.
+	Permissions *struct {
+		Text string `json:"text"`
+	} `json:"permissions"`
 	Title       string  `json:"title"`
 	Priority    string  `json:"priority"`
 	State       string  `json:"state"`
@@ -190,8 +288,10 @@ type backlogItem struct {
 	ProcessID   *string `json:"processId"`
 	Activity    *string `json:"activity"`
 	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
-	Slot     *backlogSlot `json:"slot"`
-	ExitCode *int         `json:"exitCode"`
+	Slot *backlogSlot `json:"slot"`
+	// Planning is absent on a host that starts items without a plan.
+	Planning *backlogPlanning `json:"planning"`
+	ExitCode *int             `json:"exitCode"`
 	Source   *struct {
 		Kind string  `json:"kind"`
 		Ref  *string `json:"ref"`
@@ -228,6 +328,8 @@ type backlogListReply struct {
 	Paused     backlogPaused `json:"paused"`
 	MaxRunning int           `json:"maxRunning"`
 	Running    int           `json:"running"`
+	// SettingsProblem says why the host's settings file does not count.
+	SettingsProblem string `json:"settingsProblem"`
 	// FinishedWaiting counts the running items whose agent is done: their terminals wait for the user.
 	FinishedWaiting int `json:"finishedWaiting"`
 	Capacity        *struct {
@@ -282,6 +384,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 		head += "  capacity: " + r.Capacity.Text
 	}
 	fmt.Fprintln(out, head)
+	if r.SettingsProblem != "" {
+		fmt.Fprintln(out, r.SettingsProblem)
+	}
 
 	pausedProject := map[string]bool{}
 	for _, p := range r.Paused.Projects {
@@ -317,7 +422,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 		}
 		fmt.Fprintln(out, line)
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "  STATE\tPRIORITY\tTITLE\tWAITING / REASON\tPROCESS\tID")
+		fmt.Fprintln(w, "  STATE\tPRIORITY\tTITLE\tAGENT\tWAITING / REASON\tPROCESS\tID")
 		for _, it := range groups[key] {
 			state := it.State
 			if a := deref(it.Activity); a != "" && it.State == "running" {
@@ -326,6 +431,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			note := deref(it.WaitingText)
 			if note == "" {
 				note = deref(it.WaitingFor)
+			}
+			if it.State == "entered" {
+				note = it.Planning.note()
 			}
 			if it.Slot != nil && it.State == "running" {
 				note = it.Slot.note()
@@ -362,7 +470,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if proc == "" {
 				proc = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", state, it.Priority, backlogShort(it.Title, 60), backlogShort(note, width), proc, it.ID)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\t%s\n", state, it.Priority, backlogShort(it.Title, 60), it.backlogStart, backlogShort(note, width), proc, it.ID)
 		}
 		_ = w.Flush()
 	}
@@ -399,7 +507,8 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 
 func init() {
 	// --project left out: pause, resume and clear mean every project.
-	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2}, "--project")
+	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {
@@ -465,8 +574,7 @@ func splitAtDashes(args []string) ([]string, []string, bool) {
 
 func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	flags, words, hasDashes := splitAtDashes(args)
 	asJSON := hasFlag(flags, "--json")
@@ -495,7 +603,11 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		_ = json.Unmarshal(raw, &r)
 		fmt.Fprintln(out, r.Item.ID)
 		line := fmt.Sprintf("%s: %s, %s", verb, r.Item.State, r.Item.Priority)
-		if w := deref(r.Item.WaitingText); w != "" {
+		w := deref(r.Item.WaitingText)
+		if r.Item.State == "entered" {
+			w = r.Item.Planning.note()
+		}
+		if w != "" {
 			line += " - " + w
 		}
 		if p := r.Item.ProjectName; p != "" {
@@ -526,6 +638,8 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		var promptFile, source, url, cores, mem string
 		a.Project, flags = takeStringFlag(flags, "--project")
 		a.Agent, flags = takeStringFlag(flags, "--agent")
+		a.Model, flags = takeStringFlag(flags, "--model")
+		a.Effort, flags = takeStringFlag(flags, "--effort")
 		a.Title, flags = takeStringFlag(flags, "--title")
 		a.Cwd, flags = takeStringFlag(flags, "--cwd")
 		a.Priority, flags = takeStringFlag(flags, "--priority")
@@ -717,6 +831,29 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		fmt.Fprintln(out, pausedText(r.Paused))
 		return 0
 
+	case "limit":
+		most := 0
+		if len(flags) == 1 {
+			most, _ = strconv.Atoi(flags[0])
+		}
+		if most < 1 || most > backlogMostRunning {
+			return fail("usage: bctl backlog limit N   (1 to %d agents at once)", backlogMostRunning)
+		}
+		raw, code := call("backlog.limit", map[string]any{"most": most})
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			MaxRunning int `json:"maxRunning"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprintf(out, "at most %d at once\n", r.MaxRunning)
+		return 0
+
 	case "clear":
 		project, rest := takeStringFlag(flags, "--project")
 		if len(rest) != 0 {
@@ -752,6 +889,9 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		}
 		return item(raw, "queued again")
 	}
+	if code, ok := runBacklogReady(sub, flags, backlogReadyCall{call, item, fail, asJSON, env, out}); ok {
+		return code
+	}
 	return fail("unknown backlog command %q (bctl backlog --help)", sub)
 }
 
@@ -777,8 +917,10 @@ type backlogSourceRow struct {
 	Project     string            `json:"project"`
 	ProjectName string            `json:"projectName"`
 	Settings    map[string]string `json:"settings"`
-	Agent       string            `json:"agent"`
-	Status      struct {
+	backlogStart
+	Rules           []backlogTagRule `json:"rules"`
+	SkipPermissions bool             `json:"skipPermissions"`
+	Status          struct {
 		LastPullAt *string `json:"lastPullAt"`
 		LastError  *string `json:"lastError"`
 		Ready      int     `json:"ready"`
@@ -800,6 +942,11 @@ type backlogSourcesReply struct {
 			Help     string `json:"help"`
 		} `json:"settings"`
 	} `json:"kinds"`
+	Agents []struct {
+		Agent   string   `json:"agent"`
+		Models  []string `json:"models"`
+		Efforts []string `json:"efforts"`
+	} `json:"agents"`
 }
 
 // settingsText is a source's settings as NAME=VALUE, sorted.
@@ -832,9 +979,17 @@ func printBacklogSources(out io.Writer, r backlogSourcesReply) {
 			if name == "" {
 				name = s.Project
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Kind, name, backlogShort(settingsText(s.Settings), 50), s.Agent, backlogShort(status, 70))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Kind, name, backlogShort(settingsText(s.Settings), 50), s.backlogStart, backlogShort(status, 70))
 		}
 		_ = w.Flush()
+		for _, s := range r.Sources {
+			for _, rule := range s.Rules {
+				fmt.Fprintf(out, "%s  tagged %s: %s\n", s.ID, rule.Tag, rule.backlogStart)
+			}
+			if s.SkipPermissions {
+				fmt.Fprintf(out, "%s  agy runs without permission questions, in a worktree of its own\n", s.ID)
+			}
+		}
 	}
 	for _, k := range r.Kinds {
 		var names []string
@@ -850,27 +1005,30 @@ func printBacklogSources(out io.Writer, r backlogSourcesReply) {
 			fmt.Fprintf(out, "  %s  %s\n", st.Name, st.Help)
 		}
 	}
+	for _, a := range r.Agents {
+		fmt.Fprintf(out, "\nagent %s\n  --model   %s\n  --effort  %s\n", a.Agent, strings.Join(a.Models, " "), strings.Join(a.Efforts, " "))
+	}
 }
 
 func runBacklogSource(args []string, asJSON bool, env backlogEnv, call func(string, map[string]any) (json.RawMessage, int),
 	out, errOut io.Writer, fail func(string, ...any) int) int {
 	if len(args) == 0 {
-		return fail("usage: bctl backlog source add|list|remove (bctl backlog --help)")
+		return fail("usage: bctl backlog source add|set|list|remove (bctl backlog --help)")
 	}
 	verb, flags := args[0], args[1:]
 	switch verb {
 	case "add":
 		project, rest := takeStringFlag(flags, "--project")
-		agent, rest := takeStringFlag(rest, "--agent")
+		start, rest, err := takeSourceStart(rest)
+		if err != nil {
+			return fail("%v", err)
+		}
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") || strings.Contains(rest[0], "=") {
-			return fail("usage: bctl backlog source add KIND [--project P] [--agent claude|agy] [NAME=VALUE…]")
+			return fail("usage: bctl backlog source add KIND [--project P] [--agent claude|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] …] [NAME=VALUE…]")
 		}
 		kind := rest[0]
 		if !backlogSourceKind.MatchString(kind) {
 			return fail("source kind %q: 1-32 of A-Z a-z 0-9 _ . -", kind)
-		}
-		if agent != "" && !oneOf(agent, backlogAgents) {
-			return fail("agent %q: one of %s", agent, strings.Join(backlogAgents, ", "))
 		}
 		settings := map[string]string{}
 		for _, a := range rest[1:] {
@@ -897,8 +1055,8 @@ func runBacklogSource(args []string, asJSON bool, env backlogEnv, call func(stri
 			project = wd
 		}
 		params := map[string]any{"project": project, "kind": kind, "settings": settings}
-		if agent != "" {
-			params["agent"] = agent
+		for k, v := range start {
+			params[k] = v
 		}
 		raw, code := call("backlog.addSource", params)
 		if code != 0 {
@@ -915,6 +1073,41 @@ func runBacklogSource(args []string, asJSON bool, env backlogEnv, call func(stri
 		fmt.Fprintln(out, r.Source.ID)
 		fmt.Fprintf(errOut, "importing from %s %s into %s; its ready items are queued at the next pull\n",
 			r.Source.Kind, settingsText(r.Source.Settings), r.Source.ProjectName)
+		return 0
+
+	case "set":
+		params, rest, err := takeSourceStart(flags)
+		if err != nil {
+			return fail("%v", err)
+		}
+		noRules, ask := hasFlag(rest, "--no-rules"), hasFlag(rest, "--ask-permissions")
+		rest = dropFlag(dropFlag(rest, "--no-rules"), "--ask-permissions")
+		if noRules && params["rules"] != nil {
+			return fail("backlog source set: --rule or --no-rules, not both")
+		}
+		if noRules {
+			params["rules"] = []any{}
+		}
+		if ask {
+			params["skipPermissions"] = false
+		}
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") || len(params) == 0 {
+			return fail("usage: bctl backlog source set ID [--agent claude|agy] [--model M] [--effort E] [--rule TAG=AGENT[:MODEL[:EFFORT]] … | --no-rules] [--ask-permissions]")
+		}
+		params["id"] = rest[0]
+		raw, code := call("backlog.updateSource", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var r struct {
+			Source backlogSourceRow `json:"source"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		printBacklogSources(out, backlogSourcesReply{Sources: []backlogSourceRow{r.Source}})
 		return 0
 
 	case "list", "ls":
@@ -955,5 +1148,5 @@ func runBacklogSource(args []string, asJSON bool, env backlogEnv, call func(stri
 		fmt.Fprintf(out, "removed %s (%d queued item(s) dropped)\n", flags[0], r.Dropped)
 		return 0
 	}
-	return fail("unknown backlog source command %q (add, list, remove)", verb)
+	return fail("unknown backlog source command %q (add, set, list, remove)", verb)
 }

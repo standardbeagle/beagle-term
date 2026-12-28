@@ -10,7 +10,8 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// A row is the daemon's own evidence: the conversation in the command it started the agent with, or one the agent reported
-/// over its terminal's secret (OSC 7577). Nothing a client merely says is ever written here. A row of an ended process stays
+/// over its terminal's secret (OSC 7577); of an agent that ended with open questions and neither, that it is not known.
+/// Nothing a client merely says is ever written here. A row of an ended process stays
 /// only while something waits for its agent.
 /// </para>
 /// <para>
@@ -28,9 +29,14 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
     {
         /// <summary>Recorded as the process was being started: neither running nor ended yet. Never on disk.</summary>
         public bool Starting { get; init; }
+        /// <summary>False for an ended agent whose conversation nobody told of (<see cref="ConversationFollow.KeepAsked"/>).</summary>
+        public bool Known => !Conversation.StartsWith(UnknownPrefix, StringComparison.Ordinal);
         /// <summary>Read from the file: this daemon did not see its agent start, so it may not see it leave either.</summary>
         public bool FromDisk { get; init; }
     }
+
+    /// <summary>Stands for a conversation that is not known (<see cref="Row.Known"/>).</summary>
+    internal const string UnknownPrefix = "unknown:";
 
     private readonly object _lock = new();
     private readonly Dictionary<string, Row> _rows = new(StringComparer.Ordinal);
@@ -53,14 +59,26 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
 
     /// <summary>The process runs this conversation from now on, after every process that took it up before.</summary>
     /// <param name="starting">It is being started: this daemon has not got it yet.</param>
-    internal Row Take(string process, string conversation, string? name, string? cwd, DateTime now, bool starting)
+    /// <param name="fromRecord">As <see cref="Row.FromDisk"/>: read from a record of it, not seen as it started.</param>
+    internal Row Take(string process, string conversation, string? name, string? cwd, DateTime now, bool starting, bool fromRecord = false)
     {
         lock (_lock)
         {
-            var row = new Row(process, conversation, ++_claim, false, name, cwd, now) { Starting = starting };
+            var row = new Row(process, conversation, ++_claim, false, name, cwd, now) { Starting = starting, FromDisk = fromRecord };
             _rows[process] = row;
             _owed.Add(process);
             return row;
+        }
+    }
+
+    /// <summary>It ended in a conversation nobody told of. False, and nothing changes, when one is known by now.</summary>
+    internal bool TakeUnknown(string process, string? name, string? cwd, DateTime now)
+    {
+        lock (_lock)
+        {
+            if (_rows.ContainsKey(process)) return false;
+            Take(process, UnknownPrefix + process, name, cwd, now, starting: false);
+            return true;
         }
     }
 
@@ -80,7 +98,8 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
         lock (_lock) if (_rows.Remove(process)) _owed.Add(process);
     }
 
-    /// <summary>Reads the file again: what the daemon before this one knew. What this one still owes the file stands.</summary>
+    /// <summary>Reads the file again: what the daemon before this one knew. What this one still owes the file stands,
+    /// except that it did not know a conversation the file names.</summary>
     internal void Load()
     {
         if (open is null) return;
@@ -101,7 +120,7 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
             lock (_lock)
             {
                 foreach (var gone in _rows.Keys.Where(k => !_owed.Contains(k)).ToList()) _rows.Remove(gone);
-                foreach (var row in read.Where(row => !_owed.Contains(row.Process))) _rows[row.Process] = row;
+                foreach (var row in read.Where(row => !_owed.Contains(row.Process) || _rows.GetValueOrDefault(row.Process) is { Known: false })) _rows[row.Process] = row;
                 _claim = Math.Max(_claim, _rows.Values.Select(row => row.Claim).DefaultIfEmpty().Max());
             }
         }

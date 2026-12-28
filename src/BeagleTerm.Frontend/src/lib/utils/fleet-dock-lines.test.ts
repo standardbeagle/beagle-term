@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  dockHostLines, dockHostLineLabel, dockRunRows, percentText, runningGroups, sparklineGeometry, usageIncomplete, waitingTotal, workText
+  dockHostLines, dockHostLineLabel, dockRunRows, drawnUse, percentText, runningGroups, sparklineGeometry, usageIncomplete, useText, useWords, waitingTotal, workText
 } from './fleet-dock-lines';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetHostRuns, FleetSnapshot, FleetUsage } from '$lib/types/fleet';
@@ -59,15 +59,15 @@ describe('dockHostLines', () => {
     expect(ab.problems).toEqual(['basebox-win: did not answer in time']);
   });
 
-  it('counts agent slots and runs over every surface of the host', () => {
-    const lines = dockHostLines(fixtureSnapshot());
+  it('counts agent slots and the runs the daemon grouped over every surface of the host', () => {
+    const lines = dockHostLines(withRuns());
     const hub = lines.find((l) => l.name === 'hub')!;
     expect(hub.agents).toEqual({ used: 3, budget: 4 });
-    // r1 running + a1 admitted; r2 waiting; r4 exited counts as neither.
-    expect([hub.running, hub.waiting]).toEqual([2, 1]);
+    // r1 running, r2 waiting; a1 is an agent's slot, r4 has exited.
+    expect([hub.running, hub.waiting]).toEqual([1, 1]);
     const ab = lines.find((l) => l.name === 'basebox')!;
     expect(ab.agents).toBeNull();
-    expect([ab.running, ab.waiting]).toEqual([2, 0]); // r3 on the WSL side, the lease l1 on the Windows side
+    expect([ab.running, ab.waiting]).toEqual([2, 0]); // r3 and ci1; the lease l1 on the Windows side is no run
   });
 
   it('says, never hides, that a surface tman cannot measure counts its bookings only', () => {
@@ -93,7 +93,7 @@ describe('dockHostLines', () => {
 
   it('says the whole line in words, for its accessible name and tooltip', () => {
     const lines = dockHostLines(fixtureSnapshot({ usage }));
-    expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting');
+    expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 0 running, 0 waiting');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'buildhost3')!))
       .toBe('buildhost3, unreachable, 0 running, 0 waiting. buildhost3: ssh: connect to host buildhost3 port 22: timed out');
     // A surface that is off by design does not make its host look broken.
@@ -108,7 +108,7 @@ describe('dockHostLines', () => {
     const b3 = since.find((l) => l.name === 'buildhost3')!;
     expect(b3.downSince).toBe(NOW - 12 * 60_000);
     expect(dockHostLineLabel(b3, NOW)).toContain('buildhost3, offline 12m, 0 running');
-    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
+    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('mac, stale, CPU not measured, memory not measured, 0 running');
   });
 });
 
@@ -168,6 +168,19 @@ describe('the work of each host (builds, tests, CI)', () => {
     expect(dockHostLineLabel(hub, NOW)).toContain('builds, tests and CI: 1 test running; 1 build waiting');
     expect(workText(null, NOW)).toBe('no builds, tests or CI');
     expect(runningGroups(null)).toEqual([]);
+  });
+});
+
+describe('a machine tman reads bookings from', () => {
+  it('draws no line along the bottom for a machine that cannot be measured', () => {
+    expect(drawnUse([0, 0.2, 25, null], true)).toEqual([null, null, 25, null]);
+    expect(sparklineGeometry(drawnUse([0, 0], true), 36, 12)).toMatchObject({ path: '', dots: [], last: null });
+    expect(drawnUse([0, 25], false)).toEqual([0, 25]);
+  });
+
+  it('is not measured while nothing is booked, never 0%', () => {
+    expect([useText(0, true), useText(0.2, true), useText(null, true), useText(25, true), useText(0, false)]).toEqual(['–', '–', '–', '25%', '0%']);
+    expect([useWords('CPU', 0, true), useWords('CPU', 25, true), useWords('CPU', 0, false)]).toEqual(['CPU not measured', 'CPU 25% booked', 'CPU 0%']);
   });
 });
 

@@ -1,0 +1,122 @@
+// A replace the user asked for ends a plain shell. What the shell shows is saved first (update-saves-first.kdl), and that can fail. The
+// plan then asks the user (ShutdownPlanner, UnsavedQuestion), and the window that will replace the server waits for the plan's word
+// (ShutdownNegotiation.WaitForGoAheadAsync).
+//
+// The protection: the plan stays pending while it asks, whatever ended its wait; no deadline is an answer, neither the plan's nor the
+// window's own; and a window that lost the server, which cannot know whether it asks, replaces nothing.
+//
+// Safety: `no-shell-ends-unsaved-without-a-yes`. In variant `unprotected` the window goes ahead after its own time or when the server
+// stops answering, as it does with a server that never asks.
+// Checked only: ShutdownPlannerTests and ShutdownNegotiationTests. Not in the model: several shells (an answer holds for the ones named),
+// waiting for idle again after the answer (shutdown-plan.kdl), and what a shell prints after it was saved.
+model "replace-asks-unsaved"
+fixture "one-shell-a-replace-would-end"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Shell" {
+    state "Running" initial=#true terminal=#true observe="process.list has it"
+    state "Ended" terminal=#true observe="the server that ran it was replaced"
+    instance "s"
+}
+
+machine "Text" {
+    state "Unsaved" initial=#true terminal=#true observe="no .screen file holds what the shell shows"
+    state "Saved" terminal=#true observe="its .screen file holds it"
+    instance "t"
+
+    action "save" description="at the end of the wait, and every 15 seconds while it asks" {
+        move from="Unsaved" to="Saved"
+        roles "daemon"
+        requires "p in (Waiting, Asking)" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the user has not answered"
+    state "GoOn" terminal=#true observe="server.replaceWithoutText named the shell"
+    instance "a"
+
+    action "goOn" {
+        move from="None" to="GoOn"
+        roles "user"
+        requires "p is Asking" bound=#true
+    }
+}
+
+machine "Plan" {
+    state "Waiting" initial=#true terminal=#true observe="pending: its deadline, or until idle"
+    state "Asking" terminal=#true observe="pending, and plan.unsaved names the shell"
+    state "Proceeding" terminal=#true observe="server.shutdownProceeding"
+    state "Cancelled" terminal=#true observe="server.shutdownStatus: no plan"
+    instance "p"
+
+    action "ask" description="the wait is over and the text is not saved" {
+        move from="Waiting" to="Asking"
+        roles "daemon"
+        requires "t is Unsaved" bound=#true
+    }
+    action "proceed" description="the wait is over and the text is saved" {
+        move from="Waiting" to="Proceeding"
+        roles "daemon"
+        requires "t is Saved" bound=#true
+    }
+    action "proceedAfterAsking" {
+        move from="Asking" to="Proceeding"
+        roles "daemon"
+        requires "t is Saved or a is GoOn" bound=#true
+    }
+    action "cancel" description="Keep older server" {
+        move from="Waiting" to="Cancelled"
+        move from="Asking" to="Cancelled"
+        roles "user"
+    }
+    action "waitForIdle" description="Drain, then replace: the wait has no deadline any more" {
+        move from="Asking" to="Waiting"
+        roles "user"
+    }
+    action "nobodyToReplace" description="the window that asked for it is gone" {
+        move from="Waiting" to="Cancelled"
+        move from="Asking" to="Cancelled"
+        roles "daemon"
+        requires "w is GaveUp" bound=#true
+    }
+}
+
+machine "Window" {
+    state "Polling" initial=#true terminal=#true observe="it asks server.shutdownStatus once a second"
+    state "Replaced" terminal=#true observe="the newer server serves"
+    state "GaveUp" terminal=#true observe="the older server stays"
+    instance "w"
+
+    action "replace" {
+        move from="Polling" to="Replaced"
+        roles "window"
+        requires "p is Proceeding" bound=#true
+        effect instance="s" from="Running" to="Ended"
+    }
+    action "seeCancelled" {
+        move from="Polling" to="GaveUp"
+        roles "window"
+        requires "p is Cancelled" bound=#true
+    }
+    action "loseTheServer" description="the bridge broke, or no answer came" {
+        move from="Polling" to="GaveUp"
+        roles "window"
+    }
+}
+
+invariant "no-shell-ends-unsaved-without-a-yes" "not (s is Ended and t is Unsaved and a is None)"
+
+variant "unprotected" expect="no-shell-ends-unsaved-without-a-yes" description="the window replaces after its own time, or when the server stops answering" {
+    add "Window" {
+        action "replaceOnSilence" {
+            move from="Polling" to="Replaced"
+            roles "window"
+            requires "p in (Waiting, Asking)" bound=#true
+            effect instance="s" from="Running" to="Ended"
+        }
+    }
+}

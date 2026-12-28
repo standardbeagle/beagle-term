@@ -29,7 +29,9 @@ public sealed class SmartCdFallbackTests : IDisposable
         _localProj = Directory.CreateDirectory(Path.Combine(_base, "proj")).FullName;
         _frecentProj = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "proj")).FullName;
         _elsewhere = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "agnt")).FullName;
-        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome");
+        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome",
+            foldersAbove: new SmartCdFoldersAbove { Limit = TestTimeouts.Hang })
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         // The record knows both "proj" (elsewhere) and "agnt": a lookup for either would succeed.
         _engine.Store.Add(_frecentProj);
         _engine.Store.Add(_frecentProj);
@@ -97,6 +99,27 @@ public sealed class SmartCdFallbackTests : IDisposable
         var (_, errors) = await RunAsync("z agnt", bash);
         Assert.True(errors.Count == 0, string.Join("\n", errors));
         Assert.Equal(_elsewhere, Here());
+    }
+
+    /// <summary>
+    /// The reported case: from ~/work/core/dev-setup, <c>cd personal</c> and <c>z personal</c> mean ~/work/personal, a
+    /// plain folder of projects nobody has visited yet: neither a project nor in the record, so only the folders above
+    /// the current one can name it.
+    /// </summary>
+    [Theory]
+    [InlineData("cd", false)]
+    [InlineData("cd", true)]
+    [InlineData("z", false)]
+    [InlineData("z", true)]
+    public async Task AFolderBesideAnAncestor_IsGoneTo_WithoutAVisit(string command, bool bash)
+    {
+        var from = Directory.CreateDirectory(Path.Combine(_root.Path, "work", "core", "dev-setup")).FullName;
+        var personal = Directory.CreateDirectory(Path.Combine(_root.Path, "work", "personal")).FullName;
+        await SetLocation(from);
+        var (output, errors) = await RunAsync($"{command} personal", bash);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        Assert.Equal(personal, Here());
+        Assert.Contains(output, o => o.Contains("→") && o.Contains(personal));
     }
 
     [Theory]

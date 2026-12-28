@@ -4,19 +4,14 @@
  * the host keeps posts at all). Pure, so every view asks the same question and gets the same answer.
  *
  * The rule: a post never renders among agent terminals. Not beside a tile, not over the layout, not in a
- * pane's strip. It lives in the post column (the desktop's notice column), the Inbox and the rail. A terminal
- * or dock card carries only a marker ("asks you something", with a count) that opens the column at that
+ * pane's strip. It lives in the window's one panel (NoticeColumn), the Inbox and the rail. A terminal
+ * or dock card carries only a marker ("asks you something", with a count) that opens the panel at that
  * terminal's post. A surface that asks nothing — a pinned note, progress, a widget, a plain table — is a
  * live display and keeps its own placement, whatever placement a question asked for (`panel`, `overlay`):
- * a question lands in the column, and the API that asked for the panel still works.
+ * a question lands in the column, and the API that asked for the panel still works. There is no exception: what
+ * was also drawn above an agent's terminal was on screen twice.
  *
- * One place is the exception, by the user's choice: the agent detail view (a pane whose terminal is an agent)
- * draws that agent's OWN posts in its top carousel, one card at a time, capped in height above the stretched
- * terminal (agent-carousel.ts, AgentCarousel.svelte) — never another agent's, and never inside the terminal's
- * area. The column, the Inbox and the rail still show them; answering in any of them clears all of them.
- *
- * A host whose daemon predates posts has no post to open, so its questions stay where they always were
- * (`legacy`): the window degrades to the old placement rather than losing the question.
+ * A host whose daemon predates posts has no post to open (`legacy`): the panel shows its surface, and the marker leads there.
  */
 import type { Post } from '$lib/stores/posts.svelte';
 
@@ -29,10 +24,15 @@ export interface PlacedSurface {
   review?: { state: string } | null;
 }
 
-/** `display`: drawn where its emitter put it. `post`: only the column (a marker on its terminal). `legacy`: an old host's question, drawn as before. */
+/** `display`: drawn where its emitter put it. `post`: only the column (a marker on its terminal). `legacy`: an old host's question: the column shows the surface itself. */
 export type SurfaceRoute = 'display' | 'post' | 'legacy';
 
 const INTERVIEW_APP = 'beagle-interview/1';
+
+/** Whether a post is an interview. */
+export function postIsInterview(p: Post): boolean {
+  return p.surface?.kind === 'frame' && p.surface.data?.app === INTERVIEW_APP;
+}
 
 /** Whether a surface asks the user: an interview, or one its emitter waits on (the daemon's `review` mark). */
 export function surfaceAsks(s: Pick<PlacedSurface, 'kind' | 'data' | 'review'>): boolean {
@@ -57,18 +57,21 @@ export function postOfSurface(list: readonly Post[], hostKey: string, ownerProce
 }
 
 /**
- * What a terminal's marker counts: the posts it OWNS that still take an answer, oldest first (the one the
- * marker opens). One that was read or cleared is no longer counted, as in the Inbox: it stays in the project's notices,
- * unanswered. Owners are the daemon process ids behind the terminal; another agent's posts never count,
+ * What a terminal's marker counts: the posts it OWNS that still wait on the user, oldest first (the one the marker
+ * opens). The daemon says which do (`waits`): one that was opened and closed again, or cleared from the Inbox, is still
+ * counted until it is answered, dismissed or withdrawn; one the user put off is not, until it is back. {@link anyNew} says whether the mark may move. Owners are the daemon process ids behind the terminal; another agent's posts never count,
  * whatever is beside it on screen.
  */
 export function askingPostsOf(list: readonly Post[], owners: readonly (string | null | undefined)[]): Post[] {
   const ids = new Set(owners.filter((o): o is string => !!o));
   if (ids.size === 0) return [];
   return list
-    .filter((p) => !postFinished(p) && p.dismissedAt === null && p.readAt === null && !!p.from.processId && ids.has(p.from.processId))
+    .filter((p) => p.waits !== 'none' && !p.snoozedUntil && !postFinished(p) && !!p.from.processId && ids.has(p.from.processId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
+
+/** Whether any of them was not seen yet: only then does a mark move or flash. */
+export const anyNew = (list: readonly Post[]): boolean => list.some((p) => p.waits === 'new');
 
 /** The words a marker says. */
 export function markerText(count: number): string {

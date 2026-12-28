@@ -79,6 +79,9 @@ public sealed record AcpCreateRequest
     /// </summary>
     public required SessionScope Scope { get; init; }
     public string? InitialPrompt { get; init; }
+    /// <summary>The model and effort the agent is put on before the first prompt; null for its own.</summary>
+    public string? Model { get; init; }
+    public string? Effort { get; init; }
     /// <summary>
     /// An agent session id to resume (<c>session/load</c>) rather than start fresh. Honoured only
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.

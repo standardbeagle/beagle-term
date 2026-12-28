@@ -127,6 +127,19 @@ describe('consent approvals (WebAuthn)', () => {
     expect(auth.get).not.toHaveBeenCalled();
   });
 
+  it('turns agent chats on with a fresh assertion bound to that scope', async () => {
+    const host = fakeHost({
+      '/api/scope/challenge': challengeRoute,
+      '/api/scope/grant': () => ({ body: { granted: true, scope: 'chats' } })
+    });
+    const auth = fakeAuthenticator();
+    expect(await createApprovals(env(host, auth)).turnOn('chats')).toBeNull();
+    expect(host.calls.map((c) => c.url)).toEqual(['/api/scope/challenge', '/api/scope/grant']);
+    expect(host.calls[0].body).toEqual({ scope: 'chats' });
+    expect(auth.get).toHaveBeenCalledTimes(1);
+    expect(host.calls[1].body).toMatchObject({ scope: 'chats', credentialId: CRED_ID, signature: b64url(new Uint8Array([7, 7])) });
+  });
+
   it('a cancelled Face ID sheet sends nothing', async () => {
     const host = fakeHost({ '/api/consent/challenge': challengeRoute });
     const auth = fakeAuthenticator();

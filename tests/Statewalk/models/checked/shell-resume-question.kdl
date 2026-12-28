@@ -13,7 +13,7 @@
 // Not covered: a start-up file that asks with the very shape of a prompt (`read -e -p "user@host:~$ "`), a second
 // conversation waiting behind the first, and a line that breaks off part way: that one is left to the user, in the record of
 // an announced stop too (ShellResumeQuestionTests).
-// The unprotected variants: unprotected/shell-resume-question.kdl types into any quiet shell, as before (statewalk check
+// The unprotected variants: variant `unprotected` types into any quiet shell, as before (statewalk check
 // finds ask, type); shell-resume-question-silent.kdl gives up with a line in the log only, as before;
 // shell-resume-question-crash.kdl takes the record away before the line is typed (statewalk check finds take).
 // Checked only: ShellResumeQuestionTests drives it.
@@ -138,3 +138,17 @@ machine "Record" {
 invariant "the-line-is-no-answer" "not (l is Typed and s is Asking)"
 invariant "never-dropped-silently" "l is GivenUp => (n is Kept and r is Casualty)"
 invariant "a-crash-loses-nothing" "l in (Held, Orphaned, Offered) => r is HeldHere"
+
+variant "unprotected" expect="the-line-is-no-answer" description="any quiet shell is typed into, a question too" {
+    change "Line.type" "requires" from="s is AtPrompt" to="s in (Asking, AtPrompt, Unproven)"
+}
+
+variant "crash" expect="deadlock a-crash-loses-nothing never-dropped-silently" description="the restart takes the record away before the line is typed, as before" {
+    change "Line.take" "effect" machine="Record" from="Casualty" to="Gone"
+}
+
+variant "silent" expect="never-dropped-silently" description="a line given up is told to the log only" {
+    remove "Line.giveUp" "effect" machine="Note" from="None"
+    remove "Line.giveUp" "effect" machine="Note" from="Offered"
+    remove "Line.giveUp" "effect" machine="Note" from="Closed"
+}

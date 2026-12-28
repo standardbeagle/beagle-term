@@ -63,3 +63,12 @@ machine "Sender" {
 
 invariant "never-dropped-untold" "not (mail is Dropped and note in (None, Waiting))"
 invariant "told-once" "not (sender is ToldTwice)"
+
+variant "unprotected" expect="told-once" description="every try makes a new note" {
+    change "Telling.store" {
+        description "a sweep puts the note to the sender in the outbox"
+    }
+    add "Telling.store" {
+        effect instance="note" from="Arrived" to="Waiting"
+    }
+}

@@ -93,6 +93,9 @@ public sealed class AcpRpcErrorException : InvalidOperationException, IQuotesCom
     public override string ToString() => CommandLog.Trace(this);
 }
 
+/// <summary>The agent process has ended or no longer talks to us, so a request to it has no answer. Not a failure of what was asked.</summary>
+public sealed class AcpAgentGoneException(string message, Exception? inner = null) : IOException(message, inner);
+
 /// <summary>
 /// The agent is signed out (D9). User-facing like its base — the message is composed by
 /// <see cref="AcpSignIn"/> from the registry and the agent's own method names — and typed, so a

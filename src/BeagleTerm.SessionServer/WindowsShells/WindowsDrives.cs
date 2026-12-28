@@ -58,7 +58,7 @@ internal sealed partial class WindowsDrives
     }
 
     /// <summary><c>/proc/mounts</c> writes space, tab, newline and backslash as <c>\ooo</c>.</summary>
-    private static string Unescape(string field)
+    internal static string Unescape(string field)
     {
         if (!field.Contains('\\')) return field;
         var sb = new StringBuilder(field.Length);

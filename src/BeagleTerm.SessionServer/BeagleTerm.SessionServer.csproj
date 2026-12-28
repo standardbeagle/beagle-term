@@ -21,6 +21,16 @@
   </ItemGroup>
 
   <!--
+    A pool thread with nothing to do sleeps at once. By default it first gives its turn away about 30 times
+    (sched_yield), which pays on a loaded server and is most of what an idle one does: a relay (attach) that passed 16
+    messages a second switched about 1,000 times a second, and 30 with this, at half the CPU and no added delay
+    (DOTNET_ThreadPool_UnfairSemaphoreSpinLimit still overrides it).
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UnfairSemaphoreSpinLimit" Value="0" />
+  </ItemGroup>
+
+  <!--
     The statewalk configuration (tests/Statewalk/Driver builds with -c Statewalk): the daemon's pause points
     (StatewalkSeams), which let the driver force one interleaving of two handlers at a time. Only this
     configuration defines STATEWALK_SEAMS, so Debug, Release and every published package compile neither the
@@ -46,7 +56,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.6" />
-    <PackageReference Include="Porta.Pty" Version="2.2.4" />
+    <PackageReference Include="Porta.Pty" Version="2.2.6" />
   </ItemGroup>
 
   <ItemGroup>
@@ -62,12 +72,22 @@
     host's binaries in ptyhost/ beside itself, from where PtyHostRouting copies them to a stable
     directory before starting one. Build order only: nothing of the host is loaded into the daemon.
     SelfContained is not passed on, so a self-contained server payload never drags in a second
-    runtime; the host is copied only into framework-dependent outputs, the only ones that run it.
+    runtime; the host is copied only into framework-dependent outputs. A Windows package carries the
+    runtime and runs the host, from a copy outside the package: scripts/publish-windows.ps1 and
+    scripts/build.sh publish it there with a runtime of its own.
   -->
   <ItemGroup>
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
     <!-- "Has it ended already?": the one rule the host, the session server and the window all ask. -->
     <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
+    <!-- The host's server again, for terminals on another computer (RemoteTerminals/): same offsets, attach and life, another source. -->
+    <Compile Include="..\BeagleTerm.PtyHost\PtyHostServer.cs" Link="RemoteTerminals\PtyHostServer.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\TerminalSource.cs" Link="RemoteTerminals\TerminalSource.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\SessionEnding.cs" Link="RemoteTerminals\SessionEnding.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\StdioChild.cs" Link="RemoteTerminals\StdioChild.cs" />
+    <!-- Sent to the other computer as text and compiled there; C# 5, never part of this program. -->
+    <Compile Remove="RemoteTerminals\Target\RemoteTerminal.cs" />
+    <EmbeddedResource Include="RemoteTerminals\Target\RemoteTerminal.cs" LogicalName="RemoteTerminal.cs" />
     <ProjectReference Include="..\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly"
                       GlobalPropertiesToRemove="SelfContained" />
@@ -85,6 +105,23 @@
       <_PtyHostPublishFile Include="%(_PtyHostPublishDir.Identity)**\*" Exclude="%(_PtyHostPublishDir.Identity)**\*.pdb" />
     </ItemGroup>
     <Copy SourceFiles="@(_PtyHostPublishFile)" DestinationFiles="@(_PtyHostPublishFile->'$(PublishDir)ptyhost\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    The tbl command's PowerShell module (docs/features/tbl.md): one .NET Framework assembly in tbl/ beside the daemon, which
+    PromptTable copies for the PowerShell terminals it starts. Built, never referenced, and the same file for every platform,
+    so neither the runtime identifier nor this project's framework is passed on.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\BeagleTerm.Tbl\BeagleTerm.Tbl.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TblModule" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="SelfContained;RuntimeIdentifier;TargetFramework" />
+  </ItemGroup>
+  <Target Name="CopyTblModule" AfterTargets="Build" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(OutDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishTblModule" AfterTargets="Publish" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(PublishDir)tbl" SkipUnchangedFiles="true" />
   </Target>
 
   <!--
@@ -152,4 +189,5 @@
 
   <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
 
+  <Import Project="..\..\Precompile.targets" />
 </Project>

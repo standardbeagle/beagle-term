@@ -84,7 +84,7 @@ export function pickViewerOwner(
   sameHost: (sessionManagerId: string) => boolean
 ): { desktopId: string; processId: string } | undefined {
   const order = [...preferred, ...desktops.map((d) => d.id)].filter((id, i, all): id is string => !!id && all.indexOf(id) === i);
-  // A shell's session reads files wherever it is; a tile's own may not, so it serves only when the window has no shell there.
+  // A shell first, whose session was opened to read files; a terminal tile where the window has no shell there.
   for (const shellsOnly of [true, false])
     for (const id of order) {
       const at = desktops.find((x) => x.id === id)?.processes

@@ -51,7 +51,7 @@
                 <li>
                   <code>{a.text}</code>
                   {#if a.parameter}
-                    → <code class="param">-{a.parameter}</code>{#if a.positional}<span class="muted"> (by position)</span>{/if}{#if a.type}<span class="muted"> {a.type}</span>{/if}
+                    → <code class="param">-{a.parameter}</code>{#if a.positional}<span class="muted">{' '}(by position)</span>{/if}{#if a.type}<span class="muted">{' '}{a.type}</span>{/if}
                     {#if a.description}<div class="desc">{a.description}</div>{/if}
                   {:else}
                     <span class="err"> binds to no parameter{a.description ? `: ${a.description}` : ''}</span>

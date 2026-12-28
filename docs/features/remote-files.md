@@ -60,9 +60,10 @@ Agents can do the same with `bctl viewer open <path> --panel`.
 /download remote-path [local-path]
 ```
 
-Without `local-path`, the file is saved in `Downloads\beagle-transfers` under your user profile on
-the machine running BeagleTerm. If a file with that name already exists, the new file gets a
-different name; nothing is overwritten.
+`local-path` is a destination folder. Without it, the file is saved in
+`Downloads\beagle-transfers\<host label>\` under your user profile on the machine running
+BeagleTerm. If a file with that name already exists, the new file gets a different name; nothing
+is overwritten.
 
 Downloads arrive in 4 MiB pieces, and the transfer panel shows progress as each piece lands. There
 is no size limit. If a download fails or you cancel it, the partly written file is deleted.
@@ -156,11 +157,27 @@ choose folders. Other ways to start an upload:
 
 - Drag files or folders from your file manager onto a directory listing. They go to the directory
   that listing shows, not to wherever the shell has since moved.
-- Drag them onto the terminal. They go to the session's current working directory.
+- Drag a folder onto a console. It goes to the session's current working directory, with the files dropped beside it.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
-A single file is limited to 50 MiB. A folder has no total limit, because it is copied as a tree
-rather than read into memory:
+Files without a folder, dropped on a terminal, a chat or a console, are attached instead: they go to its host, and their paths are put
+in its input. In a split, the pane you drop on gets them.
+
+The console you started an upload from says how it ended. A listing you uploaded from shows the new files, unless its shell stays busy
+with a command for more than about a minute. It does not run its command again, so other changes in the directory appear only when
+you list it again.
+
+If `remote-path` is a folder, or ends in `/`, the file keeps its name in it. A file that is already
+there is replaced only when the whole new one has arrived, and keeps its permissions. If the
+connection drops during `/upload local-path`, BeagleTerm waits about two minutes for it and goes on
+where it stopped. BeagleTerm on the host must be up to date for this command.
+
+Files and folders you drop are sent by the window, so it does not matter where they lie. The computer they go to holds them twice
+for a moment. Nothing is written if a name can't be used there or if a link is in the way. A file with the same name is replaced only when the
+whole new one is there. If you cancel in the middle, the files that have arrived stay. Files that can be run lose that mark: use `/sync up`
+to keep it.
+
+No transfer has a size limit. A folder sent with `/sync up` or the **Upload folder** button is copied as a tree:
 
 | Session | How the folder is copied |
 | --- | --- |
@@ -185,7 +202,7 @@ closed, the command is rejected rather than guessed at.
 No download has a size limit. What stops one is a disk without enough free space (some is always
 left for the system), a file that changed on the host while it was read, a lost connection, or you.
 
-A failed download shows "Could not download the file" with a **Retry** button, and the partly
-written file is removed. A failed folder download says why (the folder was not found,
-there is not enough free space, some files could not be read on the host) and also has a
+A failed download shows the file name, the error message (or "Transfer failed") and a **Retry**
+button; the partly written file is removed. A failed folder download says why (the folder was not
+found, there is not enough free space, some files could not be read on the host) and also has a
 **Retry** button; its staging folder is removed.

@@ -29,6 +29,7 @@ vi.mock('svelte', async () => {
 
 import { widgetPanelStore, repoLabel, isPersistablePanelKind } from './widget-panels.svelte';
 import { gitResultEvent, createGitClient, GIT_DISCONNECTED } from './git';
+import { nextRead } from '$lib/utils/read-order';
 
 const DESKTOP = 'desktop-1';
 
@@ -646,5 +647,141 @@ describe('restore — panels whose command took arguments', () => {
       payload: { widgetKind: 'gitBlame', repoPath: '/src/app', connected: true }
     }], () => 'sm-1');
     expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
+  });
+});
+
+/** Typed as `git rebase <base>`: the panel says which base it is about from the start, also while it cannot load it. */
+describe('a rebase preview opened on another base', () => {
+  const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+  const settled = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const answer = (sent: Record<string, unknown>, onto: string) => emit(gitResultEvent('git:historyPreview'), { correlationId: sent.correlationId, onto });
+  async function onMain() {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'main' }, 'proc-1');
+    answer(lastSent('git:historyPreview'), 'main');
+    await settled();
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'main' });
+    expect(panel.data.pending).toBeUndefined();
+    return panel;
+  }
+
+  it('marks what is on screen as from before, until the new one is there', async () => {
+    const panel = await onMain();
+    widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' });
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'release', pending: true });
+    const asked = lastSent('git:historyPreview');
+    expect(asked).toMatchObject({ onto: 'release' });
+    emit(gitResultEvent('git:historyPreview'), { correlationId: asked.correlationId, error: 'busy' });
+    await settled();
+    expect(panel.loadError).toBe('busy');
+    expect(panel.data).toMatchObject({ requestedOnto: 'release', pending: 'failed' });
+    expect(panel.args).toEqual({ onto: 'release' });
+  });
+
+  it('keeps the base for a disconnected panel, and loads it on Reconnect', async () => {
+    const panel = await onMain();
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+    mockSend.mockClear();
+    widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' });
+    expect(mockSend.mock.calls.some(([type]) => type === 'git:historyPreview')).toBe(false);
+    expect(panel).toMatchObject({ connected: false, stale: true, args: { onto: 'release' } });
+    expect(panel.data).toMatchObject({ onto: 'main', requestedOnto: 'release', pending: true });
+    widgetPanelStore.reconnect(DESKTOP, panel.id);
+    expect(lastSent('git:historyPreview')).toMatchObject({ onto: 'release' });
+  });
+
+  it('takes over the restored panel that has no session, instead of adding a second', () => {
+    widgetPanelStore.restore(DESKTOP, [{
+      id: 'h-1', kind: 'widget', ownerProcessId: null,
+      payload: { widgetKind: 'gitHistory', repoPath: '/src/app', connected: true, args: { onto: 'main' } }
+    }], () => undefined);
+    const panel = widgetPanelStore.open(DESKTOP, 'gitHistory', target, { onto: 'release' }, 'proc-1');
+    expect(panel.id).toBe('h-1');
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(panel).toMatchObject({ connected: true, ownerProcessId: 'proc-1' });
+    expect(lastSent('git:historyPreview')).toMatchObject({ onto: 'release' });
+  });
+});
+
+/** The host answers two questions in the order it finishes them, not in the order they were asked. */
+describe('a panel asked again before its first answer', () => {
+  const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+  const answer = (sent: Record<string, unknown>, count: number) => emit('git:dag:result', {
+    correlationId: sent.correlationId, nodes: [], edges: [], maxColumns: count
+  });
+  const settled = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+  it('shows and keeps what was asked last, though the first answer comes after it', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const first = lastSent('git:dag');
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 5 });
+    const second = lastSent('git:dag');
+    expect(second.correlationId).not.toBe(first.correlationId);
+
+    answer(second, 5);
+    await settled();
+    answer(first, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 5, Count: 5 });
+    expect(panel.args).toMatchObject({ count: 5 });
+    expect(lastSent('desktop:recordAttachment')).toMatchObject({ payload: { args: { count: 5 } } });
+  });
+
+  it('shows the first answer when the newer one fails', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const first = lastSent('git:dag');
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const second = lastSent('git:dag');
+    emit('git:error', { correlationId: second.correlationId, error: 'busy' });
+    await settled();
+    answer(first, 30);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 30 });
+  });
+
+  it('is not held up by an older answer the widget asked for itself', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    answer(lastSent('git:dag'), 30);
+    await settled();
+    const older = nextRead();
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const newer = lastSent('git:dag');
+
+    widgetPanelStore.applyData(DESKTOP, panel.id, { MaxColumns: 7, Count: 30, Nodes: [], Edges: [] }, { asked: older });
+    answer(newer, 8);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 8 });
+    // And the other way round: the widget's older answer comes last.
+    widgetPanelStore.applyData(DESKTOP, panel.id, { MaxColumns: 7, Count: 30, Nodes: [], Edges: [] }, { asked: older });
+    expect(panel.data).toMatchObject({ MaxColumns: 8 });
+  });
+
+  it('takes the scope it was given, though the scope before is refreshed meanwhile', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    answer(lastSent('git:dag'), 30);
+    await settled();
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 5 });
+    const rescoped = lastSent('git:dag');
+    const old = { MaxColumns: 31, Count: 30, Nodes: [], Edges: [] };
+
+    widgetPanelStore.applyData(DESKTOP, panel.id, old, { asked: nextRead(), automatic: true });
+    answer(rescoped, 5);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 5 });
+    expect(panel.args).toMatchObject({ count: 5 });
+    // Once it has landed, a refresh is of that scope.
+    widgetPanelStore.applyData(DESKTOP, panel.id, { ...old, MaxColumns: 6, Count: 5 }, { asked: nextRead(), automatic: true });
+    expect(panel.data).toMatchObject({ MaxColumns: 6 });
+  });
+
+  it('keeps what a command in the terminal showed since', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const asked = lastSent('git:dag');
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitDag', target, { MaxColumns: 9, Count: 9, Nodes: [], Edges: [] });
+
+    answer(asked, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 9 });
   });
 });

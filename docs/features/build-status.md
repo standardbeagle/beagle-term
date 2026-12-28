@@ -17,6 +17,11 @@ Clicking it (or **≡ › Build and updates…**) opens a panel with:
 - **New in this build** — what the running build added over the one before it. For an install that
   updates from releases, a link to the release notes instead.
 
+A **development build** says so, there and in the ≡ menu: "Development build, today 11:20 AM", the date and time of its
+commit. It follows `main` by itself, so the app's own updates are off: a public release is never offered to it, whatever its
+number. `scripts/push-windows.sh` makes such builds (`BEAGLE_BUILD_CHANNEL=development`, stamped into the window's assembly
+only, so the session server's hash stays the same); a public release carries no channel.
+
 It is silent by rule: nothing else is ever raised — no toast, no notice.
 
 ## Who decides: the daemon

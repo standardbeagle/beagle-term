@@ -54,6 +54,8 @@ vi.mock('$lib/stores/process.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { restoreStatus } from './restore-status.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { restoreSettled } from './restore-settled';
 import { RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS } from './desktop-restore';
 
@@ -183,6 +185,54 @@ describe('window.__beagleRestoreSettled', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(flag()).toBe(true);
+  });
+
+  it('a cleanup drops the liveness list still out: nothing acts on it later', async () => {
+    vi.useFakeTimers();
+    const listeners = () => handlers.get('sm:complete')?.size ?? 0;
+    const before = listeners();
+    desktopStore.initialize();
+    emit('sm:active-list', { sessionManagers: [] });
+    const [req] = sent('desktop:restore');
+    emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent('sm:get-history').length, 'the history is asked for too, with a listener beside it').toBeGreaterThan(0);
+    expect(sent('sm:list-processes').length).toBeGreaterThan(0);
+    const lists = [...sent('sm:list-processes'), ...sent('sm:get-history')].map((p) => p.correlationId);
+    vi.mocked(sessionManagerStore.disconnect).mockClear();
+    const reported = vi.spyOn(restoreStatus, 'reportVerifyFailure');
+
+    desktopStore.cleanup();
+    expect(sent('rpc:cancel').map((p) => p.correlationId), 'the requests are ended, not only ignored')
+      .toEqual(expect.arrayContaining(lists));
+    expect(listeners(), 'the history request leaves no listener').toBe(before);
+    expect(restoreSettled.settled, 'its work is over with the layout').toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reported).not.toHaveBeenCalled();
+    expect(sessionManagerStore.disconnect).not.toHaveBeenCalled();
+    reported.mockRestore();
+  });
+
+  it.each(['answered', 'refused'])('a connect %s after a cleanup starts nothing', async (how) => {
+    const connect = deferred<{ sessionManagerId: string }>();
+    mockCreateSessionManager.mockReturnValueOnce(connect.promise);
+    desktopStore.initialize();
+    emit('sm:active-list', { sessionManagers: [] });
+    const [req] = sent('desktop:restore');
+    emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
+    await drain();
+    expect(mockCreateSessionManager, 'the connect is out').toHaveBeenCalledTimes(1);
+    const reported = vi.spyOn(restoreStatus, 'reportConnectFailure');
+
+    desktopStore.cleanup();
+    expect(restoreSettled.settled, 'the next layout does not wait for it').toBe(true);
+    mockSend.mockClear();
+    if (how === 'answered') connect.resolve({ sessionManagerId: 'sm-1' });
+    else connect.reject(new Error('no daemon'));
+    await drain();
+    expect(mockSend.mock.calls.map((c) => c[0])).toEqual([]);
+    expect(reported).not.toHaveBeenCalled();
+    reported.mockRestore();
   });
 
   it('settles when the layout request is given up on, with the retry surface up', async () => {

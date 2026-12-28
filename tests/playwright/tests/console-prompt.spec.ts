@@ -114,7 +114,8 @@ test('a plain Read-Host shows what was typed; a -Confirm choice is a button', as
   const confirm = await submit(page,
     `$d = Join-Path ([IO.Path]::GetTempPath()) ('bt-confirm-' + [guid]::NewGuid()); ` +
     `New-Item -ItemType Directory -Path $d -Confirm | Out-Null; 'exists=' + (Test-Path $d)`);
-  const no = confirm.getByTestId('console-prompt-choice').filter({ hasText: /^No$/ });
+  // These answers carry their explanations, so a button's whole text is more than its label.
+  const no = confirm.getByTestId('console-prompt-choice').filter({ has: page.getByText('No', { exact: true }) });
   await expect(no).toBeVisible({ timeout: 30_000 });
   await no.click();
   await expect(confirm).toContainText('exists=False', { timeout: 15_000 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, PAGE_NOT_OPENED, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
+  handleUrlRequested, PAGE_NOT_OPENED, ONLY_ON_ITS_HOST, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, openInSystemApp, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -37,6 +37,8 @@ describe('loopback addresses', () => {
     expect(loopbackPort('http://127.0.0.1/')).toBe(80);
     expect(loopbackPort('https://[::1]/x')).toBe(443);
     expect(loopbackPort('http://0.0.0.0:8000')).toBe(8000);
+    expect(loopbackPort('http://app.localhost:8000')).toBe(8000);
+    expect(loopbackPort('http://evillocalhost:8000')).toBeNull();
     expect(loopbackPort('https://example.com:5173')).toBeNull();
     expect(loopbackPort('not a url')).toBeNull();
   });
@@ -279,6 +281,32 @@ describe('where a page opens (the setting and explicit targets)', () => {
   });
 });
 
+describe('a link followed on a phone (process.followUrl)', () => {
+  const follow = (d: BrowserOpenDeps, url: string, followed?: boolean) => {
+    let tell!: (p: UrlRequestedPayload) => void;
+    d.subscribe = (h) => { tell = h; return () => {}; };
+    const opener = createBrowserOpen(d);
+    opener.start();
+    tell({ url, target: 'default', processId: 'p1', sessionManagerId: 'sm-9', followed });
+    opener.stop();
+  };
+
+  it('is not opened as this computer’s own page when the host’s port cannot be brought here', async () => {
+    const { d, calls } = deps({ 5173: new Error('no route') });
+    follow(d, 'http://localhost:5173/', true);
+    await vi.waitFor(() => expect(calls.notes).toHaveLength(1));
+    expect(calls.notes[0].severity).toBe('error');
+    expect(calls.external).toEqual([]);
+  });
+
+  it('forwards the page’s port only, not what its query names', async () => {
+    const { d, calls } = deps();
+    follow(d, 'http://localhost:5173/?a=http://localhost:1/&b=http://localhost:2/', true);
+    await vi.waitFor(() => expect(calls.external).toHaveLength(1));
+    expect(calls.ensured).toEqual([['sm-9', 5173]]);
+  });
+});
+
 describe('createBrowserOpen', () => {
   it('subscribes once and unsubscribes on stop', () => {
     const unsub = vi.fn();
@@ -398,6 +426,20 @@ describe('sign-in pages open in the system browser', () => {
   });
 });
 
+describe('openInSystemApp', () => {
+  it('hands the address over, and shows it when nothing opened it', async () => {
+    const { d, calls } = deps();
+    const opener = createBrowserOpen(d);
+    opener.start();
+    await openInSystemApp('mailto:a@example.com');
+    expect(calls.external).toEqual(['mailto:a@example.com']);
+    d.openExternal = async () => { throw new Error('no app'); };
+    await openInSystemApp('tel:+15550100');
+    expect(JSON.stringify(calls.notes)).toContain('tel:+15550100');
+    opener.stop();
+  });
+});
+
 describe('reachUrl (shared with a terminal\'s open --panel)', () => {
   it('moves the page onto the forwarded port, forwards a redirect port without rewriting it, and says so', async () => {
     const { d, calls } = deps({ 5173: { localPort: 61000, forwarded: true }, 8085: { localPort: 8085, forwarded: true } });
@@ -420,6 +462,14 @@ describe('reachUrl (shared with a terminal\'s open --panel)', () => {
   it('a port that cannot be forwarded keeps the address and is trouble', async () => {
     const { d } = deps({ 5173: new Error('no tunnel') });
     const r = await reachUrl('http://localhost:5173/', 'sm-1', d.ensurePort);
-    expect(r).toMatchObject({ url: 'http://localhost:5173/', forwarded: false, trouble: true });
+    expect(r).toMatchObject({ url: 'http://localhost:5173/', forwarded: false, trouble: true, unreachable: true });
+  });
+
+  it('does not open this computer\'s page in place of the host\'s', async () => {
+    const { d, calls } = deps({ 5173: new Error('no tunnel') });
+    await expect(handleUrlRequested({ url: 'http://localhost:5173/', sessionManagerId: 'sm-1' }, d, true)).resolves.toBe(ONLY_ON_ITS_HOST);
+    expect(calls.external).toEqual([]);
+    expect(calls.panels).toEqual([]);
+    expect(calls.notes).toEqual([expect.objectContaining({ severity: 'error', body: expect.stringContaining('http://localhost:5173/') })]);
   });
 });

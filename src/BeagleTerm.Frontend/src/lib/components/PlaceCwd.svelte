@@ -140,7 +140,7 @@
   }
   .place-cwd {
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: var(--tap);
     overflow: hidden;
     white-space: nowrap;
     font-family: var(--font-mono);

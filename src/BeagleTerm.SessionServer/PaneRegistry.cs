@@ -63,12 +63,20 @@ internal sealed class PaneRegistry
         if (fresh) Changed?.Invoke(processId, bound, true);
     }
 
-    /// <summary>Points an existing pane at a new process (respawn-pane). The old process keeps no pane.</summary>
-    public void Rebind(string oldProcessId, string newProcessId)
+    /// <summary>
+    /// Points an existing pane at a new process (respawn-pane). The old process keeps no pane. False when it has none any more:
+    /// it ended, or another respawn was first, and the new process has no pane either.
+    /// </summary>
+    public bool Rebind(string oldProcessId, string newProcessId)
     {
-        if (!_byProcess.TryRemove(oldProcessId, out var pane)) return;
-        _byProcess[newProcessId] = pane;
-        _byNumber[pane.Number] = newProcessId;
+        lock (_windowLock)
+        {
+            if (!_byProcess.TryRemove(oldProcessId, out var pane)) return false;
+            _byProcess[newProcessId] = pane;
+            _byNumber[pane.Number] = newProcessId;
+            _activePane.TryUpdate(pane.Window, newProcessId, oldProcessId); // the pane is as active as it was
+            return true;
+        }
     }
 
     public bool TryGet(string processId, out Pane pane) => _byProcess.TryGetValue(processId, out pane!);
@@ -86,14 +94,16 @@ internal sealed class PaneRegistry
 
     public void SetTitle(string processId, string title)
     {
-        if (_byProcess.TryGetValue(processId, out var pane))
-            _byProcess[processId] = pane with { Title = title };
+        lock (_windowLock)
+            if (_byProcess.TryGetValue(processId, out var pane))
+                _byProcess[processId] = pane with { Title = title };
     }
 
     public void SetCwd(string processId, string cwd)
     {
-        if (_byProcess.TryGetValue(processId, out var pane))
-            _byProcess[processId] = pane with { Cwd = cwd };
+        lock (_windowLock)
+            if (_byProcess.TryGetValue(processId, out var pane))
+                _byProcess[processId] = pane with { Cwd = cwd };
     }
 
     /// <summary>Moves a pane to another window (break-pane, join-pane). False for a process with no pane.</summary>
@@ -235,8 +245,13 @@ internal sealed class PaneRegistry
     /// <summary>Forgets a process that exited. A pane already re-pointed at another process is left alone.</summary>
     public void Forget(string processId)
     {
-        if (!_byProcess.TryRemove(processId, out var pane)) return;
-        var closed = _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
+        Pane? pane;
+        bool closed;
+        lock (_windowLock)
+        {
+            if (!_byProcess.TryRemove(processId, out pane)) return;
+            closed = _byNumber.TryRemove(new KeyValuePair<int, string>(pane.Number, processId));
+        }
         PruneIfEmpty(pane.Window);
         if (closed) Changed?.Invoke(processId, pane, false);
     }

@@ -21,11 +21,32 @@ namespace BeagleTerm.App.Browser;
 /// with a <c>$BROWSER</c> that leads back into BeagleTerm removed from its environment; on WSL with
 /// no desktop, <c>wslview</c>, which hands the page to the Windows browser.</item>
 /// </list>
-/// The address is always one <see cref="BrowserMessageHandler.ExternalUrl"/> re-serialized: an
-/// absolute http(s) URI with quotes and spaces escaped, so nothing in it can split an argument.
+/// The address is always one <see cref="BrowserMessageHandler.ExternalUrl"/> or
+/// <see cref="BrowserMessageHandler.SystemAppUrl"/> re-serialized: an absolute http(s), mailto or tel URI with quotes
+/// and spaces escaped, so nothing in it can split an argument.
 /// </summary>
 internal static class SystemBrowser
 {
+    /// <summary>
+    /// Windows only: a program (an .exe, by its full path on a drive of this machine) that is given the address instead of the shell. ShellExecute reads
+    /// the user's own registry and no PATH, so this is how a check of a packaged app sees what would be opened without a
+    /// browser starting (scripts/window-smoke.mjs). On macOS and Linux an `open` or `xdg-open` first on PATH does it.
+    /// </summary>
+    internal const string OpenerVariable = "BEAGLE_SYSTEM_OPENER";
+
+    /// <summary>
+    /// What <see cref="OpenerVariable"/> names, or null. Never a script (cmd.exe would read the address as commands), and
+    /// only <c>X:\...</c> on a drive that is not a network one: no UNC or device path, in either slash.
+    /// </summary>
+    internal static string? NamedOpener(string? value, Func<char, bool>? isNetworkDrive = null) =>
+        value is [var drive, ':', '\\' or '/', ..] && char.IsAsciiLetter(drive)
+        && value.IndexOf(':', 2) < 0
+        && value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        && !(isNetworkDrive ?? IsNetworkDrive)(drive)
+            ? value : null;
+
+    private static bool IsNetworkDrive(char drive) => new DriveInfo(drive.ToString()).DriveType == DriveType.Network;
+
     public static void Open(string url)
     {
         // Windows: the shell's own lookup (ShellExecute, what `start "" <url>` does). It reads the
@@ -35,6 +56,11 @@ internal static class SystemBrowser
         // marks. Nothing here consults $BROWSER, so there is no way back into this window to close.
         if (OperatingSystem.IsWindows())
         {
+            if (NamedOpener(Environment.GetEnvironmentVariable(OpenerVariable)) is { } opener)
+            {
+                Start(opener, url, sanitize: false);
+                return;
+            }
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
             return;
         }
@@ -47,11 +73,13 @@ internal static class SystemBrowser
 
         foreach (var (opener, prefix) in LinuxOpeners())
         {
+            // The last two are browsers by definition: a mail address is nothing to them.
+            if (opener is "sensible-browser" or "x-www-browser" && !url.StartsWith("http", StringComparison.Ordinal)) continue;
             if (FindOnPath(opener) is not { } path) continue;
             Start(path, url, sanitize: true, prefix);
             return;
         }
-        throw new InvalidOperationException("No program to open a web browser was found (xdg-open, gio, sensible-browser, x-www-browser)");
+        throw new InvalidOperationException("No program to open the address was found (xdg-open, gio, sensible-browser, x-www-browser)");
     }
 
     private static IEnumerable<(string Opener, string? Prefix)> LinuxOpeners()

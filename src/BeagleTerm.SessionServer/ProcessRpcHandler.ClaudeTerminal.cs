@@ -99,7 +99,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         // Ending the chat's CLI is the holding window's to decide, as process.input and process.kill are.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed)))
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)))
             return;
         if (_terminalHandovers.Holds(chatId))
         {
@@ -207,7 +207,12 @@ internal sealed partial class ProcessRpcHandler
         {
             // The chat is already ended: say so, and let Back to chat bring it straight back. Never strand the conversation.
             RpcErrorScrub.LogFault("process.handover terminal", ex);
-            var why = ex is ExecutableNotFoundException notFound ? notFound.Message : "The terminal could not be started.";
+            var why = ex switch
+            {
+                ExecutableNotFoundException notFound => notFound.Message,
+                PtyHost.PtyHostSpawnUnsureException unsure => unsure.Message,
+                _ => "The terminal could not be started.",
+            };
             _terminalHandovers.TryMove(chatId, ClaudeHandoverPhase.Stopping, ClaudeHandoverPhase.TerminalExited,
                 rec => rec.TerminalError = why);
         }
@@ -272,7 +277,7 @@ internal sealed partial class ProcessRpcHandler
         }
 
         var record = current.Record;
-        ManagedProcess? chat = null;
+        ManagedProcess chat;
         try
         {
             if (!_sessionManagers.TryGetValue(record.SessionManagerId, out var sm))
@@ -283,42 +288,22 @@ internal sealed partial class ProcessRpcHandler
             // The conversation so far, flushed first so the stream read back is all of it.
             var seed = await HandoverSeedAsync(chatId, record.SessionId, ct);
 
-            var command = argv[0];
-            var args = argv.Skip(1).ToArray();
-            chat = await sm.SpawnProcessAsync(command, args, 80, 24, OnProcessExited, ct, usePty: false, cwdOverride: record.Cwd);
-            chat.LaunchCwd = record.Cwd;
-            if (seed.Count > 0) chat.SeedPipeTranscript(seed);
-            _processIndex.TryAdd(chat.Id, chat);
-            WireIndexed(chat);
-            _operations?.Begin("process", chat.Id, sm.Id, command, record.Cwd);
-            // The queue moves on the new CLI's init: drained when its --resume is proven, paused ("fresh conversation") otherwise.
-            if (IsClaudeChat(chat))
-            {
-                WireChatQueue(chat, midStream: false);
-                ExpectQueueAdoption(chat, chatId, command, args);
-            }
-            // Unheld: the window attaches it, and the attach replays the whole chat from the top.
-            chat.AttachAndStartReading(null);
+            chat = await StartChatOnConversationAsync(sm, argv, record.Cwd, seed, adoptQueueOf: chatId, ct);
         }
         catch (Exception ex)
         {
-            // Nothing may run the conversation behind a refusal: a CLI started before the failure is ended, and Back to
-            // chat may be tried again.
-            if (chat is not null)
-            {
-                try { await chat.TerminateAsync(); }
-                catch (Exception kill) { RpcErrorScrub.LogFault("process.handover chat end", kill); }
-            }
+            // Nothing runs the conversation behind a refusal, so Back to chat may be tried again.
             _terminalHandovers.TryMove(chatId, ClaudeHandoverPhase.Returning, ClaudeHandoverPhase.TerminalExited);
             var message = ex switch
             {
                 HandoverRefusedException refused => refused.Message,
                 ExecutableNotFoundException notFound => notFound.Message,
+                PtyHost.PtyHostSpawnUnsureException unsure => unsure.Message,
                 _ => "Claude could not be started again.",
             };
             if (ex is not HandoverRefusedException) RpcErrorScrub.LogFault("process.handover back", ex);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, message,
-                new { reason = "back-failed", processId = chatId }, ct);
+                new { reason = ex is PtyHost.PtyHostSpawnUnsureException ? PtyHost.PtyHostSpawnUnsureException.Reason : "back-failed", processId = chatId }, ct);
             PublishHandover(chatId, HandoverWireOf(chatId), client);
             return;
         }
@@ -385,21 +370,6 @@ internal sealed partial class ProcessRpcHandler
         if (!_terminalHandovers.Holds(chatId)) return;
         _terminalHandovers.Remove(chatId);
         PublishHandover(chatId, null, null);
-    }
-
-    /// <summary>
-    /// A <c>/claude</c> spawn that would resume a conversation now in a terminal (or on its way there or back): refused,
-    /// so the chat and the terminal never run it together. Null when it may go ahead.
-    /// </summary>
-    private string? HandoverRefusesSpawn(string command, string[]? args, bool usePty)
-    {
-        if (usePty || !ClaudeResumeArgv.IsClaude(command)) return null;
-        var argv = new List<string> { command };
-        if (args is not null) argv.AddRange(args);
-        var sessionId = ClaudeTurnTail.FromArgv(argv)?.SessionId;
-        return _terminalHandovers.IsConversationBusy(sessionId)
-            ? "This conversation is continuing in a terminal. Exit it there, then use Back to chat."
-            : RestRefusesResume(sessionId);
     }
 
     /// <summary>

@@ -65,6 +65,8 @@ function createThemeStore() {
       root.style.setProperty(`--${slot}`, theme.tokens[slot]);
     }
     root.dataset.appearance = theme.appearance;
+    // What the browser draws itself (a page in a frame, a scrollbar, a form control) follows the theme too, not the system.
+    root.style.colorScheme = theme.appearance;
   }
 
   function applyToTerminals(theme: Theme): void {

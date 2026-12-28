@@ -8,7 +8,8 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// <summary>
 /// Test seam for the failure-injection tests: <c>BEAGLE_HANDOVER_FAIL_AT=&lt;point&gt;</c> makes the named
 /// step throw. Read per call, so a test sets it around one upgrade. Points: <c>donor-after-ready</c>,
-/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>.
+/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>; <c>adopter-before-remote-managers</c> and
+/// <c>adopter-before-mixed-terminals</c> say hello as an older build does.
 /// </summary>
 internal static class LiveUpgradeFaults
 {
@@ -46,6 +47,9 @@ internal sealed class AdoptionPackage : IDisposable
     }
 
     public HandoverManifest Manifest { get; }
+
+    /// <summary>The processes a crashed server left whose program had ended before this server took them over.</summary>
+    internal IReadOnlySet<string> Ended { get; init; } = new HashSet<string>();
 
     public IEnumerable<Porta.Pty.IPtyConnection> Connections => _processes.Concat(_sessions).Concat(_pipes);
 
@@ -116,7 +120,9 @@ internal sealed class LiveUpgradeAdopter : IDisposable
             await channel.SendAsync("hello", new
             {
                 format = HandoverManifest.ReadableFormats,
-                features = HandoverManifest.ReadableFeatures,
+                features = LiveUpgradeFaults.Is("adopter-before-remote-managers") ? [HandoverManifest.FeaturePipes]
+                    : LiveUpgradeFaults.Is("adopter-before-mixed-terminals") ? [HandoverManifest.FeaturePipes, HandoverManifest.FeatureRemoteManagers]
+                    : HandoverManifest.ReadableFeatures,
                 pid = Environment.ProcessId,
                 slots = HandoverManifest.SlotTransfer,
             }, step.Token).ConfigureAwait(false);
@@ -184,6 +190,7 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         var claimed = new HashSet<int>();
         var owned = new HashSet<int>();
         var built = new List<Porta.Pty.IPtyConnection>();
+        var clients = new Dictionary<string, PtyHost.PtyHostClient>(StringComparer.Ordinal);
         try
         {
             async Task<Porta.Pty.IPtyConnection> Make(int master, int pidfd, int pid, int? exitCode, HostTerminal? host)
@@ -191,7 +198,12 @@ internal sealed class LiveUpgradeAdopter : IDisposable
                 Porta.Pty.IPtyConnection made;
                 if (host is not null)
                 {
-                    var client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
+                    // One connection for all terminals of a program that holds some (the PTY host, a remote connection's holder).
+                    if (!clients.TryGetValue(host.Pipe, out var client) || client.IsClosed)
+                    {
+                        clients[host.Pipe] = client = await PtyHost.PtyHostRouting.ClientForAsync(host.Pipe, ct).ConfigureAwait(false);
+                        client.LeavesWithLast = client.Has(RemoteTerminals.RemoteTerminalSource.Feature);
+                    }
                     made = await client.AttachAsync(host.Session, host.Offset, pid, ct).ConfigureAwait(false);
                 }
                 else
@@ -249,7 +261,10 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         await _channel.SendAsync("fail", new { reason }, cts.Token).ConfigureAwait(false);
     }
 
-    /// <summary>Waits until <paramref name="pid"/> has exited (or the bound runs out).</summary>
+    /// <summary>
+    /// Waits until <paramref name="pid"/> has exited (or the bound runs out). One whose parent never collects it has exited too:
+    /// in a container without an init it would otherwise count as running for good. A process that can't be read has not.
+    /// </summary>
     internal static async Task WaitForExitAsync(int pid, TimeSpan bound)
     {
         if (pid <= 0 || pid == Environment.ProcessId) return;
@@ -257,11 +272,43 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         {
             using var process = Process.GetProcessById(pid);
             using var cts = new CancellationTokenSource(bound);
-            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            for (var unreadable = false; ; await Task.Delay(ExitPollEvery, cts.Token).ConfigureAwait(false))
+            {
+                try
+                {
+                    if (IsUncollected(pid) || (unreadable ? !Runs(pid) : process.HasExited)) return;
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    ServerLog.Log($"live-upgrade: the exit of process {pid} can't be read ({ex.GetType().Name}); waiting until its id is gone");
+                    unreadable = true;
+                }
+            }
         }
         catch (ArgumentException) { /* already gone */ }
         catch (InvalidOperationException) { }
         catch (OperationCanceledException) { }
+    }
+
+    private static readonly TimeSpan ExitPollEvery = TimeSpan.FromMilliseconds(100);
+
+    private static bool Runs(int pid)
+    {
+        try { Process.GetProcessById(pid).Dispose(); return true; }
+        catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>Linux: it has exited and only its entry is left (state Z, or X in passing).</summary>
+    private static bool IsUncollected(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var close = stat.LastIndexOf(')'); // the name before it may hold anything
+            return close >= 0 && stat.AsSpan(close + 1).TrimStart() is [('Z' or 'X'), ..];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     public void Dispose() => _channel.Dispose();

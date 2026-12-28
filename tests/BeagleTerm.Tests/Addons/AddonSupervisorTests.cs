@@ -8,6 +8,7 @@ using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
+using static BeagleTerm.Tests.Addons.RpcWire;
 
 namespace BeagleTerm.Tests.Addons;
 
@@ -20,11 +21,11 @@ public sealed class AddonSupervisorTests : IDisposable
 {
     private readonly string _dir = TestTemp.CreateSubdirectory("bt-addon-").FullName;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-    private readonly FakeHost _host;
+    private readonly FakeAddonHost _host;
 
     public AddonSupervisorTests()
     {
-        _host = new FakeHost(_time);
+        _host = new FakeAddonHost(_time);
     }
 
     public void Dispose()
@@ -246,6 +247,60 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Null(view.LastError);
     }
 
+    [Theory]
+    [InlineData("switch")]          // turned off here
+    [InlineData("off-while-down")]  // turned off in the file while no server ran
+    [InlineData("gone-while-down")] // its entry taken out meanwhile
+    [InlineData("moved-while-down")] // given to another machine meanwhile
+    public async Task What_need_not_work_any_more_is_not_reported_as_broken(string how)
+    {
+        _host.Installed.Remove("ai-usage");
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            Assert.NotNull(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+            if (how == "switch") await s.SetEnabledAsync("ai-usage", false);
+        }
+        if (how == "off-while-down") await WriteAsync(Usage() with { Enabled = false });
+        if (how == "gone-while-down") await WriteAsync();
+        if (how == "moved-while-down") await WriteAsync(Usage() with { Host = "some-other-box" });
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Null(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+
+        // Wanted again and still not there: said again.
+        await WriteAsync(Usage());
+        await next.ReconcileAsync();
+        await next.ReconcileAsync();
+        Assert.Equal(2, _host.Notices.Count(n => n.Name == "ai-usage" && n.Title is not null));
+    }
+
+    [Theory]
+    [InlineData(true)]  // mended in the file while no server ran
+    [InlineData(false)] // left as it was
+    public async Task A_crash_loop_is_reported_until_its_entry_changes_also_while_no_server_runs(bool mended)
+    {
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                _host.Exit(_host.Spawns[^1].ProcessId, 1, "TypeError: cannot read usage");
+                await SettleAsync(s);
+                _time.Advance(TimeSpan.FromSeconds(30));
+                await s.ReconcileAsync();
+            }
+            Assert.Equal(AddonStates.CrashLoop, (await ViewAsync(s)).State);
+        }
+        if (mended) await WriteAsync(Usage(true, "--status", "--compact"));
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Equal(mended ? AddonStates.Running : AddonStates.CrashLoop, (await ViewAsync(next)).State);
+        Assert.Equal(mended, _host.Notices.Last(n => n.Name == "ai-usage").Title is null);
+    }
+
     [Fact]
     public async Task Disable_ends_it_and_enable_starts_it_again()
     {
@@ -322,6 +377,54 @@ public sealed class AddonSupervisorTests : IDisposable
         _time.Advance(AddonRules.DrainRetry);
         await s.ReconcileAsync();
         Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task A_start_nobody_can_be_sure_of_is_said_once_and_waits_for_the_user()
+    {
+        _host.Unsure = true;
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                await s.ReconcileAsync();
+                _time.Advance(TimeSpan.FromHours(1));
+            }
+            Assert.Equal((AddonStates.Unsure, 0), ((await ViewAsync(s)).State, (await ViewAsync(s)).RecentCrashes));
+        }
+        using var next = NewSupervisor(); // nor does the next server start it
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Unsure, (await ViewAsync(next)).State);
+        Assert.Equal(1, _host.Asked);
+        Assert.Single(_host.Notices, n => n.Title is not null);
+
+        // The user's restart took the notice away: the same doubt after it is said again.
+        await next.RestartAsync("ai-usage");
+        await next.ReconcileAsync();
+        Assert.Equal((AddonStates.Unsure, 2), ((await ViewAsync(next)).State, _host.Asked));
+        Assert.NotNull(_host.Notices[^1].Title);
+
+        _host.Unsure = false;
+        await next.RestartAsync("ai-usage");
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(next)).State);
+        Assert.Null(_host.Notices[^1].Title);
+    }
+
+    [Fact]
+    public async Task A_copy_that_turns_up_settles_a_start_nobody_could_be_sure_of()
+    {
+        _host.Unsure = true;
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var there = _host.Live(SupervisedKind.Addon.Tag("ai-usage"));
+        await s.ReconcileAsync();
+        var view = Assert.Single((await s.ListAsync()).Addons);
+        Assert.Equal((AddonStates.Running, there), (view.State, view.ProcessId));
+        Assert.Equal(1, _host.Asked);
+        Assert.Null(_host.Notices[^1].Title);
     }
 
     [Fact]
@@ -575,51 +678,37 @@ public sealed class AddonSupervisorTests : IDisposable
 
     // ---- the wire: who is said, and the booking's bounds --------------------------------------------------------------
 
-    private sealed record Wire(ServerClient Client, MemoryStream Out);
-
-    private static Wire NewClient()
-    {
-        var output = new MemoryStream();
-        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
-        client.SetAuthenticated();
-        return new Wire(client, output);
-    }
-
-    private static long _ids = 1000;
-
-    private static async Task<JsonElement> CallAsync(AddonRpcHandler handler, Wire c, string method, object args)
-    {
-        var id = Interlocked.Increment(ref _ids);
-        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, args))!;
-        await handler.HandleAsync(method, c.Client, request, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
-        foreach (var line in Encoding.UTF8.GetString(c.Out.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var root = JsonDocument.Parse(line).RootElement;
-            if (root.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.Number && rid.GetInt64() == id) return root.Clone();
-        }
-        throw new Xunit.Sdk.XunitException($"no reply to {method}");
-    }
-
-    private static string? Reason(JsonElement reply) =>
-        reply.TryGetProperty("error", out var e) && e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r) ? r.GetString() : null;
-
-    private static Wire NewWindow()
-    {
-        var w = NewClient();
-        Assert.True(w.Client.TryDeclareWindow());
-        return w;
-    }
-
     /// <summary>A handler whose user answers what <paramref name="answer"/> says, and the questions it was asked.</summary>
-    private AddonRpcHandler NewHandler(AddonSupervisor s, Func<bool> answer, List<string> asked, HookedSources? sources = null) => new(s, new HookedSources
+    private AddonRpcHandler NewHandler(AddonSupervisor s, Func<bool> answer, List<string> asked, HookedSources? sources = null,
+        UserConsent.Outcome refusal = UserConsent.Outcome.Declined) => new(s, new HookedSources
     {
         NameOf = _ => "build shell",
-        AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(answer()); },
+        AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(answer() ? UserConsent.Outcome.Allowed : refusal); },
         StatusItems = sources?.StatusItems ?? (() => []),
         StatusCommands = sources?.StatusCommands ?? (() => []),
         OperationOf = sources?.OperationOf ?? (_ => null),
         Agents = sources?.Agents,
     });
+
+    [Theory]
+    [InlineData((int)UserConsent.Outcome.Declined, "user-declined", "the user declined")]
+    [InlineData((int)UserConsent.Outcome.NoAnswer, "user-no-answer", "the user did not answer")]
+    [InlineData((int)UserConsent.Outcome.NoWindow, "user-no-window", "no BeagleTerm window is open")]
+    [InlineData((int)UserConsent.Outcome.NotAsked, "user-not-asked", "the user could not be asked")]
+    public async Task A_refusal_says_whether_the_user_declined_did_not_answer_or_was_not_there(int outcome, string reason, string words)
+    {
+        using var s = NewSupervisor();
+        var handler = NewHandler(s, () => false, [], refusal: (UserConsent.Outcome)outcome);
+        var terminal = Guid.NewGuid().ToString("N");
+        try
+        {
+            var reply = await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", callerToken = ProcessTokens.Issue(terminal) });
+            Assert.Equal(reason, Reason(reply));
+            Assert.Contains(words, reply.ToString());
+            Assert.Empty((await s.ListAsync()).Addons);
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
 
     [Fact]
     public async Task What_starts_with_the_server_is_the_users_to_choose()
@@ -668,6 +757,26 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task The_tbl_command_is_listed_where_it_ships_and_has_one_switch()
+    {
+        using var s = NewSupervisor();
+        var with = new AddonRpcHandler(s, new HookedSources { HasPromptTable = () => true });
+        async Task<JsonElement?> Item(AddonRpcHandler h) => (await CallAsync(h, NewWindow(), "addon.hooked", new { })).GetProperty("result").GetProperty("items")
+            .EnumerateArray().Where(i => i.GetProperty("id").GetString() == "prompt:tbl").Select(i => (JsonElement?)i).FirstOrDefault();
+
+        Assert.True((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
+        Assert.Contains("prompt:tbl", s.Off);
+        Assert.False((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = true })));
+        Assert.DoesNotContain("prompt:tbl", s.Off);
+
+        var without = new AddonRpcHandler(s, new HookedSources());
+        Assert.Null(await Item(without));
+        Assert.Equal("not-found", Reason(await CallAsync(without, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
+    }
+
+    [Fact]
     public async Task The_phone_turns_on_and_off_and_restarts_and_adds_and_removes_nothing()
     {
         await WriteAsync(Usage());
@@ -699,7 +808,7 @@ public sealed class AddonSupervisorTests : IDisposable
         await s.ReconcileAsync();
         // While the card is up, another window (or an edit) puts something else under the same name.
         Task Swap() => WriteAsync(new AddonEntry("ai-usage", "watcher", ["--other"]));
-        var handler = new AddonRpcHandler(s, new HookedSources { AskUser = async (_, _, _, _, _) => { await Swap(); return true; } });
+        var handler = new AddonRpcHandler(s, new HookedSources { AskUser = async (_, _, _, _, _) => { await Swap(); return UserConsent.Outcome.Allowed; } });
         var terminal = Guid.NewGuid().ToString("N");
         var token = ProcessTokens.Issue(terminal);
         try
@@ -803,7 +912,7 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Empty(_host.Spawns);
         if (!stillWanted) await s.SetEnabledAsync("ai-usage", false);
 
-        var late = _host.Live(AddonRules.Tag("ai-usage"));
+        var late = _host.Live(SupervisedKind.Addon.Tag("ai-usage"));
         _host.Defer = false;
         _time.Advance(AddonRules.DrainRetry);
         await s.ReconcileAsync();
@@ -825,7 +934,7 @@ public sealed class AddonSupervisorTests : IDisposable
         {
             StatusCommands = () => [(new StatusCommandSpec("cmd-1", "Disk", line, 30, 10), true)],
             // While the card is up, a window changes what the id runs.
-            AskUser = (_, _, _, md, _) => { asked.Add(md); line = "df -i"; return Task.FromResult(true); },
+            AskUser = (_, _, _, md, _) => { asked.Add(md); line = "df -i"; return Task.FromResult(UserConsent.Outcome.Allowed); },
         });
         var terminal = Guid.NewGuid().ToString("N");
         var token = ProcessTokens.Issue(terminal);
@@ -1027,96 +1136,6 @@ public sealed class AddonSupervisorTests : IDisposable
 
         Assert.Null(Reason(await CallAsync(handler, c, "addon.add", new { name = "d", command = "watcher", cores = 4, mem = 4096 })));
         Assert.Equal(new AddonBooking(4, 4096), Assert.Single(_host.Spawns).Booking);
-    }
-
-    private sealed class FakeHost(FakeTimeProvider time) : IAddonHost
-    {
-        public readonly List<(string Name, string Command, string[] Args, string Tag, AddonBooking? Booking, string ProcessId)> Spawns = [];
-        public readonly List<string> Stopped = [];
-        public readonly List<(string Name, string? Title, string Body)> Notices = [];
-        public readonly List<string> ForgottenCuts = [];
-        public readonly HashSet<string> Installed = ["ai-usage", "watcher"];
-        private readonly Dictionary<string, (string Tag, DateTime StartedAt)> _live = [];
-        private readonly Dictionary<string, TaskCompletionSource<AddonExit>> _exits = [];
-        private int _next;
-
-        public bool Defer;
-        /// <summary>A stop that waited its full time with the process still alive.</summary>
-        public bool Linger;
-        public bool Stopping { get; set; }
-        public string MachineName => "this-box";
-        public string Home => "/home/u";
-
-        public string Live(string tag)
-        {
-            var id = "p" + ++_next;
-            lock (_live) _live[id] = (tag, time.GetUtcNow().UtcDateTime);
-            lock (_exits) _exits[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            return id;
-        }
-
-        public void Exit(string processId, int? code, string? tail)
-        {
-            lock (_live) _live.Remove(processId);
-            TaskCompletionSource<AddonExit>? tcs;
-            lock (_exits) _exits.TryGetValue(processId, out tcs);
-            tcs?.TrySetResult(new AddonExit(code, tail));
-        }
-
-        public IReadOnlyList<AddonProcess> Tagged(string tag)
-        {
-            lock (_live)
-                return _live.Where(kv => kv.Value.Tag == tag).OrderBy(kv => kv.Value.StartedAt)
-                    .Select(kv => new AddonProcess(kv.Key, kv.Value.StartedAt)).ToList();
-        }
-
-        public IReadOnlyList<(string ProcessId, string Tag)> AllTagged()
-        {
-            lock (_live) return _live.Select(kv => (kv.Key, kv.Value.Tag)).ToList();
-        }
-
-        public string? Resolve(string command) => Installed.Contains(command) ? "/bin/" + command : null;
-        public readonly Dictionary<string, (string? Text, string? Title, string? Tone)> Marks = [];
-        public readonly List<string> Outside = [];
-        public readonly HashSet<string> HeldSecrets = [];
-        public IReadOnlyList<string> SpawnedSecrets = [];
-        public IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names) => names.Where(n => !HeldSecrets.Contains(n)).ToList();
-        public void Mark(string name, string? text, string? title, string? tone) => Marks[name] = (text, title, tone);
-        public void AddedOutside(string name, string commandLine) => Outside.Add(name);
-
-        public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
-            IReadOnlyList<string> secrets, CancellationToken ct)
-        {
-            if (SpawnGate is { } gate) return gate.Task.ContinueWith(_ => Spawn(name, program, args, tag, booking, secrets), TaskScheduler.Default);
-            return Task.FromResult(Spawn(name, program, args, tag, booking, secrets));
-        }
-
-        /// <summary>Holds a start open until it is set.</summary>
-        public TaskCompletionSource? SpawnGate;
-
-        private string Spawn(string name, string program, string[] args, string tag, AddonBooking? booking, IReadOnlyList<string> secrets)
-        {
-            if (Defer) throw new AddonStartDeferred("draining");
-            var id = Live(tag);
-            SpawnedSecrets = secrets;
-            Spawns.Add((name, program, args, tag, booking, id));
-            return id;
-        }
-
-        public Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
-        {
-            lock (_exits) return _exits[processId].Task.WaitAsync(ct);
-        }
-
-        public Task<bool> StopAsync(string processId)
-        {
-            lock (Stopped) Stopped.Add(processId);
-            if (!Linger) Exit(processId, null, null);
-            return Task.FromResult(!Linger);
-        }
-
-        public void Notice(string name, string? title, string body) => Notices.Add((name, title, body));
-        public void ForgetCut(string processId) => ForgottenCuts.Add(processId);
     }
 }
 

@@ -11,4 +11,4 @@ npx vite --port 5399 --host 127.0.0.1 --strictPort >/tmp/vite-$$.log 2>&1 &
 vp=$!
 trap 'kill $vp 2>/dev/null' EXIT
 for i in $(seq 60); do curl -sf http://127.0.0.1:5399/shots/containers.html >/dev/null && break; sleep 1; done
-PW_FROM="$root/tests/playwright/package.json" node shots/take-containers.mjs "$label"
+PW_FROM="$root/tests/playwright/package.json" node "shots/${SHOT_SCRIPT:-take-containers.mjs}" "$label"

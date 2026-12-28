@@ -18,6 +18,7 @@ internal sealed class WorktrackCli : IWorktrackCli
 {
     internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(15);
     internal const int MaxConfigBytes = 256 * 1024;
+    internal const string TokenFileVariable = "WORKTRACK_TOKEN_FILE";
 
     private static string ConfigDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "worktrack2");
@@ -25,24 +26,29 @@ internal sealed class WorktrackCli : IWorktrackCli
     public Task<CliAnswer?> CallAsync(string verb, string arguments, CancellationToken ct)
     {
         var environment = new Dictionary<string, string>();
-        var token = Path.Combine(ConfigDirectory, "token");
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKTRACK_TOKEN_FILE")) && File.Exists(token))
-            environment["WORKTRACK_TOKEN_FILE"] = token;
+        if (TokenFile() is { } token) environment[TokenFileVariable] = token;
         return HostCli.RunAsync(HostCli.Find("worktrack"), ["call", "--author", "beagleterm", verb, arguments], environment, Budget, ct);
     }
 
-    public string? Web
+    /// <summary>The file this host's worktrack keeps its token in, for a program that is to use it. Null when something names one already, or there is none.</summary>
+    internal static string? TokenFile()
     {
-        get
+        var token = Path.Combine(ConfigDirectory, "token");
+        return string.IsNullOrEmpty(Environment.GetEnvironmentVariable(TokenFileVariable)) && File.Exists(token) ? token : null;
+    }
+
+    public string? Web => ServerAddress();
+
+    /// <summary>The server this host's worktrack uses, which serves its web pages too; null when it names none.</summary>
+    internal static string? ServerAddress()
+    {
+        if (Environment.GetEnvironmentVariable("WORKTRACK_SERVER") is { Length: > 0 } named) return WebAddress(named);
+        try
         {
-            if (Environment.GetEnvironmentVariable("WORKTRACK_SERVER") is { Length: > 0 } named) return WebAddress(named);
-            try
-            {
-                var config = new FileInfo(Path.Combine(ConfigDirectory, "host.kdl"));
-                return !config.Exists || config.Length > MaxConfigBytes ? null : ServerIn(File.ReadLines(config.FullName));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            var config = new FileInfo(Path.Combine(ConfigDirectory, "host.kdl"));
+            return !config.Exists || config.Length > MaxConfigBytes ? null : ServerIn(File.ReadLines(config.FullName));
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The address in the line <c>server "https://…"</c>.</summary>

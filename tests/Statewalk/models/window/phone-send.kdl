@@ -1,0 +1,201 @@
+// Files sent from the phone to a terminal's computer as one send, from choosing them until their paths are typed at the prompt
+// (mobile/file-transfer.svelte.ts; docs/design/file-transfer.md). They go one after the other. A second file can be chosen at any
+// point: while the first is on its way, while that one is being cancelled, and after the send stopped.
+//
+// Safety: a file that is on the computer is typed, or the status line still offers it (`a-whole-file-is-typed-or-offered`); a file
+// that was chosen last is on its way, also when the send before it was just cancelled (`a-chosen-file-is-sent`); and a send that is
+// over leaves no part of a file behind (`no-part-is-left-behind`). That a path is typed only once is read by the driver.
+// Each protection has a variant without it, and statewalk check finds the break in each:
+//   variant `dropped`    a file chosen while a send is being cancelled joins that send, and goes with it
+//   variant `forgotten`  files chosen after a send stopped replace also what it did send
+//   variant `leftover`   dismissing a send that stopped gives up nothing on the computer
+//
+// Driven against the phone's own code by the window driver; the host is played. How a slice is lost and sent again is
+// chat-attachment's and file-upload's: this one has the same upload.
+//
+// Not modelled: what the user puts away themselves (the status line dismissed, or a save begun, while paths are still offered: those
+// files stay on the computer, and nothing is typed); a phone that may not type, which is shown the paths; what follows on a cancel or
+// a failure of the second file while the first one's cancel is still unanswered; a refusal to type two paths; a save that runs beside
+// a send, and which of them has the status line; a "Type anyway" that comes late (file-transfer.test.ts).
+model "phone-send"
+fixture "two-files-from-the-phone"
+
+actor "daemon" role="daemon"
+
+machine "Send" {
+    state "Idle" initial=#true terminal=#true observe="nothing is on its way, and no path is waiting"
+    state "First" observe="the first file is on its way, alone"
+    state "Both" observe="the first is on its way, and the second waits for it"
+    state "Second" observe="the second is on its way"
+    state "Stopping" observe="cancelled; the computer has not answered yet"
+    state "Offer" terminal=#true observe="cancelled, or its path was refused at the prompt; the path of the file that is there can be typed"
+    state "FirstStopped" terminal=#true observe="the first was not sent; Retry"
+    state "BothStopped" terminal=#true observe="the first and one more were not sent; Retry"
+    state "SecondStopped" terminal=#true observe="the second was not sent; Retry"
+    instance "send"
+
+    action "choose" environment=#true description="the user chooses a file" {
+        move from="Idle" to="First"
+        roles "daemon"
+        requires "first is None" bound=#true
+        requires "second is None" bound=#true
+        effect instance="first" from="None" to="Part"
+    }
+    action "chooseMore" environment=#true description="another file is chosen meanwhile: it joins" {
+        move from="First" to="Both"
+        roles "daemon"
+    }
+    action "chooseAfterCancel" environment=#true description="another file is chosen before the cancel is answered: it is a send of its own" {
+        move from="Stopping" to="Second"
+        roles "daemon"
+        requires "first is Part" bound=#true
+        effect instance="second" from="None" to="Part"
+    }
+    action "chooseAfterCancelOfSecond" environment=#true description="another file is chosen before the cancel of the second is answered, and then it is: the first, when it is there, goes with the new one" {
+        move from="Stopping" to="Second"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+    }
+    action "chooseInstead" environment=#true description="another file is chosen after the send stopped: it takes the place of what was not sent" {
+        move from="FirstStopped" to="Second"
+        move from="BothStopped" to="Second"
+        move from="SecondStopped" to="Second"
+        move from="Offer" to="Second"
+        roles "daemon"
+        effect instance="first" from="Part" to="None"
+        effect instance="second" from="None" to="Part"
+    }
+    action "firstArrives" environment=#true description="the only file is whole: its path is typed" {
+        move from="First" to="Idle"
+        roles "daemon"
+        effect instance="first" from="Part" to="Given"
+    }
+    action "firstArrivesRefused" environment=#true description="the only file is whole, and the prompt does not take its path" {
+        move from="First" to="Offer"
+        roles "daemon"
+        effect instance="first" from="Part" to="Whole"
+    }
+    action "firstOfTwoArrives" environment=#true description="the first file is whole: the second goes" {
+        move from="Both" to="Second"
+        roles "daemon"
+        effect instance="first" from="Part" to="Whole"
+        effect instance="second" from="None" to="Part"
+    }
+    action "secondArrives" environment=#true description="the second is whole: the paths of all that are there are typed" {
+        move from="Second" to="Idle"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+        effect instance="first" from="Whole" to="Given"
+        effect instance="second" from="Part" to="Given"
+    }
+    action "loseFirst" environment=#true description="the connection stays away while the first is sent" {
+        move from="First" to="FirstStopped"
+        move from="Both" to="BothStopped"
+        roles "daemon"
+    }
+    action "loseSecond" environment=#true description="the connection stays away while the second is sent" {
+        move from="Second" to="SecondStopped"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+    }
+    action "noRoomForFirst" environment=#true description="the computer has no room, and gave the upload up" {
+        move from="First" to="FirstStopped"
+        move from="Both" to="BothStopped"
+        roles "daemon"
+        effect instance="first" from="Part" to="None"
+    }
+    action "noRoomForSecond" environment=#true description="the same for the second" {
+        move from="Second" to="SecondStopped"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+        effect instance="second" from="Part" to="None"
+    }
+    action "retryFirst" environment=#true description="Retry goes on with the first" {
+        move from="FirstStopped" to="First"
+        move from="BothStopped" to="Both"
+        roles "daemon"
+        effect instance="first" from="None" to="Part"
+    }
+    action "retrySecond" environment=#true description="Retry goes on with the second" {
+        move from="SecondStopped" to="Second"
+        roles "daemon"
+        effect instance="second" from="None" to="Part"
+    }
+    action "cancelFirst" environment=#true description="Cancel while the first is on its way" {
+        move from="First" to="Stopping"
+        move from="Both" to="Stopping"
+        roles "daemon"
+    }
+    action "cancelSecond" environment=#true description="Cancel while the second is on its way" {
+        move from="Second" to="Stopping"
+        roles "daemon"
+        requires "first in (None, Whole)" bound=#true
+    }
+    action "cancelled" environment=#true description="the computer answers, and the upload is given up" {
+        move from="Stopping" to="Idle"
+        roles "daemon"
+        requires "first in (None, Part)" bound=#true
+        effect instance="first" from="Part" to="None"
+        effect instance="second" from="Part" to="None"
+    }
+    action "cancelledWithOne" environment=#true description="the same, and the first is there" {
+        move from="Stopping" to="Offer"
+        roles "daemon"
+        requires "first is Whole" bound=#true
+        effect instance="second" from="Part" to="None"
+    }
+    action "dismiss" environment=#true description="the user puts away a send that stopped" {
+        move from="FirstStopped" to="Idle"
+        move from="BothStopped" to="Idle"
+        move from="SecondStopped" to="Idle"
+        roles "daemon"
+        requires "first in (None, Part)" bound=#true
+        effect instance="first" from="Part" to="None"
+        effect instance="second" from="Part" to="None"
+    }
+    action "typePath" environment=#true description="the user has the path of the file that is there typed, without the other" {
+        move from="Offer" to="Idle"
+        move from="SecondStopped" to="Idle"
+        roles "daemon"
+        requires "first is Whole" bound=#true
+        effect instance="first" from="Whole" to="Given"
+        effect instance="second" from="Part" to="None"
+    }
+}
+
+machine "FirstCopy" {
+    state "None" initial=#true terminal=#true observe="nothing on the computer"
+    state "Part" terminal=#true observe="an unfinished upload"
+    state "Whole" terminal=#true observe="the file, and its path was not typed"
+    state "Given" terminal=#true observe="the file, and its path was typed once"
+    instance "first"
+
+    action "givenUp" environment=#true description="the computer answers the cancelled send, while the next one is on its way" {
+        move from="Part" to="None"
+        roles "daemon"
+        requires "send is Second" bound=#true
+    }
+}
+
+machine "SecondCopy" {
+    state "None" initial=#true terminal=#true observe="nothing on the computer"
+    state "Part" terminal=#true observe="an unfinished upload"
+    state "Given" terminal=#true observe="the file, and its path was typed once"
+    instance "second"
+}
+
+invariant "a-whole-file-is-typed-or-offered" "first is Whole => send in (Second, SecondStopped, Stopping, Offer)"
+invariant "a-chosen-file-is-sent" "send is Second => second is Part"
+invariant "no-part-is-left-behind" "send in (Idle, Offer) => first in (None, Whole, Given) and second in (None, Given)"
+
+variant "dropped" expect="a-chosen-file-is-sent" description="a file chosen during a cancel joins the cancelled send" {
+    remove "Send.chooseAfterCancel" "effect" instance="second" from="None"
+}
+
+variant "forgotten" expect="a-whole-file-is-typed-or-offered" description="files chosen after a stop replace what was sent too" {
+    remove "Send.secondArrives" "effect" instance="first" from="Whole"
+}
+
+variant "leftover" expect="no-part-is-left-behind" description="dismissing gives up nothing" {
+    remove "Send.dismiss" "effect" instance="first" from="Part"
+}

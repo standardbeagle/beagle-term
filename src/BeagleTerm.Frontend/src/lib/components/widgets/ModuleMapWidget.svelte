@@ -15,6 +15,7 @@
   import { relativeToProject, scopeOf } from '$lib/stores/code-intel.svelte';
   import type { PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import { EDGE_KINDS, parseKinds, readModulesData } from './code-panels';
   import { fitView, layoutModuleMap, neighbourhood, zoomAt, type SizeMetric } from './module-map-layout';
   import CodeIntelEmpty from './CodeIntelEmpty.svelte';
@@ -23,7 +24,7 @@
     data: Record<string, unknown>;
     client: CodeIntelClient;
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     onOpen?: (path: string, line?: number) => void;
     onSpawn?: (kind: string, args: PanelArgs | null) => void;
   }
@@ -92,9 +93,10 @@
 
   async function reload(): Promise<void> {
     if (!connected) return;
+    const asked = nextRead();
     const outcome = await client.modules({ depth: graph?.depth ?? undefined, path: graph?.path ?? undefined });
     if (destroyed || !outcome.ok) return;
-    onData?.({ ...outcome.value, ...(graph?.depth ? { depth: graph.depth } : {}), ...(graph?.path ? { path: graph.path } : {}), ...(data.kinds ? { kinds: data.kinds } : {}) });
+    onData?.({ ...outcome.value, ...(graph?.depth ? { depth: graph.depth } : {}), ...(graph?.path ? { path: graph.path } : {}), ...(data.kinds ? { kinds: data.kinds } : {}) }, { asked });
   }
 
   function onWheel(e: WheelEvent): void {

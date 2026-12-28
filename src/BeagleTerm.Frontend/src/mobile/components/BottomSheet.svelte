@@ -16,9 +16,11 @@
     testid?: string;
     /** As tall as its content (a few actions), rather than nearly the whole screen. */
     compact?: boolean;
+    /** Its contents keep the title's margins; a sheet whose list goes from edge to edge sets its own. */
+    padded?: boolean;
   }
 
-  let { title, onclose, children, testid = 'mobile-sheet', compact = false }: Props = $props();
+  let { title, onclose, children, testid = 'mobile-sheet', compact = false, padded = false }: Props = $props();
 
   /** How far down the handle must be dragged to close. */
   const CLOSE_PX = 96;
@@ -64,7 +66,7 @@
     <h2>{title}</h2>
     <button data-panel-close type="button" class="close" onclick={onclose} aria-label="Close" data-testid="{testid}-close">✕</button>
   </header>
-  <div class="body">
+  <div class="body" class:padded>
     {@render children()}
   </div>
 </div>
@@ -154,5 +156,11 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  .body.padded {
+    padding: 0 calc(16px + env(safe-area-inset-right)) 16px calc(16px + env(safe-area-inset-left));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 </style>

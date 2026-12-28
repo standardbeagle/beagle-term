@@ -7,18 +7,21 @@
    * on a question) sends it to the back without answering; ‹ › (or a swipe, or J/K and the arrows with a keyboard)
    * move between rows. Every row stays listed: the round orders and marks them, it does not hide them.
    */
-  import { onDestroy, tick } from 'svelte';
-  import { asks } from '$lib/stores/post-model';
-  import { dismissible, type InboxRow, type InboxSection } from '../inbox-model';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { DISMISS_ALL_HINT, dismissAllLabel, asks } from '$lib/stores/post-model';
+  import { clearsWithAll, dismissible, rowInforms, type InboxRow, type InboxSection } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { createNeedsRound } from '../needs-round.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { SwipeDirection } from '$lib/utils/swipe-gesture';
+  import { askedAs, createQuestionHold, HOLD_MS, ownActs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import InboxItem from './InboxItem.svelte';
 
   interface Props {
     store: MobileInboxStore;
-    id: InboxSection;
+    /** The section; `review` holds `notice` rows. */
+    id: InboxSection | 'review';
     title: string;
     rows: InboxRow[];
     empty?: string;
@@ -89,6 +92,39 @@
     (first ?? el).focus({ preventScroll: true });
   }
 
+  // Rows are answered where they stand, by touch: one that goes by itself, or one that comes in above, puts another
+  // question under a finger already on its way down.
+  const hold = createQuestionHold();
+  let stood: Array<{ key: string; as: string }> = [];
+  /** When a row's own question last became another one. */
+  const askedAnew = new Map<string, number>();
+  /** A page read over the whole screen holds its row's question alone: what other rows do moves nothing under the finger there. */
+  function heldOnlyBelow(e: Event): boolean {
+    const over = (e.target as Element | null)?.closest('[role="dialog"]')?.closest<HTMLElement>('[data-testid="mobile-row"]');
+    return !!over && Date.now() - (askedAnew.get(over.dataset.rowKey ?? '') ?? -Infinity) >= HOLD_MS;
+  }
+  function stopClick(e: Event) {
+    if (!heldOnlyBelow(e)) hold.stopClick(e);
+  }
+  $effect(() => {
+    const now = paged ? shown.map((r) => ({ key: r.key, as: r.kind === 'post' ? askedAs(r.post) : r.key })) : [];
+    untrack(() => {
+      const before = stood;
+      stood = now;
+      const gone = before.filter((b) => !now.some((n) => n.as === b.as));
+      const last = now.findLastIndex((n) => before.some((b) => b.as === n.as));
+      const came = now.filter((n) => !before.some((b) => b.as === n.as));
+      for (const g of gone) askedAnew.delete(g.key);
+      for (const n of came) if (before.some((b) => b.key === n.key)) askedAnew.set(n.key, Date.now());
+      // One that Undo brought back came by the user's own press.
+      const cameAbove = came.some((n) => now.indexOf(n) < last && !ownActs.has(n.key));
+      const byItself = gone.some((g) => !ownActs.has(g.key));
+      if (now.length && (byItself || cameAbove)) hold.replaced(false, byItself);
+      else if (now.length && gone.length) hold.replaced(true);
+      for (const r of [...gone, ...came]) ownActs.undo(r.key);
+    });
+  });
+
   // The current row moved on its own (answered or dismissed here, or on another client): say so, and when the
   // user was working in Needs you, the keyboard goes with it.
   let lastCurrent: string | null = null;
@@ -126,7 +162,7 @@
     if (d === 'left') go(1);
     else if (d === 'right') go(-1);
     else if (isQuestion(r)) skip(r.key);
-    else if (dismissible(r)) store.swipeClear(r);
+    else if (dismissible(r) && !hold.blocks(new Event('swipe'))) store.swipeClear(r);
   }
 
   function onKey(event: KeyboardEvent) {
@@ -136,14 +172,20 @@
     const row = rows.find((r) => r.key === el?.dataset.rowKey);
     if (!el || !row) return;
     const question = isQuestion(row);
+    const onOption = isOption(el, active);
     const action = matchPanelKey(event, {
       kind: question ? 'question' : 'update',
       inText: isTextField(active),
-      onOption: isOption(el, active),
+      onOption,
       dismissible: dismissible(row),
       escDismisses: true
     });
     if (!action) return;
+    if ((event.repeat || !heldOnlyBelow(event)) && hold.blocksKey(event, action.type, onOption)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const multiple = row.kind === 'post' && !!row.post.question?.multiple;
     let handled = true;
     switch (action.type) {
@@ -216,8 +258,10 @@
   }
   let helpOpen = $state(false);
 
+  /** Under To review: what "Dismiss all" takes. What wants something done has its own ✕. */
+  const informs = $derived(id === 'review' ? rows.filter(rowInforms) : []);
   /** What "Clear all" clears: this section's rows that can be cleared on their host. */
-  const clearRows = $derived(clearable ? rows.filter(dismissible) : []);
+  const clearRows = $derived(clearable ? rows.filter(clearsWithAll) : []);
   let clearing = $state(false);
   let clearError = $state<string | null>(null);
 
@@ -253,6 +297,10 @@
       <button type="button" class="keyhelp" data-testid="mobile-keys" aria-expanded={helpOpen} aria-label="Keyboard keys"
         aria-keyshortcuts="?" onclick={() => (helpOpen = !helpOpen)}>?</button>
     {/if}
+    {#if informs.length}
+      <button type="button" class="clear" onclick={() => store.dismissAll(informs)}
+        data-testid="mobile-dismiss-all" title={DISMISS_ALL_HINT}>{dismissAllLabel(informs.length)}</button>
+    {/if}
     {#if clearRows.length}
       <button type="button" class="clear" disabled={clearing} onclick={() => void clearAll()}
         data-testid="mobile-clear-all" data-section={id}>Clear all</button>
@@ -270,9 +318,11 @@
       <button type="button" class="hint-x" aria-label="Got it" onclick={seeHint}>✕</button></p>
   {/if}
   {#if clearError}<p class="error" role="alert">{clearError}</p>{/if}
+  {#if paged}<QuestionChanged {hold} aboveBar />{/if}
   {#if shown.length}
     <!-- A feed is a div of articles, not a list (ARIA in HTML: role=feed is not allowed on <ul>). -->
-    <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}>
+    <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}
+      onclickcapture={paged ? stopClick : undefined}>
       {#each shown as row (row.key)}
         <svelte:element this={paged ? 'div' : 'li'}>
           {#if paged && round}
@@ -307,8 +357,6 @@
     gap: 8px;
     font-size: 13px;
     font-weight: 650;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--text-muted);
     padding: 0 4px;
   }
@@ -324,8 +372,6 @@
     font: inherit;
     font-size: 14px;
     font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
     touch-action: manipulation;
   }
 
@@ -337,8 +383,6 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .nav,
@@ -362,8 +406,6 @@
   .skipped {
     font-size: 13px;
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
-    text-transform: none;
   }
 
   .hint {
@@ -424,7 +466,6 @@
     font-size: 12px;
     line-height: 20px;
     text-align: center;
-    letter-spacing: 0;
   }
 
   .count[data-section='needs'] {

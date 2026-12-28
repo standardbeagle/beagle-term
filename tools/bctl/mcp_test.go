@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func toolText(t *testing.T, r map[string]any) (string, bool) {
 }
 
 func call(id int, name, args string) string {
-	return `{"jsonrpc":"2.0","id":` + string(rune('0'+id)) + `,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+	return `{"jsonrpc":"2.0","id":` + strconv.Itoa(id) + `,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
 }
 
 func TestMCPHandshakeAndToolList(t *testing.T) {
@@ -177,6 +178,44 @@ func TestMCPRunCommandStartsThroughTheDaemon(t *testing.T) {
 	}
 }
 
+// run_command asks for a re-run only when the agent did, and operation_wait hands a cut-off operation over with its note.
+func TestMCPRunCommandRerunAndCutOff(t *testing.T) {
+	var mu sync.Mutex
+	rerun := map[string]any{}
+	sock := serveMany(t, func(req map[string]any) []string {
+		switch req["method"].(string) {
+		case "sm.connect":
+			return reply(req, `{"sessionManagerId":"sm1"}`)
+		case "process.spawn":
+			p := req["params"].(map[string]any)
+			mu.Lock()
+			rerun[p["command"].(string)] = p["rerun"]
+			mu.Unlock()
+			return reply(req, `{"processId":"p7"}`)
+		case "operation.wait":
+			return reply(req, `{"operationId":"op-p7","state":"cut-off","done":true,"exitCode":null,"note":"Start it again."}`)
+		}
+		return reply(req, `{}`)
+	})
+	r := runMCP(t, sock,
+		call(1, "run_command", `{"command":["watcher"],"rerun":true}`),
+		call(2, "run_command", `{"command":["build"]}`),
+		call(3, "operation_wait", `{"id":"op-p7"}`))
+	for _, id := range []string{"1", "2"} {
+		if text, isErr := toolText(t, r[id]); isErr {
+			t.Fatalf("call %s: %s", id, text)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if rerun["watcher"] != true || rerun["build"] != nil {
+		t.Fatalf("rerun sent: %v", rerun)
+	}
+	if text, isErr := toolText(t, r["3"]); isErr || !strings.Contains(text, `"state":"cut-off"`) || !strings.Contains(text, "Start it again.") {
+		t.Fatalf("cut-off: %q err=%v", text, isErr)
+	}
+}
+
 // serveMany is serve for a client that dials once per call: it accepts connections until the test ends.
 func serveMany(t *testing.T, reply func(req map[string]any) []string) string {
 	t.Helper()
@@ -240,7 +279,9 @@ func TestMCPRunCommandPassesSecretNamesNeverValues(t *testing.T) {
 	if len(got) != 1 || got[0] != "OPENAI_API_KEY" {
 		t.Fatalf("spawn secrets = %v", spawn["secrets"])
 	}
-	if _, hasEnv := spawn["env"]; hasEnv {
-		t.Fatalf("no value may be sent in env: %v", spawn["env"])
+	// The mark of who started it is all that env may hold: anything more could be a secret's value.
+	env, _ := spawn["env"].(map[string]any)
+	if len(env) != 1 || env[startedByEnv] != "agent" {
+		t.Fatalf("env may hold only %s=agent, never a secret: %v", startedByEnv, spawn["env"])
 	}
 }

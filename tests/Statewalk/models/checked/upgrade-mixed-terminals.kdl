@@ -1,0 +1,110 @@
+// A live upgrade of a server whose terminals are in two places (SessionServer.LiveUpgrade.cs, LiveUpgradeAdopter): one it started itself,
+// which moves by its descriptor, and one in the PTY host (or a holder of remote terminals), which the new server attaches to. They move in
+// one manifest, or not at all. What the old server still holds when it leaves is cut off.
+//
+// Safety: `none-is-cut-off`: no terminal ends with the old server, whichever place it is in, also when the new server is an older build or
+// the hand-over was called off before. Unprotected variants: variant `one-place` lets go when the new server has the terminals of one
+// place; variant `not-asked` describes both to a server that never said it reads them.
+//
+// Checked only: LiveUpgradeHostTests hands over such a mix between real servers, stops it at each step, and offers it to an older one.
+model "upgrade-mixed-terminals"
+fixture "a-terminal-in-each-place"
+
+actor "server" role="server"
+
+machine "Direct" {
+    state "WithOld" initial=#true terminal=#true observe="the old server reads its descriptor"
+    state "WithNew" terminal=#true observe="the new server has a copy of the descriptor"
+    state "Cut" terminal=#true observe="the last copy was closed: the program was hung up"
+    instance "d"
+
+    action "take" description="AdoptedPtyConnection over the descriptor that came with the manifest" {
+        move from="WithOld" to="WithNew"
+        roles "server"
+        requires "u is Described and not (s is Older)" bound=#true
+    }
+    action "giveBack" description="the new server closes its copy (AdoptionPackage.Dispose); the old one's was never closed" {
+        move from="WithNew" to="WithOld"
+        roles "server"
+        requires "u is Failed" bound=#true
+    }
+    action "hangUp" environment=#true {
+        move from="WithOld" to="Cut"
+        requires "u is Gone" bound=#true
+    }
+}
+
+machine "Hosted" {
+    state "WithOld" initial=#true terminal=#true observe="the old server holds the host session"
+    state "WithNew" terminal=#true observe="the new server is attached to the host session"
+    state "Cut" terminal=#true observe="nobody holds the host session"
+    instance "h"
+
+    action "take" description="PtyHostClient.AttachAsync from the offset in the manifest" {
+        move from="WithOld" to="WithNew"
+        roles "server"
+        requires "u is Described" bound=#true
+    }
+    action "giveBack" description="HostPtyConnection.Release" {
+        move from="WithNew" to="WithOld"
+        roles "server"
+        requires "u is Failed" bound=#true
+    }
+    action "leftAlone" environment=#true {
+        move from="WithOld" to="Cut"
+        requires "u is Gone" bound=#true
+    }
+}
+
+machine "Successor" {
+    state "Unknown" initial=#true terminal=#true observe="it has not said hello"
+    state "Reads" terminal=#true observe="its hello lists the feature mixed-terminals"
+    state "Older" terminal=#true observe="its hello does not"
+    instance "s"
+
+    action "helloNew" {
+        move from="Unknown" to="Reads"
+        roles "server"
+    }
+    action "helloOlder" environment=#true {
+        move from="Unknown" to="Older"
+    }
+}
+
+machine "Upgrade" {
+    state "Old" initial=#true terminal=#true observe="the old server serves"
+    state "Described" observe="the terminals are frozen and the manifest is sent"
+    state "Failed" observe="called off: the old server goes on once the new one has let go"
+    state "Gone" terminal=#true observe="the new server serves and the old one has exited"
+    instance "u"
+
+    action "describe" description="one manifest: a descriptor index for the one, a host session for the other" {
+        move from="Old" to="Described"
+        roles "server"
+        requires "s is Reads" bound=#true
+    }
+    action "fail" environment=#true {
+        move from="Described" to="Failed"
+    }
+    action "goOn" {
+        move from="Failed" to="Old"
+        roles "server"
+        requires "d is WithOld and h is WithOld" bound=#true
+    }
+    action "letGo" description="after `serving`, which comes when every terminal in the manifest is adopted" {
+        move from="Described" to="Gone"
+        roles "server"
+        requires "d is WithNew and h is WithNew" bound=#true
+    }
+}
+
+invariant "none-is-cut-off" "count(Direct, Cut) == 0 and count(Hosted, Cut) == 0"
+
+variant "one-place" expect="none-is-cut-off" description="the old server leaves once the terminals of the PTY host have moved" {
+    change "Upgrade.letGo" "requires" from="d is WithNew and h is WithNew" to="h is WithNew"
+}
+
+variant "not-asked" expect="none-is-cut-off" description="both are described to a new server that never said it reads them; an older one takes what it knows" {
+    change "Upgrade.describe" "requires" from="s is Reads" to="not (s is Unknown)"
+    change "Upgrade.letGo" "requires" from="d is WithNew and h is WithNew" to="h is WithNew and (d is WithNew or s is Older)"
+}

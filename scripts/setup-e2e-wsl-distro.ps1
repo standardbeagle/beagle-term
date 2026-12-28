@@ -130,11 +130,13 @@ if ($visible -notmatch '^\d+$' -or [int]$visible -lt 1) {
     $problems += "the home directory in $Name has nothing for ``ls`` to list; the WSL directory-listing specs need visible entries"
 }
 
-# What the app's deploy probe asks. No answer means every connect here deploys the
-# self-contained payload, and the framework-dependent path silently loses its WSL coverage.
-$dotnetVersion = ((& wsl.exe -d $Name '--' sh -c 'dotnet --version 2>/dev/null') -join '').Trim()
-if ($dotnetVersion -notmatch '^(\d+)\.' -or [int]$Matches[1] -lt 10) {
-    $problems += "``dotnet --version`` answers '$dotnetVersion' in $Name; the framework-dependent server needs .NET 10+"
+# What the app's deploy probe asks (RemoteConnectionBase.RemoteDotnetProbeScript): the installed 10.x
+# runtimes, not the SDK's version; a 10.0.0 prerelease does not count (ServerDeployment.IsDotNetCompatible).
+# None means every connect here deploys the self-contained payload, and the framework-dependent path
+# silently loses its WSL coverage.
+$dotnetRuntimes = @(& wsl.exe -d $Name '--' sh -c 'dotnet --list-runtimes 2>/dev/null')
+if (-not ($dotnetRuntimes -match '^Microsoft\.NETCore\.App 10\.(?!0\.0-)')) {
+    $problems += "``dotnet --list-runtimes`` names no Microsoft.NETCore.App 10.x in $Name; the framework-dependent server needs that runtime"
 }
 
 # The claim this distro exists to make: its daemon socket directory is not one any other

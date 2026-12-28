@@ -16,7 +16,7 @@ scripts/demo-video/
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
   finish.sh              poster still + animated webp from an assembled video (record.sh does this)
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
-  lib/stack.mjs          act inside the running stack from a segment: stackSh, beaglectl
+  lib/stack.mjs          act inside the running stack from a segment: stackSh, bctl
   lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
   lib/imgdemo.py         prints a sixel card and an iTerm2 card (the `show-images` command)
   lib/demo-tman.mjs      a stand-in tman + lib/demo-fleet.kdl: the Fleet views' one machine (off until enableFleet())
@@ -53,7 +53,7 @@ scripts/demo-video/record.sh survival
 ```
 
 `record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
-`beaglectl`, the stack image), records and assembles with the engine, then writes
+`bctl`, the stack image), records and assembles with the engine, then writes
 `<name>.webm`, `<name>.vtt`, `<name>-poster.webp`, `<name>-demo.webp` (README animation) and
 `<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/` and deletes the raw takes and mezzanines
 (`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
@@ -63,7 +63,7 @@ Two recordings on one machine wait for each other (a lock per frontend port). `f
 fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
 your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
 
-Branding: every demo declares `"brand": {"image": "../assets/sb-logo-light.png", "position": "band"}`
+Branding: every demo but `tour` (the first) declares `"brand": {"image": "../assets/sb-logo-light.png", "position": "band"}`
 with a `captionBand`, so the logo sits in the caption strip for the whole video and never over the
 app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
 Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
@@ -90,16 +90,16 @@ has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. In
   every XDG dir (natively; in the container HOME is the demo user's `/home/demo`);
 - `USER`/`LOGNAME` are `demo` and bash's prompt is `demo@devbox:~$`, wherever it runs;
 - `env.sh` in the root exports exactly this environment; `lib/stack.mjs` sources it, so a segment
-  can run `beaglectl` against the demo daemon (`await beaglectl('notice', 'post', ...)`);
+  can run `bctl` against the demo daemon (`await bctl('notice', 'post', ...)`);
 - `BEAGLETERM_INSTANCE=demo` and a run-unique `UID` give it its own socket namespace;
 - the SSH config and known_hosts it is given are empty files in that root, and the tour connects
   to no remote host;
-- the terminals' PATH starts with the root's `bin/`: the `beaglectl` built from this tree,
+- the terminals' PATH starts with the root's `bin/`: the `bctl` built from this tree,
   `show-images` (prints the two image cards) and `write-notes` (fills an editor overlay a line at a
-  time through `beaglectl editor write`, then saves it: an agent writing into what you see);
+  time through `bctl editor write`, then saves it: an agent writing into what you see);
 - the seeded `~/.config/htop/htoprc` shows process names only, so a recording never shows the
   recording host's command lines;
-- `/claude` runs the deterministic mock (`tests/playwright/fixtures/mock-claude.js`).
+- `/claude` runs the scripted stand-in agent (`lib/fake-agent.sh`).
 
 On exit it stops the daemon by its own instance (`SessionServer.dll --stop-local` under the same
 env), kills its two process groups, then reaps every process whose environment carries this run's
@@ -114,7 +114,7 @@ streamed command repeats a few lines across a reload).
 
 ## Write another video
 
-1. `mkdir scripts/demo-video/<name>/segments` and copy `tour/demo.json` as a start. Keep
+1. `mkdir scripts/demo-video/<name>/segments` and copy `survival/demo.json` as a start. Keep
    `setup` as it is; change `name`, the cards and the segments.
 2. A browser segment is `export default async (d) => { ... }`. `d.page` is already on the app
    (`"url"` in the segment, `http://127.0.0.1:5373/`); `d.mark(name)` stamps
@@ -175,6 +175,6 @@ slower machine moves the voice with the action. `await d.say('n3')` instead pace
 line. Keep `"optional": true` on narration so a host without edge-tts still assembles.
 
 Never record a real credential, hostname, user name or email. The container gives the box its
-names; agents on camera are deterministic stand-ins (`/claude` is the mock, `lib/` scripts fake
+names; agents on camera are deterministic stand-ins (`/claude` is `lib/fake-agent.sh`, `lib/` scripts fake
 the rest), and anything typed is the demo's own.
 

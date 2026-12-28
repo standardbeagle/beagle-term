@@ -31,12 +31,13 @@ public sealed class DrainHoldTests
         public readonly RecordingTransport Transport = new();
         public readonly ScriptedBridge Bridge = new();
         public readonly SessionTransportRegistry Registry = new();
-        public readonly ReplaceFlows Flows = new();
+        public readonly ReplaceFlows Flows;
         public readonly ProcessHandler Handler;
         public readonly Dictionary<string, Func<JsonElement, Task>> Routes = new();
 
-        public Rig()
+        public Rig(TimeProvider? time = null)
         {
+            Flows = new ReplaceFlows(time);
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             Registry.Register("sm-1", new LocalTransportConfig());
             Handler = new ProcessHandler(sender, new StubBridgeManager(Bridge), Registry) { Flows = Flows };
@@ -138,6 +139,86 @@ public sealed class DrainHoldTests
         Assert.Single(rig.Bridge.Sent);
         Assert.Equal(ReplaceFlowPhase.Continue, rig.Flows.PhaseOf("local"));
         Assert.Empty(rig.Flows.Held());
+    }
+
+    [Fact]
+    public async Task KeepingTheServer_WhileAHeldStartIsRefusedOnceMore_StartsItSoon_AndTheDrainStaysOver()
+    {
+        // "Keep older server" releases what is held and cancels the daemon's plan at the same time: the released start can
+        // reach the daemon first, and its refusal still names the plan.
+        var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var rig = new Rig(time);
+        rig.Bridge.Replies.Enqueue(Draining());
+        rig.Bridge.Replies.Enqueue(Draining());
+        rig.Bridge.Replies.Enqueue(null);
+        var phases = new ConcurrentQueue<ReplaceFlowPhase>();
+
+        var spawn = rig.SpawnAsync();
+        await rig.HeldAsync();
+        rig.Flows.Changed += (_, c) => { if (c.Flow is { } f) phases.Enqueue(f.Phase); };
+        rig.Flows.Cancel("local");
+
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!spawn.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            await Task.WhenAny(spawn, Task.Delay(10));
+            time.Advance(TimeSpan.FromSeconds(1));
+        }
+        await spawn.WaitAsync(TestTimeouts.Hang);
+        rig.Single("process:spawned");
+        Assert.Equal(ReplaceFlowPhase.Cancelled, rig.Flows.PhaseOf("local"));
+        Assert.DoesNotContain(ReplaceFlowPhase.Drain, phases);
+    }
+
+    [Fact]
+    public async Task StartNow_PressedWhileTheHeldStartIsBeingTriedAgain_IsNotLost()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var flows = new ReplaceFlows(time);
+        var held = flows.TryHold("h", "sd-1", new HeldRequest("process.spawn", "c", null, null, null))!;
+        var look = flows.WaitAsync(held, CancellationToken.None);
+        time.Advance(ReplaceFlows.RetryEvery + TimeSpan.FromSeconds(1));
+        Assert.Equal(HoldOutcome.Retry, await look.WaitAsync(TestTimeouts.Hang));
+
+        // It is on its way to the daemon now. The user presses the button; then the refusal comes back.
+        Assert.True(flows.StartNow("c"));
+        flows.StillHeld(held, "sd-1");
+        flows.Drain("h", "sd-1", 1, 0);
+
+        Assert.Equal(HoldOutcome.StartNow, await flows.WaitAsync(held, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        // Taken once: the wait after it is a new one.
+        Assert.False(flows.WaitAsync(held, CancellationToken.None).IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(ReplaceFlowPhase.Cancelled)]
+    [InlineData(ReplaceFlowPhase.Replace)]
+    [InlineData(ReplaceFlowPhase.Continue)]
+    public void ALateWordOfAnEndedDrain_DoesNotOpenItAgain_AndANewPlanDoes(ReplaceFlowPhase phase)
+    {
+        var flows = new ReplaceFlows(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        flows.Drain("h", "sd-1", 1, 0);
+        if (phase == ReplaceFlowPhase.Cancelled) flows.Cancel("h");
+        else flows.Replace("h");
+        if (phase == ReplaceFlowPhase.Continue) flows.Continue("h");
+
+        flows.Drain("h", "sd-1", 1, 0);
+        Assert.NotNull(flows.TryHold("h", "sd-1", new HeldRequest("process.spawn", "c", null, null, null)));
+        Assert.Equal(phase, flows.PhaseOf("h"));
+
+        flows.Drain("h", "sd-2", 1, 0);
+        Assert.Equal(ReplaceFlowPhase.Drain, flows.PhaseOf("h"));
+    }
+
+    [Fact]
+    public void AFailedReplace_WhoseDaemonGoesOnDraining_IsADrainAgain()
+    {
+        var flows = new ReplaceFlows(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        flows.Drain("h", "sd-1", 1, 0);
+        flows.Replace("h");
+        flows.Fail("h", "The host could not be reconnected after the update.");
+        flows.Drain("h", "sd-1", 1, 0);
+        Assert.Equal(ReplaceFlowPhase.Drain, flows.PhaseOf("h"));
     }
 
     [Fact]

@@ -29,9 +29,8 @@ one is reached.
    produced by the main output path.
 
 A kind with no loader renders as `Widget: <kind>` followed by the raw JSON. The TypeScript
-`WidgetKind` union in `types/terminal.ts` also lists `httpRequest`, `sqlResult`,
-`noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`
-and `metrics`. These have no loader and are not shipped widgets.
+`WidgetKind` union in `types/terminal.ts` also lists `sqlResult`, `noSqlResult`,
+`graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown` and `metrics`. These have no loader and are not shipped widgets.
 
 ## Plain widgets
 
@@ -40,7 +39,7 @@ A plain widget receives only `data` and cannot acquire a repository binding. Loa
 
 | Kind | Component | What it shows |
 |------|-----------|---------------|
-| `serverReady` | `ServerReadyWidget` | "Server Ready", the URL as a button that opens it in a new window, the port, and an optional framework badge |
+| `serverReady` | `ServerReadyWidget` | "Server Ready", the URL as a button that opens it in a browser or browser panel per setting (with the host's port forwarded), the port, and an optional framework badge |
 | `testResult` | `TestResultWidget` | "Tests Passed" / "Tests Failed", a pass/fail/skip bar, counts, optional duration and file |
 | `compilationError` | `CompilationErrorWidget` | One error: code, message, and `file:line:column` |
 | `buildResult` | `BuildResultWidget` | Success or failure banner with optional tool name and duration |
@@ -68,7 +67,7 @@ notification payloads (`src/BeagleTerm/Notifications/NotificationTypes.cs`).
 ## Session-bound git panels
 
 These need a repository binding and render only as a panel. Without one, `WidgetRenderer`
-shows "`<kind>` needs a repository -- open it as a panel."
+shows "`<kind>` needs a repository or project -- open it as a panel."
 
 | Kind | Component |
 |------|-----------|

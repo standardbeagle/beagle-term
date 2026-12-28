@@ -25,17 +25,20 @@ public sealed class FleetQueueControlTests : IDisposable
         foreach (var pid in _issued) ProcessTokens.Revoke(pid);
     }
 
+    /// <summary>Within its usual length, on any day the test is run.</summary>
+    private static readonly string AnHourAgo = DateTimeOffset.UtcNow.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>One queue with a running job and two waiters: one a false bottleneck (measuredSince), one a real shortage.</summary>
-    private static string Queue(string mineLabel = "p-nobody") => $$$"""
+    internal static string Queue(string mineLabel = "p-nobody") => $$$"""
         {"schema":1,"host":{"cores":8,"memMb":16384},
          "queues":[{"name":"default","budget":{"cores":4,"memMb":8192},"booked":{"cores":4,"memMb":4096},"free":{"cores":0,"memMb":4096},
            "probe":{"cores":1,"memMb":1024,"admitsNow":false,"bookedAdmitsNow":false,"measuredAdmitsNow":true},
            "measured":{"mode":"observe","freeCores":2.5,"freeMemMb":9000,"inUseMb":5000,"busyCores":1.5,"toComeMb":800,"toComeCores":0,"marginMb":1600,"margin":0.1,"closed":null},
-           "admitted":[{"id":"r-run","state":"running","command":"dotnet test --secret=NO","cores":4,"memMb":4096,"queuedAt":"2026-12-19T10:00:00Z","admittedAt":"2026-12-19T10:00:00Z",
-                        "predictedEndAt":"2099-01-01T00:00:00Z","toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
+           "admitted":[{"id":"r-run","state":"running","command":"dotnet test --secret=NO","cores":4,"memMb":4096,"queuedAt":"2026-12-19T10:00:00Z","admittedAt":"{{{AnHourAgo}}}",
+                        "predictedEndAt":"2099-01-01T00:00:00Z","predicted":{"memMb":1200,"cores":4,"wallSeconds":604800,"runs":12},"toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
            "waiting":[{"id":"w-false","state":"queued","command":"cargo build","cores":2,"memMb":2048,"position":1,"queuedAt":"2026-12-19T10:05:00Z",
                        "waitedSeconds":600,"priority":0,"measuredSince":"2026-12-19T10:06:00Z","startNowAt":null,"startNowBy":null,"waitingOn":null,
-                       "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
+                       "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420,"runs":12},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
                        "labels":{"kind":"build","repo":"proj-a","btproc":"{{{mineLabel}}}"}},
                       {"id":"w-short","state":"queued","command":"make","cores":2,"memMb":8192,"position":2,"queuedAt":"2026-12-19T10:07:00Z",
                        "waitedSeconds":480,"priority":-2,"measuredSince":null,"startNowAt":"2026-12-19T10:09:00Z","startNowBy":"user","waitingOn":"memory pressure",
@@ -151,6 +154,15 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(refusal, FleetQueueControl.Refusal(byWindow, force, mine));
 
     [Theory]
+    [InlineData(true, false, true, null)]
+    [InlineData(true, false, false, "force-required")]
+    [InlineData(true, true, false, null)]
+    [InlineData(false, true, true, "start-is-the-users")]
+    [InlineData(false, true, false, "not-yours")]
+    public void TheRule_OnlyTheUserStartsARunNow(bool byWindow, bool force, bool mine, string? refusal) =>
+        Assert.Equal(refusal, FleetQueueControl.StartRefusal(byWindow, force, mine));
+
+    [Theory]
     // byWindow, force, own, asked, the project now (null: unread), its waiters now ("?": unreported) → refusal
     [InlineData(true, false, false, -2, null, "", "force-required")]
     [InlineData(true, true, false, 5, null, "", null)]              // the user: anything, whatever it is now
@@ -188,8 +200,8 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(new[] { "prio", "w1", "-3", "--json" }, FleetQueueControl.PrioArgs("w1", -3));
         Assert.Equal(new[] { "prio", "--label", "repo=proj-a", "4", "--json" }, FleetQueueControl.ProjectPrioArgs("proj-a", 4));
         Assert.Equal(new[] { "prio", "--project", "proj-a", "4", "--json" }, FleetQueueControl.FleetRunProjectPrioArgs("proj-a", 4));
-        Assert.Equal("started now from BeagleTerm by the user", FleetQueueControl.CleanReason(null, byWindow: true));
-        Assert.Null(FleetQueueControl.CleanReason("$(rm -rf ~)", byWindow: true));
+        Assert.Equal("started now from BeagleTerm by the user", FleetQueueControl.CleanReason(null));
+        Assert.Null(FleetQueueControl.CleanReason("$(rm -rf ~)"));
         Assert.False(FleetQueueControl.ValidRepo("a=b"));
         Assert.False(FleetQueueControl.ValidRepo("a b"));
         Assert.True(FleetQueueControl.ValidRepo("beagle-term"));
@@ -238,7 +250,7 @@ public sealed class FleetQueueControlTests : IDisposable
     }
 
     [Fact]
-    public async Task AnAgent_StartsAndMovesItsOwnRun_NeverAnothers()
+    public async Task AnAgent_LowersItsOwnRun_NeverAnothers_AndRaisesOrStartsNone()
     {
         var mine = Terminal(out var minePid);
         var theirs = Terminal(out _);
@@ -252,12 +264,34 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 1 })));
         Assert.Empty(calls.Where(c => c[0] is "start-now" or "prio"));
 
-        await Call(h, NewPeer(), "fleet.startNow", new { allocationId = "w-false", callerToken = mine, reason = "tests are blocking the PR" });
-        Assert.Equal(new[] { "start-now", "w-false", "--reason", "tests are blocking the PR", "--json" }, calls.Single(c => c[0] == "start-now"));
-        await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 4, callerToken = mine });
-        Assert.Equal(new[] { "prio", "w-false", "4", "--json" }, calls.Single(c => c[0] == "prio"));
+        // Its own run or not, with whatever reason, and force is a window's word.
+        Assert.Equal("start-is-the-users", Reason(await Call(h, NewPeer(), "fleet.startNow",
+            new { allocationId = "w-false", callerToken = mine, reason = "tests are blocking the PR", force = "user" })));
+        Assert.DoesNotContain(calls, c => c[0] == "start-now");
+        await Call(h, NewWindow(), "fleet.startNow", new { allocationId = "w-false", reason = "the user said so", force = "user" });
+        Assert.Equal(new[] { "start-now", "w-false", "--reason", "the user said so", "--json" }, calls.Single(c => c[0] == "start-now"));
+        await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = -4, callerToken = mine });
+        Assert.Equal(new[] { "prio", "w-false", "-4", "--json" }, calls.Single(c => c[0] == "prio"));
         Assert.Equal("bad-request", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 12, callerToken = mine })));
+        // Raising is the user's, its own run or not, and force is a window's word.
+        Assert.Equal("not-lower", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 1, callerToken = mine, force = "user" })));
+        Assert.Single(calls, c => c[0] == "prio");
+        await Call(h, NewWindow(), "fleet.prio", new { allocationId = "w-false", priority = 4, force = "user" });
+        Assert.Equal(new[] { "prio", "w-false", "4", "--json" }, calls.Last(c => c[0] == "prio"));
     }
+
+    [Theory]
+    // byWindow, force, mine, asked, the run's now (null: unread) → refusal
+    [InlineData(true, true, false, 9, null, null)]
+    [InlineData(true, false, false, -1, 0, "force-required")]
+    [InlineData(false, false, true, 1, 0, "not-lower")]
+    [InlineData(false, false, true, 0, -5, "not-lower")]     // the user lowered it: 0 is a raise
+    [InlineData(false, false, true, 3, 5, null)]
+    [InlineData(false, false, true, 0, 0, null)]
+    [InlineData(false, false, true, -9, null, "priority-unknown")]
+    [InlineData(false, true, false, -9, 0, "not-yours")]
+    public void OnlyTheUserRaisesARun(bool byWindow, bool force, bool mine, int asked, int? now, string? refusal) =>
+        Assert.Equal(refusal, FleetQueueControl.PrioRefusal(byWindow, force, mine, asked, now));
 
     [Fact]
     public async Task ProjectPrio_MovesEveryWaiter_OnEveryMachine_AndTheHubKeepsItForFutureRuns()
@@ -341,6 +375,30 @@ public sealed class FleetQueueControlTests : IDisposable
         var token = Terminal(out var pid);
         using var rig = await HubRig.New(_live, () => QueueAt(0, pid), () => "", calls);
         Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-b", priority = -9, callerToken = token })));
+        await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = token });
+        Assert.Equal(2, rig.Sent(calls).Count);
+    }
+
+    /// <summary>The same waiter without a project label, started in a folder that has the project's name.</summary>
+    private static string InAFolderOfThatName(int waiting, string btproc = "p-nobody") => QueueAt(waiting, btproc)
+        .Replace("\"labels\":{\"kind\":\"build\",\"repo\":\"proj-a\",", "\"projectRoot\":\"/srv/proj-a\",\"labels\":{\"kind\":\"build\",");
+
+    [Fact]
+    public async Task ARunInAFolderNamedLikeAProject_IsNoRunOfThatProject()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var token = Terminal(out var pid);
+        using var rig = await HubRig.New(_live, () => InAFolderOfThatName(-5, pid), () => "", calls);
+        var run = rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "w-false");
+        Assert.Equal(("proj-a", (bool?)true), (run.Repo, run.RepoIsFolder));
+        Assert.Null(rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "r-run").RepoIsFolder);
+        Assert.Contains("\"repoIsFolder\":true", JsonSerializer.Serialize(run, JsonRpcProtocol.SerializerOptions));
+
+        // Its starter has no say over the project ...
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -9, callerToken = token })));
+        Assert.Empty(rig.Sent(calls));
+        // ... and its -5, which a change of the project never reaches, does not make 0 a raise for the project.
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
         await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = token });
         Assert.Equal(2, rig.Sent(calls).Count);
     }
@@ -434,6 +492,7 @@ public sealed class FleetQueueControlTests : IDisposable
     {
         private readonly TestTempDir _dir = TestTempDir.Create("queue-hub");
         private FleetAllocations _alloc = null!;
+        internal FleetAllocations Allocations => _alloc;
         internal FleetRpcHandler Handler { get; private set; } = null!;
 
         internal static async Task<HubRig> New(HashSet<string> live, Func<string> queue, Func<string?> priorities, List<IReadOnlyList<string>> calls)

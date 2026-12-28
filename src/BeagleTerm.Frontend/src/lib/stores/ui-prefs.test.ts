@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { handlers, mockSend } = vi.hoisted(() => ({
+const { handlers, mockSend, linkListeners, linkState } = vi.hoisted(() => ({
+  linkState: { status: 'connected' },
+  linkListeners: new Set<(change: { status: string }) => void>(),
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
@@ -11,7 +13,11 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
   },
-  onConnectionChange: () => () => {},
+  onConnectionChange: (listener: (change: { status: string }) => void) => {
+    linkListeners.add(listener);
+    return () => linkListeners.delete(listener);
+  },
+  getConnectionStatus: () => linkState.status,
   discardQueued: () => {}
 }));
 
@@ -34,6 +40,13 @@ function requestFor(key: string): string {
   return call![1].correlationId as string;
 }
 
+function link(status: string) {
+  linkState.status = status;
+  for (const l of [...linkListeners]) l({ status });
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 const KEYS = ['sidebar.width', 'sidebar.collapsed'];
 
 beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
@@ -41,6 +54,7 @@ beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
 afterEach(() => {
   handlers.clear();
   mockSend.mockReset();
+  linkState.status = 'connected';
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -56,6 +70,60 @@ describe('loadUiPrefs', () => {
     await expect(done).resolves.toBe(true);
     expect(values).toEqual([['sidebar.width', '250'], ['sidebar.collapsed', null]]);
     expect(inFlightCount()).toBe(0);
+  });
+
+  it('a link that drops during the load is waited out, and the key asked for again', async () => {
+    const values: Array<[string, string | null]> = [];
+    const listening = linkListeners.size;
+    const done = loadUiPrefs(['sidebar.width'], (k, v) => values.push([k, v]), { signal: new AbortController().signal, label: 't' });
+    link('disconnected');
+    await settle();
+    expect(mockSend.mock.calls.filter((c) => c[0] === 'ui:pref:get')).toHaveLength(1);
+
+    mockSend.mockClear();
+    link('connected');
+    await settle();
+    deliver('ui:pref:value', { correlationId: requestFor('sidebar.width'), key: 'sidebar.width', value: '250' });
+    await expect(done).resolves.toBe(true);
+    expect(values).toEqual([['sidebar.width', '250']]);
+    expect(linkListeners.size).toBe(listening);
+  });
+
+  it('a load begun while the link is down outlives its deadline, and the key is asked for again when it is up', async () => {
+    vi.useFakeTimers();
+    link('connecting');
+    const values: Array<[string, string | null]> = [];
+    const done = loadUiPrefs(['sidebar.width'], (k, v) => values.push([k, v]), { signal: new AbortController().signal, label: 't' });
+    await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS + 1);
+
+    mockSend.mockClear();
+    link('connected');
+    await vi.advanceTimersByTimeAsync(0);
+    deliver('ui:pref:value', { correlationId: requestFor('sidebar.width'), key: 'sidebar.width', value: '250' });
+    await expect(done).resolves.toBe(true);
+    expect(values).toEqual([['sidebar.width', '250']]);
+  });
+
+  it('a link that came up only during the wait is asked again too: what was sent before may be lost', async () => {
+    vi.useFakeTimers();
+    link('connecting');
+    const done = loadUiPrefs(['sidebar.width'], () => {}, { signal: new AbortController().signal, label: 't' });
+    link('connected');
+    mockSend.mockClear();
+    await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS + 1);
+    deliver('ui:pref:value', { correlationId: requestFor('sidebar.width'), key: 'sidebar.width', value: '250' });
+    await expect(done).resolves.toBe(true);
+  });
+
+  it('stops waiting for the link when the caller goes', async () => {
+    const listening = linkListeners.size;
+    const lifetime = new AbortController();
+    const done = loadUiPrefs(['sidebar.width'], () => { throw new Error('nothing to apply'); }, { signal: lifetime.signal, label: 't' });
+    link('disconnected');
+    await settle();
+    lifetime.abort();
+    await expect(done).resolves.toBe(false);
+    expect(linkListeners.size).toBe(listening);
   });
 
   it("never takes another request's answer for its own", async () => {

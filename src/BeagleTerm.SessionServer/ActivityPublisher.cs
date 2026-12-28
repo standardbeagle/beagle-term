@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, System.Text.Json.Nodes.JsonObject? Remote, bool Service, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -100,6 +100,14 @@ internal sealed class ActivityPublisher : IDisposable
     {
         lock (_turnsLock) return _turns.TryGetValue(processId, out var t) && !t.SinceUnknown ? t.WorkingSince : null;
     }
+
+    /// <summary>
+    /// When the process entered <paramref name="state"/>, for the listing and the push (unix ms, <c>stateSince</c>); null
+    /// when nobody knows (<see cref="Capabilities.ProjectView.ActivityLedger"/>), or when the tick has yet to see it in
+    /// that state. A client keeps the time it had for the same state then, and never makes one up as if it were known.
+    /// </summary>
+    internal long? StateSince(string processId, string state) =>
+        Ledger?.Get(processId) is { StateSince: { } since } totals && totals.State == state ? WireMs(since) : null;
 
     private sealed class Turn
     {
@@ -265,7 +273,7 @@ internal sealed class ActivityPublisher : IDisposable
     }
 
     /// <summary>Follows one verdict through the turn it belongs to; the process's unread outcome after it.</summary>
-    internal TurnOutcome? TrackTurn(string processId, ActivityClassifier.Verdict verdict, DateTime now)
+    internal TurnOutcome? TrackTurn(string processId, ActivityClassifier.Verdict verdict, DateTime now, bool service = false)
     {
         lock (_turnsLock)
         {
@@ -300,6 +308,7 @@ internal sealed class ActivityPublisher : IDisposable
                     turn.SinceUnknown = false;
                     break;
             }
+            if (service) turn.Outcome = null; // also one from before it was a service
             return turn.Outcome;
         }
     }
@@ -374,7 +383,7 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
-                var outcome = TrackTurn(id, verdict, now);
+                var outcome = TrackTurn(id, verdict, now, process.StaysOn);
                 // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
                 var attention = _waits.Observe(id, verdict, answers, now);
                 // How the terminal's time goes, by state, for the project view (ActivityLedger).
@@ -388,7 +397,7 @@ internal sealed class ActivityPublisher : IDisposable
                 }
                 EmitChanges(process, verdict, outcome);
                 // A terminal whose own word is missing or stale may get a model's guess from its screen (off the tick).
-                try { Summarizer?.Observe(process, verdict, now); }
+                try { if (!process.IsService) Summarizer?.Observe(process, verdict, now); }
                 catch (Exception ex) { ServerLog.Log($"state summary observe failed: {ex.GetType().Name}"); }
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
@@ -399,6 +408,8 @@ internal sealed class ActivityPublisher : IDisposable
                 var had = _sent.TryGetValue(id, out var previous);
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
+                // A silence of the other computer, or its end, is news whatever the program says.
+                var remote = process.RemoteLink;
                 // What it is called is part of the record: a rename, or a title the agent sets, is news on its own.
                 var name = _processes.TerminalNameOf(process);
                 // Who holds it (ProcessHolding): a window refused it ("held in another window") is told when that ends.
@@ -413,18 +424,19 @@ internal sealed class ActivityPublisher : IDisposable
                 // Is it stuck, and on what (ActivityWhy): decided once here for every window, kept for the listings.
                 var why = _processes.WhyOf(process, verdict, quiet, now);
                 process.LastWhy = why;
+                var service = process.StaysOn;
                 // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
                 // it is kept as it was, so the next comparison is against what the window was told.
                 if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && ActivityWhy.SameShown(previous.Why, why, now);
+                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && previous.Service == service && ReferenceEquals(previous.Remote, remote) && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
-                    && place.Project is null && place.Folder is null && attention is null && mail is null or 0) continue;
+                    && place.Project is null && place.Folder is null && attention is null && remote is null && mail is null or 0) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -436,7 +448,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, remote, service, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -447,6 +459,8 @@ internal sealed class ActivityPublisher : IDisposable
                     held,
                     holderClientId,
                     sessionManagerId = process.Model.SessionManagerId,
+                    // A program that stays on (ManagedProcess.StaysOn), which a client lists with the services.
+                    service,
                     state = verdict.State,
                     // "background": the turn is over and the agent waits on work it started, which will
                     // wake it (ActivityClassifier.HoldForBackground). Still working — never "finished".
@@ -487,6 +501,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+                    // When it entered `state`; null when nobody knows.
+                    stateSince = StateSince(id, verdict.State),
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,
@@ -498,6 +514,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // feed has ended (its screen kept). Absent for every other terminal.
                     @readonly = process.IsReadOnly ? true : (bool?)null,
                     ended = ended ? true : (bool?)null,
+                    // A terminal on another computer: how its link is (ManagedProcess.RemoteLink). Absent for every other.
+                    remote,
                     // The program's own status badges (ProcessBadges): bounded, sanitized display text; a
                     // badge with an action is pressable (process.pressBadge). Never an attention state.
                     badges = ProcessBadges.Wire(surface.Badges),

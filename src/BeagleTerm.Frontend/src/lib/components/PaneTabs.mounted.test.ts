@@ -35,7 +35,8 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 }));
 vi.mock('$lib/stores/panel-views.svelte', () => ({
   panelsOfPane: () => h.panels,
-  closePanelView: h.closePanelView
+  closePanelView: h.closePanelView,
+  opensBeside: (s: { carrier?: string }) => s.carrier === 'prompt'
 }));
 vi.mock('$lib/stores/pane-tab-peel', () => ({
   cliCanLeave: (id: string) => h.processes.find((p) => p.id === id)?.cliRole !== 'cli',
@@ -115,6 +116,33 @@ describe('PaneTabs', () => {
     const cliView = el.querySelector('[data-testid="pane-cli-view"]')!;
     expect(cliView.hasAttribute('inert')).toBe(true);
     expect(cliView.querySelector('[data-testid="the-cli"]')).not.toBeNull();
+  });
+
+  it('a table made at the prompt gets a pane of its own beside it, once; narrow, it is a tab', async () => {
+    const tableKey = surfaceTabKey('proc-1', 'tbl');
+    h.panels = [{ kind: 'surface', key: tableKey, title: 'Get-Process', surface: { id: 'tbl', state: 'fresh', carrier: 'prompt' } }];
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900);
+    try {
+      render();
+      await Promise.resolve();
+      expect(h.peelTab).toHaveBeenCalledExactlyOnceWith('d1', 'tile-1', tableKey);
+
+      // Put back as a tab, it stays one: it is not new to the pane.
+      await unmount(mounted!);
+      render();
+      await Promise.resolve();
+      expect(h.peelTab).toHaveBeenCalledTimes(1);
+
+      await unmount(mounted!);
+      paneTabs.reset();
+      width.mockReturnValue(500);
+      const el = render();
+      await Promise.resolve();
+      expect(h.peelTab).toHaveBeenCalledTimes(1);
+      expect(tabs(el)[1].getAttribute('aria-selected')).toBe('true');
+    } finally {
+      width.mockRestore();
+    }
   });
 
   it('one click switches; arrows move between tabs', () => {

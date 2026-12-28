@@ -1185,9 +1185,17 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var cookie = SignIn();
         var (id, link) = await Begin(cookie);
         var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _answer = offset => offset >= 4 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset =>
+        {
+            if (offset < 4 * Slice) return Task.FromResult<HostFileSlice?>(null);
+            asked.TrySetResult();
+            return gate.Task;
+        };
         using var first = await Start(link, cookie);
         await Handed(id, first, 4 * Slice);
+        // The first connection waits at the gate: one that asks only after the file is another one is rightly ended.
+        await asked.Task.WaitAsync(TestTimeouts.HangToken().Token);
         _answer = null;
         (_version, _identity) = ("v2", "file-2");
         using var second = await Resume(link, cookie, first.Headers.ETag!.ToString(), range, "If-Match");

@@ -81,3 +81,31 @@ machine "Rail" {
 }
 
 invariant "a-host-that-is-back-is-listed" "not (host is Back and question is None and again in (NotAsked, Answered) and rail in (Nothing, Unreachable))"
+
+variant "unprotected" expect="a-host-that-is-back-is-listed" description="any answer is applied, and a question that is out stands in for a new one" {
+    change "Host.hearGone" {
+        description "the page hears that the host is disconnected; its question is still out"
+    }
+    remove "Host.hearGone" "effect" instance="question" from="Out"
+    change "Host.comeBack" "requires" from="question in (Forgotten, None)" to="question is None"
+    add "Host" {
+        action "comeBackEarly" environment=#true description="the host is connected again before the old answer came: a question is out, so the page does not ask" {
+            move from="Gone" to="Back"
+            roles "host"
+            requires "question is Out" bound=#true
+        }
+    }
+    remove "Question.Forgotten"
+    remove "Question.refuseLate"
+    add "Again.answer" {
+        requires "rail is Nothing" bound=#true
+    }
+    add "Again" {
+        action "answerOver" environment=#true description="the host's desktops, over the refusal" {
+            move from="Asked" to="Answered"
+            roles "host"
+            requires "rail is Unreachable" bound=#true
+            effect instance="rail" from="Unreachable" to="Listed"
+        }
+    }
+}

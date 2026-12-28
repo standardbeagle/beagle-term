@@ -27,6 +27,11 @@ const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
+const openedNode = vi.hoisted(() => vi.fn());
+vi.mock('$lib/utils/rail-open', async (actual) => {
+  const real = await actual<typeof import('$lib/utils/rail-open')>();
+  return { ...real, openNode: (...args: Parameters<typeof real.openNode>) => { openedNode(...args); real.openNode(...args); } };
+});
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
   on: (type: string, handler: (payload: unknown) => void) => {
@@ -41,7 +46,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 import axe from 'axe-core';
-import InboxLens from './InboxLens.svelte';
+import InboxLens, { actLabel, sameWay } from './InboxLens.svelte';
 import { askNavView } from '$lib/stores/view-nav';
 import { posts } from '$lib/stores/posts.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -51,6 +56,8 @@ import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
+import { needsYou } from '$lib/stores/needs-you.svelte';
+import { waitKey, type NeedsYouList, type Wait } from '$lib/utils/needs-you-list';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -103,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  needsYou.provide(null);
   vi.restoreAllMocks();
   if (mounted) unmount(mounted);
   mounted = null;
@@ -122,6 +130,28 @@ describe('the Inbox lens (spec v11 §3)', () => {
     await render();
     expect(host!.querySelector('[data-testid="inbox-zero"]')?.textContent).toContain('Inbox zero');
     expect(host!.querySelector('section')).toBeNull();
+  });
+
+  it('lists what was put off below everything, opens it, and wakes it', async () => {
+    const wire = (id: string, extra: object) => ({
+      id, projectKey: 'folder:/w/app', projectName: 'app', kind: 'action', severity: 'info', title: `Which ${id}?`, state: 'open',
+      from: { processId: 'p-agent', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      question: { options: [{ id: 'a', label: 'A' }], recommended: [], multiple: false, freeText: true }, answerable: true,
+      readAt: '2026-12-01T09:10:00Z', cleared: true, needsYou: false, snoozable: true, ...extra
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm-1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    for (const p of [wire('later', { snoozedUntil: '2099-12-02T09:00:00Z' }), wire('soon', { snoozedUntil: '2099-12-01T18:00:00Z' })])
+      posts.changed({ sessionManagerId: 'sm-1', post: p });
+    await render();
+    const items = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="inbox-snoozed-item"]')];
+    expect(host!.querySelector('[data-testid="inbox-needs"]')).toBeNull();
+    expect(items().map((i) => i.querySelector('.open')?.textContent)).toEqual(['Which soon?', 'Which later?']);
+    expect(items()[0].querySelector('.back')?.textContent).toMatch(/\d/);
+
+    items()[0].querySelector<HTMLButtonElement>('[data-testid="inbox-wake"]')!.click();
+    await settle();
+    expect(sent('post:snooze')).toEqual([expect.objectContaining({ ids: ['soon'], until: null })]);
+    expect(items()).toHaveLength(1);
   });
 
   it('a credential is a status-only card: the dialog answers it, the card never does', async () => {
@@ -225,6 +255,66 @@ describe('the Inbox lens (spec v11 §3)', () => {
   });
 });
 
+describe('what only a daemon lists', () => {
+  const planned: Wait = (() => {
+    const item: Wait['item'] = { kind: 'question', title: 'Keep the old columns?', since: Date.now() - 60_000, key: 'repo:/w/web', project: 'web', projectKey: 'local:local|/w/web',
+      guess: false, noticeId: null, surfaceId: null, itemId: 'b1', number: null, url: null, readAt: null, owner: null, hostKey: 'local', hostLabel: 'local' };
+    return { item, question: { kind: 'listed', key: 'listed:local:b1', since: item.since, title: item.title, asker: null, where: 'web', group: null, item } };
+  })();
+  const given = (list: NeedsYouList) => needsYou.provide({ list: () => list, refresh: async () => {} });
+
+  it('has a card that says what it is and where, with one button that goes there and an X', async () => {
+    given({ waits: [planned], total: 1, hidden: [] });
+    await render();
+    const c = card('listed:local:b1')!;
+    expect(c.closest('section')?.getAttribute('aria-labelledby')).toBe('inbox-sec-needs');
+    for (const said of ['Keep the old columns?', 'question in a plan', 'web']) expect(c.textContent).toContain(said);
+    expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['', 'Answer']);
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('1');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')).toBeNull();
+  });
+
+  it('is counted also where its host counts more than it lists, and that is said', async () => {
+    given({ waits: [planned], total: 4, hidden: [] });
+    await render();
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('4');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')?.textContent).toBe('3 more have waited less long and are not listed here.');
+  });
+
+  it('is put away with its X without an answer, is told of, and comes back', async () => {
+    needsYou.provide({ list: () => {
+      const away = clearedAsks.has(waitKey(planned));
+      return { waits: away ? [] : [planned], total: away ? 0 : 1, hidden: away ? [planned] : [] };
+    }, refresh: async () => {} });
+    await render();
+    mockSend.mockClear();
+    card('listed:local:b1')!.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!.click();
+    await settle();
+    expect(card('listed:local:b1')).toBeNull();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="inbox-hidden"]')?.textContent).toContain('1 hidden here, still open.');
+    expect(host!.querySelector('[data-testid="inbox-zero"]')?.textContent).toContain('Nothing else needs you.');
+    host!.querySelector<HTMLButtonElement>('[data-testid="inbox-show-hidden"]')!.click();
+    await settle();
+    expect(card('listed:local:b1')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="inbox-hidden"]')).toBeNull();
+  });
+});
+
+describe('a button names what it opens', () => {
+  const ref = { to: 'process', desktopId: 'dA', processId: 'p1' } as const;
+  it('the terminal, the chat, and Answer for a question', () => {
+    expect(actLabel({ act: 'open', ref })).toBe('Open the terminal');
+    expect(actLabel({ act: 'open', ref: { to: 'chat', desktopId: 'dA', provider: 'claude', slotId: 's', ownerProcessId: null } })).toBe('Open the chat');
+    expect(actLabel({ act: 'open-notices', windowKey: 'w', noticeId: 'n', asks: true })).toBe('Answer');
+    expect(actLabel({ act: 'open-notices', windowKey: 'w', noticeId: 'n' })).toBe('Read');
+  });
+  it('and two that lead to one place are one button', () => {
+    expect(sameWay({ act: 'go-terminal', ref }, { act: 'open', ref })).toBe(true);
+    expect(sameWay({ act: 'take-over', interruptionId: 'i' }, { act: 'open', ref })).toBe(false);
+  });
+});
+
 describe('the Inbox from the keyboard', () => {
   const onRow = () => (document.activeElement as HTMLElement | null)?.dataset.inboxKey ?? null;
   const ask = async (command: string) => {
@@ -264,7 +354,7 @@ describe('the Inbox from the keyboard', () => {
 
   it.each([
     ['on the desktop that shows it', 'asker', undefined, 'dB'],
-    ['or says there is none', 'closed', '"Which one?" has no terminal on an open desktop', 'dA']
+    ['or says there is none', 'closed', '"Which one?": It is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.', 'dA']
   ])("a question's terminal is its asker's, %s", async (_name, asker, said, active) => {
     desktopStore.cleanup();
     desktopStore.initialize();
@@ -284,6 +374,39 @@ describe('the Inbox from the keyboard', () => {
       await render();
       await ask('open');
       expect(await ask('terminal')).toBe(said);
+      expect(desktopStore.activeDesktopId).toBe(active);
+      // From a question's own row: another question of that terminal must not come up instead of the terminal.
+      if (!said) expect(openedNode).toHaveBeenLastCalledWith(expect.anything(), undefined, { ask: false });
+    } finally {
+      where.mockRestore();
+    }
+  });
+
+  it.each([
+    ['goes to the terminal a notice is about, not to its asker\'s', 'other', undefined, 'dB'],
+    ['says so when the terminal it is about is gone', 'gone', '"Press a key there": “neon” is on no desktop', 'dA']
+  ])('%s', async (_name, about, said, active) => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [
+        { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: null, processes: [], attachments: [] },
+        { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: null, processes: [], attachments: [] }
+      ]
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    const where = vi.spyOn(desktopStore, 'locateDaemonProcessPane').mockImplementation((id) =>
+      id === 'asker' ? { desktopId: 'dA', processId: 'tile-a' } : id === 'other' ? { desktopId: 'dB', processId: 'tile-b' } : undefined);
+    posts.changed({ sessionManagerId: 'sm1', notice: {
+      id: 'n', projectKey: 'origin:github.com/acme/docs', projectName: 'docs', kind: 'action', severity: 'info', title: 'Press a key there', actions: [],
+      from: { processId: 'asker', name: 'claude', agent: 'claude' }, terminal: { processId: about, name: 'neon' },
+      createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null } });
+    try {
+      await render();
+      await ask('open');
+      const answer = await ask('terminal');
+      if (said) expect(answer).toContain(said);
+      else expect(answer).toBeUndefined();
       expect(desktopStore.activeDesktopId).toBe(active);
     } finally {
       where.mockRestore();
@@ -311,6 +434,67 @@ describe('the Inbox from the keyboard', () => {
     await settle();
     expect([card('auth:a3'), card('auth:a4'), !!card('auth:a5')]).toEqual([null, null, true]);
     expect(mockSend.mock.calls.filter(([t]) => String(t).startsWith('auth:'))).toEqual([]);
+  });
+
+  it('a message under To review that opening does not settle has an X as well', async () => {
+    needsYou.provide({ list: () => ({ waits: [], total: 0, hidden: [] }), refresh: async () => {} });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    emit('post:changed', { sessionManagerId: 'sm1', post: {
+      id: 'n1', projectKey: 'repo:/w/web', projectName: 'web', kind: 'action', severity: 'error', title: 'The nightly crashed', body: null, actions: [],
+      from: { processId: 'p1', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      readAt: null, cleared: false, state: 'open', answerable: true, replyable: true
+    } });
+    await render();
+    const row = card('project-notice:n1')!;
+    expect(row.closest('[data-testid="inbox-review"]')).not.toBeNull();
+    row.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!.click();
+    await settle();
+    expect(card('project-notice:n1')).toBeNull();
+  });
+
+  describe('Dismiss all under To review', () => {
+    const wire = (id: string, extra: object = {}) => ({
+      id, projectKey: 'host:', projectName: 'this machine', kind: 'update', severity: 'error', demand: 'outcome', title: `The service ${id} was added`, body: null, actions: [],
+      from: { processId: null, name: 'BeagleTerm', agent: null }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      readAt: null, cleared: false, waits: 'none', state: 'open', answerable: false, ...extra
+    });
+    const push = (post: object) => emit('post:changed', { sessionManagerId: 'sm1', post });
+    const all = () => host!.querySelector<HTMLButtonElement>('[data-testid="inbox-dismiss-all"]');
+    beforeEach(() => {
+      needsYou.provide({ list: () => ({ waits: [], total: 0, hidden: [] }), refresh: async () => {} });
+      sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    });
+
+    it('says how many, takes the listed notices that only inform, and leaves the rest and what comes after', async () => {
+      push(wire('a'));
+      push(wire('b'));
+      push(wire('todo', { kind: 'action', demand: null, title: 'The nightly crashed', replyable: true }));
+      push(wire('ask', { kind: 'action', demand: null, title: 'Which one?', question: { options: [{ id: 'a', label: 'A' }], recommended: [], multiple: false, freeText: true }, answerable: true, waits: 'new' }));
+      await render();
+      expect(all()?.textContent?.trim()).toBe('Dismiss all 2');
+      expect(all()?.title).toMatch(/questions.*stay/i);
+      all()!.focus();
+      all()!.click();
+      push(wire('late'));
+      await settle();
+      expect([card('project-notice:a'), card('project-notice:b')]).toEqual([null, null]);
+      expect(!!card('project-notice:late') && !!card('project-notice:todo') && !!card('project-notice:ask')).toBe(true);
+      // The keyboard stays with the list, not with a button that now means the late one.
+      expect(document.activeElement).not.toBe(all());
+      expect(host!.contains(document.activeElement)).toBe(true);
+      expect(sent('post:dismiss')).toEqual([]);
+
+      posts.dismissedAll!.undo!();
+      await settle();
+      expect(all()?.textContent?.trim()).toBe('Dismiss all 3');
+    });
+
+    it('is not there when nothing listed only informs', async () => {
+      push(wire('todo', { kind: 'action', demand: null, title: 'The nightly crashed', replyable: true }));
+      await render();
+      expect(host!.querySelector('[data-testid="inbox-review"]')).not.toBeNull();
+      expect(all()).toBeNull();
+    });
   });
 
   it('lists the terminals the user ignores, and Stop ignoring asks the daemon that runs it', async () => {

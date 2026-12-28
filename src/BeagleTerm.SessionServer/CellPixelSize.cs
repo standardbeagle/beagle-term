@@ -47,7 +47,7 @@ internal readonly record struct CellPixelSize(double Width, double Height)
 /// Resizes a PTY, with its pixel size when one is known. On Unix a Porta.Pty connection is resized by
 /// our own <c>TIOCSWINSZ</c> on its master (the single ioctl Porta issues, so the program still gets
 /// exactly one SIGWINCH), for two reasons: Porta's <c>Resize(cols, rows)</c> sets the pixel fields to
-/// zero, and in 2.2.4 it uses the raw descriptor number even after the connection is disposed, so a
+/// zero, and up to 2.2.6 it uses the raw descriptor number even after the connection is disposed, so a
 /// late resize lands on whatever terminal reused that number (it measured EBADF here, and resized the
 /// next terminal upstream: tomlm/Porta.Pty#38, open). Ours runs only while holding a reference on
 /// Porta's own descriptor (<see cref="PortaDescriptor"/>), which its close waits for, and throws

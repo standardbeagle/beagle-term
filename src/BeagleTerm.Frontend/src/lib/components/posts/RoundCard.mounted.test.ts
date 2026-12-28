@@ -31,6 +31,7 @@ vi.mock('$lib/stores/messages', () => ({
 import { mount, unmount, flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import RoundCard from './RoundCard.svelte';
+import { resetPostDrafts } from '$lib/stores/post-drafts';
 import { ARMING_MS, parseRound } from '$lib/utils/post-round';
 import type { Post } from '$lib/stores/posts.svelte';
 
@@ -55,6 +56,7 @@ const pass = (ms: number) => { vi.advanceTimersByTime(ms); flushSync(); };
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetPostDrafts();
   current.set('post', post());
   host = document.body.appendChild(document.createElement('div'));
   card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
@@ -90,5 +92,79 @@ describe('RoundCard arming', () => {
     expect(send().disabled).toBe(true);
     pass(ARMING_MS + 50);
     expect(send().disabled).toBe(false);
+  });
+
+  it('opened again after Esc, it has what was filled in, and Send waits again', async () => {
+    const chosen = () => host.querySelector('[data-option="ship"]')!.getAttribute('aria-pressed') ?? host.querySelector('[data-option="ship"]')!.className;
+    const before = chosen();
+    pick();
+    const picked = chosen();
+    expect(picked).not.toBe(before);
+    await unmount(card);
+    card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
+    flushSync();
+    expect(chosen()).toBe(picked);
+    expect(send().disabled).toBe(true);
+    pass(ARMING_MS + 50);
+    expect(send().disabled).toBe(false);
+  });
+
+  it('a choice the program took away does not come back with the option', async () => {
+    const without = () => {
+      const p = post();
+      const round = p.round as unknown as { questions: { options: unknown[] }[] };
+      round.questions[0].options = [options[1], { id: 'later', label: 'Later' }];
+      return p;
+    };
+    pick();
+    update(without());
+    await unmount(card);
+    current.set('post', post());
+    card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
+    flushSync();
+    pass(ARMING_MS + 50);
+    expect(send().disabled).toBe(true);
+  });
+});
+
+describe("RoundCard's own words", () => {
+  it('words neither take away the recommended option the user chose nor choose one', () => {
+    const p = post();
+    p.round = parseRound({
+      protocol: 'question', id: 'q_1', state: 'open',
+      questions: [{ id: 'a', kind: 'choice', prompt: 'Ship it now?', options, recommended: ['ship'], freeText: true, min: 1, max: 1, required: true }]
+    }) as never;
+    update(p);
+    const words = () => host.querySelector<HTMLTextAreaElement>('[data-testid="post-round-text"]')!;
+    const write = (t: string) => { words().value = t; words().dispatchEvent(new Event('input', { bubbles: true })); flushSync(); };
+    const chosen = () => [...host.querySelectorAll('[data-option][aria-checked="true"]')].map((el) => el.getAttribute('data-option'));
+    write('after lunch');
+    expect(chosen()).toEqual([]);
+    write('');
+    expect(chosen()).toEqual([]);
+    pick();
+    write('after lunch');
+    expect(chosen()).toEqual(['ship']);
+  });
+});
+
+describe("RoundCard's own words beside options", () => {
+  const ask = (kind: string, required: boolean) => {
+    const p = post();
+    p.round = parseRound({
+      protocol: 'question', id: 'q_1', state: 'open',
+      questions: [{ id: 'a', kind, prompt: 'Ship it now?', options, freeText: true, min: required ? 1 : 0, max: 1, required }]
+    }) as never;
+    update(p);
+    return [...host.querySelectorAll('[data-testid="optional-mark"]')].map((m) => m.parentElement!.textContent!.replace(/\s+/g, ' ').trim());
+  };
+
+  it('a question that must be answered marks only its words as optional', () => {
+    expect(ask('choice', true)).toEqual(['Something else, or anything to add Optional']);
+    expect(ask('multi', true)).toEqual(['Anything to add Optional']);
+  });
+
+  it('a question that may be left empty says so once, at its title', () => {
+    expect(ask('choice', false)).toEqual(['Ship it now? Optional']);
   });
 });

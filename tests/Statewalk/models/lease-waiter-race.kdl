@@ -102,3 +102,10 @@ machine "Renew" {
 
 invariant "renewed-not-dropped" "count(Renew, Lost) == 0"
 invariant "renewed-not-cut-short" "not (r1 is Polling and l1 is Short)"
+
+variant "unprotected" expect="deadlock renewed-not-cut-short renewed-not-dropped" description="no waiter lock: the renew runs between the cleanup's untie and its shorten" {
+    remove "Renew.TooLate"
+    change "Renew.renewSent" "requires" from="c1 in (Idle, Done) and l1 in (Full, Short)" to="c1 in (Idle, Holding, Done) and l1 in (Full, Short)"
+    remove "Renew.renewTooLate"
+    change "Renew.renewBlocked" "requires" from="c1 is Holding" to="c1 is Holding and not (c1 is Holding)"
+}

@@ -58,6 +58,8 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 	var reply struct {
 		Events   []json.RawMessage `json:"events"`
 		NeedsAck bool              `json:"needsAck"`
+		Snoozed  string            `json:"snoozedUntil"`
+		Answered bool              `json:"answered"`
 	}
 	if json.Unmarshal(raw, &reply) != nil || !reply.NeedsAck {
 		return got, nil
@@ -74,7 +76,14 @@ func waitSurfaceEvents(c caller, params map[string]any) (*surfaceEvents, error) 
 		reply.Events = []json.RawMessage{}
 	}
 	// The acknowledging is bctl's business: what an agent reads stays as it was.
-	got.raw, err = json.Marshal(map[string]any{"events": reply.Events})
+	out := map[string]any{"events": reply.Events}
+	if reply.Snoozed != "" {
+		out["snoozedUntil"] = reply.Snoozed
+	}
+	if reply.Answered {
+		out["answered"] = true
+	}
+	got.raw, err = json.Marshal(out)
 	return got, err
 }
 
@@ -98,6 +107,19 @@ func (s *surfaceEvents) ack(n int) {
 }
 
 func (s *surfaceEvents) ackAll() { s.ack(len(s.ids)) }
+
+// attachedFilesKey is where the session server puts the files the user attached to an answer, inside its values:
+// a list of {path, name, size, type, question}, the paths on this host.
+const attachedFilesKey = "attachedFiles"
+
+// attachedFiles is that list as it stands, or nil.
+func attachedFiles(values json.RawMessage) json.RawMessage {
+	var v map[string]json.RawMessage
+	if json.Unmarshal(values, &v) != nil {
+		return nil
+	}
+	return v[attachedFilesKey]
+}
 
 func withoutIDs(ids, gone []string) []string {
 	drop := map[string]bool{}
@@ -133,6 +155,9 @@ func (s *surfaceEvents) earlierAnswers() []any {
 		a := map[string]any{"answer": *e.ActionID, "at": e.At}
 		if len(e.Values) > 0 && string(e.Values) != "null" {
 			a["values"] = e.Values
+			if files := attachedFiles(e.Values); files != nil {
+				a["files"] = files
+			}
 		}
 		out = append(out, a)
 	}

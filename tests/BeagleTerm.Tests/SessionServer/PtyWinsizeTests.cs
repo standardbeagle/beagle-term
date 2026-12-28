@@ -8,7 +8,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// The daemon's PTY resize (<see cref="PtyWinsize"/>): it sets the window's pixel size, which Porta.Pty's
-/// own resize zeroes, and it never touches a master that is closed — Porta.Pty 2.2.4's resize uses the raw
+/// own resize zeroes, and it never touches a master that is closed — Porta.Pty 2.2.6's resize uses the raw
 /// number after dispose (tomlm/Porta.Pty#38), which reached EBADF here and another terminal upstream.
 /// </summary>
 public class PtyWinsizeTests

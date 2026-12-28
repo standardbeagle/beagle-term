@@ -84,3 +84,25 @@ machine "Request" {
 invariant "answered-is-not-lost" "count(Request, Lost) == 0"
 invariant "described-when-settled" "not (h in (Described, Adopted) and count(Request, Running) > 0)"
 invariant "nobody-waits-for-ever" "not (h in (Serving, Adopted) and count(Request, Waiting) > 0)"
+
+variant "unprotected" expect="answered-is-not-lost" description="no gate: the first daemon serves every request until it ends" {
+    remove "Handover.adopt" "effect" machine="Request" from="Waiting"
+    add "Handover.adopt" {
+        effect machine="Request" from="Late" to="Lost"
+    }
+    change "Handover.giveUp" {
+        description "the hand-over fails: the gate opens and the first daemon serves what waited"
+    }
+    remove "Handover.giveUp" "effect" machine="Request" from="Waiting"
+    add "Handover.giveUp" {
+        effect machine="Request" from="Late" to="Done"
+    }
+    remove "Request.Waiting"
+    change "Request.sendDuring" "move" from="Unsent" to="Late"
+    change "Request.sendDuring" "requires" from="h in (Closing, Described)" to="h is Described"
+    change "Request.sendAfter" "move" from="Unsent" to="Lost"
+    add "Request" {
+        state "Late" terminal=#true observe="answered by the first daemon after it was described"
+    }
+    remove "nobody-waits-for-ever"
+}

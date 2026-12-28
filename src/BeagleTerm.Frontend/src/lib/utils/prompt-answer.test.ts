@@ -48,6 +48,8 @@ describe('answerPrompt', () => {
     const fail = (code: 'backend' | 'timeout' | 'disconnected', text: string) =>
       answerPrompt(async () => ({ ok: false, error: new RpcError(code, 'project:answerPrompt', 'c', text) }), at, 'q1', PROMPT.choices[0]);
     expect(await fail('backend', 'Nothing was sent. The question changed.')).toEqual({ sent: false, message: 'Nothing was sent. The question changed.' });
+    const gate = await answerPrompt(async () => ({ ok: false, error: new RpcError('backend', 'project:answerPrompt', 'c', 'Not allowed', { code: 'forbidden' }) }), at, 'q1', PROMPT.choices[0]);
+    expect(gate).toEqual({ sent: false, message: 'Nothing was sent.', barred: true });
     for (const code of ['timeout', 'disconnected'] as const) expect((await fail(code, 'x')).message).not.toMatch(/nothing was sent/i);
   });
 });

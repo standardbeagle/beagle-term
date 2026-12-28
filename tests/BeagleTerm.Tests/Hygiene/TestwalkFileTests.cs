@@ -6,7 +6,8 @@ namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
 /// testwalk.kdl names the state models by directory, never one by one: a glob over tests/Statewalk/models (checked, then
-/// driven against the daemon) and over tests/Statewalk/models/checked (checked alone). It named every model in four
+/// driven against the daemon), over models/window (checked, then driven against the window's own code) and over
+/// models/checked (checked alone). It named every model in four
 /// nodes once, and every two branches that each added a model conflicted on those lines. Which directory a model is in
 /// is what decides whether it is run, so a model in checked/ says in its header what drives its cases instead, and no
 /// other model says so.
@@ -16,6 +17,7 @@ public partial class TestwalkFileTests
     private static readonly string s_root = RepoRoot();
     private static readonly string s_file = Path.Combine(s_root, "testwalk.kdl");
     private const string Run = "tests/Statewalk/models";
+    private const string Window = "tests/Statewalk/models/window";
     private const string Checked = "tests/Statewalk/models/checked";
 
     [GeneratedRegex(@"^// (Checked only|Check and TLC only):", RegexOptions.Multiline)]
@@ -30,14 +32,15 @@ public partial class TestwalkFileTests
     }
 
     [Fact]
-    public void EveryStatewalkNode_IsAGlobOverAModelDirectory_AndEachDirectoryIsCheckedAndTlcd_AndOnlyTheRunOneRun()
+    public void EveryStatewalkNode_IsAGlobOverAModelDirectory_AndEachDirectoryIsCheckedAndTlcd_AndOnlyTheDrivenOnesRun()
     {
         var tiers = Tiers(Read(s_file));
         var nodes = tiers.Values.SelectMany(n => n).Where(n => n.Name == "statewalk").ToList();
-        Assert.All(nodes, n => Assert.True(n.Args.Count > 1 && (string)n.Args[1]! is $"{Run}/*.kdl" or $"{Checked}/*.kdl",
-            $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run} or {Checked}, so adding a model edits nothing here."));
-        Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"gen {Run}/*.kdl", $"run {Run}/*.kdl"], Kinds(tiers["models"]));
-        Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Checked}/*.kdl"], Kinds(tiers["models-tlc"]));
+        Assert.All(nodes, n => Assert.True(n.Args.Count > 1 && (string)n.Args[1]! is $"{Run}/*.kdl" or $"{Window}/*.kdl" or $"{Checked}/*.kdl",
+            $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run}, {Window} or {Checked}, so adding a model edits nothing here."));
+        Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"check {Window}/*.kdl", $"gen {Run}/*.kdl", $"gen {Window}/*.kdl",
+            $"run {Run}/*.kdl", $"run {Window}/*.kdl"], Kinds(tiers["models"]));
+        Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
         foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
             Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
     }
@@ -46,8 +49,9 @@ public partial class TestwalkFileTests
     public void AModelInChecked_SaysInItsHeaderThatItIsCheckedOnly_AndNoOtherModelDoes()
     {
         Assert.NotEmpty(Models(Run));
+        Assert.NotEmpty(Models(Window));
         Assert.NotEmpty(Models(Checked));
-        foreach (var (dir, says) in new[] { (Run, false), (Checked, true) })
+        foreach (var (dir, says) in new[] { (Run, false), (Window, false), (Checked, true) })
             Assert.All(Models(dir), m =>
             {
                 var header = string.Join('\n', Read(Path.Combine(s_root, dir, m + ".kdl")).Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)));
@@ -58,9 +62,10 @@ public partial class TestwalkFileTests
     }
 
     [Fact]
-    public void NoModelName_IsInBothDirectories()
+    public void NoModelName_IsInTwoDirectories()
     {
-        Assert.Empty(Models(Run).Intersect(Models(Checked), StringComparer.Ordinal));
+        var names = new[] { Run, Window, Checked }.SelectMany(Models).ToArray();
+        Assert.Equal(names.Distinct(StringComparer.Ordinal).Count(), names.Length);
     }
 
     private static string[] Kinds(List<KdlNode> nodes) => nodes

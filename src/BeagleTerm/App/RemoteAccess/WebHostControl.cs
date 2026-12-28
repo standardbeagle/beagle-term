@@ -5,7 +5,10 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.App.RemoteAccess;
 
 /// <summary>A running web host, from its <c>web.json</c>.</summary>
-internal sealed record WebHostInfo(int Pid, int Port, string Url);
+/// <param name="PagesHost">The address it serves dev servers' pages for (<c>name:port</c>); null when it serves none.</param>
+/// <param name="PagesPort">The loopback port it has for them.</param>
+/// <param name="SeveralPages">It also uses the other addresses that are on record (<see cref="PhonePagesChoice.MoreHosts"/>), as soon as they are.</param>
+internal sealed record WebHostInfo(int Pid, int Port, string Url, string? PagesHost = null, int? PagesPort = null, bool SeveralPages = false);
 
 /// <summary>
 /// A web host that ended without being stopped: its pid, the arguments it ran with, and why it ended when it could
@@ -23,6 +26,10 @@ internal sealed class WebHostControl
     /// <summary>Overrides the port a started host binds (tests); else <c>WebHostOptions.DefaultPort</c> (5290).</summary>
     public const string PortEnvVar = "BEAGLE_WEB_PORT";
     public const int DefaultPort = 5290;
+
+    /// <summary>The port <see cref="StartAsync"/> gives a host.</summary>
+    public static int StartPort =>
+        int.TryParse(Environment.GetEnvironmentVariable(PortEnvVar), out var p) && p is > 0 and <= 65535 ? p : DefaultPort;
 
     private readonly string _infoPath;
     private readonly string _socketPath;
@@ -53,7 +60,15 @@ internal sealed class WebHostControl
             var pid = r.GetProperty("pid").GetInt32();
             var port = r.GetProperty("port").GetInt32();
             if (!IsAlive(pid, StartedAt(r)) || port is <= 0 or > 65535) return null;
-            return new WebHostInfo(pid, port, $"http://127.0.0.1:{port}/");
+            string? pagesHost = null;
+            int? pagesPort = null;
+            var several = false;
+            if (r.TryGetProperty("pages", out var pages) && pages.ValueKind == JsonValueKind.Object)
+            {
+                (pagesHost, pagesPort) = (pages.GetProperty("host").GetString(), pages.GetProperty("port").GetInt32());
+                several = pages.TryGetProperty("several", out var more) && more.ValueKind == JsonValueKind.True;
+            }
+            return new WebHostInfo(pid, port, $"http://127.0.0.1:{port}/", pagesHost, pagesPort, several);
         }
         catch (Exception ex) when (ex is IOException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException or FormatException)
         {
@@ -177,9 +192,8 @@ internal sealed class WebHostControl
         var baseDirectory = AppContext.BaseDirectory;
         if (WebHostLauncher.Locate(baseDirectory, File.Exists, OperatingSystem.IsWindows()) is not { } target)
             return (null, WebHostLauncher.NotInstalled);
-        var port = int.TryParse(Environment.GetEnvironmentVariable(PortEnvVar), out var p) && p is > 0 and <= 65535 ? p : DefaultPort;
 
-        var args = new List<string> { "--port", port.ToString() };
+        var args = new List<string> { "--port", StartPort.ToString() };
         if (allowHost is not null)
         {
             args.Add("--allow-host");
@@ -208,6 +222,24 @@ internal sealed class WebHostControl
             return (null, WebHostLauncher.NotInstalled);
         return await StartWithArgsAsync(target, args, ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Stops the running host and starts it with the arguments it had, so that it reads what it is told outside of them
+    /// (<see cref="PhonePagesChoice"/>). Phones lose their connection for as long as that takes.
+    /// </summary>
+    public async Task<(WebHostInfo? Host, string? Error)> RestartAsync(CancellationToken ct)
+    {
+        var args = RunningArgs();
+        // No host, or one that did not say: started without them it would answer to no name but 127.0.0.1.
+        if (args is { Count: 0 }) return (Running(), "The web host did not say how it was started. Stop it and start it again.");
+        if (args is not null) await Task.Run(() => Stop(TimeSpan.FromSeconds(10)), ct).ConfigureAwait(false);
+        else if (_lastArgs is null) return (null, "The web host is not running.");
+        _lastArgs = args ?? _lastArgs;
+        return await StartWithArgsAsync(_lastArgs, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>What the last restart started: a host that did not come up says nothing itself.</summary>
+    private IReadOnlyList<string>? _lastArgs;
 
     private async Task<(WebHostInfo? Host, string? Error)> StartWithArgsAsync(WebHostLauncher.Target target,
         IReadOnlyList<string> args, CancellationToken ct)

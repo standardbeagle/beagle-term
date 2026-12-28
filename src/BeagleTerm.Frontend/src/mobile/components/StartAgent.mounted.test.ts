@@ -19,7 +19,8 @@ import StartAgent from './StartAgent.svelte';
 function fakeTransport() {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
-  const transport: Pick<MobileTransport, 'request' | 'on'> = {
+  const transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'> = {
+    onLink: () => () => {},
     request: async <T,>(method: string, payload: Record<string, unknown> = {}): Promise<RpcOutcome<T>> => {
       sent.push({ method, payload });
       if (method === 'backlog:add')
@@ -108,5 +109,35 @@ describe('Start agent on a project sheet', () => {
     expect(t.sent.find((s) => s.method === 'backlog:add')!.payload).toEqual({
       project: 'repo:/w/web', agent: 'claude', priority: 'urgent', sessionManagerId: 'host:me@box:22'
     });
+  });
+});
+
+describe('text written while the agent is being started', () => {
+  it('goes to the chat that opens, without the part that was sent', async () => {
+    const t = fakeTransport();
+    const agents = createProjectAgents(t.transport, { key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    let begin!: () => void;
+    let rest = '';
+    const onstartchat = async (_agent: string, _prompt: string, written: () => string) => {
+      await new Promise<void>((r) => (begin = r));
+      rest = written();
+      return null;
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(StartAgent as never, { target: host, props: { agents, canStart: true, canChat: true, onopen: () => true, onstartchat } }) as Record<string, unknown>;
+    await tick();
+    q(host, 'mobile-project-start-agent')!.click();
+    await tick();
+    q(host, 'mobile-start-kind-chat')!.click();
+    await tick();
+    const box = q(host, 'mobile-start-agent-prompt') as HTMLTextAreaElement;
+    const write = async (text: string) => { box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); await tick(); };
+    await write('run the tests');
+    q(host, 'mobile-start-chat')!.click();
+    await tick();
+    await write('run the tests and lint');
+    begin();
+    await vi.waitFor(() => expect(rest).toBe('and lint'));
   });
 });

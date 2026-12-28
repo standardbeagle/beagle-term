@@ -35,23 +35,25 @@ internal sealed partial class FleetAllocations
     {
         if (_slotsToBook.TryGetValue(processId, out var pending)) return pending;
         var hold = Holds.List().FirstOrDefault(h => h.BoundProcessId == processId && h.State != "ended" && h.Spec.Kind == "agent");
-        if (hold is null) return null;
+        // Given back while its agent rests: the successor books it when the agent goes on.
+        if (hold is null) return _resting.TryGetValue(processId, out var rest) ? rest.Slot with { Resting = true } : null;
         // the booking itself, when it is one tman can hand on: an admitted --wait hold with a tman id
         var movable = hold is { State: "held", Detached: true, TmanId: { } t } && TmanExec.IsPlainWord(t);
         return new HandedAgentSlot(hold.Spec.Program ?? hold.Spec.AgentLabel ?? "agent", hold.Spec.AgentLabel, hold.Spec.Parent,
-            movable ? hold.TmanId : null, movable ? hold.Label : null);
+            movable ? hold.TmanId : null, movable ? hold.Label : null, Origin: hold.Spec.Origin);
     }
 
     /// <summary>
     /// The donor, once its successor (<paramref name="adopterPid"/>) serves and before it lets go of the terminals:
-    /// hands each handed agent terminal's booking to the successor in tman. A booking that does not move (no tman
+    /// hands each booking the manifest named (<paramref name="tmanIds"/>) to the successor in tman. One it did not name, made
+    /// or admitted since, is unknown to the successor: moved, it would stand booked for nobody. A booking that does not move (no tman
     /// support, a hold a <c>tman hold</c> process keeps, a failed transfer) stays here, and
     /// <see cref="ReleaseHandedOver"/> gives it back as before. Returns how many moved.
     /// </summary>
-    internal async Task<int> TransferHandedOverAsync(IEnumerable<string> processIds, int adopterPid, CancellationToken ct)
+    internal async Task<int> TransferHandedOverAsync(IEnumerable<string> tmanIds, int adopterPid, CancellationToken ct)
     {
-        var ids = processIds.ToHashSet(StringComparer.Ordinal);
-        var moving = Holds.List().Where(h => h.BoundProcessId is { } p && ids.Contains(p) && h.Spec.Kind == "agent").ToList();
+        var ids = tmanIds.ToHashSet(StringComparer.Ordinal);
+        var moving = Holds.List().Where(h => h is { BoundProcessId: not null, TmanId: { } t, Spec.Kind: "agent" } && ids.Contains(t)).ToList();
         if (moving.Count == 0) return 0;
         var moved = await Task.WhenAll(moving.Select(h => Holds.TransferAwayAsync(h.Id, adopterPid, ct))).ConfigureAwait(false);
         var count = moved.Count(m => m);
@@ -72,6 +74,7 @@ internal sealed partial class FleetAllocations
         foreach (var id in processIds)
         {
             _slotsToBook.TryRemove(id, out _);
+            ForgetRest(id);
             foreach (var hold in Holds.List().Where(h => h.BoundProcessId == id))
                 Holds.Release(hold.Id, "handed-over");
         }
@@ -108,7 +111,12 @@ internal sealed partial class FleetAllocations
                 var pending = _slotsToBook.TryRemove(id, out var slot);
                 if (pending && stillRunning(id))
                 {
-                    if (!await ClaimHandedAsync(id, slot!, stillRunning).ConfigureAwait(false)) BookAdopted(id, slot!, stillRunning);
+                    if (slot!.Resting)
+                    {
+                        AdoptAtRest(id, slot);
+                        continue;
+                    }
+                    if (!await ClaimHandedAsync(id, slot!, stillRunning).ConfigureAwait(false)) BookRunning(id, slot!, stillRunning, "a live upgrade");
                 }
                 else if (handed.TmanId is not null && Holds.List().All(h => h.BoundProcessId != id))
                 {
@@ -123,7 +131,7 @@ internal sealed partial class FleetAllocations
 
     private ReserveSpec AdoptedSpec(HandedAgentSlot slot) =>
         new(LocalMachine, AgentsQueue, "agent", Slots: 1, Program: slot.Program, AgentLabel: slot.AgentLabel ?? slot.Program,
-            Parent: slot.Parent, Reason: "agent terminal (live upgrade)", Running: true);
+            Parent: slot.Parent, Reason: "agent terminal (running already)", Running: true, Origin: slot.Origin);
 
     /// <summary>Claims the booking the donor handed on for <paramref name="processId"/>; false when there is none to claim.</summary>
     private async Task<bool> ClaimHandedAsync(string processId, HandedAgentSlot slot, Func<string, bool> stillRunning)
@@ -148,25 +156,27 @@ internal sealed partial class FleetAllocations
         return true;
     }
 
-    private void BookAdopted(string processId, HandedAgentSlot slot, Func<string, bool> stillRunning)
+    /// <summary>Books a slot for a terminal whose agent runs already, for the reason <paramref name="after"/> names.</summary>
+    private FleetHold? BookRunning(string processId, HandedAgentSlot slot, Func<string, bool> stillRunning, string after)
     {
         // Never a second booking for one terminal.
-        if (Holds.List().Any(h => h.BoundProcessId == processId && h.State != "ended")) return;
+        if (Holds.List().FirstOrDefault(h => h.BoundProcessId == processId && h.State != "ended") is { } booked) return booked;
         var (hold, error) = Holds.Start(AdoptedSpec(slot));
         if (hold is null)
         {
-            ServerLog.Log($"fleet: the agent slot of adopted terminal {processId[..Math.Min(8, processId.Length)]} was not booked ({error})");
-            return;
+            ServerLog.Log($"fleet: the agent slot of terminal {Short(processId)} was not booked after {after} ({error})");
+            return null;
         }
         Holds.Bind(hold, processId);
         // Ended between the check above and the bind: its exit found nothing bound, so it is released here.
         if (!stillRunning(processId))
         {
             Holds.Release(hold.Id, "holder-exited");
-            return;
+            return null;
         }
-        ServerLog.Log($"fleet: booked agent slot {hold.Id} for adopted terminal {processId[..Math.Min(8, processId.Length)]} (live upgrade)");
+        ServerLog.Log($"fleet: booked agent slot {hold.Id} for terminal {Short(processId)} after {after}");
         MarkDirty();
+        return hold;
     }
 
     /// <summary>An adopted terminal that ended before its slot was booked is not booked.</summary>
