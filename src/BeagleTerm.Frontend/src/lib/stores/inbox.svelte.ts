@@ -28,6 +28,7 @@ import { secretConsentStore } from './secret-consent.svelte';
 import { replaceFlows } from './replace-flows.svelte';
 import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
+import { withEffectRoot } from '$lib/utils/effect-root.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import { noStatusWord } from '$lib/utils/activity-why';
@@ -384,7 +385,7 @@ let store: ReturnType<typeof createInboxStore> | null = null;
 export function inboxStore(): ReturnType<typeof createInboxStore> {
   if (!store) {
     railGraph();
-    store = createInboxStore();
+    store = withEffectRoot(createInboxStore).value;
   }
   return store;
 }
