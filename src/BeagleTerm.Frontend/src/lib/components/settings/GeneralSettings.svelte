@@ -11,6 +11,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
   import Switch from './kit/Switch.svelte';
+  import PromptCacheSetting from './PromptCacheSetting.svelte';
   import SignInStartSetting from './SignInStartSetting.svelte';
 
   interface Props {
@@ -173,6 +174,8 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<PromptCacheSetting />
 
 <SettingGroup title="Help">
   <SettingRow

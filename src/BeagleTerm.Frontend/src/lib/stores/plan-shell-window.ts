@@ -8,6 +8,7 @@ import { pressShowTerminal } from './show-terminal';
 import { notices } from './posts.svelte';
 import { actionRoute } from './ui-actions-wiring';
 import { unplacedStore } from './unplaced.svelte';
+import { promptCache } from './prompt-cache-window.svelte';
 import { whereOpens } from './where-opens';
 
 planShell.bind({
@@ -20,6 +21,7 @@ planShell.bind({
   actionRoute: (hostKey) => actionRoute(hostKey) ?? undefined,
   Actions: UiActionButtons,
   whereOpens,
+  promptCache: promptCache.of,
   sharedNotices: notices,
   openNotices: (projectKey) => notices.openPanel(projectKey),
   openTalk

@@ -601,6 +601,17 @@ Plugin messages use the format `plugin:<pluginName>:<messageType>`. When the bac
 3. Fires `BeaglePluginMessage` and `BeaglePluginMessage:<pluginName>` engine events
 4. PowerShell scripts respond via `Send-BeaglePluginMessage`
 
+## Paused agents
+
+What answering an agent that rested costs ([prompt cache warning](../features/prompt-cache-warning.md)). The host decides; times are by its clock, `now`.
+
+| Type | Direction | Payload | Description |
+|------|-----------|---------|-------------|
+| `process:promptCaches` | frontend → backend | `{ sessionManagerId }` | The host's agents to warn about. Answered with `process:promptCaches:result` |
+| `process:promptCaches:result` | backend → frontend | `{ daemonInstanceId, now, warnTokens, agents: [{ agentId, working, state, repliedAt, warmUntil, contextTokens, warns }] }` | `agentId` is a process id, or `acp-<session id>` |
+| `process:promptCache` | backend → frontend | `{ daemonInstanceId, now, agents }` | The same list on every change. It replaces the one before |
+| `process:setPromptCacheWarning` | frontend → backend | `{ sessionManagerId, tokens }` | The host's threshold, 1,000 to 10,000,000. The window only. Answered with `{ warnTokens }` |
+
 ## Global Error
 
 Sent when a message cannot be dispatched, or a handler throws an exception it did not catch. The

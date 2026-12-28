@@ -28,6 +28,8 @@
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import HeldNotice from './HeldNotice.svelte';
+  import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
+  import type { PromptCacheRecord } from '$lib/stores/prompt-cache.svelte';
   import MicButton from './MicButton.svelte';
   import RecentCommands from './RecentCommands.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
@@ -57,6 +59,8 @@
      */
     when?: { said: string; at: number } | null;
     now?: number;
+    /** What a message to its agent costs as it rests. */
+    promptCache?: PromptCacheRecord;
     /** What stands above everything on the phone, this view included. */
     above?: Snippet;
     /**
@@ -68,7 +72,7 @@
     onunrun?: (line: string) => void;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), takeLine, onunrun, above }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), promptCache, takeLine, onunrun, above }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -541,6 +545,7 @@
       <RecentCommands limit={3} disabled={sending} onpick={(c) => { text = c; compose?.focus(); }} />
     {/if}
 
+    <PromptCacheNote record={promptCache?.working ? undefined : promptCache} {now} />
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         autocapitalize={target.agent ? 'sentences' : 'off'} {...{ autocorrect: target.agent ? 'on' : 'off' }} spellcheck={!!target.agent}

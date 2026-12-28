@@ -267,6 +267,8 @@ internal static partial class DeviceGate
             "process:preview",
             "process:look",
             "process:listActivity",
+            // What answering a paused agent costs: a time and a count of tokens. Its threshold is set in the window only.
+            "process:promptCaches",
             // What waits unread in a terminal's mailbox, to look at; it cannot take one (the daemon's msg.waiting).
             "process:messages",
             "surface:list", "surface:listArchive", "surface:getArchived", "page:read",
@@ -420,7 +422,7 @@ internal static partial class DeviceGate
     /// </summary>
     public static readonly FrozenSet<string> Pushes = new[]
     {
-        "process:activity", "process:exited",
+        "process:activity", "process:exited", "process:promptCache",
         "sm:daemon-stopped",
         "surface:changed", "surface:removed", "surface:archived", "surface:archiveRemoved",
         "post:changed", "post:removed",

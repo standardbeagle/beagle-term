@@ -44,6 +44,7 @@
   import AiChat from '$lib/components/AiChat.svelte';
   import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
+  import AgentCacheNote from './AgentCacheNote.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -2204,7 +2205,9 @@
           failure={refusal?.why}
           draft={refusal?.draft}
           onDismiss={dismissPrompt}
-        />
+        >
+          {#snippet cost()}<AgentCacheNote agentId={surfaceOwner} />{/snippet}
+        </QuestionDialog>
       {/key}
     {/if}
   {/snippet}

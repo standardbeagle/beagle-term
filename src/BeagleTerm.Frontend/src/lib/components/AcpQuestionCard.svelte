@@ -10,6 +10,7 @@
    *
    * `/claude` shows its questions with this card too, inside QuestionDialog, with its own wording.
    */
+  import type { Snippet } from 'svelte';
   import {
     fieldsOf, ownWords, initialValues, firstProblem, elicitationContent,
     type AcpElicitation, type ElicitationValue
@@ -19,6 +20,8 @@
 
   interface Props {
     elicitation: AcpElicitation;
+    /** Stands above the buttons: what answering costs. */
+    cost?: Snippet;
     /** Set when the last answer was not delivered. */
     failure?: string;
     /** What the user had filled in, when that answer was not delivered. */
@@ -37,7 +40,7 @@
     failureText?: (why: string) => string;
   }
 
-  let { elicitation, failure, draft, onAnswer, onCancel, onDismiss, label = 'The agent is asking', submitLabel = 'Answer',
+  let { elicitation, cost, failure, draft, onAnswer, onCancel, onDismiss, label = 'The agent is asking', submitLabel = 'Answer',
     canDecline = true, enterSends = false, failureText = notDeliveredWord }: Props = $props();
 
   const fields = $derived(elicitation.mode === 'form' ? fieldsOf(elicitation) : []);
@@ -82,6 +85,7 @@
       <span>The agent asks you to open a page on <strong>{elicitation.site}</strong>:</span>
       <code class="acp-question-link" title={elicitation.url}>{elicitation.url}</code>
     </div>
+    {@render cost?.()}
     <div class="acp-question-actions">
       <button type="button" class="acp-q-btn primary" onclick={openUrl}>Open page</button>
       <button type="button" class="acp-q-btn" data-testid="acp-question-done" onclick={() => onAnswer('accept')}>Done</button>
@@ -152,6 +156,7 @@
       </fieldset>
     {/each}
 
+    {@render cost?.()}
     <div class="acp-question-actions">
       {#if triedSubmit && problem}
         <div class="acp-question-failure problem" role="alert" data-testid="acp-question-problem">{problem.message}</div>

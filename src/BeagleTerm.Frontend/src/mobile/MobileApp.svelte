@@ -572,7 +572,7 @@
   {#if chats && openedChat && transport && !opened}
     {#key openedChat.chatId}
       <ChatView {transport} target={openedChat} above={waitsForYou} onclose={() => chats?.close()}
-        where={chatWhere(openedChat.chatId)}
+        where={chatWhere(openedChat.chatId)} promptCache={store?.promptCache(`acp-${openedChat.chatId}`)}
         onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined}>
         {#snippet permission(p)}
           <ChatPermission transport={transport!} {scopes} {...p} />
@@ -586,7 +586,7 @@
       <TerminalView {transport} {scopes} above={waitsForYou} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
         takeLine={() => store?.run.takeLine(opened!.processId) ?? null} onunrun={(line) => store?.run.giveBack(line)}
-        when={store.openedListed ? knownTime(opened) : null} now={store.now}
+        when={store.openedListed ? knownTime(opened) : null} now={store.now} promptCache={store.promptCache(opened.processId)}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}
   {/if}

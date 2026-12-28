@@ -69,7 +69,7 @@ const one = (name: string) => document.querySelector<HTMLElement>(`[data-testid=
 const tab = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="mobile-plan-tabs"] [data-page="${name}"]`)!;
 async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
 async function show(offline = false) {
-  const places = { get remoteHosts() { return hosts; }, open: (id: string) => { opened.push(id); return id !== 'gone'; } };
+  const places = { get remoteHosts() { return hosts; }, open: (id: string) => { opened.push(id); return id !== 'gone'; }, promptCache: () => undefined };
   page = mount(PlanScreen, { target: host, props: { places, transport, offline, showRow: (ref: string) => rows.includes(ref), showMessages: (at: unknown) => { messages.push(at); } } });
   await settle();
 }
