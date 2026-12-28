@@ -182,6 +182,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private long _queuedAppendBytes;
     private long _queuedControlBytes;
     private long _dropped;
+    private long _sayDroppedAt = long.MinValue;
     private int _disposed;
 
     /// <summary>
@@ -349,7 +350,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         // about bytes, since one char is up to three.
         if (line.Length > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
             return;
         }
         var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
@@ -357,7 +358,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         // with the rest on the next overflow, never refused for being large.
         if (bytes.Length > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
             return;
         }
         Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
@@ -375,7 +376,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         var encoded = (long)System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(raw.Length) + 1;
         if (encoded > MaxLineBytes)
         {
-            Interlocked.Increment(ref _dropped);
+            Dropped(PathFor(kind, key), "it is over the size limit of a line");
             Add(_refused, PathFor(kind, key), raw.Length);
             return;
         }
@@ -657,14 +658,30 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
         if (isAppend)
         {
-            Interlocked.Increment(ref _dropped);
-            if (op is AppendOp refused) Add(_refused, refused.Path, refused.MissingBefore + refused.Raw);
+            if (op is AppendOp refused)
+            {
+                Dropped(refused.Path, Volatile.Read(ref _disposed) == 1 ? "the store is closed" : "too much waits to be written");
+                Add(_refused, refused.Path, refused.MissingBefore + refused.Raw);
+            }
             op.Ack?.TrySetException(new IOException("The transcript queue did not take the line"));
             return;
         }
         // Controls never disappear silently and never wait behind an unbounded list of producers.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
         throw new InvalidOperationException("Transcript queue is full; control operation was not accepted");
+    }
+
+    /// <summary>
+    /// A line that is not kept is counted, and said in the log: a replay has a hole there. Once a minute for the whole store,
+    /// as a flood refuses very many.
+    /// </summary>
+    private void Dropped(string path, string why)
+    {
+        var dropped = Interlocked.Increment(ref _dropped);
+        var now = Environment.TickCount64;
+        var next = Volatile.Read(ref _sayDroppedAt);
+        if (now < next || Interlocked.CompareExchange(ref _sayDroppedAt, now + 60_000, next) != next) return;
+        ServerLog.Log($"transcript {Path.GetFileName(Path.GetDirectoryName(path))}/{Path.GetFileNameWithoutExtension(path)}: a line was not kept, {why}; {dropped} so far in all transcripts");
     }
 
     private void Release(Op op)
@@ -808,7 +825,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     // Lines are opaque to the store but the file is line-framed, so an embedded newline in a
     // caller's line must not become two lines. JSON payloads never contain a raw newline; a
     // base64 chunk never does either; this is belt and braces for anything else.
-    private static string Escape(string line) => line.Contains('\n') || line.Contains('\r')
+    // One that begins with the escape's own mark is escaped too: read back as it stands, it would lose that character.
+    private static string Escape(string line) => line.Contains('\n') || line.Contains('\r') || line.StartsWith('\u0001')
         ? line.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n").Insert(0, "\u0001")
         : line;
 
