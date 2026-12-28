@@ -122,8 +122,11 @@ internal static partial class DeviceGate
     // --- Agents (the backlog, docs/design/backlog/DESIGN.md §6) ----------------------------------------------------
     // A project's queue of agent sessions on its host, addressed like every other read with the host's route id.
 
-    /// <summary>Observe: a host's backlog (what is queued, starting, running), and the pushes that keep it current.</summary>
-    private static readonly string[] BacklogReads = ["backlog:list"];
+    /// <summary>
+    /// Observe: a host's backlog (what is queued, starting, running), the pushes that keep it current, and the branches of a project whose
+    /// work is not on main. No scope lists <c>backlog:mergeBranch</c> or <c>backlog:dropBranch</c>: what becomes of them is said at the computer.
+    /// </summary>
+    private static readonly string[] BacklogReads = ["backlog:list", "backlog:branches"];
 
     /// <summary>
     /// Start agents (the <see cref="Agents"/> scope): queue a new agent session in a project. Starting an agent runs

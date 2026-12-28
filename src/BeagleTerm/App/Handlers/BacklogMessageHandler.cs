@@ -60,6 +60,9 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
         register("backlog:updateSource", p => RelayAsync("backlog:updateSource", "backlog.updateSource", p, UpdateSourceArgs));
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
+        register("backlog:branches", p => RelayAsync("backlog:branches", "backlog.branches", p, ProjectArgs));
+        register("backlog:mergeBranch", p => RelayAsync("backlog:mergeBranch", "backlog.mergeBranch", p, BranchArgs));
+        register("backlog:dropBranch", p => RelayAsync("backlog:dropBranch", "backlog.dropBranch", p, DropArgs));
     }
 
     private const int MaxSettings = 16;
@@ -187,6 +190,27 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     {
         if (Bad(p, "project", MaxKeyChars)) return null;
         return Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : new();
+    }
+
+    private const int MaxBranchChars = 512, MaxTipChars = 64, MaxReasonChars = 500;
+
+    private static Dictionary<string, object?>? ProjectArgs(JsonElement p) =>
+        Str(p, "project", MaxKeyChars) is { } project ? new() { ["project"] = project } : null;
+
+    private static Dictionary<string, object?>? BranchArgs(JsonElement p)
+    {
+        if (ProjectArgs(p) is not { } args || Str(p, "branch", MaxBranchChars) is not { } branch) return null;
+        args["branch"] = branch;
+        return args;
+    }
+
+    /// <summary>With the commit the user saw, and why it is not wanted. As the window's: the record says that the user dropped it.</summary>
+    private Dictionary<string, object?>? DropArgs(JsonElement p)
+    {
+        if (BranchArgs(p) is not { } args || Str(p, "tip", MaxTipChars) is not { } tip || Str(p, "reason", MaxReasonChars) is not { } reason) return null;
+        args["tip"] = tip;
+        args["reason"] = reason;
+        return Window.Into(args);
     }
 
     private static Dictionary<string, object?>? ReorderArgs(JsonElement p)

@@ -88,6 +88,13 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:start", """{"id":"bl_1"}""", null)]
     [InlineData("backlog:answerPlan", """{"id":"bl_1","revision":2,"answers":[{"question":"q"}]}""", null)]
     [InlineData("backlog:planSettings", """{"shared":"all"}""", null)]
+    [InlineData("backlog:branches", """{"project":"p"}""", """{"project":"p"}""")]
+    [InlineData("backlog:branches", """{}""", null)]
+    [InlineData("backlog:mergeBranch", """{"project":"p","branch":"bl/a"}""", """{"project":"p","branch":"bl/a"}""")]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it"}""",
+        """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it","window":true}""")]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc"}""", null)]
+    [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","reason":"main has it"}""", null)]
     public async Task WhatConcernsAPlan_CrossesAsItWasSaid_OrNotAtAll(string type, string payload, string? expected)
     {
         var rig = new Rig();
