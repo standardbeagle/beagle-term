@@ -185,9 +185,10 @@ internal sealed class DaemonAddonHost(
 
     public void Mark(string name, string? text, string? title, string? tone) => statusItems.PutAddon(name, text, title, tone);
 
-    public void AddedOutside(string name, string commandLine) => notices.Addon(name,
+    public void AddedOutside(string name, string? commandLine) => notices.Addon(name,
         $"The {kind.Name} {name} was added or changed in {kind.FileName}",
-        $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
+        (commandLine is null ? "Something else starts it now, and this session server no longer does."
+            : $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}") + $"\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
         Posts.HostNotices.AddonAdded, NoticePrefix);
 
     public void ForgetCut(string processId)

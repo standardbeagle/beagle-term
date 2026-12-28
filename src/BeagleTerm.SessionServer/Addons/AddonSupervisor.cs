@@ -54,7 +54,7 @@ internal interface IAddonHost
     /// </summary>
     void Mark(string name, string? text, string? title, string? tone);
     /// <summary>An add-on appeared or changed in the file without anyone asking the daemon: said once.</summary>
-    void AddedOutside(string name, string commandLine);
+    void AddedOutside(string name, string? commandLine);
     /// <summary>Completes when the process has ended.</summary>
     Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct);
     /// <summary>Ends the process and waits (bounded) until it has; false when it is still alive.</summary>
@@ -418,7 +418,8 @@ internal sealed partial class AddonSupervisor : IDisposable
 
     /// <summary>
     /// The file is the user's to edit, and it is also any program's of theirs: what appears in it without the daemon being
-    /// asked (<see cref="AddAsync"/>, where the user is) is said once, naming what now starts with the server.
+    /// asked (<see cref="AddAsync"/>, where the user is) is said once, naming what now starts with the server. One that something
+    /// else starts is not said: nothing runs by it here, unless something did until now.
     /// </summary>
     private void SayIfAddedOutside(AddonEntry entry)
     {
@@ -426,13 +427,15 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (known is null) _records[entry.Name] = known = new AddonRecord();
         else if (known.KnownFingerprint is null && known.State is not null)
         {
-            known.KnownFingerprint = entry.Stamp; // declared before the daemon kept this: nothing new
+            known.Know(entry); // declared before the daemon kept this: nothing new
             return;
         }
-        if (known.KnownFingerprint == entry.Stamp) return;
-        known.KnownFingerprint = entry.Stamp;
+        var ranHere = known.KnownFingerprint is not null && !known.KnownOutside;
+        var same = known.KnownFingerprint == entry.Stamp;
+        known.Know(entry);
+        if (same || entry.Outside && !ranHere) return;
         // The health command of its recycling is run too.
-        _host.AddedOutside(entry.Name, entry.CommandLine + (entry.Recycle?.Health is { } health ? " (health command: " + AddonRules.ShownLine(health) + ")" : ""));
+        _host.AddedOutside(entry.Name, entry.Outside ? null : entry.CommandLine + (entry.Recycle?.Health is { } health ? " (health command: " + AddonRules.ShownLine(health) + ")" : ""));
     }
 
     /// <summary>Whether applying <paramref name="config"/> would end an add-on that is running now.</summary>
@@ -969,7 +972,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             Expect(current, name, expected);
             if (rt is not null) RefuseOutside(rt.Entry);
             if (_records.TryGetValue(name, out var record) && current.Entries.FirstOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) is { } was)
-                record.KnownFingerprint = (was with { Enabled = enabled }).Stamp;
+                record.Know(was with { Enabled = enabled });
             var entries = current.Entries.Select(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) ? e with { Enabled = enabled } : e).ToList();
             await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             if (!enabled || rt is null) return;
@@ -1020,7 +1023,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             // One the file did not name is new, whatever a record from before says of its end.
             if (!_records.TryGetValue(entry.Name, out var record)) _records[entry.Name] = record = new AddonRecord();
             else if (at < 0) _records[entry.Name] = record = record.ForNewEntry();
-            record.KnownFingerprint = entry.Stamp;
+            record.Know(entry);
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
             return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"{_kind.Title} '{entry.Name}' was not read back");
         }

@@ -142,6 +142,9 @@ With `supervised-by "outside"` the server never starts, stops or takes over the 
 outside supervisor names with `bctl service attach`, and the newest one when there are several. A terminal may name itself or one
 it started. Stop and restart are refused here, because the outside supervisor would undo them.
 
+An entry that a program writes into `services.kdl` without asking the server is said once in the Inbox, because the server now
+runs its command. One supervised outside is not, unless the server ran that service until then, or runs it from then on.
+
 ## What a service says of itself
 
 BeagleTerm never reads a service's screen to guess what it does. A service that says nothing is `running`, and that is all
