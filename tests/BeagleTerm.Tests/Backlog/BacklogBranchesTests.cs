@@ -411,6 +411,8 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.NotNull(s.Store.Get(item.Id));
 
         var seen = Assert.Single((await Call("backlog.branches", new { project })).GetProperty("result").GetProperty("branches").EnumerateArray());
+        // The window and bctl read times as milliseconds; bctl can't read the list at all when one is a text.
+        Assert.InRange(seen.GetProperty("changedAt").GetInt64(), 1, _time.GetUtcNow().AddDays(1).ToUnixTimeMilliseconds());
         var (branch, tip) = (seen.GetProperty("name").GetString(), seen.GetProperty("tip").GetString());
         Assert.Equal("bad-request", Reason(await Call("backlog.dropBranch", new { project, branch, tip })));
         Assert.Equal("changed", Reason(await Call("backlog.dropBranch", new { project, branch, tip = new string('0', 40), reason = "old" })));
@@ -418,6 +420,10 @@ public sealed class BacklogBranchesTests : IDisposable
         // Who drops it is who asks, whatever the request says.
         var drop = (await Call("backlog.dropBranch", new { project, branch, tip, reason = "main has it", by = "the user" })).GetProperty("result").GetProperty("drop");
         Assert.Equal(("main has it", "a program", true), (drop.GetProperty("reason").GetString(), drop.GetProperty("by").GetString(), drop.GetProperty("bundle").GetBoolean()));
+        var after = (await Call("backlog.branches", new { project })).GetProperty("result");
+        var dropped = Assert.Single(after.GetProperty("dropped").EnumerateArray());
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), after.GetProperty("at").GetInt64());
+        Assert.Equal(BranchDrops.Kept.TotalMilliseconds, dropped.GetProperty("until").GetInt64() - dropped.GetProperty("at").GetInt64());
         Assert.Null(Reason(await Call("backlog.remove", new { id = item.Id })));
     }
 

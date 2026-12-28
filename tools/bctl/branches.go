@@ -24,8 +24,9 @@ Usage:
   bctl branches merge BRANCH [--project P]
                                     Queue an agent, before all others, that brings it to main
   bctl branches drop BRANCH --reason WHY [--tip COMMIT] [--project P]
-                                    Give its work up, on record: a copy of the commits is kept for 90
-                                    days, then the worktree, the branch and its copy on the remote go.
+                                    Give its work up, on record: the worktree, the branch and its
+                                    copy on the remote go at once, and a copy of the commits and
+                                    changed files is kept for 90 days, without what git ignores.
                                     --tip: refused if the branch is at another commit
 
 --project: a key, name or path inside a checkout. Default: the project of your working directory.
@@ -214,7 +215,7 @@ func runBranches(c caller, args []string, getwd func() (string, error), out, err
 			Later bool `json:"later"`
 		}
 		_ = json.Unmarshal(r, &a)
-		fmt.Fprintf(out, "%s is dropped; a copy of its commits is kept for 90 days\n", branch)
+		fmt.Fprintf(out, "%s is dropped; a copy of its commits and changed files is kept for 90 days\n", branch)
 		if a.Later {
 			fmt.Fprintln(errOut, "the branch itself goes once nobody uses its folder and its remote answers")
 		}

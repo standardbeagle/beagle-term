@@ -8,7 +8,7 @@ import (
 )
 
 const branchListJSON = `{"project":"p","at":1,"branches":[` +
-	`{"name":"bl/one","tip":"0123456789abcdef","standing":"leftover","commits":2,"uncommitted":1,"by":"Fix login","worktree":"/work/one","requestTold":true,"request":{"number":7,"state":"closed"}},` +
+	`{"name":"bl/one","tip":"0123456789abcdef","standing":"leftover","commits":2,"uncommitted":1,"changedAt":1,"by":"Fix login","worktree":"/work/one","requestTold":true,"request":{"number":7,"state":"closed"}},` +
 	`{"name":"two","tip":"fedcba9876543210","standing":"untold","commits":null,"uncommitted":null,"requestTold":false,"request":null}],` +
 	`"dropped":[{"branch":"bl/old","reason":"main has it","by":"the user","at":1}]}`
 
@@ -60,7 +60,7 @@ func TestBranchesDropNamesABranchThatIsThere(t *testing.T) {
 func TestBranchesListSaysWhatIsLeftAndWhatCouldNotBeRead(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.branches": {branchListJSON}}}
 	code, out, _ := runBranchesTest(c)
-	for _, want := range []string{"bl/one  left over\n    2 commits, 1 file not committed, #7 closed\n    by Fix login in /work/one\n",
+	for _, want := range []string{"bl/one  left over\n    2 commits, 1 file not committed, #7 closed\n    last changed ", " by Fix login in /work/one\n",
 		"two  could not be read\n    its pull request could not be read\n", "bl/old  dropped ", " by the user: main has it\n"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("exit %d, no %q in %q", code, want, out)

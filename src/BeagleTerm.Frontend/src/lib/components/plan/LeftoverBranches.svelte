@@ -60,7 +60,7 @@
 {#if places.length > 0}
   <section class="branches" tabindex="-1" aria-labelledby="project-branches" data-testid="project-branches" data-plan-section="project-branches">
     <div class="sec"><h3 id="project-branches">Not on main</h3><span>{plural(total, 'branch', 'branches')}{left > 0 ? `, ${count(left)} left over` : ''}</span></div>
-    {#if left > 0}<p class="why" data-testid="branches-hold">Nobody has touched {left === 1 ? 'one of them' : `${count(left)} of them`} for a while. Nothing new starts in this project until {left === 1 ? 'it is' : 'they are'} merged or dropped.</p>{/if}
+    {#if left > 0}<p class="why" data-testid="branches-hold">Nobody has touched {left === total ? (left === 1 ? 'it' : 'them') : left === 1 ? 'one of them' : `${count(left)} of them`} for a while. Nothing new starts in this project until {left === 1 ? 'it is' : 'they are'} merged or dropped.</p>{/if}
     {#each places as p (`${p.hostKey} ${p.project}`)}
       {@const list = branchesStore.of(p.hostKey, p.project)}
       {@const failed = branchesStore.error(p.hostKey, p.project)}

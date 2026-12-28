@@ -46,7 +46,7 @@ func branchesMCPTools() []mcpTool {
 		},
 		{
 			Name: "branch_drop",
-			Description: "Give up a branch's work, on record with the reason: a copy of the commits is kept for 90 days, then its worktree, the branch and its copy on the remote go. " +
+			Description: "Give up a branch's work, on record with the reason: its worktree, the branch and its copy on the remote go at once, and a copy of the commits and changed files is kept for 90 days, without what git ignores. " +
 				"Only when main has the same by another way or it is of no use any more. Refused while another agent works on it.",
 			InputSchema: schema(map[string]map[string]any{
 				"branch":  branch,

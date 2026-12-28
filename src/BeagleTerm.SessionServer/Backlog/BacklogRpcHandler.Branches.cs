@@ -22,7 +22,7 @@ internal sealed partial class BacklogRpcHandler
         await client.ReplyAsync(request, new
         {
             project = project.Key,
-            at = seen.At,
+            at = Ms(seen.At),
             problem = seen.Problem,
             branches = seen.NotOnMain.Select(BranchWire).ToArray(),
             dropped = Service.Branches!.Drops.List().Where(d => d.Project == project.Key).Select(DropWire).ToArray(),
@@ -112,7 +112,7 @@ internal sealed partial class BacklogRpcHandler
         },
         commits = b.Facts.Commits,
         uncommitted = b.Facts.Uncommitted,
-        changedAt = b.Facts.ChangedAt,
+        changedAt = Ms(b.Facts.ChangedAt),
         by = b.Agent ?? b.Facts.By,
         worktree = b.Facts.Worktree,
         local = b.Facts.Local,
@@ -121,5 +121,5 @@ internal sealed partial class BacklogRpcHandler
         requestTold = b.RequestTold,
     };
 
-    private static object DropWire(BranchDrop d) => new { branch = d.Branch, tip = d.Tip, reason = d.Reason, by = d.By, at = d.At, bundle = d.Bundle is not null, until = d.At + BranchDrops.Kept };
+    private static object DropWire(BranchDrop d) => new { branch = d.Branch, tip = d.Tip, reason = d.Reason, by = d.By, at = Ms(d.At), bundle = d.Bundle is not null, until = Ms(d.At + BranchDrops.Kept) };
 }
