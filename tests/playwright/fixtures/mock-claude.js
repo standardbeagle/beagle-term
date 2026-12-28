@@ -20,8 +20,50 @@ if (process.argv.includes('--version')) {
 const resumeIdx = process.argv.indexOf('--resume');
 const resumedId = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : null;
 // A conversation id is a UUID, as the real CLI's is: BeagleTerm resumes (and hands over, D8) only a real one.
-const sessionId = resumedId || require('crypto').randomUUID();
+// `--fork-session` copies the conversation under a new id, which `--session-id` can name.
+const givenIdx = process.argv.indexOf('--session-id');
+const givenId = givenIdx >= 0 ? process.argv[givenIdx + 1] : null;
+const forks = process.argv.includes('--fork-session');
+const sessionId = (forks ? givenId : resumedId || givenId) || require('crypto').randomUUID();
 const model = 'mock-claude-test';
+
+// With MOCK_CLAUDE_PROJECTS (a projects folder), or in a folder with a `.mock-claude-keeps` file, it keeps its conversations there as the real CLI does (2.1.358): a file per
+// conversation in a folder named after the one it was started in, which a resume elsewhere goes on writing to. It then
+// resumes only what is there, and a conversation it does not know ends it with exit code 1. So does one that holds the words
+// "mock: do not resume", which is there and cannot be read.
+const projects = process.env.MOCK_CLAUDE_PROJECTS
+  || (process.env.CLAUDE_CONFIG_DIR && require('fs').existsSync('.mock-claude-keeps')
+    ? require('path').join(process.env.CLAUDE_CONFIG_DIR, 'projects') : null);
+let transcript = null;
+if (projects) {
+  const fs = require('fs');
+  const path = require('path');
+  const known = (id) => !fs.existsSync(projects) ? null
+    : fs.readdirSync(projects).map((dir) => path.join(projects, dir, id + '.jsonl')).find((f) => fs.existsSync(f)) || null;
+  const kept = resumedId && known(resumedId);
+  const from = kept && !fs.readFileSync(kept, 'utf8').includes('mock: do not resume') ? kept : null;
+  if (resumedId && !from) {
+    const message = 'No conversation found with session ID: ' + resumedId;
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [message] }) + '\n');
+    process.stderr.write(message + '\n');
+    process.exit(1);
+  }
+  const own = path.join(projects, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), sessionId + '.jsonl');
+  transcript = resumedId && !forks ? from : own;
+  if (resumedId && forks) {
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.writeFileSync(own, fs.readFileSync(from, 'utf8').replaceAll(resumedId, sessionId));
+  }
+}
+function record(role, text) {
+  if (!transcript) return;
+  const fs = require('fs');
+  let gitBranch = 'HEAD';
+  try { gitBranch = require('child_process').execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'HEAD'; } catch (_) { gitBranch = undefined; }
+  fs.mkdirSync(require('path').dirname(transcript), { recursive: true });
+  fs.appendFileSync(transcript, JSON.stringify({ type: role, isSidechain: false, sessionId, cwd: process.cwd(), gitBranch,
+    timestamp: new Date().toISOString(), message: { role, content: role === 'user' ? text : [{ type: 'text', text }] } }) + '\n');
+}
 
 // Interactive mode: started in a terminal with neither stream-json nor --print, as BeagleTerm's "Open in terminal"
 // (D8) starts `claude --resume <id>`. A line-mode stand-in for the TUI: it names the conversation, echoes each line
@@ -67,6 +109,7 @@ if (!interactive && !initWithEachTurn && !process.argv.includes('-p')) emitInit(
 
 function emitResponse(content, prefix) {
   const response = (prefix || 'Echo: ') + content;
+  if (prefix !== 'Resumed session: ') record('assistant', response);
   process.stdout.write(JSON.stringify({
     type: 'assistant',
     message: {
@@ -134,6 +177,7 @@ let seq = 0;
 function emit(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
 
 function emitText(text, stopReason) {
+  record('assistant', text);
   emit({
     type: 'assistant',
     message: { model, id: 'msg_mock_' + (++seq), type: 'message', role: 'assistant',
@@ -308,6 +352,7 @@ if (hasStreamInput) {
           } else if (typeof contentArr === 'string') {
             content = contentArr;
           }
+          record('user', content);
           onUserMessage(content);
         } else if (msg.type === 'control_request') {
           onControlRequest(msg);

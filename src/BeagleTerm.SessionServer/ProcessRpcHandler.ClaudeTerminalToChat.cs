@@ -103,7 +103,7 @@ internal sealed partial class ProcessRpcHandler
             }
             ServerLog.Log($"process.handover: claude {ownerPid} in terminal {terminalId} ended for a chat session={sessionId}");
 
-            var seed = TerminalChatSeed(configDir, sessionId!);
+            var seed = ConversationSeed(ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(configDir), sessionId)?.FullName, sessionId!);
             ManagedProcess chat;
             try
             {
@@ -169,19 +169,17 @@ internal sealed partial class ProcessRpcHandler
     /// The transcript the chat opens on: Claude's own record of the conversation, as stream lines, and the marker that
     /// tells the chat its next init must name this conversation (else it says the resume failed).
     /// </summary>
-    private static List<byte[]> TerminalChatSeed(string configDir, string sessionId)
+    private static List<byte[]> ConversationSeed(string? file, string sessionId)
     {
         var seed = new List<byte[]>();
         try
         {
-            if (ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(configDir), sessionId) is { } file)
-                seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(file.FullName), sessionId);
+            if (file is not null) seed = ClaudeTerminalToChat.SeedFrom(ClaudeTerminalToChat.ReadTail(file), sessionId);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // The chat opens without its history rather than not at all: the CLI still resumes the whole conversation.
-            RpcErrorScrub.LogFault("process.handover transcript seed", ex);
-            seed.Clear();
+            RpcErrorScrub.LogFault("claude transcript seed", ex);
         }
         var marker = JsonSerializer.Serialize(new { type = "system", subtype = HandoverMarkerSubtype, session_id = sessionId });
         seed.Add(Encoding.UTF8.GetBytes(marker + "\n"));

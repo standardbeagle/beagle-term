@@ -202,16 +202,33 @@ internal static class ClaudeTerminalToChat
         ["<command-name>", "<command-message>", "<local-command-stdout>", "<local-command-stderr>", "<task-notification>",
          "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>"];
 
-    private static bool IsCliWrapping(JsonObject message)
-    {
-        var text = message["content"] switch
+    private static bool IsCliWrapping(JsonObject message) =>
+        message["content"] switch
         {
             JsonValue v when v.TryGetValue<string>(out var str) => str,
             JsonArray a when a.Count > 0 && a[0] is JsonObject first && (string?)first["type"] == "text" => (string?)first["text"],
             _ => null,
-        };
-        if (text is null) return false;
-        var trimmed = text.TrimStart();
-        return CliWrappers.Any(w => trimmed.StartsWith(w, StringComparison.Ordinal));
+        } is { } text && IsCliWrapping(text);
+
+    private static bool IsCliWrapping(string text)
+    {
+        var trimmed = text.AsSpan().TrimStart();
+        foreach (var wrapper in CliWrappers)
+            if (trimmed.StartsWith(wrapper, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    /// <summary>What the user wrote in one transcript <c>message</c>; null when it holds none of it (a tool's result, the CLI's own wrapping).</summary>
+    internal static string? UserText(JsonElement message)
+    {
+        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var content)) return null;
+        if (content.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in content.EnumerateArray())
+                if (block.ValueKind == JsonValueKind.Object && block.TryGetProperty("type", out var type) && type.ValueEquals("text")
+                    && block.TryGetProperty("text", out var said)) { content = said; break; }
+        }
+        return content.ValueKind == JsonValueKind.String && content.GetString() is { } text && !string.IsNullOrWhiteSpace(text)
+            && !IsCliWrapping(text) ? text : null;
     }
 }
