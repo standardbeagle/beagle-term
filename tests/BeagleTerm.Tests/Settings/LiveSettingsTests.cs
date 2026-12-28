@@ -39,7 +39,7 @@ public sealed class LiveSettingsTests : IAsyncLifetime
         ["fleet-gate"] = ("off", () => FleetAllocations.GateEnabled, false),
         ["fleet-wrap"] = ("off", () => FleetAllocations.WrapEnabled, false),
         ["fleet-overuse"] = ("off", () => FleetOveruse.TakesUp, false),
-        ["min-free-disk-mb"] = ("1", () => new DiskSpaceGuard(Path.GetTempPath(), DiskSpaceGuard.HostFloor, "t", _ => 2 << 20).HasRoom(out _), true),
+        ["min-free-disk-mb"] = ("1", () => new DiskSpaceGuard(_daemon.IsolatedStateRootForTests!, DiskSpaceGuard.HostFloor, "t", _ => 2 << 20).HasRoom(out _), true),
         ["host-psi-busy"] = ("41", () => ServerSettings.Current.Health.PsiBusy, 41.0),
         ["disk-low-percent"] = ("42", () => ServerSettings.Current.Health.DiskLowPercent, 42.0),
         ["disk-low-gb"] = ("43", () => ServerSettings.Current.Health.DiskLowGb, 43.0),
@@ -71,7 +71,7 @@ public sealed class LiveSettingsTests : IAsyncLifetime
         static string Printed(PtyScreen screen)
         {
             screen.Feed(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 60).Select(i => $"line{i}.\r\n"))));
-            return screen.TrySerialize()!;
+            return Encoding.UTF8.GetString(Convert.FromBase64String(screen.TrySerialize()!));
         }
         var old = new PtyScreen("old", 80, 10);
         Put(ServerSettings.FileName, "screen-scrollback \"5\"");

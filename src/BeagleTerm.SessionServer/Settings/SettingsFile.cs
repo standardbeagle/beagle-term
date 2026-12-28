@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using BeagleTerm.SessionServer.ChatQueue;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Settings;
@@ -83,12 +82,13 @@ internal sealed class SettingsFile<T> where T : class, IEquatable<T>
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                var target = File.ResolveLinkTarget(_path, returnFinalTarget: true)?.FullName ?? _path;
+                var file = new FileInfo(_path);
+                var target = file.LinkTarget is null ? _path : file.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
                 tmp = $"{target}.{Environment.ProcessId}.tmp";
-                using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    file.Write(System.Text.Encoding.UTF8.GetBytes(next));
-                    file.Flush(flushToDisk: true);
+                    stream.Write(System.Text.Encoding.UTF8.GetBytes(next));
+                    stream.Flush(flushToDisk: true);
                 }
                 SharedFile.Replace(tmp, target);
             }

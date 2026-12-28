@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Settings;
 /// (docs/design/live-settings.md lists the names). Whoever needs one asks <see cref="Current"/> when it needs it, so a changed file counts for
 /// everything that begins afterwards.
 /// </summary>
-internal sealed record ServerSettings
+internal sealed partial record ServerSettings
 {
     internal const string FileName = "server.kdl";
     /// <summary>How often the server looks at its settings files.</summary>
@@ -24,12 +24,6 @@ internal sealed record ServerSettings
     public TimeSpan? DetachedShellRetention { get; init; }
     /// <summary>How often a backlog source is asked for new work.</summary>
     public TimeSpan BacklogSourcePoll { get; init; } = Backlog.BacklogSources.DefaultPullInterval;
-    /// <summary>Whether agents wait for a slot on their machine.</summary>
-    public bool FleetGate { get; init; } = true;
-    /// <summary>Whether commands a launcher starts run under <c>tman run</c>.</summary>
-    public bool FleetWrap { get; init; } = true;
-    /// <summary>Whether runs well over their booking, and leases that look stuck, are followed up. Off, what was begun is still ended.</summary>
-    public bool FleetOveruse { get; init; } = true;
     /// <summary>Free bytes below which continuous writes are skipped; 0: never.</summary>
     public long MinFreeDiskBytes { get; init; } = DiskSpaceGuard.DefaultFloorBytes;
     public HostHealthThresholds Health { get; init; } = HostHealthThresholds.Default;
@@ -49,24 +43,28 @@ internal sealed record ServerSettings
 
     internal static void Forget(SettingsFile<ServerSettings> file) => Interlocked.CompareExchange(ref _file, null, file);
 
-    private static readonly (string Name, string Variable, Func<ServerSettings, string, ServerSettings> Set)[] All =
+    /// <param name="Variable">What it goes by when the file does not say.</param>
+    private sealed record Setting(string Name, string Variable, Func<ServerSettings, string, ServerSettings> Set);
+
+    /// <summary>The settings of a part of the server that keeps its own.</summary>
+    private static partial Setting[] OfParts();
+
+    private static readonly Setting[] All =
     [
-        ("max-clients", "BEAGLE_MAX_CLIENTS", (s, v) => s with { MaxClients = Whole(v, 1) }),
-        ("screen-scrollback", "BEAGLE_SCREEN_SCROLLBACK", (s, v) => s with { ScreenScrollback = Whole(v, 0) }),
-        ("shutdown-grace-seconds", "BEAGLE_SHUTDOWN_GRACE_SECONDS",
+        new("max-clients", "BEAGLE_MAX_CLIENTS", (s, v) => s with { MaxClients = Whole(v, 1) }),
+        new("screen-scrollback", "BEAGLE_SCREEN_SCROLLBACK", (s, v) => s with { ScreenScrollback = Whole(v, 0) }),
+        new("shutdown-grace-seconds", "BEAGLE_SHUTDOWN_GRACE_SECONDS",
             (s, v) => s with { ShutdownGrace = TimeSpan.FromSeconds(Math.Min(Whole(v, 0), Shutdown.ShutdownPlanner.MaxGrace.TotalSeconds)) }),
-        ("detached-shell-retention-hours", SessionServer.DetachedShellRetention.EnvVar, (s, v) => s with { DetachedShellRetention = Retention(v) }),
-        ("backlog-source-poll-seconds", "BEAGLE_BACKLOG_SOURCE_POLL_SECONDS",
+        new("detached-shell-retention-hours", global::BeagleTerm.SessionServer.DetachedShellRetention.EnvVar, (s, v) => s with { DetachedShellRetention = Retention(v) }),
+        new("backlog-source-poll-seconds", "BEAGLE_BACKLOG_SOURCE_POLL_SECONDS",
             (s, v) => s with { BacklogSourcePoll = TimeSpan.FromSeconds(Math.Clamp(Whole(v, 1), 15, 3600)) }),
-        ("fleet-gate", "BEAGLE_FLEET_GATE", (s, v) => s with { FleetGate = OnOff(v) }),
-        ("fleet-wrap", "BEAGLE_FLEET_WRAP", (s, v) => s with { FleetWrap = OnOff(v) }),
-        ("fleet-overuse", "BEAGLE_FLEET_OVERUSE", (s, v) => s with { FleetOveruse = OnOff(v) }),
-        ("min-free-disk-mb", DiskSpaceGuard.FloorEnvVar, (s, v) => s with { MinFreeDiskBytes = Whole(v, 0) * 1024L * 1024 }),
-        ("host-psi-busy", "BEAGLE_HOST_PSI_BUSY", (s, v) => s with { Health = s.Health with { PsiBusy = Number(v) } }),
-        ("disk-low-percent", "BEAGLE_DISK_LOW_PERCENT", (s, v) => s with { Health = s.Health with { DiskLowPercent = Number(v) } }),
-        ("disk-low-gb", "BEAGLE_DISK_LOW_GB", (s, v) => s with { Health = s.Health with { DiskLowGb = Number(v) } }),
-        ("disk-critical-percent", "BEAGLE_DISK_CRITICAL_PERCENT", (s, v) => s with { Health = s.Health with { DiskCriticalPercent = Number(v) } }),
-        ("disk-critical-gb", "BEAGLE_DISK_CRITICAL_GB", (s, v) => s with { Health = s.Health with { DiskCriticalGb = Number(v) } }),
+        new("min-free-disk-mb", DiskSpaceGuard.FloorEnvVar, (s, v) => s with { MinFreeDiskBytes = Whole(v, 0) * 1024L * 1024 }),
+        new("host-psi-busy", "BEAGLE_HOST_PSI_BUSY", (s, v) => s with { Health = s.Health with { PsiBusy = Number(v) } }),
+        new("disk-low-percent", "BEAGLE_DISK_LOW_PERCENT", (s, v) => s with { Health = s.Health with { DiskLowPercent = Number(v) } }),
+        new("disk-low-gb", "BEAGLE_DISK_LOW_GB", (s, v) => s with { Health = s.Health with { DiskLowGb = Number(v) } }),
+        new("disk-critical-percent", "BEAGLE_DISK_CRITICAL_PERCENT", (s, v) => s with { Health = s.Health with { DiskCriticalPercent = Number(v) } }),
+        new("disk-critical-gb", "BEAGLE_DISK_CRITICAL_GB", (s, v) => s with { Health = s.Health with { DiskCriticalGb = Number(v) } }),
+        .. OfParts(),
     ];
 
     /// <summary>The names of the file's settings, for the test that holds the documentation to them.</summary>
