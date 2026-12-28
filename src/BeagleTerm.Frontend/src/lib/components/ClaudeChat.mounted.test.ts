@@ -672,12 +672,95 @@ describe('ClaudeChat Stop and dialogs', () => {
     });
   });
 
+  describe('a call with several questions', () => {
+    const ask = {
+      type: 'control_request', request_id: 'q1',
+      request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'tq', input: { questions: [
+        { question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cold' }] },
+        { question: 'Which extras?', header: 'Extras', multiSelect: true, options: [{ label: 'wrap', description: 'In paper' }, { label: 'tracking' }] }
+      ] } }
+    };
+    const pick = (value: string) => host!.querySelector<HTMLInputElement>(`.question-card input[value="${value}"]`)!;
+    const button = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('.question-card button')].find((b) => b.textContent === name);
+    const write = (field: string, text: string) => {
+      const box = host!.querySelector<HTMLTextAreaElement>(`.question-card [data-field="${field}"] textarea`)!;
+      box.value = text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      return box;
+    };
+    const answers = () => inputs('proc-1').at(-1)!.response.response.updatedInput?.answers;
+
+    it('shows every option with its description, and sends one answer for each question', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      const card = host!.querySelector('.question-card')!;
+      for (const text of ['Claude is asking', 'Which color?', 'Warm', 'Which extras?', 'In paper']) expect(card.textContent).toContain(text);
+      expect(button('Decline')).toBeUndefined();
+
+      const before = inputs('proc-1').length;
+      pick('blue').click();
+      button('Send')!.click();
+      await settle();
+      expect(inputs('proc-1'), 'one question is still open').toHaveLength(before);
+      expect(card.querySelector('[data-testid="acp-question-problem"]')?.textContent).toMatch(/Extras/);
+
+      pick('tracking').click();
+      pick('wrap').click();
+      button('Send')!.click();
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'blue', 'Which extras?': 'wrap, tracking' });
+      expect(session.pendingQuestion).toBeNull();
+    });
+
+    it('takes own words instead of an option, and Enter sends them', async () => {
+      await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      pick('wrap').click();
+      const box = write('q0', 'teal');
+      await settle();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'teal', 'Which extras?': 'wrap' });
+    });
+
+    it('keeps what was filled in when the answer was refused', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      write('q0', 'teal');
+      pick('tracking').click();
+      await settle();
+      button('Send')!.click();
+      await settle();
+      deliver('process:error', { processId: 'proc-1', correlationId: sent('process:input').at(-1)!.correlationId, code: 'link-down', error: 'x' });
+      await settle();
+      expect(session.pendingQuestion?.requestId).toBe('q1');
+      expect(host!.querySelector('.question-card [role="alert"]')?.textContent)
+        .toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
+      expect(host!.querySelector<HTMLTextAreaElement>('[data-field="q0"] textarea')!.value).toBe('teal');
+      expect(pick('tracking').checked).toBe(true);
+      expect(button('Dismiss')).toBeTruthy();
+    });
+
+    it('Escape cancels it', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      pick('red').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle();
+      expect(session.pendingQuestion).toBeNull();
+      expect(inputs('proc-1').at(-1)!.response.response.behavior).toBe('deny');
+    });
+  });
+
   it('a prompt whose answer cannot be sent is still dismissed', async () => {
     const session = openSession();
     mountChat(session);
     await settle();
     // Never spawned: no process to send to.
-    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: ['Which?'] };
+    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: [] };
     await settle();
 
     const cancel = [...host!.querySelectorAll('button')].find((b) => /cancel/i.test(b.textContent ?? ''));

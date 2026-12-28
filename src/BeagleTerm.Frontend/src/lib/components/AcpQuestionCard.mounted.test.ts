@@ -75,6 +75,12 @@ describe('AcpQuestionCard', () => {
     expect(target.querySelector('[data-testid="acp-question-problem"]')?.textContent).toMatch(/pick/);
   });
 
+  it('leaves Enter in a text field to the field', () => {
+    const { target, onAnswer } = render(agyQuestion);
+    target.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
   it('declines and cancels as separate answers', () => {
     const { target, onAnswer, onCancel } = render(agyQuestion);
     target.querySelector<HTMLButtonElement>('[data-testid="acp-question-decline"]')!.click();

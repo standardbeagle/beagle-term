@@ -13,6 +13,7 @@
     detectPermissionMode,
     buildPermissionResponse,
     buildQuestionResponse,
+    questionAnswers,
     buildInterruptRequest,
     buildControlErrorResponse,
     classifyClaudeMessage,
@@ -848,7 +849,9 @@
    * The prompt the user answered last, until the CLI shows it is over ({@link settleAnswered}). Its dialog closes with
    * the click, and a refused answer leaves the CLI blocked on it: the refusal puts it back. Plain: nothing renders it.
    */
-  let answeredPrompt: { correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion } | null = null;
+  let answeredPrompt: {
+    correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion; draft?: Record<string, unknown>;
+  } | null = null;
 
   /** The CLI withdrew it, or its turn ended: a refusal that comes after this must not ask it again. */
   function settleAnswered(requestId?: string) {
@@ -856,9 +859,12 @@
     if (requestId === undefined || asked?.requestId === requestId) answeredPrompt = null;
   }
 
-  /** The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. */
-  let refusedPrompt = $state<{ requestId: string; why: string } | null>(null);
-  const failureOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt.why : null);
+  /**
+   * The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. A
+   * question comes back with what was filled in (`draft`).
+   */
+  let refusedPrompt = $state<{ requestId: string; why: string; draft?: Record<string, unknown> } | null>(null);
+  const refusalOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt : null);
 
   /**
    * Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. Nor after Stop, whose
@@ -871,7 +877,7 @@
     if (session.pendingPermission || session.pendingQuestion || session.turnAbandoned) return;
     if (answered.permission) session.pendingPermission = answered.permission;
     else if (answered.question) session.pendingQuestion = answered.question;
-    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why };
+    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why, draft: answered.draft };
   }
 
   /** Closes a prompt that cannot be answered from here (another window holds the chat, or the link stays down). */
@@ -965,12 +971,13 @@
     else noteUndelivered('permission answer');
   }
 
-  function sendQuestionResponse(response: string) {
+  /** `content`: the card's values; null when the user cancelled it. */
+  function sendQuestionResponse(content: Record<string, unknown> | null) {
     const question = session.pendingQuestion;
     session.pendingQuestion = null;
     if (!question) return;
-    const correlationId = sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL);
-    if (correlationId) answeredPrompt = { correlationId, question };
+    const correlationId = sendResponse(buildQuestionResponse(question, content && questionAnswers(question, content)) + CLAUDE_INPUT_EOL);
+    if (correlationId) answeredPrompt = { correlationId, question, ...(content ? { draft: content } : {}) };
     else noteUndelivered('answer');
   }
 
@@ -1212,7 +1219,7 @@
       case 'question_request': {
         if (replaying) { replayedPrompts.set(msg.question.requestId, { question: msg.question }); break; }
         if (session.turnAbandoned) {
-          sendResponse(buildQuestionResponse(msg.question, '') + CLAUDE_INPUT_EOL);
+          sendResponse(buildQuestionResponse(msg.question, null) + CLAUDE_INPUT_EOL);
           break;
         }
         session.pendingQuestion = msg.question;
@@ -2116,19 +2123,23 @@
         onApprove={() => sendPermissionResponse(true)}
         onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
-        failure={failureOf(session.pendingPermission.requestId)}
+        failure={refusalOf(session.pendingPermission.requestId)?.why}
         onDismiss={dismissPrompt}
       />
     {/if}
 
     {#if session.pendingQuestion}
-      <QuestionDialog
-        question={session.pendingQuestion.question}
-        onSubmit={(response) => sendQuestionResponse(response)}
-        onCancel={() => sendQuestionResponse('')}
-        failure={failureOf(session.pendingQuestion.requestId)}
-        onDismiss={dismissPrompt}
-      />
+      {@const refusal = refusalOf(session.pendingQuestion.requestId)}
+      {#key session.pendingQuestion.requestId}
+        <QuestionDialog
+          question={session.pendingQuestion}
+          onSubmit={(content) => sendQuestionResponse(content)}
+          onCancel={() => sendQuestionResponse(null)}
+          failure={refusal?.why}
+          draft={refusal?.draft}
+          onDismiss={dismissPrompt}
+        />
+      {/key}
     {/if}
   {/snippet}
 </AiChat>
