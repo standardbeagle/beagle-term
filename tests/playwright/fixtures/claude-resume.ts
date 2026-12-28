@@ -121,6 +121,8 @@ export function resumeListJourneys(place: ResumePlace): void {
 
     await expect(list(page)).toHaveCount(0, { timeout: 30_000 });
     await expect(messages(page), 'the earlier messages are on screen').toContainText('Echo: remember the parser', { timeout: 20_000 });
+    await expect(messages(page), 'it was in no terminal').toContainText('Resumed here.');
+    await expect(messages(page)).not.toContainText('in a terminal');
     await talk(page, 'and go on');
     await expect(agentTabs(page), 'the asking chat is still there').toHaveCount(2);
     expect(kept(repo), 'it went on in the same conversation').toHaveLength(1);

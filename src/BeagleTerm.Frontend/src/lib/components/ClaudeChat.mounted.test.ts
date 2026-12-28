@@ -1913,6 +1913,16 @@ describe('ClaudeChat handover to a terminal', () => {
     expect(session.messages.some((m) => /could not resume the conversation/.test(m.content))).toBe(true);
   });
 
+  it('a conversation picked in the resume list says that, and nothing of a terminal', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1',
+      { type: 'system', subtype: 'beagleterm_handover', session_id: UUID, detail: 'Resumed here.' },
+      { type: 'system', subtype: 'init', session_id: UUID, model: 'm' });
+    await settle();
+    expect(session.messages.at(-1)?.content).toBe('Resumed here.');
+    expect(session.messages.some((m) => /terminal/.test(m.content))).toBe(false);
+  });
+
   it('says that part of the chat is missing where the host could not keep it', async () => {
     const session = await liveChat('proc-1');
     deliver('process:output', { processId: 'proc-1', data: btoa('\n[earlier output is missing: 23 KB could not be kept]\n') });
