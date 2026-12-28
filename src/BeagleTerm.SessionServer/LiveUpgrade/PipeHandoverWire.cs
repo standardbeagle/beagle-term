@@ -63,11 +63,17 @@ internal sealed class PipeHandoverWire : IHandoverWire
         cts.CancelAfter(timeout);
         try { await server.WaitForConnectionAsync(cts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return null; }
-        if (OperatingSystem.IsWindows() && adopterPid > 0
-            && GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) && clientPid != (uint)adopterPid)
-            throw new HandoverRefusedException("the handover pipe was reached by a process that is not the successor");
+        if (OperatingSystem.IsWindows()
+            && RefusalFor(adopterPid, GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) ? clientPid : null) is { } why)
+            throw new HandoverRefusedException(why);
         return new PipeHandoverWire(server);
     }
+
+    /// <summary>Why a client is not the successor, or null to admit it. <paramref name="clientPid"/> is null when Windows does not say.</summary>
+    internal static string? RefusalFor(int adopterPid, uint? clientPid) =>
+        adopterPid <= 0 || clientPid == (uint)adopterPid ? null
+        : clientPid is null ? "the handover pipe's client could not be identified"
+        : "the handover pipe was reached by a process that is not the successor";
 
     /// <summary>The adopter's end.</summary>
     internal static async Task<PipeHandoverWire> ConnectAsync(string name, CancellationToken ct)

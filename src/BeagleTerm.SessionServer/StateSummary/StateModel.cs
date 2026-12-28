@@ -129,8 +129,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
     internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false)
     {
         var key = _apiKey();
-        var dir = folder ?? Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
-        if (folder is null) Directory.CreateDirectory(dir);
+        var dir = folder ?? Directory.CreateTempSubdirectory("beagle-state-summary-").FullName;
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
