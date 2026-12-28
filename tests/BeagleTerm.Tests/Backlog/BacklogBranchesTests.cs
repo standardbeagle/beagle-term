@@ -63,7 +63,7 @@ public sealed class BacklogBranchesTests : IDisposable
             FoldersOf = _ => [Checkout],
             RequestsOf = async (_, ct) => { await _mayLook.WaitAsync(ct); return _requests; },
             WorkersOf = (_, b) => service.List().FirstOrDefault(i => i.IsActive && i.RanIn == b.Worktree && _live.Contains(i.ProcessId ?? "")) is { } i
-                ? new([i.ProcessId!], true, i.Title) : BranchWorkers.None,
+                ? new([i.ProcessId!], true, i.Title) : BranchWorkers.None with { LastAt = service.LastWorkOn(b.Name) },
         };
         service = new BacklogService(new BacklogStore(db), _time, maxRunning: 6)
         {
@@ -142,6 +142,37 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.Empty((await Look(s)).Leftovers);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, s.Store.Get(next)!.State);
+    }
+
+    [Fact]
+    public async Task An_agent_that_was_at_it_for_a_day_without_a_commit_has_only_just_left_it()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        _time.Advance(ADay);
+        await End(s, item);
+        Assert.Equal(BranchStanding.AtWork, Assert.Single((await Look(s)).NotOnMain).Standing);
+        Assert.Single((await Look(s, ADay)).Leftovers);
+
+        // The agent that is sent to settle it and leaves it as it is does not make it fresh again.
+        await s.TickAsync(CancellationToken.None);
+        var settler = Settler(s)!;
+        Assert.Equal(BacklogStates.Running, settler.State);
+        await End(s, settler);
+        Assert.Single((await Look(s)).Leftovers);
+    }
+
+    [Fact]
+    public async Task What_the_user_drops_first_needs_no_agent_any_more()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        await End(s, item);
+        var left = Assert.Single((await Look(s, ADay)).Leftovers).Facts;
+        Assert.True(Settler(s)!.IsWaiting);
+        Assert.Equal(BranchLedger.DropOutcome.Done, (await s.Branches!.DropAsync(Project, left.Name, left.Tip, "not needed", "the user", null, CancellationToken.None)).Outcome);
+        await Look(s);
+        Assert.Null(Settler(s));
     }
 
     [Fact]

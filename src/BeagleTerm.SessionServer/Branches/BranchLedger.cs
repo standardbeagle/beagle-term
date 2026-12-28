@@ -17,7 +17,8 @@ internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyLis
 /// <summary>Who is in a branch's folder now, and who was seen on the branch last.</summary>
 /// <param name="AtWork">The terminals whose agent works there at this moment.</param>
 /// <param name="InUse">Somebody has the folder open, at work or not: it is not taken from under them.</param>
-internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent)
+/// <param name="LastAt">When somebody was last at it, those who only came to settle it left out.</param>
+internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null)
 {
     public static readonly BranchWorkers None = new([], false, null);
 }
@@ -91,7 +92,9 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 }
                 var (request, told) = RequestOf(requests, facts);
                 var workers = WorkersOf(project, facts);
-                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(facts, request, workers.AtWork.Count > 0, Now, Quiet)));
+                // An agent can be at it for a day without a commit: it is quiet from when that agent left.
+                var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
+                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)));
             }
         }
         return new(project, Now, [.. branches.OrderByDescending(b => b.Standing).ThenBy(b => b.Facts.ChangedAt)], problem, dropped, unread);

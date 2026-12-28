@@ -138,12 +138,25 @@ internal sealed partial class BacklogService
             Record(item, now);
             await AskToLandAsync(item, now, ct).ConfigureAwait(false);
         }
+        ForgetSettled(project, now);
         foreach (var b in now.Leftovers.Where(b => IsOurs(b.Facts.Name)).ToList()) SettleBranch(project, name, b, byUser: false);
         // What can't be read now is not settled by that: what held the project before goes on holding it.
         Hold(project, now.Leftovers.Any() || (now.Unread && !first && _heldByBranches.Contains(project)));
         Count(FollowedProjects());
         if (!now.Unread || now.Leftovers.Any()) BranchesSeen?.Invoke(now, name);
         return now;
+    }
+
+    /// <summary>An item that waits to settle a branch goes with it: somebody merged or dropped that first, and no agent is sent for nothing.</summary>
+    private void ForgetSettled(string project, ProjectBranches now)
+    {
+        var left = now.NotOnMain.Select(b => b.Facts.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var item in _store.List().Where(i => i.Project == project && i.IsWaiting && i.Settles is { } s && !left.Contains(s.Branch)))
+        {
+            // What could not be read is not settled for that; a drop is known either way.
+            if (now.Problem is not null && !Branches!.Drops.List().Any(d => d.Project == project && d.Branch == item.Settles!.Branch)) continue;
+            if (Remove(item.Id) == Outcome.Done) ServerLog.Log($"backlog: {item.Id} is not needed any more: {item.Settles!.Branch} is merged or dropped");
+        }
     }
 
     /// <summary>How many branches of each followed project have work that is not on main, and how many of those are left over; as last looked at.</summary>
@@ -173,6 +186,13 @@ internal sealed partial class BacklogService
         StateChanged?.Invoke();
         Nudge();
     }
+
+    /// <summary>When the last item that worked on a branch ended; null: none is known. One that came to settle it is none of them.</summary>
+    public DateTime? LastWorkOn(string branch) =>
+        _store.List().Where(i => i.Settles is null && i.Worktree?.Branch == branch).Max(i => i.EndedAt);
+
+    /// <summary>Whether this terminal was started to settle a branch.</summary>
+    public bool IsSettler(string processId) => _store.List().Any(i => i.Settles is not null && i.ProcessId == processId);
 
     /// <summary>A branch the backlog or a chat's thread made for itself.</summary>
     internal static bool IsOurs(string branch) => branch.StartsWith("bl/", StringComparison.Ordinal) || GitBacklogWorktrees.IsThreadBranch(branch);
