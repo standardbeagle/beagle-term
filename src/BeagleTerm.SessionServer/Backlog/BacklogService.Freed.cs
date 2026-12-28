@@ -2,8 +2,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// The files of an agent whose terminal is still open (docs/design/backlog/READY.md; statewalk model <c>backlog-ready</c>): free once it
-/// rests and all it did is on main, and taken again in the step that sees it go on (<see cref="ReadSlots"/>). Its session, its
-/// place among the running ones and its source's lease are not touched by any of this.
+/// rests and all it did is on main, and taken again in the step that sees it go on (<see cref="ReadSlots"/>). One that never said how
+/// its turn ended gives its slot up with them. Its session and its source's lease are not touched by any of this.
 /// </summary>
 internal sealed partial class BacklogService
 {
