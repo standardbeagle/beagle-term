@@ -49,6 +49,7 @@ import { windowKeyOf } from '$lib/utils/rail-projects';
 import { LOCAL, NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
+import { backlogStore } from '$lib/stores/backlog.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
@@ -269,6 +270,19 @@ describe('its states', () => {
     await show('many');
     expect(all('[data-testid="plan-project"]').length).toBeLessThan(8);
     expect(all('.rest button').length + all('[data-testid="plan-project"]').length).toBe(25);
+  });
+
+  it('says where work was left on branches, and opens that list', async () => {
+    const hosts = vi.spyOn(backlogStore, 'hosts', 'get').mockReturnValue([
+      { hostKey: LOCAL, branches: [{ project: ORCHARD, name: 'orchard-api', notOnMain: 5, leftovers: 3 }, { project: PAPERKITE, name: 'paperkite', notOnMain: 1, leftovers: 0 }] },
+      { hostKey: 'old' }
+    ] as unknown as typeof backlogStore.hosts);
+    await show('normal');
+    expect(words(one('[data-testid="plan-left-over"]'))).toContain('orchard-api (3)');
+    expect(words(one('[data-testid="plan-left-over"]'))).not.toContain('paperkite');
+    press(button('orchard-api (3)'));
+    expect([planView.page, planView.projectKey]).toEqual(['project', windowKeyOf(ORCHARD, LOCAL)]);
+    hosts.mockRestore();
   });
 
   it.each(Object.keys(scenes) as SceneName[])('has no fault a screen reader would meet: %s', async (name) => {

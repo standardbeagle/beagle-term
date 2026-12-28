@@ -34,6 +34,7 @@
   import GoalHead from './GoalHead.svelte';
   import GoalPanel from './GoalPanel.svelte';
   import GoalUndo from './GoalUndo.svelte';
+  import LeftoverBranches from './LeftoverBranches.svelte';
   import MoveTop from './MoveTop.svelte';
   import MoveUndo from './MoveUndo.svelte';
   import PieceDetail from './PieceDetail.svelte';
@@ -389,6 +390,7 @@
       </section>
     {/if}
 
+    <LeftoverBranches {queues} {now} {manyHosts} />
     <MoveTop {move} />
     <section class="backlog" tabindex="-1" aria-labelledby="project-backlog" data-testid="project-backlog" data-plan-section="project-backlog">
       <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>
