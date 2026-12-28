@@ -2839,14 +2839,16 @@ public sealed class GitRpcHandlerTests
     /// <summary>
     /// Removes a temp worktree. Loose objects under <c>.git/objects</c> are written read-only,
     /// and on Windows <see cref="Directory.Delete(string, bool)"/> refuses those, so a test that
-    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed.
+    /// ran <c>git add</c> failed in its <c>finally</c> after every assertion had passed. Windows also refuses a
+    /// folder another process holds for a moment: <see cref="TestTemp.TryDelete"/> tries again,
+    /// and one that stays held (a git left running) still fails the test.
     /// </summary>
     private static void DeleteTree(string root)
     {
         if (!Directory.Exists(root)) return;
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             File.SetAttributes(file, FileAttributes.Normal);
-        Directory.Delete(root, recursive: true);
+        Assert.True(TestTemp.TryDelete(root), root + " is still held");
     }
 
     private static string ReadGit(string directory, string arguments)
