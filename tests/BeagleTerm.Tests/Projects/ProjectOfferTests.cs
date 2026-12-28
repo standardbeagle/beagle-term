@@ -258,6 +258,105 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal([key], changed);
     }
 
+    private const string AppOrigin = "github.com/acme/app";
+
+    private static string OpenCloned(ProjectRegistry reg, string folder) =>
+        reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, folder, "main", false, AppOrigin), opened: true)!;
+
+    [Fact]
+    public void A_repository_that_gains_an_origin_is_offered_once_and_what_is_filed_under_the_old_key_stays_listed()
+    {
+        var db = Path.Combine(_temp.Path, "data", "projects.db");
+        HashSet<string> filed = [];
+        var running = new List<string>();
+        OfferReason[] reasons = [new("backlog", Keys: () => filed), new("terminals", Folders: () => running)];
+        var reg = NewRegistry(db, reasons);
+        var folder = Folder(_home, "work/app");
+        var old = Open(reg, folder);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var cloned = OpenCloned(reg, folder);
+        running.Add(folder);
+
+        reg.Review();
+        Assert.Equal([cloned], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal(cloned, reg.Find("app").Entry?.Key);
+        Assert.Equal(cloned, reg.Find(folder).Entry?.Key);
+        Assert.Equal(old, reg.Find(old).Entry?.Key);
+        // And so after a restart, before the first review.
+        Assert.False(NewRegistry(db, reasons).IsOffered(old));
+
+        filed.Add(old);
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+        filed.Clear();
+        reg.SetPinned(old, true);
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+
+        reg.SetPinned(old, false);
+        After(TimeSpan.FromDays(400), reg);
+        Assert.False(reg.IsOffered(old));
+        Assert.NotNull(reg.Get(old));
+    }
+
+    [Fact]
+    public void A_folder_that_becomes_a_repository_is_offered_once()
+    {
+        var reg = NewRegistry();
+        var folder = Folder(_home, "work/app");
+        var plain = reg.Record(folder, RepoIdentity.NoRepo, opened: true)!;
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var repo = Open(reg, folder);
+
+        reg.Review();
+
+        Assert.Equal([repo], reg.ListOffered().Select(e => e.Key));
+        Assert.NotNull(reg.Get(plain));
+    }
+
+    [Fact]
+    public void An_old_key_stays_listed_while_what_is_kept_under_it_cannot_be_read()
+    {
+        var broken = false;
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => broken ? null : []));
+        var folder = Folder(_home, "work/app");
+        var old = Open(reg, folder);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        OpenCloned(reg, folder);
+        broken = true;
+
+        reg.Review();
+
+        Assert.True(reg.IsOffered(old));
+    }
+
+    [Fact]
+    public void A_terminal_in_an_agents_own_work_folder_does_not_offer_it_and_nothing_removes_it()
+    {
+        HashSet<string> filed = [];
+        var running = new List<string>();
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => filed), new OfferReason("terminals", Folders: () => running));
+        var folder = Folder(_home, ".local/state/coordinator/lanes/app");
+        var lane = reg.Record(folder, RepoIdentity.NoRepo, opened: true)!;
+        running.Add(folder);
+        Assert.False(reg.IsOffered(lane));
+
+        _time.Advance(ProjectRegistry.TouchInterval);
+        reg.Record(folder, RepoIdentity.NoRepo, opened: true);
+        Assert.False(reg.IsOffered(lane));
+        After(TimeSpan.FromDays(400), reg);
+        Assert.False(reg.IsOffered(lane));
+        Assert.NotNull(reg.Get(lane));
+
+        filed.Add(lane);
+        reg.Review();
+        Assert.True(reg.IsOffered(lane));
+        filed.Clear();
+        reg.SetPinned(lane, true);
+        reg.Review();
+        Assert.True(reg.IsOffered(lane));
+    }
+
     [Fact]
     public void A_temp_directory_that_holds_the_home_directory_or_is_the_whole_disk_makes_nothing_temporary()
     {

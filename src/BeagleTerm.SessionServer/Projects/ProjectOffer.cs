@@ -1,7 +1,8 @@
 namespace BeagleTerm.SessionServer.Projects;
 
 /// <summary>
-/// One reason a project stays: something the user keeps there, or something that runs there. Each answer is a snapshot, and
+/// One reason a project stays: something the user keeps there (<see cref="Keys"/>, filed under its key), or something that
+/// runs there (<see cref="Folders"/>). Each answer is a snapshot, and
 /// null means "can't say now" (a store that could not be read), which offers nothing but stops every removal.
 /// </summary>
 /// <param name="Name">For the log.</param>
@@ -20,13 +21,17 @@ internal readonly record struct ProjectStanding(bool Offered, TimeSpan? RetireAf
 /// project it sends (<c>offered</c>); no window, phone or tool judges a path itself.
 ///
 /// <list type="bullet">
-/// <item>Offered: a pinned project; one a <see cref="Reasons">reason</see> holds (unread notices, backlog items and sources,
-/// a running terminal, chat, operation or check); one with at least one folder that is a real place, or that can't be seen
-/// now (<see cref="FolderPlace.Unknown"/>: an unmounted or network drive).</item>
-/// <item>Not offered: one whose every folder is temporary, gone, or an agent's own work folder.</item>
+/// <item>Offered: a pinned project; one with something the user keeps filed under it (unread notices, backlog items and
+/// sources, goal links); one with at least one folder that is a real place, or that can't be seen now
+/// (<see cref="FolderPlace.Unknown"/>: an unmounted or network drive); a temporary or missing one something runs in
+/// (a terminal, chat, operation or check).</item>
+/// <item>Not offered: one whose every folder is temporary, gone, or an agent's own work folder. Something running in an
+/// agent's work folder does not offer it.</item>
+/// <item>Not offered either: a <see cref="Superseded">superseded</see> entry, so that one repository is listed once. Running
+/// things do not offer it: they are listed under the entry that took its place.</item>
 /// <item>Removed from the registry, and logged: the temporary ones after <see cref="TemporaryKeep"/> without use, the ones
 /// whose folders are gone after <see cref="MissingKeep"/>. An agent's work folder stays for as long as it is there. Nothing
-/// pinned or held is ever removed.</item>
+/// pinned or held is ever removed. Not being offered removes nothing.</item>
 /// </list>
 /// </summary>
 internal sealed class ProjectOffer(FolderPlaces places)
@@ -40,12 +45,18 @@ internal sealed class ProjectOffer(FolderPlaces places)
     public List<OfferReason> Reasons { get; } = [];
 
     /// <summary>What the reasons hold at one moment. <see cref="Complete"/> is false when one of them could not say.</summary>
-    internal sealed record Held(IReadOnlySet<string> Keys, bool Complete);
+    /// <param name="Filed">Projects with something the user keeps under their key.</param>
+    /// <param name="Running">Projects something runs in.</param>
+    internal sealed record Held(IReadOnlySet<string> Filed, IReadOnlySet<string> Running, bool Complete)
+    {
+        public bool Holds(string key) => Filed.Contains(key) || Running.Contains(key);
+    }
 
     /// <summary>Asks every reason. Reads other owners' stores, so never under the registry's lock.</summary>
     public Held HeldNow(IReadOnlyList<ProjectEntry> entries)
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var filed = new HashSet<string>(StringComparer.Ordinal);
+        var running = new HashSet<string>(StringComparer.Ordinal);
         var complete = true;
         foreach (var reason in Reasons)
         {
@@ -53,14 +64,14 @@ internal sealed class ProjectOffer(FolderPlaces places)
             {
                 if (reason.Keys is { } byKey)
                 {
-                    if (byKey() is { } held) keys.UnionWith(held);
+                    if (byKey() is { } held) filed.UnionWith(held);
                     else complete = false;
                 }
                 if (reason.Folders is { } byFolder)
                 {
                     if (byFolder() is not { } folders) complete = false;
                     else foreach (var folder in folders.Distinct(StringComparer.Ordinal))
-                        if (ProjectAround(entries, folder) is { } key) keys.Add(key);
+                        if (ProjectAround(entries, folder) is { } key) running.Add(key);
                 }
             }
             catch (Exception ex)
@@ -69,7 +80,7 @@ internal sealed class ProjectOffer(FolderPlaces places)
                 ServerLog.Log($"project offer: {reason.Name} can't be read ({ex.GetType().Name}); no project is removed this time");
             }
         }
-        return new Held(keys, complete);
+        return new Held(filed, running, complete);
     }
 
     internal string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder)
@@ -83,17 +94,54 @@ internal sealed class ProjectOffer(FolderPlaces places)
         return best;
     }
 
+    /// <summary>
+    /// The entries filed under a key their folder has since outgrown: a <c>folder:</c> or <c>repo:</c> entry whose folder a
+    /// repository entry under another key has used since, as it happens when the folder becomes a repository or the
+    /// repository gains an origin. What was filed under the old key stays there.
+    /// </summary>
+    public static IReadOnlySet<string> Superseded(IReadOnlyList<ProjectEntry> entries)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        // For each working tree: the two entries that used it last, under different keys.
+        var used = new Dictionary<string, List<(string Key, DateTime At)>>(comparer);
+        foreach (var e in entries.Where(e => e.Kind == ProjectRegistry.KindGit))
+        foreach (var c in e.Checkouts)
+        foreach (var tree in new[] { c.Root, c.MainRoot }.OfType<string>().Distinct(comparer))
+        {
+            if (!used.TryGetValue(tree, out var by)) used[tree] = by = [];
+            by.Add((e.Key, c.LastActive));
+        }
+        var old = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var e in entries)
+        {
+            var folder = e.Key.StartsWith("folder:", StringComparison.Ordinal) ? e.Key["folder:".Length..]
+                : e.Key.StartsWith("repo:", StringComparison.Ordinal) ? e.Key["repo:".Length..] : null;
+            if (folder is not null && used.TryGetValue(folder, out var by) && by.Any(u => u.Key != e.Key && u.At > e.LastActive))
+                old.Add(e.Key);
+        }
+        return old;
+    }
+
     /// <summary>The rule for one project, given what each of its folders is.</summary>
-    public static ProjectStanding Judge(ProjectEntry e, bool held, Func<string, FolderPlace> placeOf)
+    /// <param name="filed">Something the user keeps is filed under it.</param>
+    /// <param name="running">Something runs in it.</param>
+    /// <param name="superseded">Another entry has taken its place (<see cref="Superseded"/>).</param>
+    public static ProjectStanding Judge(ProjectEntry e, Func<string, FolderPlace> placeOf,
+        bool filed = false, bool running = false, bool superseded = false)
     {
         if (e.Pinned) return new(true, null, "pinned");
-        if (held) return new(true, null, "in use");
+        if (filed) return new(true, null, "in use");
         var found = RootsOf(e).Select(placeOf).ToHashSet();
-        if (found.Count == 0 || found.Contains(FolderPlace.Real) || found.Contains(FolderPlace.Unknown)) return new(true, null, "a real folder");
-        if (found.Contains(FolderPlace.AgentWork)) return new(false, null, "an agent's work folder");
-        return found.Contains(FolderPlace.Missing)
-            ? new(false, MissingKeep, "its folder is gone")
+        var there = found.Count == 0 || found.Contains(FolderPlace.Real) || found.Contains(FolderPlace.Unknown);
+        var standing = there ? new ProjectStanding(true, null, "a real folder")
+            : found.Contains(FolderPlace.AgentWork) ? new(false, null, "an agent's work folder")
+            : found.Contains(FolderPlace.Missing) ? new(false, MissingKeep, "its folder is gone")
             : new(false, TemporaryKeep, "a temporary folder");
+        if (running) standing = standing with { RetireAfter = null };
+        if (superseded) return standing with { Offered = false, Why = "listed under another key" };
+        // Running there offers a temporary or missing folder, never an agent's own work folder.
+        if (running && (there || !found.Contains(FolderPlace.AgentWork))) return new(true, null, "in use");
+        return standing;
     }
 
     /// <summary>Every folder an entry names.</summary>
