@@ -315,6 +315,12 @@ internal sealed class ProgramResumeTracker : IDisposable
         get { lock (_lock) return Choice()?.Owner; }
     }
 
+    /// <summary>The current record and the process that reported it, read together; null when no program reported one.</summary>
+    public (int Pid, IReadOnlyList<string> Argv)? Reported
+    {
+        get { lock (_lock) return Choice() is { } r ? (r.Owner.Pid, r.Command.Argv) : null; }
+    }
+
     /// <summary>
     /// Sets (or with null, withdraws) the record BeagleTerm built itself for this terminal or chat. It is
     /// what restart and restore use while no program has reported a record of its own.

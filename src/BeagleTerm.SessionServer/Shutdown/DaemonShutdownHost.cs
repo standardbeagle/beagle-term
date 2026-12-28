@@ -120,7 +120,7 @@ internal sealed class DaemonShutdownHost(
             var (argv, why) = agent == "agy"
                 ? ShellAgentResume.FindAgy(managed.Model.Pid ?? 0, managed.ProcessTable())
                 : ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
-                    pid => LiveCwd(pid), now);
+                    pid => LiveCwd(pid), now, managed.ReportedResume);
             return record with { ShellResume = argv, ShellResumeWhy = why };
         }
         catch (Exception ex)
