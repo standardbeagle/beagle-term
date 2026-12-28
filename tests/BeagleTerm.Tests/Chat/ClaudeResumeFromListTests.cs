@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
@@ -241,6 +243,55 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         // The choice is remembered: nothing is asked the next time.
         Assert.Equal(Repo, Row(await w.ListAsync(), id).GetProperty("cwd").GetString());
         Assert.Equal("resumed", Ok(await w.ResumeAsync(id), "resume again").GetProperty("status").GetString());
+    }
+
+    [SkippableFact]
+    public async Task AWorktree_IsOnlyMadeAgainWhereOneWas_AndNeverOnABranchInUse()
+    {
+        await using var w = await OpenAsync();
+        // A folder of the project itself, gone together with the branch it was on.
+        await GitAsync(Repo, "checkout", "-q", "-b", "side");
+        var part = Directory.CreateDirectory(Path.Combine(Repo, "part")).FullName;
+        var (pid, id) = await w.TalkAsync(part, "in a part of the project");
+        await w.CloseAsync(pid);
+        Directory.Delete(part, recursive: true);
+        await GitAsync(Repo, "checkout", "-q", "main");
+        Assert.False(Ok(await w.ResumeAsync(id), "resume without its folder").GetProperty("canRecreate").GetBoolean());
+        Assert.Equal("folder-gone", Refused(await w.ResumeAsync(id, "recreate")));
+        Assert.False(Directory.Exists(part));
+
+        var tree = Path.Combine(_temp.Path, ".worktrees", "app-thread-2");
+        await GitAsync(Repo, "worktree", "add", "-q", "-b", "thread/2", tree);
+        (pid, id) = await w.TalkAsync(tree, "work in a copy");
+        await w.CloseAsync(pid);
+        await GitAsync(Repo, "worktree", "remove", "--force", tree);
+        await GitAsync(Repo, "worktree", "add", "-q", Path.Combine(_temp.Path, "other"), "thread/2");
+        Assert.False(Ok(await w.ResumeAsync(id), "its branch is in use").GetProperty("canRecreate").GetBoolean());
+    }
+
+    [SkippableFact]
+    public async Task AFinishedCopy_StaysUp_AndLeavesItsPlaceToOthers()
+    {
+        await using var w = await OpenAsync();
+        var processes = w.Server.ProcessHandlerForTests;
+        var slots = Assert.IsType<BacklogService>(processes.ThreadSlots);
+        var (_, id) = await w.TalkAsync(Repo, "the original");
+        var copy = await w.AttachAsync(Ok(await w.ResumeAsync(id, "copy"), "copy"));
+        Assert.Equal(1, slots.ThreadCount);
+        await w.SayAsync(copy, "another way");
+
+        processes.ThreadRestAfter = TimeSpan.Zero;
+        await using (var agent = await DaemonWireClient.ConnectAsync(w.Server))
+            Ok(await agent.RequestAsync("process.reportActivity", new
+            {
+                processId = copy, callerToken = ProcessTokens.Issue(copy), state = "idle", lifecycle = "hook:Stop",
+                background = new { tasks = Array.Empty<object>(), wakeups = 0, said = "All done." },
+            }), "process.reportActivity");
+        await processes.TickThreadRestsAsync();
+
+        Assert.Equal(0, slots.ThreadCount);
+        Assert.True(processes.TryGetLiveProcess(copy, out _), "no chat lists it as a thread, so nothing would start it again");
+        Assert.Null(processes.ThreadRestsForTest.PhaseOf(copy));
     }
 
     [SkippableFact]

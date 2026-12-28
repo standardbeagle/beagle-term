@@ -134,7 +134,7 @@ internal sealed partial class ProcessRpcHandler
             else
             {
                 if (!gone.CanRecreate) throw new ResumeRefusedException(ResumeRefusals.FolderGone, "Its branch is gone or in use, so the worktree cannot be made again.");
-                made = await RecreateWorktreeAsync(gone.Project!, gone.Root!, gone.Branch!, ct);
+                made = await RecreateWorktreeAsync(gone.Project!, gone.Root!, gone.Branch!, gone.Registered, ct);
                 if (!Directory.Exists(cwd))
                 {
                     cwd = made.Path;
@@ -180,6 +180,7 @@ internal sealed partial class ProcessRpcHandler
         ChatThreadPlace? place = null;
         IBacklogGrant? grant = null;
         var kept = false;
+        var mayRun = false;
         try
         {
             try { place = await _threadHost.CreateInAsync(from); }
@@ -198,7 +199,7 @@ internal sealed partial class ProcessRpcHandler
             await _links.SaveAsync(new ClaudeConversationLink(copyId, place.Cwd, RepoIdentityResolver.Resolve(from).MainRoot ?? place.Checkout)
                 { Parent = sessionId, Root = place.Root, Branch = place.Branch, BaseSha = place.BaseSha });
             List<string> copyArgv = [.. ThreadArgv(argv, argv, CopyNote(place, from)), "--resume", sessionId, "--fork-session", "--session-id", copyId];
-            var chat = await StartProvenAsync(sm, copyArgv, place.Cwd, conversation.File, copyId, ct);
+            var chat = await StartProvenAsync(sm, copyArgv, place.Cwd, conversation.File, copyId, ct, mayRun: () => mayRun = true);
             kept = true;
             grant?.Bind(chat.Id);
             grant = null;
@@ -211,9 +212,11 @@ internal sealed partial class ProcessRpcHandler
             {
                 grant?.Release("the copy did not start");
                 ThreadSlots?.Free(copyId);
-                try { await _links.ForgetAsync(copyId); }
+                // A CLI that may still run keeps its folder, and the list what is known of it.
+                if (mayRun) ServerLog.Log($"process.claudeResume: the copy {copyId} may still run, so its worktree stays");
+                else try { await _links.ForgetAsync(copyId); }
                 catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume forget", ex); }
-                if (place is not null)
+                if (place is not null && !mayRun)
                 {
                     try { await _threadHost.DiscardAsync(place); }
                     catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume discard", ex); }
@@ -233,8 +236,9 @@ internal sealed partial class ProcessRpcHandler
     /// Starts a chat on a conversation and returns once its CLI proved to have it. Else no CLI is left and
     /// <see cref="ResumeRefusedException"/> says so: a fresh conversation is never passed off as the one asked for.
     /// </summary>
+    /// <param name="mayRun">Called when nobody can say that the CLI is gone.</param>
     private async Task<ManagedProcess> StartProvenAsync(SessionManagerInstance sm, IReadOnlyList<string> argv, string cwd, string file,
-        string sessionId, CancellationToken ct)
+        string sessionId, CancellationToken ct, Action? mayRun = null)
     {
         var proof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ManagedProcess? chat = null;
@@ -257,26 +261,35 @@ internal sealed partial class ProcessRpcHandler
             return chat;
         }
         catch (ExecutableNotFoundException ex) { throw new ResumeRefusedException(ResumeRefusals.NotResumed, ex.Message); }
-        catch (PtyHost.PtyHostSpawnUnsureException ex) { throw new ResumeRefusedException(PtyHost.PtyHostSpawnUnsureException.Reason, ex.Message); }
+        catch (PtyHost.PtyHostSpawnUnsureException ex)
+        {
+            mayRun?.Invoke();
+            throw new ResumeRefusedException(PtyHost.PtyHostSpawnUnsureException.Reason, ex.Message);
+        }
         finally
         {
             if (chat is not null)
             {
                 _unproven.TryRemove(chat.Id, out _);
-                if (!proven) await EndUnprovenAsync(chat);
+                if (!proven && !await EndUnprovenAsync(chat)) mayRun?.Invoke();
             }
         }
     }
 
-    /// <summary>Ends a CLI that did not prove its conversation, and what was kept of its chat: nobody ever saw it.</summary>
-    private async Task EndUnprovenAsync(ManagedProcess chat)
+    /// <summary>Ends a CLI that did not prove its conversation, and what was kept of its chat: nobody ever saw it. False: it may still run.</summary>
+    private async Task<bool> EndUnprovenAsync(ManagedProcess chat)
     {
         try
         {
-            await EndProcessAsync(chat, CancellationToken.None);
+            var end = await EndProcessAsync(chat, CancellationToken.None);
             await ForgetChatQueueAsync(chat.Id, CancellationToken.None);
+            return end != PtyTermination.Outcome.Unconfirmed;
         }
-        catch (Exception ex) { RpcErrorScrub.LogFault("process.claudeResume end", ex); }
+        catch (Exception ex)
+        {
+            RpcErrorScrub.LogFault("process.claudeResume end", ex);
+            return false;
+        }
     }
 
     /// <summary>A fact of a chat's stream: does its CLI have the conversation it was started on?</summary>
@@ -296,27 +309,30 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>What can be done about a conversation whose folder is gone. <c>Project</c> null: its project is not known, or gone too.</summary>
-    private async Task<(string? Project, string? Root, string? Branch, bool CanRecreate)> GoneFolderAsync(string sessionId, string cwd,
+    private async Task<(string? Project, string? Root, string? Branch, bool CanRecreate, bool Registered)> GoneFolderAsync(string sessionId, string cwd,
         ClaudeConversationFacts facts, string asker, CancellationToken ct)
     {
         var link = _links.Get(sessionId);
         var project = await Conversations.ProjectAsync(link?.Checkout ?? asker, ct);
-        if ((link is null && !project.Holds(facts.Cwd)) || !Directory.Exists(project.Main)) return (null, null, facts.Branch, false);
+        if ((link is null && !project.Holds(facts.Cwd)) || !Directory.Exists(project.Main)) return (null, null, facts.Branch, false, false);
         // git remembers a worktree whose folder was removed until it is pruned.
-        var trees = await RepositoryGit.WorktreesAsync(project.Main, ct) ?? [];
-        var listed = trees.FirstOrDefault(t => ClaudeConversationList.Inside(t.Path, cwd) && t.Path != project.Main);
-        var root = link?.Root ?? listed?.Path ?? GitBacklogWorktrees.WorktreeHolding(project.Main, cwd) ?? cwd;
+        var trees = await RepositoryGit.WorktreesAsync(project.Main, ct);
+        var listed = trees?.FirstOrDefault(t => ClaudeConversationList.Inside(t.Path, cwd) && t.Path != project.Main);
+        // Only where a worktree was: a folder that went missing inside the project's own checkout is none.
+        var root = link?.Root ?? listed?.Path ?? GitBacklogWorktrees.WorktreeHolding(project.Main, cwd);
         var branch = link?.Branch ?? listed?.Branch ?? facts.Branch;
-        var free = branch is not null && !Directory.Exists(root) && !File.Exists(root)
+        // No answer from git says nothing about who has the branch.
+        var free = trees is not null && root is not null && branch is not null && !Directory.Exists(root) && !File.Exists(root)
             && !trees.Any(t => t.Branch == branch && Directory.Exists(t.Path))
             && (await RepositoryGit.RunAsync(project.Main, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], ct)).ExitCode == 0;
-        return (project.Main, root, branch, free);
+        return (project.Main, root, branch, free, trees?.Any(t => t.Path == root) == true);
     }
 
-    private static async Task<BacklogWorktree> RecreateWorktreeAsync(string project, string root, string branch, CancellationToken ct)
+    private static async Task<BacklogWorktree> RecreateWorktreeAsync(string project, string root, string branch, bool registered, CancellationToken ct)
     {
-        // Forced only past git's own memory of the removed folder: that no other worktree has the branch was looked at just before.
-        var add = await RepositoryGit.RunAsync(project, ["worktree", "add", "--force", "--", root, branch], ct);
+        // Forced only past git's own memory of this removed folder. Else git itself refuses a branch that is in use elsewhere.
+        string[] force = registered ? ["--force"] : [];
+        var add = await RepositoryGit.RunAsync(project, ["worktree", "add", .. force, "--", root, branch], ct);
         if (add.ExitCode != 0)
         {
             ServerLog.Log($"process.claudeResume: git worktree add: {add.Stderr.Trim()}");
