@@ -11,12 +11,14 @@
     now: number;
     /** Runs the agent's own /compact. Given only where the agent has it and can run it now. */
     onCompact?: () => void;
+    /** It stands across a panel's whole width, not among a card's own lines. */
+    inset?: boolean;
   }
-  let { record, now, onCompact }: Props = $props();
+  let { record, now, onCompact, inset = false }: Props = $props();
 </script>
 
 {#if record}
-  <p class="prompt-cache" data-testid="prompt-cache-note" data-state={record.state}>
+  <p class="prompt-cache" class:inset data-testid="prompt-cache-note" data-state={record.state}>
     <span>{promptCacheText(record, now)}</span>
     {#if onCompact}
       <button type="button" data-testid="prompt-cache-compact" onclick={onCompact}
@@ -34,9 +36,12 @@
     align-items: baseline;
     gap: 2px 10px;
     margin: 0;
-    padding: 4px 14px;
+    padding: 4px 0;
     font-size: var(--fs-meta, 0.8rem);
     color: var(--fg-secondary);
+  }
+  .inset {
+    padding-inline: 14px;
   }
   button {
     padding: 0;

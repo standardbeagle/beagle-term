@@ -10,8 +10,9 @@
     /** Beside a message field, not an answer: while a turn runs, a message adds nothing the turn does not read anyway. */
     forMessage?: boolean;
     onCompact?: () => void;
+    inset?: boolean;
   }
-  let { agentId, forMessage = false, onCompact }: Props = $props();
+  let { agentId, forMessage = false, onCompact, inset }: Props = $props();
 
   const record = $derived.by(() => {
     const said = promptCache.of(agentId);
@@ -22,4 +23,4 @@
   });
 </script>
 
-<PromptCacheNote {record} now={minuteClock.now} {onCompact} />
+<PromptCacheNote {record} now={minuteClock.now} {onCompact} {inset} />

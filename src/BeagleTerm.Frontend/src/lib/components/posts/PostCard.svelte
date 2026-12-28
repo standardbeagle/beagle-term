@@ -380,7 +380,7 @@
   {/if}
 
   {#if takesAnswer}
-    <AgentCacheNote agentId={post.from.processId} />
+    <AgentCacheNote agentId={post.from.processId} inset />
   {/if}
   {#if live}
     <PanelActs card={liveSurface ? surfaceCard : null}>

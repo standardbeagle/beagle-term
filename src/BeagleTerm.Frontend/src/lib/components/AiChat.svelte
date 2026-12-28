@@ -1081,7 +1081,7 @@
     <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
   {/if}
   {#if session.isConnected && !session.isProcessing}
-    <AgentCacheNote agentId={promptCacheId ?? surfaceOwner} forMessage onCompact={canCompact ? compact : undefined} />
+    <AgentCacheNote agentId={promptCacheId ?? surfaceOwner} forMessage inset onCompact={canCompact ? compact : undefined} />
   {/if}
   <ChatAttachmentList {attachments} />
   <div class="input-area">
