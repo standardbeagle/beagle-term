@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 
@@ -193,18 +194,18 @@ internal sealed partial class ProcessRpcHandler
         {
             if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd || !Directory.Exists(cwd)) return false;
             // A repository with nothing committed has nothing to make a copy of.
-            var head = await GitBacklogWorktrees.GitAsync(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], CancellationToken.None).ConfigureAwait(false);
+            var head = await RepositoryGit.RunAsync(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], CancellationToken.None).ConfigureAwait(false);
             return head.ExitCode == 0;
         }
 
         /// <summary>The chat's own place in the copy, and how much of the project's uncommitted work the copy lacks.</summary>
         private static async Task<ChatThreadPlace> PlaceAsync(BacklogWorktree made, string cwd)
         {
-            var prefix = await GitBacklogWorktrees.GitAsync(cwd, ["rev-parse", "--show-prefix"], CancellationToken.None).ConfigureAwait(false);
+            var prefix = await RepositoryGit.RunAsync(cwd, ["rev-parse", "--show-prefix"], CancellationToken.None).ConfigureAwait(false);
             var inside = prefix.ExitCode == 0 ? Path.TrimEndingDirectorySeparator(Path.Combine(made.Path, prefix.Stdout.Trim())) : made.Path;
             // A folder with nothing committed in it is not in the copy.
             if (!Directory.Exists(inside)) inside = made.Path;
-            var status = await GitBacklogWorktrees.GitAsync(made.Checkout, ["status", "--porcelain"], CancellationToken.None).ConfigureAwait(false);
+            var status = await RepositoryGit.RunAsync(made.Checkout, ["status", "--porcelain"], CancellationToken.None).ConfigureAwait(false);
             var changed = status.ExitCode == 0 ? status.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length : 0;
             return new ChatThreadPlace(inside, made.Path, made.Branch, made.BaseSha, made.Checkout, changed);
         }

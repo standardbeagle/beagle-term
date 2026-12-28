@@ -1,5 +1,5 @@
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Capabilities;
-using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -72,8 +72,6 @@ internal interface IBacklogWorktrees
 /// </summary>
 internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktrees
 {
-    internal static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(60);
-
     /// <summary>What the copies of a chat's threads are named with.</summary>
     internal const string ThreadPrefix = "thread";
 
@@ -94,7 +92,7 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
 
     public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
     {
-        var top = await GitAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);
+        var top = await RepositoryGit.RunAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);
         if (top.ExitCode != 0)
         {
             // Only for a folder outside git is there no copy to make. One that git refuses (broken, someone else's) is a failure: another
@@ -103,7 +101,7 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
             throw new InvalidOperationException("git cannot read the repository: " + FirstLine(top.Stderr));
         }
         var root = top.Stdout.Trim();
-        var head = await GitAsync(root, ["rev-parse", "--verify", (at ?? "HEAD") + "^{commit}"], ct).ConfigureAwait(false);
+        var head = await RepositoryGit.RunAsync(root, ["rev-parse", "--verify", (at ?? "HEAD") + "^{commit}"], ct).ConfigureAwait(false);
         if (head.ExitCode != 0) throw new InvalidOperationException(at is null ? "the repository has no commit to branch from" : "the commit its plan was checked against is not in the repository");
         var baseSha = head.Stdout.Trim();
         var shortId = itemId.StartsWith("bl_", StringComparison.Ordinal) ? itemId[3..] : itemId;
@@ -115,11 +113,11 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
             if (n > MaxNames) throw new InvalidOperationException($"{MaxNames} worktrees of this item exist already");
             var (path, branch) = n == 1 ? (stem, prefix + "/" + shortId) : ($"{stem}-{n}", $"{prefix}/{shortId}-{n}");
             if (Directory.Exists(path) || File.Exists(path)) continue;
-            var taken = await GitAsync(root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], ct).ConfigureAwait(false);
+            var taken = await RepositoryGit.RunAsync(root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], ct).ConfigureAwait(false);
             if (taken.ExitCode != 0) planned = new BacklogWorktree(path, branch, baseSha, root);
         }
         if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
-        var add = await GitAsync(root, ["worktree", "add", "-b", planned.Branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-b", planned.Branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new InvalidOperationException("git worktree add failed: " + FirstLine(add.Stderr));
         return planned;
     }
@@ -129,40 +127,32 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
         if (!Directory.Exists(wt.Path))
         {
             // Its branch may have been made without it (a daemon killed in between); git deletes it only where it was begun.
-            await GitAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, wt.BaseSha], ct).ConfigureAwait(false);
+            await RepositoryGit.RunAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, wt.BaseSha], ct).ConfigureAwait(false);
             return "removed";
         }
-        var status = await GitAsync(wt.Path, ["status", "--porcelain", "--untracked-files=all"], ct).ConfigureAwait(false);
-        if (status.ExitCode != 0 || status.TimedOut) return "kept: its state could not be read";
-        if (status.Stdout.Trim().Length > 0) return "kept: uncommitted changes";
-        var unpushed = await GitAsync(wt.Path, ["rev-list", "--count", "HEAD", "--not", wt.BaseSha, "--remotes"], ct).ConfigureAwait(false);
-        if (unpushed.ExitCode != 0 || !int.TryParse(unpushed.Stdout.Trim(), out var count)) return "kept: its commits could not be read";
-        if (count > 0) return $"kept: {count} unpushed commit{(count == 1 ? "" : "s")}";
-        var remove = await GitAsync(wt.Checkout, ["worktree", "remove", "--", wt.Path], ct).ConfigureAwait(false);
+        if (await WhatItHoldsAsync(wt, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
+        var remove = await RepositoryGit.RunAsync(wt.Checkout, ["worktree", "remove", "--", wt.Path], ct).ConfigureAwait(false);
         if (remove.ExitCode != 0) return "kept: git worktree remove failed (" + FirstLine(remove.Stderr) + ")";
         // Its branch holds nothing the checks above did not find elsewhere: -D, since "merged" is judged against HEAD.
-        await GitAsync(wt.Checkout, ["branch", "-D", "--", wt.Branch], ct).ConfigureAwait(false);
+        await RepositoryGit.RunAsync(wt.Checkout, ["branch", "-D", "--", wt.Branch], ct).ConfigureAwait(false);
         return "removed";
+    }
+
+    /// <summary>What would be lost with the worktree and its branch, or null: nothing. A check that failed is a reason too.</summary>
+    private static async Task<string?> WhatItHoldsAsync(BacklogWorktree wt, CancellationToken ct)
+    {
+        var status = await RepositoryGit.RunAsync(wt.Path, ["status", "--porcelain", "--untracked-files=all"], ct).ConfigureAwait(false);
+        if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
+        if (status.Stdout.Trim().Length > 0) return "uncommitted changes";
+        var unpushed = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", "HEAD", "--not", wt.BaseSha, "--remotes"], ct).ConfigureAwait(false);
+        if (unpushed.ExitCode != 0 || !int.TryParse(unpushed.Stdout.Trim(), out var count)) return "its commits could not be read";
+        if (count > 0) return $"{count} unpushed commit{(count == 1 ? "" : "s")}";
+        return null;
     }
 
     private static string FirstLine(string s)
     {
         var line = s.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
         return line.Length <= 160 ? line : line[..160];
-    }
-
-    internal static Task<ProcessRunner.BoundedResult> GitAsync(string dir, IReadOnlyList<string> args, CancellationToken ct)
-    {
-        var all = new List<string>
-        {
-            "-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
-        };
-        all.AddRange(args);
-        return ProcessRunner.RunCappedAsync("git", all, ct, new ProcessRunner.Options
-        {
-            Timeout = GitTimeout,
-            MaxOutputBytes = 1 << 20,
-            NullStandardInput = true,
-        });
     }
 }
