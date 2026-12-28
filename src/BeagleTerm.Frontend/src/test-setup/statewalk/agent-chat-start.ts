@@ -50,7 +50,7 @@ export function start({ link, passTime }: ScenarioHost): Scenario {
   };
 
   // What the chat's session keeps across mounts (AiChatSession).
-  const session = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>(), sessionId: null as string | null, correlationId: crypto.randomUUID() };
+  const session = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>(), keepOnHost: false, agentMayRun: false, sessionId: null as string | null, correlationId: crypto.randomUUID() };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
