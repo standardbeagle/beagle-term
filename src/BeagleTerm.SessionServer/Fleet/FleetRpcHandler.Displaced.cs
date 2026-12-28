@@ -45,7 +45,8 @@ internal sealed partial class FleetRpcHandler
         lock (_persistGate)
         {
             if ((_displaced || _writesHeld) && change is { Type: EventTypes.FleetReleased, Why: not "expired" })
-                _owedNotes[change.Lease.Id] = new(change.Lease.Id, change.Lease.Holder.Host, change.Lease.Holder.ProcessId, Ended: true, _time.GetUtcNow());
+                _owedNotes[change.Lease.Id] = new(change.Lease.Id, change.Lease.Holder.Host, change.Lease.Holder.ProcessId, Ended: true, _time.GetUtcNow(),
+                    Waited: change.Why == FleetLeaseTable.Displaced);
             Persist();
         }
     }
@@ -66,22 +67,20 @@ internal sealed partial class FleetRpcHandler
     private bool SendNotes()
     {
         if (_notes is null) return true;
-        try
+        Exception? failed = null;
+        foreach (var (id, note) in _owedNotes)
         {
-            foreach (var (id, note) in _owedNotes)
+            try
             {
                 _notes.Write(note);
                 _owedNotes.Remove(id);
             }
-            _notesFailed = false;
-            return true;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = ex; } // the others may still go
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            if (!_notesFailed) ServerLog.Log($"fleet: the daemon that serves the path could not be told of {_owedNotes.Count} lease(s): {ex.GetType().Name}; it is tried again");
-            _notesFailed = true;
-            return false;
-        }
+        if (failed is not null && !_notesFailed)
+            ServerLog.Log($"fleet: the daemon that serves the path could not be told of {_owedNotes.Count} lease(s): {failed.GetType().Name}; it is tried again");
+        _notesFailed = failed is not null;
+        return !_notesFailed;
     }
 
     /// <summary>The timer's turn: notes are sent or taken first, so a renewal that came by note counts before leases expire.</summary>
@@ -109,7 +108,7 @@ internal sealed partial class FleetRpcHandler
         {
             // No such lease here, or another's: nothing to do for it.
             var holder = new FleetHolder(note.Host, note.ProcessId, null);
-            if (note.Ended) _table!.Release(note.Id, holder, byUser: false);
+            if (note.Ended) _table!.Release(note.Id, holder, byUser: false, unlessHeard: note.Waited);
             else _table!.Renew(note.Id, holder, note.Ttl, note.Active, note.At);
         }
         lock (_persistGate)

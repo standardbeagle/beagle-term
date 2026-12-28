@@ -5,8 +5,13 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
-/// <summary>What a terminal of a displaced daemon did with a lease it holds: ended it, or renewed it at <paramref name="At"/>.</summary>
-internal sealed record FleetLeaseNote(string Id, string Host, string ProcessId, bool Ended, DateTimeOffset At, TimeSpan? Ttl = null, bool? Active = null);
+/// <summary>
+/// What a terminal of a displaced daemon did with a lease it holds: ended it, or renewed it at <paramref name="At"/>.
+/// <paramref name="Waited"/>: nobody ended it; it still waited in the displaced daemon, which gives out nothing. It stands if its
+/// waiter has gone on to the daemon that serves the path.
+/// </summary>
+internal sealed record FleetLeaseNote(string Id, string Host, string ProcessId, bool Ended, DateTimeOffset At, TimeSpan? Ttl = null, bool? Active = null,
+    bool Waited = false);
 
 /// <summary>
 /// What a daemon that lost its socket path has to say about leases to the daemon that serves the path now

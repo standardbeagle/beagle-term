@@ -53,6 +53,8 @@ internal sealed class FleetLease
     public DateTimeOffset? GrantedAt { get; set; }
     public DateTimeOffset LastSeenAt { get; set; }
     public TimeSpan Ttl { get; set; }
+    /// <summary>Its holder spoke to this daemon, rather than to the one whose file it was restored from.</summary>
+    public bool Heard { get; set; }
     /// <summary>When the command holding it was last seen doing something; null while its holder reports nothing about it.</summary>
     public DateTimeOffset? ActiveAt { get; set; }
     /// <summary>Its silence has been announced (<see cref="FleetLeaseTable.QuietAfter"/>).</summary>
@@ -141,7 +143,9 @@ internal sealed class FleetLeaseTable
     private readonly Dictionary<string, FleetLease> _leases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource> _waiters = new(StringComparer.Ordinal);
     private long _seq;
-    private bool _stopped;
+    private volatile bool _stopped;
+    /// <summary>It gives out nothing any more (<see cref="StopGranting"/>); true before a waiter hears that its lease ended.</summary>
+    public bool Stopped => _stopped;
 
     /// <summary>Every change, raised outside the lock in the order it happened. Must not throw.</summary>
     public Action<FleetChange>? Changed { get; set; }
@@ -243,6 +247,7 @@ internal sealed class FleetLeaseTable
             var lease = new FleetLease
             {
                 Id = "lease-" + Guid.NewGuid().ToString("N")[..12],
+                Heard = true,
                 Seq = ++_seq,
                 Holder = holder,
                 Target = target,
@@ -278,6 +283,7 @@ internal sealed class FleetLeaseTable
             if (!_leases.TryGetValue(leaseId, out var lease)) return (null, "not-found");
             if (!lease.Holder.SameAs(holder)) return (null, "not-yours");
             var now = _time.GetUtcNow();
+            if (at is null) lease.Heard = true;
             lease.LastSeenAt = at is not { } said ? now : said > now ? now : said > lease.LastSeenAt ? said : lease.LastSeenAt;
             if (ttl is not null) lease.Ttl = ClampTtl(ttl);
             if (active is { } worked && lease.State == FleetLeaseState.Held)
@@ -298,9 +304,10 @@ internal sealed class FleetLeaseTable
 
     /// <summary>
     /// Ends one lease. Only its holder may, or the user (<paramref name="byUser"/>, from the window).
+    /// <paramref name="unlessHeard"/>: not when its holder has spoken to this daemon itself (<c>in-use</c>).
     /// Errors: <c>not-found</c>, <c>not-yours</c>.
     /// </summary>
-    public (FleetLeaseView? Lease, string? Error) Release(string leaseId, FleetHolder? holder, bool byUser)
+    public (FleetLeaseView? Lease, string? Error) Release(string leaseId, FleetHolder? holder, bool byUser, bool unlessHeard = false)
     {
         List<FleetChange> changes;
         FleetLeaseView view;
@@ -308,6 +315,7 @@ internal sealed class FleetLeaseTable
         {
             if (!_leases.TryGetValue(leaseId, out var lease)) return (null, "not-found");
             if (!byUser && (holder is null || !lease.Holder.SameAs(holder))) return (null, "not-yours");
+            if (unlessHeard && lease.Heard) return (null, "in-use");
             view = ViewLocked(lease);
             changes = [];
             EndLocked(lease, byUser ? "released-by-user" : "released", changes);

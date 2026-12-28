@@ -113,11 +113,16 @@ runs, and the lease table is the other server's, which read the same `fleet-leas
 
 - it never writes `fleet-leases.json` again, not even when a live upgrade of its own fails;
 - it gives out nothing: a new lease, and adding or removing a resource, is refused with `displaced`, and a lease that still waited there
-  ends, so its waiter is told instead of being given a machine by a server it cannot hear. A terminal opened now asks the other server;
+  ends, so its waiter is told instead of being given a machine by a server it cannot hear. It stands in the other server if its waiter
+  already renews it there. A terminal opened now asks the other server;
 - what its own terminals do with the leases they hold reaches the other server: each renewal, release and exit is a small file in
   `fleet-leases.notes/`, one per lease and holder, the newest only. The other server takes them into its table on its 15 s sweep,
   and deletes each once its own file has it. So a machine a terminal of the first server still uses is not given to anybody else.
   An expiry is not sent: the other server's copy expires by itself.
+
+A holder is not told when a note could not be written: it is tried again on every sweep, and until it is written the other server
+counts the lease's TTL. An end is also lost if a server that is still starting, to replace the other one, takes the note and then fails;
+the lease then stands until its TTL.
 
 One gap, stated: the first server notices only a few seconds after the other took the path. A lease it grants in those seconds is not
 known to the other server, and one that ends in them stands there until its TTL.

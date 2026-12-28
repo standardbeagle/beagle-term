@@ -235,6 +235,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
     public void Dispose()
     {
         _sweep?.Dispose();
+        lock (_persistGate) if (_displaced) SendNotes(); // no sweep comes after this
         _owedRetry.Dispose();
         Allocations?.Dispose();
     }
@@ -689,7 +690,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
     }
 
     /// <summary>Why a lease that is asked about is not here: a waiter's ended when this daemon lost its path.</summary>
-    private string NotFound => _displaced ? FleetLeaseTable.Displaced : "not-found";
+    private string NotFound => _table!.Stopped ? FleetLeaseTable.Displaced : "not-found";
 
     private async Task OwnAsync(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
     {

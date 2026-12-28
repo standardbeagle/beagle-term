@@ -155,6 +155,43 @@ public sealed class FleetDisplacedTests : IDisposable
         Assert.Equal(held, Assert.Single(table.Leases()).Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWaiterThatWentOnToTheOtherServer_KeepsItsLeaseThere(bool wentOn)
+    {
+        var (old, _) = Server();
+        var (_, a) = Terminal();
+        var (_, b) = Terminal();
+        var held = await Lease(old, "box-a", a);
+        var waiting = await Lease(old, "box-a", b);
+        var (other, table) = Server();
+        // Before the first server notices: the holder releases, and the waiter renews, at the server that has the path now.
+        await Call(other, "fleet.release", new { leaseId = held, callerToken = a });
+        if (wentOn) await Call(other, "fleet.renew", new { leaseId = waiting, callerToken = b });
+        Assert.Equal("held", table.Get(waiting)!.State);
+
+        old.GiveUp();
+        _time.Advance(FleetRpcHandler.SweepEvery);
+        Assert.Equal(wentOn, table.Get(waiting) is not null);
+    }
+
+    [Fact]
+    public async Task ANoteStillOwed_IsWrittenWhenTheServerStops()
+    {
+        var (old, _) = Server();
+        var (_, a) = Terminal();
+        var lease = await Lease(old, "box-a", a);
+        var (_, table) = Server();
+        old.GiveUp();
+        File.WriteAllText(Notes, "in the way");
+        await Call(old, "fleet.release", new { leaseId = lease, callerToken = a });
+        File.Delete(Notes);
+        old.Dispose();
+        _time.Advance(FleetRpcHandler.SweepEvery);
+        Assert.Null(table.Get(lease));
+    }
+
     [Fact]
     public async Task ANoteThatCannotBeWritten_IsWrittenOnALaterSweep()
     {
