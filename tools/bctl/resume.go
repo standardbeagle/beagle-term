@@ -473,5 +473,25 @@ func claudeHookSequence(stdin io.Reader, token string, ppid int, procs processRe
 	if strings.HasPrefix(in.Cwd, "/") {
 		cwd = in.Cwd
 	}
-	return osc7577Set(owner, now, argv, cwd, token)
+	seq, err := osc7577Set(owner, now, argv, cwd, token)
+	if err != nil {
+		// A report holds one line per argument and 8 KB in all, which a long system prompt does not fit (the brief of
+		// "Plan work" has several KB). The conversation comes back without it, rather than not at all.
+		return osc7577Set(owner, now, withoutAppendedPrompt(argv), cwd, token)
+	}
+	return seq, nil
+}
+
+// withoutAppendedPrompt is argv without --append-system-prompt and its text.
+func withoutAppendedPrompt(argv []string) []string {
+	const option = "--append-system-prompt"
+	out := []string{}
+	for i := 0; i < len(argv); i++ {
+		if argv[i] == option {
+			i++
+		} else if !strings.HasPrefix(argv[i], option+"=") {
+			out = append(out, argv[i])
+		}
+	}
+	return out
 }
