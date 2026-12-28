@@ -223,6 +223,7 @@ internal sealed partial class ChatQueueService
         ChatThread? thread;
         lock (st.Items) thread = st.Threads.FirstOrDefault(t => t.Id == threadId);
         if (thread is null || ThreadHost is null) throw new ChatQueueRefusedException("That thread is no longer listed here.");
+        await RefuseWithWorkAsync(thread);
         // Its file may list this very message, and others.
         var known = _chats.TryGetValue(thread.ChatId, out var running);
         if (_store is not null && (_store.IsUnread(thread.ChatId) || (known && running!.OldQueueIds.Any(_store.IsUnread))))
@@ -290,9 +291,30 @@ internal sealed partial class ChatQueueService
     /// <summary>A thread's agent was started again under the same id: its turns count from one again.</summary>
     private void RestartedThread(string chatId) => FollowThread(chatId, chatId);
 
+    /// <summary>The folders of the threads that are listed: each can be written to again, also while its agent is stopped.</summary>
+    public IReadOnlyList<string> ThreadFolders()
+    {
+        var folders = new List<string>();
+        foreach (var st in _chats.Values)
+            lock (st.Items) folders.AddRange(st.Threads.Where(t => !t.Hidden).Select(t => t.Root).OfType<string>());
+        return folders;
+    }
+
+    /// <summary>What a thread's branch holds that is not on main, in words for the user; null: nothing.</summary>
+    public Func<ChatThread, Task<string?>>? WorkLeft { get; set; }
+
+    /// <summary>The row is what names the thread's branch in the chat: it stays until the work is merged or dropped.</summary>
+    private async Task RefuseWithWorkAsync(ChatThread thread)
+    {
+        if (WorkLeft is { } ask && await ask(thread).ConfigureAwait(false) is { } left) throw new ChatQueueRefusedException(left);
+    }
+
     /// <summary>Takes a thread off the chat's list. Its agent, folder and conversation are not touched.</summary>
     private async Task HideThreadAsync(ChatState st, string? threadId)
     {
+        ChatThread? thread;
+        lock (st.Items) thread = st.Threads.FirstOrDefault(t => t.Id == threadId);
+        if (thread is not null) await RefuseWithWorkAsync(thread);
         lock (st.Items)
         {
             // Claude is still to be told of it: the row goes once that is done.

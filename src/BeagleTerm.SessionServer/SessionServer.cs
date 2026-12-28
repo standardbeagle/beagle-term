@@ -1722,11 +1722,25 @@ public sealed partial class SessionServer : IAsyncDisposable
         var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
         async Task<bool> IsShort(string provider, CancellationToken ct) =>
             Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
+        var main = new Backlog.BacklogMain();
+        var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
+        {
+            FoldersOf = key => _projectHandler.Registry.Get(key) is { } p
+                ? [.. p.Checkouts.Select(c => c.Root).Prepend(p.MainRoot).OfType<string>().Distinct(StringComparer.Ordinal)] : [],
+            RequestsOf = async (key, ct) =>
+            {
+                var origin = _projectHandler.Registry.Get(key)?.OriginUrl;
+                await _projectWorkHandler.Host.GitHub.BackgroundAsync(origin, refresh: false).WaitAsync(ct);
+                return _projectWorkHandler.Host.GitHub.Peek(origin);
+            },
+            WorkersOf = WorkersOn,
+            Quiet = settings.Now.LeftoverAfter,
+        };
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
             SettingsFile = settings,
-            Main = new Backlog.BacklogMain(),
+            Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
@@ -1742,6 +1756,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
             ServerEnds = () => IsEnding,
+            Branches = ledger,
+            FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
+            AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
+        };
+        var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
+        service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], told.News(seen));
+        _processHandler.ThreadWorkLeft = async thread =>
+        {
+            if (thread.Root is not { } root) return null;
+            var (left, problem) = await ledger.LeftAsync(root, new HashSet<string>(StringComparer.Ordinal) { thread.Branch }, CancellationToken.None);
+            return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();
         settings.Changed = () =>
@@ -1775,6 +1800,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
+            NameOfTerminal = _processHandler.NameOf,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
@@ -1799,6 +1825,31 @@ public sealed partial class SessionServer : IAsyncDisposable
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
         })], _backlogHandler.Service.AskingUser());
+    }
+
+    /// <summary>
+    /// The projects whose branches are followed without anybody asking: those with work in the backlog, and those the user pinned. A
+    /// repository a terminal only once looked into is not one to bring notices about.
+    /// </summary>
+    private IEnumerable<Projects.ProjectEntry> FollowedProjects()
+    {
+        var used = _backlogHandler.Service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)).ToHashSet(StringComparer.Ordinal);
+        return _projectHandler.Registry.List().Where(p => p.Pinned || used.Contains(p.Key));
+    }
+
+    /// <summary>Who has a branch's folder open and works there now, and who was on the branch last.</summary>
+    private Branches.BranchWorkers WorkersOn(string project, Branches.BranchFacts branch)
+    {
+        var last = _projectWorkHandler.Host.Sightings.Of(project).Where(s => s.Branch == branch.Name).MaxBy(s => s.LastSeen);
+        var agent = last is null ? null : string.IsNullOrEmpty(last.Name) ? last.Agent : last.Name;
+        var backlog = _backlogHandler.Service;
+        DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
+        var lastAt = times.Max();
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
+        bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
+        var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
+        return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>

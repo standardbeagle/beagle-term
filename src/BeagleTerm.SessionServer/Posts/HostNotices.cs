@@ -269,6 +269,23 @@ internal sealed class HostNotices
             [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
     }
 
+    internal const string BranchesKeyPrefix = "beagleterm.server.branches.";
+
+    /// <summary>
+    /// A branch of a project was left with work that is not on main (<see cref="Branches.BranchLedger"/>): one notice for each project, which
+    /// says all of them. <paramref name="news"/>: those the user has not heard of; with none it is only brought up to date.
+    /// </summary>
+    public void BranchesLeft(string project, string name, IReadOnlyList<string> left, IReadOnlyList<string> news)
+    {
+        var key = BranchesKeyPrefix + project;
+        if (left.Count == 0) { Withdraw(key); return; }
+        var title = left.Count == 1 ? $"{name}: work was left on a branch" : $"{name}: work was left on {left.Count} branches";
+        var body = $"Not on main, and nobody works on it: {string.Join(", ", left.Take(8))}{(left.Count > 8 ? $" and {left.Count - 8} more" : "")}.\n\n"
+            + "Nothing new starts in this project until each is merged or dropped. Projects lists them, with \"Merge it\" and \"Drop it\".";
+        if (news.Count > 0) Write(key, "warning", "outcome", title, body, []);
+        else Amend(key, title, body);
+    }
+
     internal const string ClaudeAccountKey = "beagleterm.server.claude-account";
     internal const string ActSwitchClaude = "switch-claude";
 

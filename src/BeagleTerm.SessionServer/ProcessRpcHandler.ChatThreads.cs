@@ -166,6 +166,25 @@ internal sealed partial class ProcessRpcHandler
         }
     }
 
+    /// <summary>Folders made for a thread that is not listed yet, and when.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _newThreadFolders = new(StringComparer.Ordinal);
+    private static readonly TimeSpan NewThreadFolderKept = TimeSpan.FromMinutes(10);
+
+    private bool KeepNewThreadFolder(BacklogWorktree planned)
+    {
+        _newThreadFolders[planned.Path] = ActivityClock.GetUtcNow().UtcDateTime;
+        return true;
+    }
+
+    /// <summary>Where a thread works, or will once somebody writes to it: its agent is stopped after a short rest, and its folder must be there when it wakes.</summary>
+    internal IEnumerable<string> ThreadFolders()
+    {
+        var before = ActivityClock.GetUtcNow().UtcDateTime - NewThreadFolderKept;
+        foreach (var (path, at) in _newThreadFolders)
+            if (at < before) _newThreadFolders.TryRemove(path, out _);
+        return [.. _newThreadFolders.Keys, .. _chatQueue.ThreadFolders(), .. _rests.ChatIds().Select(id => _rests.Get(id)?.Cwd).OfType<string>()];
+    }
+
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
@@ -177,7 +196,7 @@ internal sealed partial class ProcessRpcHandler
                 throw new ChatQueueRefusedException("The chat is not running, so its folder is not known. The prompt is still here.");
             BacklogWorktree? made;
             // A name of its own: the folder of an undone request, or one a restart left behind, may still be there.
-            try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None).ConfigureAwait(false); }
+            try { made = await _worktrees.CreateAsync(cwd, Guid.NewGuid().ToString("N")[..10], CancellationToken.None, handler.KeepNewThreadFolder).ConfigureAwait(false); }
             catch (InvalidOperationException ex)
             {
                 // git's own first line names paths: for the log, not the reply.

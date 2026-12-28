@@ -25,6 +25,10 @@ internal static class RepositoryGit
     public static Task<ProcessRunner.BoundedResult> RunAsync(string folder, IReadOnlyList<string> args, CancellationToken ct) =>
         GitAsync(folder, args, new ProcessRunner.Options { Timeout = RunTimeout, MaxOutputBytes = 1 << 20, NullStandardInput = true }, ct);
 
+    /// <summary>A change nobody waits for: as <see cref="RunAsync"/>, and it asks nobody anything.</summary>
+    public static Task<ProcessRunner.BoundedResult> RunUnattendedAsync(string folder, IReadOnlyList<string> args, CancellationToken ct) =>
+        GitAsync(folder, args, new ProcessRunner.Options { Timeout = RunTimeout, MaxOutputBytes = 1 << 20, NullStandardInput = true, Environment = Unattended }, ct);
+
     /// <summary>A look nobody waits for: it takes no lock the user's own git could meet, and asks nobody anything.</summary>
     public static Task<ProcessRunner.BoundedResult> ReadAsync(string folder, IReadOnlyList<string> args, CancellationToken ct, TimeSpan? timeout = null) =>
         GitAsync(folder, args, new ProcessRunner.Options

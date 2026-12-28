@@ -44,6 +44,8 @@ public sealed class AgentStartGateTests
     {
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:list", P(new { project = "repo:/w/web", sessionManagerId = Route })));
         Assert.True(DeviceGate.MaySend("backlog:list:result"));
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:branches", P(new { project = "repo:/w/web", sessionManagerId = Route })));
+        Assert.True(DeviceGate.MaySend("backlog:branches:result"));
         foreach (var push in new[] { "backlog:changed", "backlog:removed", "backlog:state" })
         {
             Assert.True(DeviceGate.Pushes.Contains(push));
@@ -171,6 +173,8 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:addSource")]
     [InlineData("backlog:removeSource")]
     [InlineData("backlog:sources")]
+    [InlineData("backlog:mergeBranch")]
+    [InlineData("backlog:dropBranch")]
     public void EveryOtherBacklogWrite_IsOnNoList(string type)
     {
         Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { id = "bl_1", project = "repo:/w/web" })));

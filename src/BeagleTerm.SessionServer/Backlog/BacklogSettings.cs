@@ -13,6 +13,10 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="MaxRunning">The most agents at once, items and chat threads together.</param>
 internal sealed record BacklogSettings(bool PlansFirst, int MaxRunning)
 {
+    /// <summary>How long nobody has touched a branch before its work counts as left behind (<c>leftover-after "24"</c>, in hours).</summary>
+    public TimeSpan LeftoverAfter { get; init; } = Branches.BranchRule.DefaultQuiet;
+    internal const string LeftoverAfterName = "leftover-after";
+    internal const int MostLeftoverHours = 24 * 30;
     internal const string FileName = "backlog.kdl";
     internal const string PlansVariable = "BEAGLE_BACKLOG_PLANS";
     internal const string MaxRunningVariable = "BEAGLE_BACKLOG_MAX_RUNNING";
@@ -37,6 +41,11 @@ internal sealed record BacklogSettings(bool PlansFirst, int MaxRunning)
         {
             MaxRunning = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is > 0 and <= MostRunning
                 ? n : throw new FormatException($"{MaxRunningName} is a number from 1 to {MostRunning}, in quotes"),
+        },
+        LeftoverAfterName => settings with
+        {
+            LeftoverAfter = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours) && hours is > 0 and <= MostLeftoverHours
+                ? TimeSpan.FromHours(hours) : throw new FormatException($"{LeftoverAfterName} is a number of hours from 1 to {MostLeftoverHours}, in quotes"),
         },
         _ => settings,
     };

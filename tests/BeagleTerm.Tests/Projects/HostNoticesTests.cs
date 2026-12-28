@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
@@ -95,6 +96,35 @@ public sealed class HostNoticesTests
         var (last, third) = Start();
         third.TerminalHostNotLooked();
         Assert.Empty(Open(last, HostNotices.TerminalHostKey));
+    }
+
+    /// <summary>A branch is news once for the commit it is at: not after a restart, and not when the user closed the notice.</summary>
+    [Fact]
+    public void ALeftBranch_IsSaidOnce_AndTakenBackWhenItIsSettled()
+    {
+        using var dir = TestTempDir.Create("posts");
+        var store = new PostStore(dir.File("posts.db"), _time);
+        var notices = new HostNotices(store, _time, "box");
+        var told = new BranchesTold(dir.File("told.json"));
+        const string key = HostNotices.BranchesKeyPrefix + "p";
+        void See(params (string Name, string Tip)[] left)
+        {
+            var now = new ProjectBranches("p", _time.GetUtcNow().UtcDateTime, [.. left.Select(l => new BranchWork(
+                new BranchFacts(l.Name, l.Tip, true, null, null, 1, 0, _time.GetUtcNow().UtcDateTime, "Ada"), null, true, null, BranchStanding.Leftover))], null, []);
+            notices.BranchesLeft("p", "app", [.. left.Select(l => l.Name)], told.News(now));
+        }
+
+        See(("bl/a", "1"));
+        store.Dismiss([Assert.Single(Open(store, key)).Id], null);
+        See(("bl/a", "1"));
+        told = new BranchesTold(dir.File("told.json"));
+        See(("bl/a", "1"));
+        Assert.Empty(Open(store, key));
+
+        See(("bl/a", "1"), ("bl/b", "2"));
+        Assert.Contains("bl/b", Assert.Single(Open(store, key)).Body);
+        See();
+        Assert.Empty(Open(store, key));
     }
 
     /// <summary>Another cause needs another step, so its words replace the first ones.</summary>

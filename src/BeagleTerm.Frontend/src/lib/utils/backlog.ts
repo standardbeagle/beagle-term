@@ -162,7 +162,7 @@ export interface BacklogSourceKind {
 export interface BacklogWorktree {
   path: string;
   branch: string;
-  /** `active`, `removed`, or `kept: …` (it holds uncommitted or unpushed work). */
+  /** `active`, `removed`, or `kept: …` (it holds work that is not on main). */
   state: string | null;
 }
 
@@ -213,6 +213,18 @@ export interface BacklogHostState {
   agents?: BacklogAgentTakes[];
   /** What the host does about plans. Absent: it starts items without one. */
   plans?: BacklogPlans;
+  /** The projects with work that is not on main. Absent: a daemon that does not follow branches. */
+  branches?: BacklogBranchCount[];
+}
+
+export interface BacklogBranchCount { project: string; name: string; notOnMain: number; leftovers: number }
+
+function parseBranchCounts(raw: unknown): BacklogBranchCount[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((x) => {
+    const project = str(x?.project);
+    return project ? [{ project, name: str(x.name) ?? project, notOnMain: num(x.notOnMain, 0), leftovers: num(x.leftovers, 0) }] : [];
+  });
 }
 
 const STATES: readonly BacklogState[] = ['queued', 'entered', 'ready', 'starting', 'running', 'finished', 'failed'];
@@ -475,6 +487,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   const agents = parseAgents(r.agents) ?? prior?.agents;
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
+  const branches = parseBranchCounts(r.branches) ?? prior?.branches;
   const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
@@ -488,6 +501,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     ...(choices ? { choices } : {}),
     ...(agents ? { agents } : {}),
     ...(plans ? { plans } : {}),
+    ...(branches ? { branches } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }

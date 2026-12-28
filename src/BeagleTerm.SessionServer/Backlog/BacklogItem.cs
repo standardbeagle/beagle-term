@@ -119,6 +119,11 @@ internal sealed record BacklogItem
     /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
     public BacklogLease? Lease { get; init; }
 
+    /// <summary>The branch it brings to an end, where it was made for that; null for every other item.</summary>
+    public BacklogSettles? Settles { get; init; }
+    /// <summary>The commit its own agent was last asked to bring to main, so that it is asked once for each.</summary>
+    public string? AskedToLand { get; init; }
+
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
     public WorkPlan? Plan { get; init; }
     /// <summary>What the last overview of its repository said of it; null: none was given its task as it is now.</summary>
@@ -246,6 +251,13 @@ internal static class BacklogPriority
     public static bool IsValid(string? p) => p is not null && All.Contains(p);
 }
 
+/// <summary>
+/// Work left on a branch, for an item that merges or drops it. Such an item waits for no plan and for no other, nor for the leftovers of its
+/// project: it is what ends them (statewalk model <c>branch-lifecycle</c>).
+/// </summary>
+/// <param name="Tip">The commit the branch was at: one item is made for each.</param>
+internal sealed record BacklogSettles(string Branch, string Tip);
+
 /// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>
 internal static class BacklogWaits
 {
@@ -255,6 +267,8 @@ internal static class BacklogWaits
     public const string RunningCap = "running-cap";
     public const string NoSession = "no-session";
     public const string RetryLater = "retry-later";
+    /// <summary>Its project has work left off main, and only what settles that starts.</summary>
+    public const string Leftovers = "leftovers";
     /// <summary>Its start cannot be recorded; one that is not on record could be made again after a restart.</summary>
     public const string NotSaved = "not-saved";
     public const string Behind = "behind";

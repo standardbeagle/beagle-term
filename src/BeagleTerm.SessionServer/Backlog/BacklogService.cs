@@ -236,6 +236,7 @@ internal sealed partial class BacklogService : IDisposable
     internal void Configure(BacklogSettings settings)
     {
         lock (_gate) (PlansFirst, MaxRunning) = (settings.PlansFirst, settings.MaxRunning);
+        if (Branches is { } ledger) ledger.Quiet = settings.LeftoverAfter;
         // While another daemon takes over, that one weighs what it finds in the file.
         if (!IsFrozen && !_unread) Settle();
         StateChanged?.Invoke();
@@ -318,6 +319,7 @@ internal sealed partial class BacklogService : IDisposable
     internal static readonly TimeSpan FolderRetry = TimeSpan.FromSeconds(30);
 
     internal const string FolderTakenText = "Another agent works in this folder. It is not in git, so there is no copy to work in";
+    internal const string BranchFolderTakenText = "The agent that left this branch still has its terminal open. Close it, or have it finish the work";
 
     /// <summary>Whether this host has a session to start a terminal in (the start would answer no-session otherwise).</summary>
     public Func<bool> HasSession { get; set; } = () => true;
@@ -363,6 +365,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         _timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);
         _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
+        StartFollowing();
     }
 
     /// <summary>Whether a change runs a tick at once. Tests turn it off and drive <see cref="TickAsync"/> themselves.</summary>
@@ -554,6 +557,7 @@ internal sealed partial class BacklogService : IDisposable
         // What ended meanwhile, and what a daemon that stopped left behind.
         foreach (var i in _store.List().Where(i => !i.IsActive)) CleanUpWorktree(i);
         Nudge();
+        FollowSoon();
     }
 
     /// <summary>
@@ -694,7 +698,7 @@ internal sealed partial class BacklogService : IDisposable
             // Not one whose last worktree is still being removed: the new one would go where that one is.
             HashSet<string> cleaning;
             lock (_cleanups) cleaning = [.. _cleaning];
-            var candidate = BacklogOrder.Next(cleaning.Count == 0 ? items : items.Where(i => !cleaning.Contains(i.Id)).ToList(), _store.Pause, _lastStart, now);
+            var candidate = BacklogOrder.Next(cleaning.Count == 0 ? items : items.Where(i => !cleaning.Contains(i.Id)).ToList(), HeldNow, _lastStart, now);
             if (candidate is null || start is null)
             {
                 SetBlocked(null, null);
@@ -719,7 +723,7 @@ internal sealed partial class BacklogService : IDisposable
                 return false;
             }
             // It could start. Main is read for it outside the lock, and all of this is asked again with what that said.
-            if (plansFirst && !StillReady(candidate, look, items))
+            if (plansFirst && candidate.Settles is null && !StillReady(candidate, look, items))
             {
                 _toLookAt = candidate;
                 return true;
@@ -765,7 +769,7 @@ internal sealed partial class BacklogService : IDisposable
         try
         {
             // Nothing is booked or claimed for an item that could only wait: its source would see a lease come and go.
-            if (Worktrees is not null && checkout is not null && RepoIdentityResolver.Locate(checkout) is null && Taken(checkout, next.Id))
+            if (checkout is not null && (next is { Settles: not null, Cwd: not null } || Worktrees is not null && RepoIdentityResolver.Locate(checkout) is null) && Taken(checkout, next.Id))
                 throw new BacklogFolderTakenException();
             if (Capacity is { } capacity)
             {
@@ -806,9 +810,12 @@ internal sealed partial class BacklogService : IDisposable
                 // Looked at last: booking and asking the source take seconds, and an agent that came meanwhile counts.
                 // An agent that is not asked for permission gets its own folder even where nobody else works. When there is none to
                 // be had it may still work in the checkout, and is asked.
-                bool MustBeApart() => plansFirst && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
+                // One that settles a branch works in that branch's own folder, once nobody else is there; without one, always in a new one.
+                var inPlace = next is { Settles: not null, Cwd: not null };
+                bool MustBeApart() => !inPlace && (plansFirst || next.Settles is not null) && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
                 var apart = MustBeApart();
-                if (Worktrees is { } worktrees && (apart || MaySkipPermissions(next)))
+                if (inPlace && apart) throw new BacklogFolderTakenException();
+                if (Worktrees is { } worktrees && !inPlace && (apart || MaySkipPermissions(next)))
                 {
                     bool Record(BacklogWorktree planned)
                     {
@@ -845,14 +852,14 @@ internal sealed partial class BacklogService : IDisposable
                         if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
                         // Nor beside an agent that went on in the same files while this one got ready. Its files are free no more.
                         // Whether its plan may be looked at again is settled: it has the commit it was taken with, and is told what changed.
-                        if (plansFirst && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
+                        if (plansFirst && next.Settles is null && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
                                 _store.List().Select(AsPlanned), SharedIn(RepositoryOf(next))).IsReady)
                             throw new BacklogHeldException((BacklogWaits.Behind, "An agent went on in the same files"));
                         next = (_store.Get(next.Id) ?? next) with
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
-                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null : null,
+                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null || inPlace : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
@@ -877,7 +884,7 @@ internal sealed partial class BacklogService : IDisposable
         }
         catch (BacklogFolderTakenException)
         {
-            result = new BacklogStartResult(null, FolderTakenText, RetryIn: FolderRetry);
+            result = new BacklogStartResult(null, next is { Settles: not null, Cwd: not null } ? BranchFolderTakenText : FolderTakenText, RetryIn: FolderRetry);
         }
         catch (BacklogWorktreeException ex)
         {
@@ -1023,7 +1030,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>A wait that came up while an item was starting and says nothing about the others.</summary>
-    private static bool OnlyItsOwn(string wait) => wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused or BacklogWaits.Behind;
+    private static bool OnlyItsOwn(string wait) => wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused or BacklogWaits.Leftovers or BacklogWaits.Behind;
 
     private BacklogRoom RoomFor(BacklogItem item)
     {
@@ -1174,6 +1181,7 @@ internal sealed partial class BacklogService : IDisposable
         EndLease(done, exitCode == 0, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
+        FollowSoon();
     }
 
     /// <summary>
@@ -1200,7 +1208,7 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// An item's worktree after the item ended, off the caller's thread: removed when nothing in it would be lost, kept
-    /// (and the item says why) when it holds uncommitted or unpushed work.
+    /// (and the item says why) when it holds work that is not on main.
     /// </summary>
     private void CleanUpWorktree(BacklogItem item)
     {
@@ -1314,7 +1322,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            var leaving = ended.Skip(MaxEnded).Where(CanBeForgotten).ToList();
+            var leaving = ended.Skip(MaxEnded).Where(i => CanBeForgotten(i) && !StillSettles(i)).ToList();
             // They stay until the file takes writes again: gone here alone, they would be imported anew.
             if (leaving.Count == 0 || _store.SaveError is not null) return;
             drop = leaving.Select(i => i.Id).ToList();
@@ -1343,6 +1351,7 @@ internal sealed partial class BacklogService : IDisposable
     private (Outcome Outcome, BacklogItem? Item) Add(AddRequest r, Func<IReadOnlyList<BacklogItem>, Outcome?>? refuse)
     {
         BacklogItem item;
+        bool unseen;
         lock (_gate)
         {
             var items = _store.List();
@@ -1375,8 +1384,10 @@ internal sealed partial class BacklogService : IDisposable
             };
             if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
+            unseen = HoldUntilSeen(r.Project);
         }
         Changed?.Invoke(item);
+        if (unseen) FollowSoon();
         Nudge();
         LookSoon();
         return (Outcome.Done, item);
@@ -1566,14 +1577,15 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>"Clear finished": forgets every ended (finished or failed) item (<see cref="CanBeForgotten"/>), of one project or all.</summary>
-    public (Outcome Outcome, int Removed) ClearEnded(string? project)
+    /// <param name="keep">Those that name work which is not on main.</param>
+    public (Outcome Outcome, int Removed) ClearEnded(string? project, IReadOnlySet<string>? keep = null)
     {
         List<string> gone;
         List<BacklogItem> freed = [];
         lock (_gate)
         {
             var leaving = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i))
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i) && keep?.Contains(i.Id) != true)
                 .ToList();
             gone = leaving.Select(i => i.Id).ToList();
             if (gone.Count > 0 && !_store.Commit(put: freed = NoLongerWaitingFor(leaving), remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
@@ -1639,7 +1651,7 @@ internal sealed partial class BacklogService : IDisposable
             var last = new Dictionary<string, DateTime>(_lastStart, StringComparer.Ordinal);
             // One that is starting has its project's turn already; the service notes it once the start is through.
             foreach (var i in items.Where(i => i.State == BacklogStates.Starting)) last[i.Project] = Now;
-            input = new BacklogPlanInput(items, items.Where(HoldsSlot).Select(i => i.Id).ToHashSet(StringComparer.Ordinal), _store.Pause,
+            input = new BacklogPlanInput(items, items.Where(HoldsSlot).Select(i => i.Id).ToHashSet(StringComparer.Ordinal), HeldNow,
                 last, MaxRunning, _store.Runs(), Now);
         }
         if (move is null) return (Outcome.Done, input, BacklogPlan.Of(input), null);
@@ -1798,7 +1810,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         if (!item.MayStart) return (null, null);
         if (PausedNow(item) is { } paused) return paused;
-        var pause = _store.Pause;
+        var pause = HeldNow;
         var now = Now;
         if (item.NotBefore is { } nb && nb > now)
             return (BacklogWaits.RetryLater, $"Trying again in {Math.Max(1, (int)Math.Ceiling((nb - now).TotalSeconds))}s");
@@ -1815,6 +1827,7 @@ internal sealed partial class BacklogService : IDisposable
         var pause = _store.Pause;
         return pause.Global ? (BacklogWaits.Paused, "The backlog is paused")
             : pause.Projects.Contains(item.Project) ? (BacklogWaits.ProjectPaused, $"{item.ProjectName} is paused")
+            : HeldNow.Blocks(item) ? (BacklogWaits.Leftovers, LeftoversText(item.Project))
             : null;
     }
 
@@ -2001,6 +2014,7 @@ internal sealed partial class BacklogService : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _timer?.Dispose();
         _lookTimer?.Dispose();
+        _followTimer?.Dispose();
         _closing.Cancel();
         if (_displaced) _store.Flush(); // the last chance to say how its items ended
     }
