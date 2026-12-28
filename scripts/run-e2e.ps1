@@ -157,6 +157,52 @@ function Get-FreeGb {
     [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 }
 
+# How busy the box is, recorded at both ends of every batch. A batch's minutes are only comparable
+# across runs and boxes next to this: a box can look slow because its WSL VM runs other work, which
+# no booking of the box shows. The WSL load is the whole VM's, whichever distro answers; the end
+# sample's 5- and 15-minute averages cover most batches. Windows' CPU is the one-instant reading the
+# counter gives. Bounded: a sample that does not answer in 10s is recorded as null, never waited on.
+function Get-HostLoad {
+    $load = [ordered]@{ wslLoadAvg = $null; wslCores = $null; windowsCpuPct = $null }
+    # wsl.exe as a bare process, not Start-Job: a job is a fresh pwsh, which on a box at full
+    # load took longer to start than the whole bound. Started first so it runs while the CPU
+    # counter (itself a ~1s sample) is read.
+    $p = $null; $read = $null
+    if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+        try {
+            $psi = [Diagnostics.ProcessStartInfo]::new('wsl.exe', '-e sh -c "cat /proc/loadavg; nproc"')
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $p = [Diagnostics.Process]::Start($psi)
+            $read = $p.StandardOutput.ReadToEndAsync()
+        } catch { $p = $null }
+    }
+    try {
+        $load.windowsCpuPct = [math]::Round((Get-CimInstance Win32_Processor -ErrorAction Stop |
+            Measure-Object LoadPercentage -Average).Average, 0)
+    } catch { }
+    if ($p) {
+        try {
+            if ($p.WaitForExit(10000) -and $read.Wait(1000)) {
+                $out = @($read.Result -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                if ($out.Count -ge 2) {
+                    $f = $out[0] -split '\s+'
+                    $load.wslLoadAvg = @($f[0..2] | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+                    $load.wslCores = [int]$out[1]
+                }
+            } else { try { $p.Kill() } catch { } }
+        } catch { } finally { $p.Dispose() }
+    }
+    return $load
+}
+
+function Format-HostLoad($l) {
+    $parts = @()
+    if ($l.wslLoadAvg) { $parts += "wsl load $($l.wslLoadAvg -join ' ')$(if ($l.wslCores) { " on $($l.wslCores) cores" })" }
+    if ($null -ne $l.windowsCpuPct) { $parts += "windows cpu $($l.windowsCpuPct)%" }
+    if ($parts) { $parts -join ', ' } else { 'load unknown' }
+}
+
 function Get-BackendCapacity {
     try {
         $r = Invoke-WebRequest $capacityUrl -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
@@ -1353,7 +1399,8 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     }
     $firstBatch = $false
 
-    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free$(if ($workers -gt 1) { ", $workers workers" })): $($batch -join ' ')" -ForegroundColor Cyan
+    $loadStart = Get-HostLoad
+    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free, $(Format-HostLoad $loadStart)$(if ($workers -gt 1) { ", $workers workers" })): $($batch -join ' ')" -ForegroundColor Cyan
     # playwright.config.ts reads it: the worker count, and each worker's lane.
     if ($workers -gt 1) { $env:BEAGLE_E2E_WORKERS = "$workers" } else { Remove-Item Env:BEAGLE_E2E_WORKERS -ErrorAction SilentlyContinue }
     $json = Join-Path $runDir "batch-$n.json"
@@ -1366,11 +1413,14 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $exit = $LASTEXITCODE
     Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
+    $loadEnd = Get-HostLoad
+    Write-Host "[e2e] batch $n took $minutes min ($(Format-HostLoad $loadEnd))" -ForegroundColor DarkGray
 
     $record = [ordered]@{
         batch = $n; specs = $batch; workers = $workers; exitCode = $exit; minutes = $minutes
         passed = $null; failed = $null; skipped = $null; flaky = $null; didNotRun = 0
         freeGbStart = $freeStart; freeGbEnd = (Get-FreeGb); endedAt = (Get-Date).ToString('o'); failures = @()
+        loadStart = $loadStart; loadEnd = $loadEnd
         infrastructure = $null; restartMode = $restartMode
         capacityAtRestart = $script:capacityAtRestart; capacityAfter = (Get-BackendCapacity)
     }
