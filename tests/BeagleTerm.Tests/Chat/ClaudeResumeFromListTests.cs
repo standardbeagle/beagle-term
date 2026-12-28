@@ -178,6 +178,7 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         var again = await w.AttachAsync(Ok(await w.ResumeAsync(id), "resume"));
         await UntilAsync(() => Output(w.Client, again).Contains("Resumed session: " + id), "the resumed CLI");
         Assert.Contains("fix the login page", Output(w.Client, again));
+        Assert.Contains("\"detail\":\"Resumed here.\"", Output(w.Client, again));
         await w.SayAsync(again, "go on");
         var open = Row(await w.ListAsync(), id);
         Assert.Equal("open", open.GetProperty("state").GetString());
