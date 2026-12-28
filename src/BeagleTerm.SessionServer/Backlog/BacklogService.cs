@@ -1289,9 +1289,9 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// Whether an ended item may be forgotten without naming it. One whose agent may be at work may not: it is all that says
-    /// its folder is taken.
+    /// its folder is taken. Nor one whose work is not on main: it is all that says so.
     /// </summary>
-    private static bool CanBeForgotten(BacklogItem item) => !item.MayBeRunning && !OwesItsSource(item);
+    private static bool CanBeForgotten(BacklogItem item) => !item.HoldsFiles && !OwesItsSource(item);
 
     /// <summary>
     /// The sources to save with the removal of <paramref name="leaving"/>. An import whose task is not closed over there is ready
@@ -1314,7 +1314,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            var leaving = ended.Skip(MaxEnded).Where(i => CanBeForgotten(i) && !i.HoldsFiles).ToList();
+            var leaving = ended.Skip(MaxEnded).Where(CanBeForgotten).ToList();
             // They stay until the file takes writes again: gone here alone, they would be imported anew.
             if (leaving.Count == 0 || _store.SaveError is not null) return;
             drop = leaving.Select(i => i.Id).ToList();
@@ -1573,7 +1573,7 @@ internal sealed partial class BacklogService : IDisposable
         lock (_gate)
         {
             var leaving = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i) && i.Landing != BacklogLanding.Waiting)
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i))
                 .ToList();
             gone = leaving.Select(i => i.Id).ToList();
             if (gone.Count > 0 && !_store.Commit(put: freed = NoLongerWaitingFor(leaving), remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
