@@ -56,9 +56,7 @@ internal static class ChatOpenPermission
                         "Allow all needs the user's consent, asked on the terminal that requests it: run this in a BeagleTerm terminal"));
                 var outcome = await ask(callerProcessId, AgentOf(node) ?? AcpService.DefaultAgentCommand).ConfigureAwait(false);
                 if (outcome != UserConsent.Outcome.Allowed)
-                    return (null, new Refusal("refused", outcome == UserConsent.Outcome.Declined
-                        ? "The user declined Allow all for this chat"
-                        : "The user did not allow Allow all for this chat"));
+                    return (null, new Refusal("refused", "Allow all was not given for this chat: " + UserConsent.Why(outcome)));
             }
             node[ConsentField] = "user";
         }

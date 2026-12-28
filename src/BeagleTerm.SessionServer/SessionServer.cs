@@ -1335,9 +1335,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct),
         });
     }
 
@@ -1373,9 +1372,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             IsStartedBy = _processHandler.IsStartedBy,
             MarkOutside = _processHandler.TagOutsideService,
             LocateTerminal = who => _surfaceHandler.LocateTerminal(who),
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct),
         });
     }
 
@@ -1603,9 +1601,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
             CanStart = () => _processHandler.CanStartActions,
-            AskUser = async (clientId, pid, title, md, ct) =>
-                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
-                == UserConsent.Outcome.Allowed,
+            AskUser = (clientId, pid, title, md, ct) =>
+                _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct),
         };
         _processHandler.IsActionRunProcess = runner.IsRunProcess;
         var before = _processHandler.ExitObserved;

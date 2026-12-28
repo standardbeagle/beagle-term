@@ -679,15 +679,36 @@ public sealed class AddonSupervisorTests : IDisposable
     // ---- the wire: who is said, and the booking's bounds --------------------------------------------------------------
 
     /// <summary>A handler whose user answers what <paramref name="answer"/> says, and the questions it was asked.</summary>
-    private AddonRpcHandler NewHandler(AddonSupervisor s, Func<bool> answer, List<string> asked, HookedSources? sources = null) => new(s, new HookedSources
+    private AddonRpcHandler NewHandler(AddonSupervisor s, Func<bool> answer, List<string> asked, HookedSources? sources = null,
+        UserConsent.Outcome refusal = UserConsent.Outcome.Declined) => new(s, new HookedSources
     {
         NameOf = _ => "build shell",
-        AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(answer()); },
+        AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(answer() ? UserConsent.Outcome.Allowed : refusal); },
         StatusItems = sources?.StatusItems ?? (() => []),
         StatusCommands = sources?.StatusCommands ?? (() => []),
         OperationOf = sources?.OperationOf ?? (_ => null),
         Agents = sources?.Agents,
     });
+
+    [Theory]
+    [InlineData((int)UserConsent.Outcome.Declined, "user-declined", "the user declined")]
+    [InlineData((int)UserConsent.Outcome.NoAnswer, "user-no-answer", "the user did not answer")]
+    [InlineData((int)UserConsent.Outcome.NoWindow, "user-no-window", "no BeagleTerm window is open")]
+    [InlineData((int)UserConsent.Outcome.NotAsked, "user-not-asked", "the user could not be asked")]
+    public async Task A_refusal_says_whether_the_user_declined_did_not_answer_or_was_not_there(int outcome, string reason, string words)
+    {
+        using var s = NewSupervisor();
+        var handler = NewHandler(s, () => false, [], refusal: (UserConsent.Outcome)outcome);
+        var terminal = Guid.NewGuid().ToString("N");
+        try
+        {
+            var reply = await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", callerToken = ProcessTokens.Issue(terminal) });
+            Assert.Equal(reason, Reason(reply));
+            Assert.Contains(words, reply.ToString());
+            Assert.Empty((await s.ListAsync()).Addons);
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
 
     [Fact]
     public async Task What_starts_with_the_server_is_the_users_to_choose()
@@ -787,7 +808,7 @@ public sealed class AddonSupervisorTests : IDisposable
         await s.ReconcileAsync();
         // While the card is up, another window (or an edit) puts something else under the same name.
         Task Swap() => WriteAsync(new AddonEntry("ai-usage", "watcher", ["--other"]));
-        var handler = new AddonRpcHandler(s, new HookedSources { AskUser = async (_, _, _, _, _) => { await Swap(); return true; } });
+        var handler = new AddonRpcHandler(s, new HookedSources { AskUser = async (_, _, _, _, _) => { await Swap(); return UserConsent.Outcome.Allowed; } });
         var terminal = Guid.NewGuid().ToString("N");
         var token = ProcessTokens.Issue(terminal);
         try
@@ -913,7 +934,7 @@ public sealed class AddonSupervisorTests : IDisposable
         {
             StatusCommands = () => [(new StatusCommandSpec("cmd-1", "Disk", line, 30, 10), true)],
             // While the card is up, a window changes what the id runs.
-            AskUser = (_, _, _, md, _) => { asked.Add(md); line = "df -i"; return Task.FromResult(true); },
+            AskUser = (_, _, _, md, _) => { asked.Add(md); line = "df -i"; return Task.FromResult(UserConsent.Outcome.Allowed); },
         });
         var terminal = Guid.NewGuid().ToString("N");
         var token = ProcessTokens.Issue(terminal);
