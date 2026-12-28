@@ -5,7 +5,7 @@ using BeagleTerm.SessionServer.PromptCache;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
-namespace BeagleTerm.Tests.SessionServer;
+namespace BeagleTerm.Tests.PromptCacheWarning;
 
 /// <summary>What answering a paused agent costs (docs/features/prompt-cache-warning.md): the rule, what Claude Code's file says, and the board.</summary>
 public sealed class PromptCacheTests : IDisposable
