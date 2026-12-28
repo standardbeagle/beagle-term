@@ -93,4 +93,13 @@
     background: var(--bg-hover, rgba(127, 127, 127, 0.15));
     color: var(--fg-primary, var(--text-primary, inherit));
   }
+
+  /* They hold their room while hidden. In a narrow pane (the header row is the container, global.css) that room is the
+     orb's and the marks': nobody halves a pane like that, and the narrowest gives up Zoom too, which the keys still do. */
+  @container (max-width: 240px) {
+    .pane-btn:not([aria-pressed]) { display: none; }
+  }
+  @container (max-width: 120px) {
+    .pane-split-buttons { display: none; }
+  }
 </style>

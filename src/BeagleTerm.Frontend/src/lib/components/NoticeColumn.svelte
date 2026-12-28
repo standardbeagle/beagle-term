@@ -1289,7 +1289,7 @@
     color: var(--text-muted);
   }
   .kind.warn {
-    color: var(--accent-yellow);
+    color: var(--tx-needs);
   }
   .grow {
     flex: 1;

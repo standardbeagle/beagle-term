@@ -120,6 +120,7 @@
   let roundCard = $state<ReturnType<typeof RoundCard> | null>(null);
   const roundAct = $derived(roundCard?.main() ?? null);
   const asker = $derived(post.from.name ?? post.from.agent ?? 'a terminal');
+  const askedFrom = $derived([post.projectName, hostLabelOf(post.hostKey), post.category].filter(Boolean).join(' \u00b7 '));
 
   /** The page it is about, to read here beside its question: a notice's own, or what a closed surface showed. */
   const pageKey = $derived(liveSurface && live ? null : postPageKey(post));
@@ -262,7 +263,7 @@
 <div class="post-card" data-testid="post-card" data-post-id={post.id} data-session-manager-id={post.sessionManagerId} data-state={post.state} data-owner={post.from.processId} tabindex="-1" {...intake.on}>
   <p class="asker" data-testid="post-asker">
     <span class="who" title={asker}>{asker}</span>
-    <span class="where">{[post.projectName, hostLabelOf(post.hostKey), post.category].filter(Boolean).join(' \u00b7 ')}</span>
+    <span class="where" title={askedFrom}>{askedFrom}</span>
     <span class="when">{' '}·{' '}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' (updated)'}{/if}{#if noticeStateWord(post)}{` \u00b7 ${noticeStateWord(post)}`}{/if}</span>
     {#if offersTerminal(leadsTo)}
       <button type="button" class="link" data-testid="post-owner-link"
