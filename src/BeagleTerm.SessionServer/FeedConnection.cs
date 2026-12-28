@@ -50,6 +50,7 @@ internal sealed class FeedConnection : IPtyConnection
     // Open → Ended (no more bytes; maybe closing) → exit raised.
     private bool _ended;
     private bool _closing;
+    private int _closeCode; // what the reader ends it with: 0, or a kill's code
     private int _exitRaised;
     private int _exitCode;
     private readonly ManualResetEventSlim _exited = new(false);
@@ -157,6 +158,8 @@ internal sealed class FeedConnection : IPtyConnection
     /// <summary>process.kill: ends the terminal now. The reader still drains what is buffered, then sees EOF.</summary>
     public void Kill()
     {
+        // Before the reader is woken: it can see the end first, and it raises the exit then.
+        lock (_lock) _closeCode = KilledExitCode;
         End(close: true);
         RaiseExit(KilledExitCode);
     }
@@ -201,6 +204,7 @@ internal sealed class FeedConnection : IPtyConnection
     private async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct)
     {
         if (buffer.Length == 0) return 0;
+        int code;
         while (true)
         {
             Task wait;
@@ -226,13 +230,14 @@ internal sealed class FeedConnection : IPtyConnection
                     if (_buffered < PauseBytes) SignalLocked(ref _spaceAvailable);
                     return copied;
                 }
+                code = _closeCode;
                 if (_closing) break;
                 wait = (_dataAvailable ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
             await wait.WaitAsync(ct).ConfigureAwait(false);
         }
         // Closed and drained: the terminal ends here, with every byte it was sent on its screen.
-        RaiseExit(0);
+        RaiseExit(code);
         return 0;
     }
 

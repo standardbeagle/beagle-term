@@ -309,6 +309,20 @@ public sealed class ReadonlyTerminalTests : IDisposable
         Assert.Equal(FeedConnection.KilledExitCode, Made(id).Model.ExitCode);
     }
 
+    /// <summary>A kill wakes the reader, which can see the end before the kill has raised the exit: it is a kill all the same.</summary>
+    [Fact]
+    public async Task AKill_ExitsAsKilled_WhoeverRaisesTheExitFirst()
+    {
+        for (var i = 0; i < 20_000; i++)
+        {
+            var feed = new FeedConnection();
+            var read = feed.ReaderStream.ReadAsync(new byte[1]).AsTask();
+            feed.Kill();
+            Assert.Equal(0, await read);
+            Assert.Equal(FeedConnection.KilledExitCode, feed.ExitCode);
+        }
+    }
+
     [Fact]
     public async Task CloseOnEnd_ExitsWithZero_OnlyAfterEveryByteIsOnTheScreen()
     {
