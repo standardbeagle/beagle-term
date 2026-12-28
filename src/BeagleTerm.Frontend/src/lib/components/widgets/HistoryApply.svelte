@@ -16,9 +16,11 @@
     writing: boolean;
     /** The branch may have moved: read it again. */
     onSettled: (applied: boolean) => void;
+    /** What the tests of the commits came to. */
+    tested?: string | null;
   }
 
-  let { preview, client, connected, after, busy, writing, onSettled }: Props = $props();
+  let { preview, client, connected, after, busy, writing, onSettled, tested = null }: Props = $props();
 
   let working = $state(false);
   let problem = $state<string | null>(null);
@@ -102,6 +104,7 @@
 {/if}
 <div class="apply">
   <button type="button" class="primary" disabled={!canApply} onclick={apply}>{working ? 'Working…' : applyLabel(preview, after)}</button>
+  {#if tested}<span class="tested">{tested}</span>{/if}
   <span>{blocked ?? applyHint(preview)}</span>
 </div>
 
@@ -109,6 +112,7 @@
   .done, .problem { margin-top: 10px; }
   .apply, .done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
   .apply span { color: var(--text-muted); }
+  .apply .tested { color: var(--text-primary); }
   .done, .problem { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
   .stack { margin: 10px 0 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; }
   .stack legend, .stack span { color: var(--text-muted); }

@@ -91,8 +91,8 @@ public static class HistoryOpenProblem
     public const string SavedAgain = "saved-again";
 }
 
-/// <summary>The files of a commit that a rebase would make, by git's name for them, and the commits it is made of.</summary>
-public sealed record HistoryNewFiles(string Tree, IReadOnlyList<string> From);
+/// <summary>The files of a commit of the result, by git's name for them, and the commits it is made of.</summary>
+public sealed record HistoryResultFiles(string Tree, IReadOnlyList<string> From);
 
 /// <summary>
 /// The branch before and after a rebase onto <see cref="Onto"/>. <see cref="Files"/> is the difference between
@@ -140,9 +140,9 @@ public sealed record HistoryPreview
     public IReadOnlyList<HistoryOpenFile> OpenFiles { get; init; } = [];
     /// <summary>Names the texts of the changed files this result uses, for Apply to use the same ones; null without any.</summary>
     public string? Uncommitted { get; init; }
-    /// <summary>The commits a rebase would make, oldest first; null while a conflict leaves them open.</summary>
-    public IReadOnlyList<HistoryNewFiles>? NewCommits { get; init; }
-    /// <summary>This host can run a command on each of <see cref="NewCommits"/>.</summary>
+    /// <summary>The commits the branch would have, oldest first, also those that stay as they are; null while a conflict leaves them open.</summary>
+    public IReadOnlyList<HistoryResultFiles>? ResultCommits { get; init; }
+    /// <summary>This host can run a command on each of <see cref="ResultCommits"/>.</summary>
     public bool CanTest { get; init; }
     /// <summary>This host can apply a result (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
@@ -164,6 +164,8 @@ internal sealed record HistoryNewCommit(
 /// </summary>
 internal sealed record HistoryResult(string Objects, string Parent, IReadOnlyList<HistoryNewCommit> Commits, string? Uncommitted = null)
 {
+    /// <summary>The commits below <see cref="Commits"/> that stay as they are, oldest first. Nothing is made of them.</summary>
+    public IReadOnlyList<HistoryTestCommit> Kept { get; init; } = [];
 
     /// <summary>
     /// The same for the same commits. The same plan can give others: git's settings, attributes and replace refs have a
@@ -339,12 +341,19 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
         };
         var edited = !plan.ChangesNothing(hashes);
-        if (mergeBase == ontoHash && !edited)
-            return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [], Stack = [] };
+        // Whoever wants the commits themselves, to test them, gets them from the long way.
+        if (mergeBase == ontoHash && !edited && then is null)
+            return preview with
+            {
+                Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [], Stack = [],
+                ResultCommits = [.. commits.Select(StaysAsItIs)],
+            };
 
         return await Replay(cwd, preview, commits, plan, edited, toReplay, all, Row, version, then, remembered, ct)
             .ConfigureAwait(false);
     }
+
+    private static HistoryResultFiles StaysAsItIs(Commit c) => new(c.Tree, [c.Id]);
 
     /// <summary>
     /// How many commits of the plan the branch no longer has. One that is in the base by now is not gone, it arrived.
@@ -540,7 +549,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 var lastPiece = plan.Splits.ToDictionary(s => s.Hash, s => s.Names[^1], StringComparer.Ordinal);
                 done = done with
                 {
-                    NewCommits = [.. made.Select(m => new HistoryNewFiles(m.Tree, m.From))],
+                    ResultCommits = [.. commits.Take(kept).Select(StaysAsItIs), .. made.Select(m => new HistoryResultFiles(m.Tree, m.From))],
                     Stack = [.. HistoryStack.Place([.. commits.Select(c => c.Id)], kept, [.. made.Select(m => m.From)],
                             branches.Select(b => b with { Hash = lastPiece.GetValueOrDefault(b.Hash, b.Hash) }))
                         .Select(b => b with { From = HistorySplit.CommitOf(b.From) })],
@@ -548,7 +557,10 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             }
             if (then is not null && !asked)
                 await then(done, new HistoryResult(
-                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made, putIn.Tree)).ConfigureAwait(false);
+                    folder.FullName, kept == 0 ? preview.OntoHash! : commits[kept - 1].Hash, made, putIn.Tree)
+                {
+                    Kept = [.. commits.Take(kept).Select(c => new HistoryTestCommit(c.Hash, c.Tree, c.Message.Split('\n')[0], [c.Id]))],
+                }).ConfigureAwait(false);
             return done;
         }
         finally

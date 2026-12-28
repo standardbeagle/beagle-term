@@ -1,7 +1,7 @@
 namespace BeagleTerm.PowerShell.Git;
 
-/// <summary>One commit of a draft, ready to be tested.</summary>
-/// <param name="Hash">Of the copy in the folder. Apply makes commits of its own, with other hashes.</param>
+/// <summary>One commit of the result of a draft, ready to be tested.</summary>
+/// <param name="Hash">A new one's is that of the copy in the folder: Apply makes commits of its own, with other hashes.</param>
 /// <param name="Tree">Its files. What a test says is true of these, whatever the commit is called.</param>
 /// <param name="From">The commits of the branch it is made of.</param>
 internal sealed record HistoryTestCommit(string Hash, string Tree, string Subject, IReadOnlyList<string> From);
@@ -50,7 +50,7 @@ internal sealed class GitHistoryTestFolder : GitServiceBase
         Directory.CreateDirectory(Files);
         CopyFolder(result.Objects, Objects);
 
-        var commits = new List<HistoryTestCommit>();
+        var commits = new List<HistoryTestCommit>(result.Kept);
         var tip = result.Parent;
         foreach (var commit in result.Commits)
         {

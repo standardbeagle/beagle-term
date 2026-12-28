@@ -1456,7 +1456,7 @@ public sealed class GitRpcHandlerTests
 
     [SkippableFact]
     [Trait("Category", "Integration")]
-    public async Task HistoryTest_RunsInTerminalsOfTheDaemon_OnEachNewCommit_AndStops()
+    public async Task HistoryTest_RunsInTerminalsOfTheDaemon_OnEachCommitOfTheResult_AndStops()
     {
         using var repo = new ScratchRepo("git-history-test");
         var one = repo.Commit("One", ("one.txt", "1\n"));
@@ -1466,7 +1466,7 @@ public sealed class GitRpcHandlerTests
         await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, new GitHistoryEditRequest(repo.Path, 0, "Reorder", [[two], [one]], [], "feature"));
         var look = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(repo.Path, "main"));
         Assert.True(look.GetProperty("canTest").GetBoolean());
-        string[] trees = [.. look.GetProperty("newCommits").EnumerateArray().Select(c => c.GetProperty("tree").GetString()!)];
+        string[] trees = [.. look.GetProperty("resultCommits").EnumerateArray().Select(c => c.GetProperty("tree").GetString()!)];
         var test = new GitHistoryTestRequest(repo.Path, look.GetProperty("head").GetString()!, look.GetProperty("ontoHash").GetString()!,
             look.GetProperty("draft").GetProperty("version").GetInt64(), "git grep -q 1", Onto: "main");
         async Task<JsonElement> Until(string command, string phase)
