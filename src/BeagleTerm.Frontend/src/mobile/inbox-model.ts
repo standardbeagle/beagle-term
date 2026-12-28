@@ -19,7 +19,7 @@
  */
 import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
-import { asks, asksUser, errandWaits, isCurrent, needsYou, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
+import { asks, asksUser, errandWaits, isCurrent, needsYou, onlyInforms, postSection, snoozedOf, waitedForAs, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
@@ -396,6 +396,9 @@ export function dismissible(row: InboxRow): boolean {
   if (row.kind === 'post') return !clearsByReading(row) || !row.post.cleared;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }
+
+/** Whether "Dismiss all" takes a row: a message that only wants to be read. */
+export const rowInforms = (row: InboxRow): boolean => row.kind === 'post' && onlyInforms(row.post);
 
 /**
  * Whether "Clear all" takes a row: one that can be cleared, except a question that ended without the user (its terminal ended,

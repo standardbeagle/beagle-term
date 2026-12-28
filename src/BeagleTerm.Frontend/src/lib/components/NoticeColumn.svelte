@@ -39,7 +39,7 @@
    */
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { notices, posts, inQueue, asks, putsQuestion, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
-  import { errandWaits } from '$lib/stores/post-model';
+  import { DISMISS_ALL_HINT, dismissAllLabel, errandWaits, onlyInforms } from '$lib/stores/post-model';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -466,6 +466,22 @@
     if (next) openItem(next);
     else close();
   }
+
+  /** The listed messages that ask nothing and want nothing done. */
+  const toDismiss = $derived(items.flatMap((i) => (i.kind === 'post' && !i.asks && onlyInforms(i.post) ? i.post : [])));
+
+  /** The keyboard stays in the panel when the button goes. */
+  function dismissAll() {
+    listOpen = false;
+    posts.dismissAll(toDismiss);
+    void tick().then(() => { if (document.activeElement === document.body) columnEl?.focus(); });
+  }
+
+  // What is shown went with the others, dismissed here, in the Inbox or in its project's list: what still wants the user opens.
+  $effect(() => {
+    const p = live;
+    if (p && posts.isAway(p)) untrack(() => moveOn(p, posts.dismissedAll?.text ?? 'Dismissed'));
+  });
 
   /** Dismissed (the card's Dismiss, or D): a question's next one is opened by the effect above; a notice's next is the queue's. */
   function afterDismiss(p: Post) {
@@ -898,11 +914,16 @@
     {/if}
     {#if items.length > 1}
       <div class="list" class:open={listOpen} data-testid="notice-column-list" data-folded={rows.length === 0 || undefined}>
+        <div class="list-top">
         {#if items.length > rows.length || listOpen}
           <button type="button" class="fold" data-testid="notice-column-fold" aria-expanded={listOpen} onclick={() => (listOpen = !listOpen)}>
             <span>{listOpen ? 'Back to what is shown' : `all ${items.length}`} <span aria-hidden="true">{listOpen ? '\u25B4' : '\u25BE'}</span></span>
           </button>
         {/if}
+        {#if toDismiss.length}
+          <button type="button" class="link dismiss-all" data-testid="notice-column-dismiss-all" title={DISMISS_ALL_HINT} onclick={dismissAll}>{dismissAllLabel(toDismiss.length)}</button>
+        {/if}
+        </div>
         {#if rows.length}
           <ul class="rows" aria-label="Everything that asks or is to be read">
             {#each rows as i (i.key)}
@@ -1111,6 +1132,18 @@
   .list {
     flex: none;
     border-bottom: 1px solid var(--border);
+  }
+  .list-top {
+    display: flex;
+    align-items: center;
+  }
+  .list-top .fold {
+    flex: 1;
+    min-width: 0;
+  }
+  .dismiss-all {
+    flex: none;
+    margin: 2px 6px 2px auto;
   }
   .rows {
     list-style: none;

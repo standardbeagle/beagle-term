@@ -17,7 +17,7 @@
   import When from '$lib/components/When.svelte';
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
-  import { errandWaits } from '$lib/stores/post-model';
+  import { DISMISS_ALL_HINT, dismissAllLabel, errandWaits, onlyInforms } from '$lib/stores/post-model';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
@@ -37,6 +37,7 @@
   const list = $derived(lists.current);
   /** The read ones, behind one quiet line; closed each time the queue opens. */
   let showEarlier = $state(false);
+  const toDismiss = $derived(list.filter(onlyInforms));
   const unread = $derived(list.filter((n) => !n.readAt));
   /** The notice the panel shows, marked on its row. */
   const shownRef = $derived(noticeColumn.ref);
@@ -75,6 +76,11 @@
     void notices.markRead([n]).then(report);
   }
 
+  function dismissAll() {
+    notices.dismissAll(toDismiss);
+    root?.querySelector<HTMLElement>('[data-panel-close]')?.focus();
+  }
+
   function fromOf(n: Notice): string {
     // A notice the daemon resolved (answered in its terminal, pressed, its poster gone) says so: seen is not handled.
     return [n.from.name ?? n.from.agent ?? 'a terminal', ...(n.category ? [n.category] : []), ...(n.resolved ? ['handled'] : [])].join(' · ');
@@ -89,8 +95,8 @@
     {#if list.some((n) => !n.cleared)}
       <button type="button" class="link" onclick={() => void notices.clear(list).then(report)}>Mark all read</button>
     {/if}
-    {#if list.length}
-      <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>
+    {#if toDismiss.length}
+      <button type="button" class="link" data-testid="notices-dismiss-all" title={DISMISS_ALL_HINT} onclick={dismissAll}>{dismissAllLabel(toDismiss.length)}</button>
     {/if}
     <button data-panel-close type="button" class="close" aria-label="Close notices" onclick={() => notices.closePanel()}>{'×'}</button>
   </header>
