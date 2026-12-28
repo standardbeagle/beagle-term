@@ -97,8 +97,10 @@ internal static class HandoverPolicy
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
         "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.dropBranch",
-        "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
-        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
+        "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
+        // A terminal's status-bar items (in memory; in the manifest).
+        "status.set", "status.clear",
+        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory and is in the manifest.
         "action.register", "action.remove",
         Leftovers.LeftoverRpcHandler.ModeMethod, Shutdown.SavedScreensRpcHandler.SetMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.

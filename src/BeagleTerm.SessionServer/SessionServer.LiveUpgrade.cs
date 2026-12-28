@@ -717,8 +717,8 @@ public sealed partial class SessionServer
                 manifest.Managers.AddRange(ManagersToHand(managerIds));
             // What the moving programs have up beside their terminals, and the user's acts queued on it: a caller that
             // polls again on the successor finds its question there, and the window can still answer it.
-            var surfaces = manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id))
-                .Select(_surfaceHandler.Store.ExportOwner).OfType<HandedSurfaceOwner>().ToList();
+            var moved = manifest.Processes.Concat(handedPipes).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            var surfaces = moved.Select(_surfaceHandler.Store.ExportOwner).OfType<HandedSurfaceOwner>().ToList();
             manifest = manifest with
             {
                 FdCount = fds.Count,
@@ -726,6 +726,8 @@ public sealed partial class SessionServer
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
                 SurfaceWindow = _surfaceHandler.Store.HasWindow,
                 AnswersOnDisk = true,
+                StatusItems = _statusHandler.Store.ExportPushed(moved) is { Count: > 0 } statusItems ? statusItems : null,
+                UiActions = _uiActionHandler.Store.ExportTerminal(moved) is { Count: > 0 } uiActions ? uiActions : null,
                 Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
 
@@ -744,7 +746,6 @@ public sealed partial class SessionServer
             _messageHandler.Mailboxes.Freeze();
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
-            var moved = new HashSet<string>(manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id)), StringComparer.Ordinal);
             await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("server.upgrading", new
             {
                 instanceId = InstanceId,
@@ -1158,6 +1159,10 @@ public sealed partial class SessionServer
         using var ticks = EnsureActivityPublisher().HoldTicks();
         // Every token before any output is read: one terminal may print another's.
         foreach (var handed in manifest.Processes.Concat(manifest.Pipes ?? [])) ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
+        // Before any terminal is adopted: one that exits as soon as it is read takes its items and actions with it (ProcessGone).
+        var handedIds = HandedIds(manifest);
+        if (manifest.StatusItems is { } statusItems) _statusHandler.Store.ImportPushed(statusItems, handedIds);
+        if (manifest.UiActions is { } uiActions) _uiActionHandler.Store.ImportTerminal(uiActions, handedIds);
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
             var handed = manifest.Processes[index];

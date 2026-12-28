@@ -62,6 +62,15 @@ internal sealed record HandoverManifest
     /// <summary>A window showed the donor's surfaces, and will subscribe here. False from an older donor.</summary>
     public bool SurfaceWindow { get; init; }
 
+    /// <summary>
+    /// The status-bar items the moving terminals and pipes processes set, in the bar's order. Null from an older donor:
+    /// each is then back when its program sets it again.
+    /// </summary>
+    public List<HandedStatusItem>? StatusItems { get; init; }
+
+    /// <summary>The UI actions the moving terminals and pipes processes registered for themselves. Null from an older donor.</summary>
+    public List<HandedUiAction>? UiActions { get; init; }
+
     /// <summary>What each tile was started as (<see cref="TileStarts"/>), so that a window which asks the successor does not start it again.</summary>
     public List<HandedStart>? Starts { get; init; }
 
@@ -446,6 +455,16 @@ internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.S
     /// <summary>Waits for ticked rows that have ended, for a program that has not heard yet. Null from an older donor.</summary>
     public List<Surfaces.SurfaceStore.EndedPick>? EndedPicks { get; init; }
 }
+
+/// <summary>
+/// A status-bar item a program pushed (<c>status.set</c>). <paramref name="UpdatedAt"/> is when the program last set it, not
+/// when it moved, so an old item does not look fresh.
+/// </summary>
+internal sealed record HandedStatusItem(string OwnerProcessId, string Key, string Text, string? Title, string? Tone, string? Click,
+    string ClickAction, DateTimeOffset UpdatedAt, long Order, StatusItems.StatusItemRich? Rich = null);
+
+/// <summary>A UI action a terminal registered for itself (<c>action.register</c> without <c>install</c>).</summary>
+internal sealed record HandedUiAction(string OwnerProcessId, string? OwnerName, Capabilities.UiActions.UiActionSpec Spec);
 
 /// <summary>
 /// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,
