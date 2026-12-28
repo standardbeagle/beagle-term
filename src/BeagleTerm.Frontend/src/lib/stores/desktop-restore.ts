@@ -821,6 +821,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       dockStore.applyDockColumns(d.id, d.dockColumns);
       for (const p of d.processes ?? []) dockStore.applyPlacement(d.id, p.id, p.placement?.kind, p.placement?.column ?? null);
     }
+    // Detached desktops too: the dock record's one-time move needs every row its owner holds.
+    dockStore.desktopsListed(only ? allDesktops.filter((d: any) => d.id === only) : allDesktops);
 
     if (warm) {
       rebindWarm(only!, warm);
