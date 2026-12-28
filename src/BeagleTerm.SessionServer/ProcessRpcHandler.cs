@@ -2525,6 +2525,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                     rest = RestWireOf(processId),
                     // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                     place = ChatPlaceNow(managed),
+                    // What a talk about a project ("Plan work") told the program, which a chat shows again after a reload.
+                    projectBrief = Capabilities.ProjectWork.ProjectBrief.In(managed.Model.Args),
                 }, cancellationToken);
             }
         }

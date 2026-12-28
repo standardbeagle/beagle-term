@@ -44,6 +44,9 @@ public static class CapabilityIds
     /// <summary>What the user works towards, and which pieces of work are under it.</summary>
     public const string ProjectGoals = "projectgoals";
 
+    /// <summary>A talk with an AI about planning a project: what can hold one, and what it is told.</summary>
+    public const string ProjectTalk = "projecttalk";
+
     /// <summary>The machines work can run on: what is free, what runs and waits there, and maintenance.</summary>
     public const string MachineOutlook = "machineoutlook";
 

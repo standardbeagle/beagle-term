@@ -24,7 +24,7 @@ internal sealed partial class BacklogRpcHandler
             waits = Service.WaitsForPlan(i),
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why, i) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i) } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
@@ -51,6 +51,12 @@ internal sealed partial class BacklogRpcHandler
             maySettle = Service.MaySettle(i),
         };
     }
+
+    /// <summary>Why an item that waits has not started, in the words its row shows; null when nothing holds it.</summary>
+    internal string? WhyWaits(BacklogItem i) =>
+        (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) : null) ?? Service.WaitOf(i).Text;
+
+    private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? HeldText(i) : WhyText(why, i);
 
     private static object UseWire(PlanUse u) => new
     {
