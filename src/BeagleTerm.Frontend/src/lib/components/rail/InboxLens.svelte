@@ -567,6 +567,7 @@
             class="card"
             transition:slide={cardMotion()}
             tabindex={entry.key === stop ? 0 : -1}
+            data-roving
             aria-label={nameOf(entry)}
             data-inbox-key={entry.key}
             data-kind={entry.item.kind}
@@ -771,6 +772,7 @@
     class="row"
     class:clearable={staysUntilCleared(entry)}
     tabindex={entry.key === stop ? 0 : -1}
+    data-roving
     aria-label={nameOf(entry)}
     data-inbox-key={entry.key}
     data-kind={entry.item.kind}

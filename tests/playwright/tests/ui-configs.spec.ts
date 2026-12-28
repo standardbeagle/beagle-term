@@ -228,7 +228,8 @@ const SCREENS: readonly Screen[] = [
     // Two places in use on an account that is used up, another with nothing running, and a long address for the next one.
     id: 'account-card', in: ['main', 'tight', 'all'], shows: '[data-testid="claude-account-card"]',
     open: (p) => deliver(p, 'claude-accounts:changed', { state: ACCOUNTS }),
-    close: (p) => p.getByTestId('claude-account-card').getByRole('button', { name: 'Close' }).click(),
+    // Not its Close button: the backend announces its own state now and then, and the card may be gone with it.
+    close: (p) => deliver(p, 'claude-accounts:changed', { state: { ...ACCOUNTS, card: null } }),
   },
   { // Last: the offer stays for the rest of the page's life.
     id: 'older-servers', in: ['main', 'tight', 'all'], shows: '[data-testid="replace-servers-bar"]', stays: true,
