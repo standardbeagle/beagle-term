@@ -33,6 +33,7 @@ import { turnOutcomes } from './turn-outcomes.svelte';
 import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
 import { parseAttention, parseHosts } from '$lib/utils/project-plan-parse';
 import { questionsFrom, type QuestionItem } from '$lib/utils/questions';
+import { withEffectRoot } from '$lib/utils/effect-root.svelte';
 import { nextActiveQuestion, roundOrder, skippedCount, withSkipped } from '$lib/utils/question-round';
 
 /** Asked again this often besides what is pushed: a terminal's own waiting can end without a word to the window. */
@@ -168,6 +169,6 @@ function createQuestions() {
 let store: ReturnType<typeof createQuestions> | null = null;
 
 export function questionsStore(): ReturnType<typeof createQuestions> {
-  if (!store) store = createQuestions();
+  store ??= withEffectRoot(createQuestions).value;
   return store;
 }
