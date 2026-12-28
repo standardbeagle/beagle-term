@@ -79,7 +79,7 @@
             {#if dropping?.key === key}
               <form onsubmit={(e) => { e.preventDefault(); const reason = dropping!.reason.trim(); if (reason) void run(key, () => branchesStore.drop(p.hostKey, p.project, b, reason)); }}>
                 <label><span>Why is it not wanted?</span><input type="text" maxlength="500" bind:value={dropping.reason} use:focusOn /></label>
-                <small>A copy of its commits is kept for 90 days. Then its folder and the branch go, here and on the remote.</small>
+                <small>A copy of its commits and changed files is kept for 90 days, without what git ignores. Its folder and the branch go now, here and on the remote.</small>
                 <div><button type="submit" class="plan-btn primary" disabled={busy !== null || !dropping.reason.trim()}>{busy === key ? 'Dropping' : 'Drop it'}</button>
                   <button type="button" class="plan-btn" disabled={busy !== null} onclick={() => { dropping = null; }}>Cancel</button></div>
               </form>

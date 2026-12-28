@@ -83,9 +83,13 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 unread |= error != BranchReader.NoMain;
             }
             else if (read.Cut) problem = $"The repository has more than {BranchReader.MaxBranches} branches; not all were read";
+            var pending = drops.Pending(repository);
+            // Gone by somebody else's hand, or gone on since: the drop is over, and does not take a branch that comes back later.
+            if (read is { Error: null, Cut: false })
+                foreach (var d in pending.Where(d => !read.Branches.Any(b => NameThere(b) == d.Branch && b.Tip == d.Tip))) drops.Gone(d);
             foreach (var facts in read.Branches)
             {
-                if (IsDropped(repository, facts))
+                if (DropOf(pending, facts) is not null)
                 {
                     dropped.Add(facts.Name);
                     continue;
@@ -101,8 +105,8 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     }
 
     /// <summary>Given up at this very commit, with nothing added since: what came after is work of its own.</summary>
-    private bool IsDropped(string repository, BranchFacts facts) =>
-        facts.Uncommitted == 0 && drops.IsDropped(repository, NameThere(facts), facts.Tip);
+    private static BranchDrop? DropOf(IReadOnlyList<BranchDrop> pending, BranchFacts facts) =>
+        facts.Uncommitted != 0 ? null : pending.FirstOrDefault(d => d.Branch == NameThere(facts) && d.Tip == facts.Tip);
 
     /// <summary>
     /// Which of the named branches of one repository hold work that is not on main and was not dropped; for whoever would forget the last
@@ -115,7 +119,8 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var read = await _reader.ReadAsync(folder, ct, names.Contains).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
-        return ([.. read.Branches.Where(b => b is not { Commits: 0, Uncommitted: 0 } && !IsDropped(common, b))], null);
+        var pending = drops.Pending(common);
+        return ([.. read.Branches.Where(b => b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
     }
 
     /// <summary>
@@ -166,13 +171,29 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         var gone = 0;
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
-            foreach (var facts in (await _reader.ReadAsync(folder, ct).ConfigureAwait(false)).Branches)
+        {
+            var read = await _reader.ReadAsync(folder, ct).ConfigureAwait(false);
+            var pending = drops.Pending(repository);
+            foreach (var facts in read.Branches)
             {
-                if (!(facts is { Local: true, Commits: 0, Uncommitted: 0 } && ours(facts)) && !IsDropped(repository, facts)) continue;
+                var drop = DropOf(pending, facts);
+                if (drop is null && !(facts is { Local: true, Commits: 0, Uncommitted: 0 } && ours(facts))) continue;
                 if (WorkersOf(project, facts).InUse) continue;
-                if (await RemoveAsync(folder, facts, force: false, ct).ConfigureAwait(false) is { } left) ServerLog.Log($"branches: {facts.Name} stays: {left}");
-                else gone++;
+                // Days can lie between the drop and this: its copy is looked at again before the last other one goes.
+                if (drop is not null && facts.Commits != 0 && !await IsWholeAsync(folder, drops.BundleFor(drop.Id), facts.Tip, ct).ConfigureAwait(false)
+                    && !await BundleAsync(folder, facts, read.Main!, drops.BundleFor(drop.Id), ct).ConfigureAwait(false))
+                {
+                    ServerLog.Log($"branches: {facts.Name} stays: no copy of it can be kept");
+                    continue;
+                }
+                if (await RemoveAsync(project, folder, facts, ct).ConfigureAwait(false) is { } left) ServerLog.Log($"branches: {facts.Name} stays: {left}");
+                else
+                {
+                    if (drop is not null) drops.Gone(drop);
+                    gone++;
+                }
             }
+        }
         return gone;
     }
 
@@ -199,6 +220,13 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             if (facts is { Uncommitted: not 0, Worktree: { } tree })
             {
                 var add = await RepositoryGit.RunAsync(tree, ["add", "--all"], ct).ConfigureAwait(false);
+                // Of a repository inside this one git keeps the name of a commit, and none of its files.
+                var staged = await RepositoryGit.ReadAsync(tree, ["diff", "--cached", "--raw", "--no-renames", "HEAD"], ct).ConfigureAwait(false);
+                if (staged is not { ExitCode: 0, TimedOut: false, Truncated: false } || staged.Stdout.Split('\n').Any(l => l.Split(' ') is [_, "160000", ..]))
+                {
+                    await RepositoryGit.RunAsync(tree, ["reset", "--quiet"], ct).ConfigureAwait(false);
+                    return (DropOutcome.NotSaved, null);
+                }
                 var saved = add.ExitCode != 0 ? add : await RepositoryGit.RunAsync(tree, ["-c", "user.name=BeagleTerm", "-c", "user.email=beagleterm@localhost", "-c", "commit.gpgsign=false",
                     "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Files nobody had committed when the branch was dropped"], ct).ConfigureAwait(false);
                 if (saved.ExitCode != 0 || (await RepositoryGit.CommitAsync(tree, "HEAD", ct).ConfigureAwait(false)).Sha is not { } with) return (DropOutcome.NotSaved, null);
@@ -220,8 +248,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 return (DropOutcome.NotSaved, null);
             }
             ServerLog.Log($"branches: {name} at {facts.Tip[..12]} was dropped by {by}");
-            if (workers.InUse) return (DropOutcome.Later, drop);
-            if (await RemoveAsync(folder, facts, force: true, ct).ConfigureAwait(false) is not { } left) return (DropOutcome.Done, drop);
+            if (await RemoveAsync(project, folder, facts, ct).ConfigureAwait(false) is not { } left) return (DropOutcome.Done, drops.Gone(drop));
             ServerLog.Log($"branches: {name} was dropped, and goes later: {left}");
             return (DropOutcome.Later, drop);
         }
@@ -236,19 +263,29 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         // A bundle holds names, so a commit without a branch goes in as its worktree's HEAD.
         var (at, name) = facts.Detached ? (facts.Worktree!, "HEAD") : (folder, facts.Local ? "refs/heads/" + facts.Name : $"refs/remotes/{facts.Remote}/{NameThere(facts)}");
         var made = await RepositoryGit.RunAsync(at, ["bundle", "create", "--quiet", path, name, "--not", mainNow], ct).ConfigureAwait(false);
-        if (made.ExitCode != 0 || made.TimedOut) return false;
-        var whole = await RepositoryGit.RunAsync(at, ["bundle", "verify", "--quiet", path], ct).ConfigureAwait(false);
-        var heads = await RepositoryGit.RunAsync(at, ["bundle", "list-heads", path], ct).ConfigureAwait(false);
-        return whole is { ExitCode: 0, TimedOut: false } && heads.ExitCode == 0 && heads.Stdout.StartsWith(facts.Tip + " ", StringComparison.Ordinal);
+        return made is { ExitCode: 0, TimedOut: false } && await IsWholeAsync(at, path, facts.Tip, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether git can read the commit back from a bundle.</summary>
+    private static async Task<bool> IsWholeAsync(string folder, string path, string tip, CancellationToken ct)
+    {
+        if (!File.Exists(path)) return false;
+        var whole = await RepositoryGit.RunAsync(folder, ["bundle", "verify", "--quiet", path], ct).ConfigureAwait(false);
+        var heads = await RepositoryGit.RunAsync(folder, ["bundle", "list-heads", path], ct).ConfigureAwait(false);
+        return whole is { ExitCode: 0, TimedOut: false } && heads.ExitCode == 0 && heads.Stdout.StartsWith(tip + " ", StringComparison.Ordinal);
     }
 
     /// <summary>Its worktree, the branch and its copy on the remote, in this order; what is left, in words, when one of them stayed.</summary>
-    private static async Task<string?> RemoveAsync(string folder, BranchFacts facts, bool force, CancellationToken ct)
+    private async Task<string?> RemoveAsync(string project, string folder, BranchFacts facts, CancellationToken ct)
     {
+        // Asked now: the copy took a while to make, and somebody can have come since.
+        if (WorkersOf(project, facts).InUse) return "somebody has its folder open";
         if (facts.Worktree is { } tree && Directory.Exists(tree))
         {
             if (!await IsLinkedAsync(tree, ct).ConfigureAwait(false)) return "it is checked out in the project's own folder";
-            var gone = await RepositoryGit.RunAsync(folder, force ? ["worktree", "remove", "--force", "--", tree] : ["worktree", "remove", "--", tree], ct).ConfigureAwait(false);
+            if ((await RepositoryGit.CommitAsync(tree, "HEAD", ct).ConfigureAwait(false)).Sha != facts.Tip) return "something was committed there since";
+            // Never forced: git refuses when a file in it was changed or added since. What the repository ignores goes with the folder.
+            var gone = await RepositoryGit.RunAsync(folder, ["worktree", "remove", "--", tree], ct).ConfigureAwait(false);
             if (gone.ExitCode != 0) return "its worktree could not be removed";
         }
         else if (facts.Worktree is not null) await RepositoryGit.RunAsync(folder, ["worktree", "prune"], ct).ConfigureAwait(false);
@@ -259,8 +296,13 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         if (there.Sha is not { } seen) return null;
         // Something else was pushed there since: that is work of its own, and stays listed.
         if (seen != facts.Tip && !await HoldsAsync(folder, facts.Tip, seen, ct).ConfigureAwait(false)) return null;
-        var pushed = await RepositoryGit.RunAsync(folder, ["push", "--quiet", "--no-verify", $"--force-with-lease=refs/heads/{NameThere(facts)}:{seen}", remote, ":refs/heads/" + NameThere(facts)], ct).ConfigureAwait(false);
-        return pushed.ExitCode == 0 ? null : "its copy on the remote could not be removed";
+        var pushed = await RepositoryGit.RunUnattendedAsync(folder, ["push", "--quiet", "--no-verify", $"--force-with-lease=refs/heads/{NameThere(facts)}:{seen}", remote, ":refs/heads/" + NameThere(facts)], ct).ConfigureAwait(false);
+        if (pushed.ExitCode == 0) return null;
+        // GitHub removes a merged branch by itself, and only main is fetched here: then what we remember of it is all there is.
+        var asked = await RepositoryGit.RunUnattendedAsync(folder, ["ls-remote", "--exit-code", remote, "refs/heads/" + NameThere(facts)], ct).ConfigureAwait(false);
+        if (asked is { ExitCode: 2, TimedOut: false }
+            && (await RepositoryGit.RunAsync(folder, ["update-ref", "-d", $"refs/remotes/{remote}/{NameThere(facts)}", seen], ct).ConfigureAwait(false)).ExitCode == 0) return null;
+        return "its copy on the remote could not be removed";
     }
 
     private static async Task<bool> HoldsAsync(string folder, string tip, string commit, CancellationToken ct) =>

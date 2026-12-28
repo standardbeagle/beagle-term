@@ -154,6 +154,63 @@ public sealed class BranchLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dropped_branch_that_is_brought_back_is_a_branch_like_any_other()
+    {
+        var tip = await NewRepos();
+        var (_, drop) = await Drop("topic", tip);
+        await Git(Checkout, "fetch", "-q", _drops.BundleFor(drop!.Id), "refs/heads/topic:refs/heads/topic");
+        Assert.Equal("topic", Assert.Single((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain).Facts.Name);
+        Assert.Equal(0, await Tidy());
+        Assert.Equal("main topic | main", await Branches());
+    }
+
+    [Fact]
+    public async Task A_drop_that_waits_makes_its_copy_again_when_that_was_damaged_and_ends_when_the_branch_moved_on()
+    {
+        var tip = await NewRepos(pushed: false);
+        _open = true;
+        var (outcome, drop) = await Drop("topic", tip);
+        Assert.Equal(BranchLedger.DropOutcome.Later, outcome);
+        await File.WriteAllTextAsync(_drops.BundleFor(drop!.Id), "not a bundle");
+        _open = false;
+        Assert.Equal(1, await Tidy());
+        await Git(Checkout, "fetch", "-q", _drops.BundleFor(drop.Id), "refs/heads/topic:refs/heads/topic");
+
+        _open = true;
+        Assert.Equal(BranchLedger.DropOutcome.Later, (await Drop("topic", tip)).Outcome);
+        await Git(Checkout, "branch", "-q", "-m", "topic", "kept");
+        await _ledger.LookAsync(Project, CancellationToken.None);
+        await Git(Checkout, "branch", "-q", "-m", "kept", "topic");
+        _open = false;
+        Assert.Equal(0, await Tidy());
+        Assert.Equal("main topic | main", await Branches());
+    }
+
+    /// <summary>GitHub removes a merged branch by itself, and only main is fetched here.</summary>
+    [Fact]
+    public async Task A_branch_the_remote_has_removed_itself_goes_here_too()
+    {
+        var tip = await NewRepos();
+        await Git(Remote, "update-ref", "-d", "refs/heads/topic");
+        Assert.Equal(BranchLedger.DropOutcome.Done, (await Drop("topic", tip)).Outcome);
+        Assert.Empty((await _ledger.LookAsync(Project, CancellationToken.None)).NotOnMain);
+        Assert.Equal("", await Git(Checkout, "for-each-ref", "refs/remotes/origin/topic"));
+    }
+
+    [Fact]
+    public async Task A_repository_inside_the_folder_would_not_be_in_the_copy_so_nothing_is_dropped()
+    {
+        var tip = await NewRepos();
+        var inner = Path.Combine(Topic, "inner");
+        await Git(_temp.Path, "init", "-q", inner);
+        await Git(inner, "commit", "-q", "--allow-empty", "-m", "inner");
+        Assert.Equal(BranchLedger.DropOutcome.NotSaved, (await Drop("topic", tip)).Outcome);
+        Assert.True(Directory.Exists(inner));
+        Assert.Equal(tip, await Git(Topic, "rev-parse", "HEAD"));
+        Assert.Empty(_drops.List());
+    }
+
+    [Fact]
     public async Task An_agent_may_drop_its_own_branch_and_keeps_its_folder_until_it_has_left()
     {
         var tip = await NewRepos();

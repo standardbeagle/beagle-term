@@ -8,7 +8,8 @@ namespace BeagleTerm.SessionServer.Branches;
 /// <summary>A branch somebody gave up, on record: which commit it was at, why, and who said so.</summary>
 /// <param name="Repository">The repository's git folder on this host.</param>
 /// <param name="Bundle">The file with its commits, beside the record; null when it had none of its own.</param>
-internal sealed record BranchDrop(string Id, string Project, string Repository, string Branch, string Tip, string Reason, string By, DateTime At, string? Bundle);
+/// <param name="GoneAt">When it was gone everywhere; null: its folder was in use, or its remote out of reach, and it still goes.</param>
+internal sealed record BranchDrop(string Id, string Project, string Repository, string Branch, string Tip, string Reason, string By, DateTime At, string? Bundle, DateTime? GoneAt = null);
 
 /// <summary>
 /// The dropped branches of this host: for each a small record and a git bundle of its commits, kept for <see cref="Kept"/>. The record is
@@ -66,14 +67,30 @@ internal sealed class BranchDrops(string directory, TimeProvider? time = null)
         return [.. drops.OrderByDescending(d => d.At)];
     }
 
-    public bool IsDropped(string repository, string branch, string tip) => File.Exists(Path.Combine(directory, IdOf(repository, branch, tip) + ".json"));
+    /// <summary>The drops of a repository whose branch still has to go. One that went and was brought back is a branch like any other.</summary>
+    public IReadOnlyList<BranchDrop> Pending(string repository) => [.. List().Where(d => d.GoneAt is null && d.Repository == repository)];
 
-    /// <summary>Removes what is older than <see cref="Kept"/>: the bundle first, so none is left that no record names.</summary>
+    /// <summary>The branch is gone. Not saved, it stays pending, and the next look finds out again.</summary>
+    public BranchDrop Gone(BranchDrop drop)
+    {
+        var gone = drop with { GoneAt = _time.GetUtcNow().UtcDateTime };
+        try { Write(gone); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"branches: that {drop.Branch} is gone could not be saved ({ex.GetType().Name})");
+        }
+        return gone;
+    }
+
+    /// <summary>
+    /// Removes what is older than <see cref="Kept"/>: the bundle first, so none is left that no record names. A drop whose branch is still
+    /// there stays: without its record the branch would be a leftover again.
+    /// </summary>
     public void Sweep()
     {
         var before = _time.GetUtcNow().UtcDateTime - Kept;
         lock (_lock)
-            foreach (var old in List().Where(d => d.At < before))
+            foreach (var old in List().Where(d => d.At < before && d.GoneAt is not null))
             {
                 try
                 {
