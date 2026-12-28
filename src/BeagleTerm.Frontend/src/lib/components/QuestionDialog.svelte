@@ -3,7 +3,7 @@
    * Claude's question in a `/claude` chat: where it stands, what has the keyboard, and Escape. The question itself, its
    * options and its buttons are the card `/acp` shows (AcpQuestionCard).
    */
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
@@ -12,6 +12,8 @@
 
   interface Props {
     question: ClaudeQuestion;
+    /** What answering costs, above the buttons. */
+    cost?: Snippet;
     /** What was filled in, by field; `questionAnswers` makes the CLI's answers of it. */
     onSubmit: (content: Record<string, unknown>) => void;
     onCancel: () => void;
@@ -22,7 +24,7 @@
     onDismiss?: () => void;
   }
 
-  let { question, onSubmit, onCancel, failure = null, draft, onDismiss }: Props = $props();
+  let { question, cost, onSubmit, onCancel, failure = null, draft, onDismiss }: Props = $props();
 
   let rootRef: HTMLDivElement;
   // In place until the chat is known to be off screen: the first paint never puts a scrim over a
@@ -61,7 +63,7 @@
       label="Claude's questions" submitLabel="Send" canDecline={false} enterSends
       failure={failure ?? undefined} failureText={(why) => why} {draft}
       onAnswer={(_action, content) => onSubmit(content ?? {})}
-      {onCancel} {onDismiss} />
+      {onCancel} {onDismiss} {cost} />
   </div>
 </div>
 

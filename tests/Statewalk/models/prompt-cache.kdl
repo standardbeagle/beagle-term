@@ -1,0 +1,97 @@
+// When an answer to a paused agent is marked as one that reads its whole conversation again (PromptCacheStatus,
+// PromptCacheBoard; docs/features/prompt-cache-warning.md). A provider keeps a prompt cache for a while after the last use.
+// An answer after that sends the context at full price, which only matters when the context is large.
+//
+// One Claude conversation with a one-hour cache, fixture: claude, just replied with a large context. The daemon dates the
+// rest by the model's last reply in the conversation's file, never by what else is written there or shown on the screen.
+// The threshold is 100,000 tokens. Observed through process.promptCaches, what a window or phone shows as the line beside the answer.
+//
+// Safety: a large context past its cache always has the line (`lapsed-is-said`); a warm one never has it
+// (`warm-is-silent`); neither has a small one (`small-is-silent`) nor one whose size a compaction made unknown (`unknown-is-silent`).
+// The unprotected variant takes any new line in the file for a sign of life: statewalk check finds nearLarge, past, other.
+model "prompt-cache"
+fixture "claude-cached"
+
+actor "agent" role="agent"
+
+machine "Rest" {
+    state "Fresh" initial=#true observe="(more than ten minutes are left of the hour since the last reply)"
+    state "Near" observe="(the last ten minutes of that hour)"
+    state "Past" observe="(the hour is over)"
+    instance "rest"
+
+    action "replyLarge" environment=#true description="the model replies, with 180,000 tokens of context" {
+        move from="Fresh" to="Fresh"
+        move from="Near" to="Fresh"
+        move from="Past" to="Fresh"
+        roles "agent"
+        effect instance="size" from="Small" to="Large"
+        effect instance="size" from="Unknown" to="Large"
+        effect instance="line" from="Shown" to="None"
+    }
+    action "replySmall" environment=#true description="the model replies, with 20,000 tokens of context" {
+        move from="Fresh" to="Fresh"
+        move from="Near" to="Fresh"
+        move from="Past" to="Fresh"
+        roles "agent"
+        effect instance="size" from="Large" to="Small"
+        effect instance="size" from="Unknown" to="Small"
+        effect instance="line" from="Shown" to="None"
+    }
+    action "nearLarge" environment=#true description="55 minutes pass, the context large" {
+        move from="Fresh" to="Near"
+        roles "agent"
+        clock by="PT55M"
+        requires "size is Large" bound=#true
+        effect instance="line" from="None" to="Shown"
+    }
+    action "nearOther" environment=#true description="55 minutes pass, the context small or of unknown size" {
+        move from="Fresh" to="Near"
+        roles "agent"
+        clock by="PT55M"
+        requires "size is Small or size is Unknown" bound=#true
+    }
+    action "past" environment=#true description="ten more minutes pass" {
+        move from="Near" to="Past"
+        roles "agent"
+        clock by="PT10M"
+    }
+}
+
+machine "Size" {
+    state "Large" initial=#true observe="(the last reply had at least the threshold)"
+    state "Small" observe="(the last reply had less)"
+    state "Unknown" observe="(compacted since the last reply)"
+    instance "size"
+
+    action "compacted" environment=#true description="the conversation is compacted: what the next message sends is not known until the next reply" {
+        move from="Large" to="Unknown"
+        move from="Small" to="Unknown"
+        roles "agent"
+        effect instance="line" from="Shown" to="None"
+    }
+}
+
+machine "Line" {
+    state "None" initial=#true observe="process.promptCaches does not list the agent"
+    state "Shown" observe="process.promptCaches lists it: lapsing or lapsed"
+    instance "line"
+
+    action "other" environment=#true description="something else is written to the conversation's file: a title, a tool's output, a reminder" {
+        move from="None" to="None"
+        move from="Shown" to="Shown"
+        roles "agent"
+    }
+}
+
+invariant "lapsed-is-said" "(rest is Past and size is Large) => line is Shown"
+invariant "warm-is-silent" "rest is Fresh => line is None"
+invariant "small-is-silent" "size is Small => line is None"
+invariant "unknown-is-silent" "size is Unknown => line is None"
+
+variant "unprotected" expect="lapsed-is-said" description="any new line in the conversation's file counts as a reply, as its write time would" {
+    remove "Line.other" "move" from="Shown"
+    add "Line.other" {
+        move from="Shown" to="None"
+    }
+}

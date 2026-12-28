@@ -9,6 +9,8 @@
    */
   import { onMount, type Snippet } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
+  import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
+  import type { PromptCacheRecord } from '$lib/stores/prompt-cache.svelte';
   import AcpQuestionCard from '$lib/components/AcpQuestionCard.svelte';
   import ChatTerminal from './ChatTerminal.svelte';
   import type { MobileTransport } from '../transport';
@@ -24,6 +26,8 @@
     target: OpenChat;
     /** Where the chat works, for the title (its project), when the list knew it. */
     where?: string | null;
+    /** What a message to it costs as it rests. */
+    promptCache?: PromptCacheRecord;
     onclose: () => void;
     /** Resume an ended chat over its conversation; absent, no Resume (the device may not start agents). */
     onresume?: () => Promise<string | null>;
@@ -33,7 +37,7 @@
     above?: Snippet;
   }
 
-  let { transport, target, where = null, onclose, onresume, permission, above }: Props = $props();
+  let { transport, target, where = null, promptCache, onclose, onresume, permission, above }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const view = createChatView(transport, target);
@@ -222,7 +226,9 @@
         {#key chat.question.requestId}
           <AcpQuestionCard elicitation={chat.question.elicitation} failure={chat.question.failure} draft={chat.question.draft}
             onAnswer={(action, content) => void view.answer(null, { action, ...(content ? { content } : {}) })}
-            onCancel={() => void view.answer(null)} />
+            onCancel={() => void view.answer(null)}>
+            {#snippet cost()}<PromptCacheNote record={promptCache} now={view.now} />{/snippet}
+          </AcpQuestionCard>
         {/key}
       {:else}
         <p class="q-title">{chat.question.title}</p>
@@ -274,6 +280,7 @@
       {#if resumeError}<p class="error" role="alert" data-testid="chat-resume-error">{resumeError}</p>{/if}
     </div>
   {:else if view.canPrompt}
+    <PromptCacheNote record={chat.busy ? undefined : promptCache} now={view.now} />
     <form class="composer" onsubmit={(e) => void send(e)}>
       <textarea bind:value={draft} rows="2" maxlength={MAX_PROMPT_CHARS} enterkeyhint="send" onkeydown={onKey}
         placeholder={queued ? 'Queue a prompt for when it finishes' : `Message ${agentName(chat.agent)}`}

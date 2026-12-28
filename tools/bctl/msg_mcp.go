@@ -27,7 +27,8 @@ func messagingMCPTools() []mcpTool {
 			Description: "List every process on the daemon you can message: its address (%N pane id, else processId), " +
 				"window (@N — a team's panes share one), kind (pty terminal or pipes process), state (needs-input, " +
 				"working, idle, unknown), why (one line: is it stuck, and on what - e.g. \"Working · waiting on 2 build runs queued on build-a (memory full, #4 in line) · last activity 3m ago\"), title, cwd, desktop, unread mailbox count, and accepts.typed — whether a " +
-				"typed message would be accepted right now, and agent — the agent CLI running in it (claude, codex, ...). " +
+				"typed message would be accepted right now, agent — the agent CLI running in it (claude, codex, ...), and promptCache — where its last model reply is known: state (warm, lapsing, lapsed, unknown), " +
+				"contextTokens, warmUntil, and warns=true when a message to it makes it re-read a large context at full price. " +
 				"Your own row is the one whose processId is BEAGLE_PROCESS_ID. all_hosts=true lists every host the " +
 				"BeagleTerm window reaches instead ({hosts: [{host, label, self, processes}]}): address a process on " +
 				"another host as host/address in message_send.",

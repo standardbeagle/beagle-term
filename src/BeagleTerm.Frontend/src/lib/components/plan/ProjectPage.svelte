@@ -32,6 +32,7 @@
   import ContextMenu, { type ContextMenuItem } from '../ContextMenu.svelte';
   import PromptChoices from '../project/PromptChoices.svelte';
   import AttentionList from './AttentionList.svelte';
+  import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
   import GoalHead from './GoalHead.svelte';
   import GoalPanel from './GoalPanel.svelte';
   import GoalUndo from './GoalUndo.svelte';
@@ -272,6 +273,7 @@
     {#if program || t.branch}<p class="asker" data-testid="asked-by">{[program, t.branch && `on branch ${t.branch}`].filter(Boolean).join(', ')}</p>{/if}
     {#if t.root && !prompt?.detail.includes(t.root)}<p class="asker" data-testid="asked-in">Working in {t.root}</p>{/if}
     {#if where}<p class="asker" data-testid="asked-where">{where}</p>{/if}
+    <PromptCacheNote record={planShell.promptCache(t.processId)} {now} />
     <!-- Also while the screen is between two questions: it says what came of the press. -->
     {#if onScreen(i)}<PromptChoices {prompt} agent={t.agent} mayNot={planAccess.mayNotAnswer} onAnswer={(id, choice) => answer(t, id, choice)} />{/if}
   {/if}

@@ -6,6 +6,7 @@ import type { Component } from 'svelte';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import type { SharedNoticeRead } from '$lib/utils/project-summary';
 import type { TalkLaunch } from '$lib/utils/project-talk';
+import type { PromptCacheRecord } from './prompt-cache.svelte';
 import type { ActionPlace } from './ui-actions.svelte';
 
 export interface PlanShell {
@@ -24,6 +25,8 @@ export interface PlanShell {
   Actions?: Component<{ place: ActionPlace; label?: string }>;
   /** Where a terminal is, or would open, as a sentence. Null when it is in front already, or not known. */
   whereOpens?(processId: string): string | null;
+  /** Reactive: what answering a paused agent costs, when its host says that it does. */
+  promptCache?(processId: string): PromptCacheRecord | undefined;
   /** The notices as they are read here, live. Without it the summary's own count is all there is. */
   sharedNotices?: SharedNoticeRead;
   /** Shows a project's notices, by the window's key. */
@@ -47,6 +50,7 @@ export const planShell = {
   actionRoute: (hostKey: string): string | undefined => bound?.actionRoute?.(hostKey),
   get Actions() { return bound?.Actions; },
   whereOpens: (processId: string): string | null => bound?.whereOpens?.(processId) ?? null,
+  promptCache: (processId: string): PromptCacheRecord | undefined => bound?.promptCache?.(processId),
   get sharedNotices() { return bound?.sharedNotices; },
   get openNotices() { return bound?.openNotices; },
   get openTalk() { return bound?.openTalk; }

@@ -273,6 +273,7 @@ refused whatever the device's scopes.
 | `prompt:get` `{ promptId, sessionManagerId? }` | what a PowerShell console prompt asks (message, fields, choices, `sensitive`), for the card its host notice is drawn as; never an answer, never a masked field's default |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
+| `process:promptCaches` | the paused agents an answer to costs a re-read of their context: a time and a token count each; then `process:promptCache` on change ([prompt-cache-warning](../../features/prompt-cache-warning.md)). A phone cannot set the threshold |
 | `process:messages` `{ processId }` | the messages waiting unread in a terminal's mailbox, to look at; it cannot take one. Its reply goes to the asking socket only |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `page:read` `{ hash, offset }` | one part of a page a surface or a post shows |

@@ -114,7 +114,8 @@ internal static class ClaudeTurnTail
         return newest;
     }
 
-    private static byte[] ReadTail(string path, out bool fromStart)
+    /// <summary>The end of a conversation file, bounded; <paramref name="fromStart"/> when that is all of it.</summary>
+    internal static byte[] ReadTail(string path, out bool fromStart)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var start = Math.Max(0, stream.Length - MaxTailBytes);

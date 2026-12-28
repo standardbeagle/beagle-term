@@ -262,6 +262,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
         Register("acp.agents", RpcWork.Plumbing, HandleAgents);
+        TrackReplies();
         RegisterTerminals();
         RegisterPlace();
         RegisterWatch();

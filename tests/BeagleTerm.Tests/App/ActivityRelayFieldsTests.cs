@@ -24,4 +24,8 @@ public sealed class ActivityRelayFieldsTests
     [InlineData("service")]
     public void TheListingRelay_CarriesWhatTheCardsAreNamedFrom(string field) =>
         Assert.Contains(field, ProcessHandler.ActivityRowFields);
+
+    /// <summary>What answering a paused agent costs has a list of its own (<c>process:promptCaches</c>), which also has the chats: the rows do not carry it twice.</summary>
+    [Fact]
+    public void TheListingRelay_LeavesThePromptCacheToItsOwnList() => Assert.DoesNotContain("promptCache", ProcessHandler.ActivityRowFields);
 }
