@@ -167,7 +167,9 @@
   }
 
   /* What would run, to be read, not copied: set off from the text around it. */
-  .body :global(pre) { border: 1px solid var(--border); }
+  /* Wrapped, for a line that has to be scrolled hides its end from the one who allows it. */
+  .body :global(pre) { border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .body :global(pre code) { white-space: inherit; }
   .body :global(.code-btn) { display: none; }
 
   .note, .refused {
