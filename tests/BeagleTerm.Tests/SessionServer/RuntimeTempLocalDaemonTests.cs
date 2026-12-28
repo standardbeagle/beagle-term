@@ -52,6 +52,8 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
         psi.Environment["HOME"] = home;
         psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(_root, "server.log");
         psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        // As from a git hook.
+        psi.Environment["GIT_DIR"] = Path.Combine(_root, "not-ours");
         foreach (var (k, v) in RuntimeTempDirectory.LaunchVariables(rt, tmp)) psi.Environment[k] = v;
 
         using var server = Process.Start(psi)!;
@@ -66,6 +68,7 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
             // temp directory both have a digest for a name, never "local-server".
             var info = Path.ChangeExtension(expected, ".info");
             Assert.True(File.Exists(info), $"nothing to find it by: no {info}, only {string.Join(", ", Directory.EnumerateFileSystemEntries(looked).Select(Path.GetFileName))}");
+            Assert.Contains("no longer in the environment: GIT_DIR", File.ReadAllText(Path.Combine(_root, "server.log")));
             // Its own diagnostics socket is in the private directory, and PowerShell made no host pipe at all.
             Assert.Contains(Directory.EnumerateFileSystemEntries(rt), f => Path.GetFileName(f).StartsWith($"dotnet-diagnostic-{server.Id}-"));
             Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(tmp), f => Path.GetFileName(f) is { } n && (n.StartsWith("dotnet-diagnostic-") || n.StartsWith("CoreFxPipe_")));

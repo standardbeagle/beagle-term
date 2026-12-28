@@ -91,6 +91,9 @@ public static class HistoryOpenProblem
     public const string SavedAgain = "saved-again";
 }
 
+/// <summary>The files of a commit that a rebase would make, by git's name for them, and the commits it is made of.</summary>
+public sealed record HistoryNewFiles(string Tree, IReadOnlyList<string> From);
+
 /// <summary>
 /// The branch before and after a rebase onto <see cref="Onto"/>. <see cref="Files"/> is the difference between
 /// the files now and the files after, and null while a conflict leaves that open. It can be there with a conflict in
@@ -137,6 +140,10 @@ public sealed record HistoryPreview
     public IReadOnlyList<HistoryOpenFile> OpenFiles { get; init; } = [];
     /// <summary>Names the texts of the changed files this result uses, for Apply to use the same ones; null without any.</summary>
     public string? Uncommitted { get; init; }
+    /// <summary>The commits a rebase would make, oldest first; null while a conflict leaves them open.</summary>
+    public IReadOnlyList<HistoryNewFiles>? NewCommits { get; init; }
+    /// <summary>This host can run a command on each of <see cref="NewCommits"/>.</summary>
+    public bool CanTest { get; init; }
     /// <summary>This host can apply a result (<see cref="GitHistoryApplyService"/>).</summary>
     public bool CanApply { get; init; }
     public HistoryUnfinished? Unfinished { get; init; }
@@ -533,6 +540,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 var lastPiece = plan.Splits.ToDictionary(s => s.Hash, s => s.Names[^1], StringComparer.Ordinal);
                 done = done with
                 {
+                    NewCommits = [.. made.Select(m => new HistoryNewFiles(m.Tree, m.From))],
                     Stack = [.. HistoryStack.Place([.. commits.Select(c => c.Id)], kept, [.. made.Select(m => m.From)],
                             branches.Select(b => b with { Hash = lastPiece.GetValueOrDefault(b.Hash, b.Hash) }))
                         .Select(b => b with { From = HistorySplit.CommitOf(b.From) })],

@@ -377,6 +377,23 @@ offers to push, for as long as your draft has no edits.
 Apply is grey, with the reason beside it, when a conflict has no answer, or when you are not on a
 branch. It works on Linux (WSL and SSH hosts included), Windows and macOS.
 
+### Test each commit: the session server's part
+
+The window does not offer this yet. The session server can run a command on every commit that the preview would make, oldest first.
+
+- The commits are tested in a repository of their own under BeagleTerm's data folder. It reads the objects of yours and writes nothing
+  into it. It has none of your hooks, remotes or branches, no submodules, and no ignored files such as `.env`.
+  The filters of your repository work, such as LFS. An LFS file that you don't have stays the short text that stands for it.
+  With git-crypt nothing can be tested: its key is inside your repository's git folder.
+- On Windows the command runs in `cmd.exe` and can have 512 characters; use a script for more. When a part of it may fail, end
+  that part with `|| exit 0`.
+- Ignored files that a test makes there, such as packages and build output, stay for the next commit. Everything else is put back.
+- A result belongs to the files and the command. After you reorder commits or change a message, only commits with other files are tested again.
+- A command that could not run is not a failed test, and is tried again the next time. When the machine starts nothing at all, the run ends. After **Stop**, no other command starts, and what the stopped one said does not count.
+- The folder is removed when you apply the draft, or when the session server starts again. One without a test for a day goes
+  the next time a preview loads. The results are in memory, and gone after such a start. With less than 1 GB free, nothing is tested.
+- The lifecycle is in [the state page](../states/history-test-run.md).
+
 ### For agents
 
 An agent in a BeagleTerm terminal can work out a clean-up with the MCP tool `history_draft`. It gives the tool the whole
@@ -459,6 +476,9 @@ fetches its contents fresh:
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto`, `stack` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head`, `stack` |
+| Test each commit of it | `git:historyTest` | `head`, `ontoHash`, `version`, `onto`, `command`, `first`, `again` |
+| Stop the tests | `git:historyTestStop` | `branch` |
+| Read their results | `git:historyTestResults` | `command`, `first`, `trees`, `branch` |
 | List the restore points | `git:historyRestorePoints` | none |
 | Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 

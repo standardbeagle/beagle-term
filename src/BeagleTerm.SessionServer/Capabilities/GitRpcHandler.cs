@@ -37,6 +37,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitRestorePointService _restorePoints;
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly HistoryDraftStore _drafts;
+    /// <summary>Set by the daemon, which has the terminals they run in; null where there are none.</summary>
+    internal HistoryTests.HistoryTestRuns? Tests { get; set; }
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -137,6 +139,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryChanges, GitCapabilityMethods.HistoryTry, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo,
         GitCapabilityMethods.HistoryPropose, GitCapabilityMethods.HistorySettle, GitCapabilityMethods.HistoryRequestApply,
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack, GitCapabilityMethods.HistoryPush,
+        GitCapabilityMethods.HistoryTest, GitCapabilityMethods.HistoryTestStop, GitCapabilityMethods.HistoryTestResults,
         GitCapabilityMethods.HistoryRestorePoints, GitCapabilityMethods.HistoryForget
     ];
 
@@ -256,6 +259,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryApply => await HistoryApply(P<GitHistoryApplyRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryPush => await HistoryPush(P<GitHistoryPushRequest>(parameters), ct).ConfigureAwait(false),
+            var m when m == GitCapabilityMethods.HistoryTest => HistoryTest(P<GitHistoryTestRequest>(parameters), await _history.BranchHere(P<GitCwdRequest>(parameters).Cwd, ct).ConfigureAwait(false)),
+            var m when m == GitCapabilityMethods.HistoryTestStop => new { stopped = Tests is not null && await Tests.StopAsync(P<GitHistoryTestStopRequest>(parameters).Cwd, P<GitHistoryTestStopRequest>(parameters).Branch).ConfigureAwait(false) },
+            var m when m == GitCapabilityMethods.HistoryTestResults => HistoryTestResults(P<GitHistoryTestResultsRequest>(parameters)),
             var m when m == GitCapabilityMethods.HistoryGoBack => await HistoryGoBack(P<GitHistoryGoBackRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => await RestorePoints(P<GitCwdRequest>(parameters), ct).ConfigureAwait(false),
             var m when m == GitCapabilityMethods.HistoryForget => await ForgetRestorePoint(P<GitHistoryForgetRequest>(parameters), ct).ConfigureAwait(false),
@@ -437,6 +443,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryApply => P<GitHistoryApplyRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPush => P<GitHistoryPushRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTest => P<GitHistoryTestRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTestStop => P<GitHistoryTestStopRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryTestResults => P<GitHistoryTestResultsRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryGoBack => P<GitHistoryGoBackRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryRestorePoints => P<GitCwdRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryForget => P<GitHistoryForgetRequest>(parameters),
@@ -820,6 +829,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitHistoryApplyRequest p: Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); Stack(p.Stack); break;
+            case GitHistoryTestRequest p:
+                Required(p.Cwd, "cwd"); FullHash(p.Head, "head"); FullHash(p.OntoHash, "ontoHash"); CommandLine(p.Command, "command");
+                if (p.First is not null) CommandLine(p.First, "first");
+                break;
+            case GitHistoryTestStopRequest p: Required(p.Cwd, "cwd"); break;
+            case GitHistoryTestResultsRequest p:
+                Required(p.Cwd, "cwd"); CommandLine(p.Command, "command");
+                if (p.Trees is null || p.Trees.Count > GitHistoryPreviewService.MaxCommits) throw new GitRequestValidationException("'trees' must name the files of the commits");
+                foreach (var tree in p.Trees) FullHash(tree, "trees");
+                break;
             case GitHistoryGoBackRequest p: Required(p.Cwd, "cwd"); Required(p.RestorePoint, "restorePoint"); FullHash(p.Head, "head"); Stack(p.Stack); break;
             case GitHistoryPushRequest p:
                 Required(p.Cwd, "cwd"); Required(p.Branch, "branch"); OptionalBranchName(p.Branch, "branch");
@@ -1100,7 +1119,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (result is { Branch: { } branch, Head: { } head, Draft.At: 0 })
                 result = result with { RemoteCopy = await _push.CopyAsync(p.Cwd, branch, head, ct).ConfigureAwait(false) };
         }
-        return result with { CanApply = true, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
+        _ = Tests?.Tidy();
+        // Not for a proposal: a run is about the user's own draft.
+        if (p.Proposal is null && result is { NewCommits: { } commits, OntoHash: { } ontoHash })
+            Tests?.Wants(p.Cwd, result.Branch, new(ontoHash, result.Draft?.Version ?? 0), commits.Select(c => c.Tree));
+        return result with { CanApply = true, CanTest = Tests is not null, Unfinished = await _apply.UnfinishedAsync(p.Cwd, ct).ConfigureAwait(false) };
     }
 
     /// <summary>A plan that is nobody's draft.</summary>
@@ -1258,9 +1281,57 @@ internal sealed class GitRpcHandler : CapabilityHandler
             }
             try { _drafts.Forget(p.Cwd, applied.Branch, p.Version); }
             catch (Exception ex) { ServerLog.Log($"history drafts: an applied draft could not be forgotten ({ex.GetType().Name}: {ex.Message})"); }
+            _ = Tests?.Tidy(p.Cwd, applied.Branch);
         }
         return applied;
     }
+
+    private const int MaxCommandLine = 4000;
+    /// <summary>As much as an environment variable of a terminal takes (<c>process.spawn</c>), which is how a command reaches cmd.exe.</summary>
+    private const int MaxWindowsCommandLine = 512;
+
+    private static void CommandLine(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxCommandLine || value.Any(char.IsControl))
+            throw new GitRequestValidationException($"'{name}' must be one command line");
+        if (OperatingSystem.IsWindows() && Environment.ExpandEnvironmentVariables(value).Length > MaxWindowsCommandLine)
+            throw new GitRequestValidationException($"'{name}' is over {MaxWindowsCommandLine} characters; put it in a script of the repository");
+    }
+
+    private object HistoryTest(GitHistoryTestRequest p, string? branch)
+    {
+        if (Tests is null) throw new GitRequestValidationException("this host runs no tests");
+        var command = new HistoryTests.HistoryTestCommand(p.Command.Trim(), p.First?.Trim());
+        var started = Tests.Start(p.Cwd, branch, new(p.OntoHash, p.Version), command, p.Again, async (folder, ct) =>
+        {
+            IReadOnlyList<HistoryTestCommit>? commits = null;
+            var draft = HistoryDraft.None;
+            await _history.PreviewAsync(p.Cwd, p.Onto, b => draft = _drafts.Get(p.Cwd, b), async (now, result) =>
+            {
+                if (new HistorySeen(now.Head!, now.OntoHash!, draft.Version, now.Remembered, now.Uncommitted)
+                        != new HistorySeen(p.Head, p.OntoHash, p.Version, p.Remembered, p.Uncommitted) || now.Branch != branch)
+                    throw new HistoryTests.HistoryTestChangedException();
+                commits = await folder.PrepareAsync(p.Cwd, result, ct).ConfigureAwait(false);
+            }, ct, p.Remembered is null ? null : _drafts.Remembered).ConfigureAwait(false);
+            return commits;
+        });
+        return new { started, run = Wire(Tests.RunOf(p.Cwd, branch)) };
+    }
+
+    private object HistoryTestResults(GitHistoryTestResultsRequest p) => new
+    {
+        run = Wire(Tests?.RunOf(p.Cwd, p.Branch)),
+        results = (Tests?.Results(p.Cwd, new(p.Command.Trim(), p.First?.Trim()), p.Trees) ?? []).Select(r => new
+        {
+            tree = r.Tree, outcome = r.Outcome.Outcome, cause = r.Outcome.Cause, exitCode = r.ExitCode, tail = r.Tail, at = r.At, durationMs = r.DurationMs,
+        }).ToArray(),
+    };
+
+    private static object? Wire(HistoryTests.HistoryTestRun? r) => r is null ? null : new
+    {
+        command = r.Command.Command, first = r.Command.First, phase = r.Phase.ToString().ToLowerInvariant(), total = r.Total, finished = r.Finished,
+        tree = r.Tree, processId = r.ProcessId, problem = r.Problem, tail = r.Tail,
+    };
 
     private async Task<object> HistoryGoBack(GitHistoryGoBackRequest p, CancellationToken ct) =>
         await _apply.GoBackAsync(p.Cwd, p.RestorePoint, p.Head, ct, StackOf(p.Stack)).ConfigureAwait(false);

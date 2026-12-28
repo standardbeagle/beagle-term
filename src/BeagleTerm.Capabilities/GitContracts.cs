@@ -78,6 +78,16 @@ public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, str
 /// </summary>
 public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null,
     string? Remembered = null, IReadOnlyList<GitHistoryStackMove>? Stack = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// Run <c>Command</c> on every commit that the result on screen would make, and <c>First</c> once before that. The other values are those of
+/// <see cref="GitHistoryApplyRequest"/>. Commits whose files have a result for the same commands are left out unless <c>Again</c>.
+/// </summary>
+public sealed record GitHistoryTestRequest(string Cwd, string Head, string OntoHash, long Version, string Command, string? First = null,
+    bool Again = false, string? Onto = null, string? Remembered = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
+public sealed record GitHistoryTestStopRequest(string Cwd, string? Branch = null) : GitCwdRequest(Cwd);
+/// <summary>The results of these commands for <c>Trees</c>, as <c>newCommits</c> of the preview names them.</summary>
+public sealed record GitHistoryTestResultsRequest(string Cwd, string Command, IReadOnlyList<string> Trees, string? First = null, string? Branch = null)
+    : GitCwdRequest(Cwd);
 /// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>
 public sealed record GitHistoryStackMove(string Name, string From);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>

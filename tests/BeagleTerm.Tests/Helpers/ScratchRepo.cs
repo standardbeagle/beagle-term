@@ -80,6 +80,9 @@ internal sealed class ScratchRepo : IDisposable
         return output.Trim();
     }
 
+    /// <summary>git in another folder, with the same settings.</summary>
+    public string GitIn(string folder, params string[] args) => Git(["-C", folder, .. args]);
+
     public (int Code, string Output) Run(params string[] args)
     {
         var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)

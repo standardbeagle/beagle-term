@@ -63,6 +63,8 @@ public abstract class GitServiceBase
         if (args[0] == "update-ref") return null;
         // Killed, it leaves a folder with files of two versions.
         if (args[0] == "checkout" && args.Contains("-B")) return null;
+        // All files of a repository, for GitHistoryTestFolder: as long as there are files. Who asked for it can stop it.
+        if (args[0] == "checkout" && args.Contains("--detach") && args.Contains("--force")) return null;
         if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
         if (args[0] == "push" && !args.Contains("--dry-run") && args.Any(a => a.StartsWith("--force-with-lease=", StringComparison.Ordinal))) return LeasedPushTimeout;
         return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
