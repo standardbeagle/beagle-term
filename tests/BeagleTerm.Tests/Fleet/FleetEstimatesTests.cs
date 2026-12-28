@@ -70,6 +70,17 @@ public sealed class FleetEstimatesTests
         Assert.Null(out_[2].PredictedWallSeconds);
     }
 
+    [Fact]
+    public void AService_HasNoUsualLengthAndNoEnd()
+    {
+        var service = FleetEstimates.Apply([Run("s", "running", wall: 60, runs: 10, admittedMinutesAgo: 5) with { Service = true, EstimatedEndAt = At(5) }], Now)[0];
+        Assert.Null(service.PredictedWallSeconds);
+        Assert.Null(service.PredictedRuns);
+        Assert.Null(service.EstimatedEndAt);
+        Assert.Null(service.PastUsual);
+        Assert.NotNull(service.AdmittedAt);
+    }
+
     [Theory]
     [InlineData(1200, false, false, true)]
     [InlineData(300, false, false, false)] // past it
