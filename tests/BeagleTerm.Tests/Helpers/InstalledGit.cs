@@ -23,6 +23,28 @@ internal static class InstalledGit
 
     public static Version Version => Installed.Value;
 
+    /// <summary>Runs git in <paramref name="folder"/>, away from this machine's settings.</summary>
+    /// <param name="objects">The private objects of a result, or null for only the repository's own.</param>
+    public static (int Code, string Output) Run(string folder, string[] args, string? objects = null)
+    {
+        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
+        {
+            WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+            // Git writes UTF-8; without this a Windows console's own code page decodes it.
+            StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8,
+        };
+        // A file that is not there is a config without settings.
+        start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(TestTemp.Root, "no-config");
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["GIT_EDITOR"] = "true";
+        if (objects is not null) start.Environment["GIT_OBJECT_DIRECTORY"] = objects;
+        using var process = Process.Start(start)!;
+        var error = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit(TestTimeouts.Hang);
+        return (process.ExitCode, output + error.GetAwaiter().GetResult());
+    }
+
     /// <summary>Skips a <c>SkippableFact</c> on a machine whose git cannot preview a rebase.</summary>
     public static void SkipUnlessItPreviews() => Skip.If(Version < GitHistoryPreviewService.MinimumGit,
         $"needs git {GitHistoryPreviewService.MinimumGit} or newer, this machine has {Version}");

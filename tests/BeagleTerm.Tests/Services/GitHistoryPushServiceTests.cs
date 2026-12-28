@@ -243,8 +243,7 @@ public sealed class GitHistoryPushServiceTests
     /// <summary>feature with commits a and b, main and feature pushed to origin.</summary>
     private static ScratchRepo Pushed()
     {
-        var repo = new ScratchRepo("history-push");
-        foreach (var name in new[] { "a", "b" }) repo.Commit(name, ($"{name}.txt", name + "\n"));
+        var repo = new ScratchRepo("history-push", "a", "b");
         repo.Git("init", "-q", "--bare", "-b", "main", repo.Beside("origin.git"));
         repo.Git("remote", "add", "origin", repo.Beside("origin.git"));
         repo.Git("push", "-q", "-u", "origin", "main", "feature");
