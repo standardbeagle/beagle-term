@@ -146,8 +146,13 @@ internal sealed class ProjectRegistry
                 if (e is null || string.IsNullOrEmpty(e.Key)) continue;
                 _entries[e.Key] = e with { Checkouts = e.Checkouts ?? [] };
                 _touched[e.Key] = e.LastActive;
-                // Until the first review has looked at the disk, the paths decide.
-                if (offer is not null && !ProjectOffer.Judge(e, held: false, offer.Places.ByPath).Offered) _notOffered.Add(e.Key);
+            }
+            // Until the first review has looked at the disk, the paths decide.
+            if (offer is not null)
+            {
+                var old = ProjectOffer.Superseded([.. _entries.Values]);
+                foreach (var e in _entries.Values)
+                    if (!ProjectOffer.Judge(e, offer.Places.ByPath, superseded: old.Contains(e.Key)).Offered) _notOffered.Add(e.Key);
             }
             _persistent = true;
         }
@@ -262,6 +267,8 @@ internal sealed class ProjectRegistry
             if (!opened && places.ByPath(root) == FolderPlace.Temporary)
                 lock (_lock) if (!_entries.TryGetValue(key, out var known) || known.Checkouts.All(c => c.Root != root)) return known?.Key;
         }
+        // An agent's own work folder: opening a terminal there does not offer it.
+        var agentsOwn = Offer?.Places.ByPath(root) == FolderPlace.AgentWork;
         ProjectEntry? changed = null;
         var full = false;
         lock (_lock)
@@ -276,7 +283,7 @@ internal sealed class ProjectRegistry
                     isFolder ? null : identity.OriginUrl, isFolder ? null : identity.MainRoot ?? identity.Root, folder,
                     [checkout], now, now, Pinned: false);
                 _entries[key] = entry;
-                if (!opened && Offer is not null && !ProjectOffer.Judge(entry, held: false, Offer.Places.ByPath).Offered) _notOffered.Add(key);
+                if ((!opened || agentsOwn) && Offer is not null && !ProjectOffer.Judge(entry, Offer.Places.ByPath).Offered) _notOffered.Add(key);
                 full = _entries.Count > _maxProjects;
                 changed = entry;
             }
@@ -304,7 +311,7 @@ internal sealed class ProjectRegistry
                 }
                 var due = !_touched.TryGetValue(key, out var last) || now - last >= TouchInterval;
                 // What something was just opened in is worth offering; the next review says for how long.
-                var back = opened && _notOffered.Remove(key);
+                var back = opened && !agentsOwn && _notOffered.Remove(key);
                 if (!material && !due && !back) return key;
                 var entry = prior with { Checkouts = checkouts, LastActive = now };
                 _entries[key] = entry;
@@ -396,11 +403,13 @@ internal sealed class ProjectRegistry
             var now = _time.GetUtcNow().UtcDateTime;
             var held = Offer.HeldNow(entries);
             var mayRemove = held.Complete && now - _startedAt >= SettleTime;
+            // A store that can't be read may keep something under the old key: then it stays listed.
+            var old = held.Complete ? ProjectOffer.Superseded(entries) : new HashSet<string>();
             List<ProjectEntry> changed = [];
             List<string> retired = [];
             foreach (var e in entries)
             {
-                var standing = ProjectOffer.Judge(e, held.Keys.Contains(e.Key), look.Of);
+                var standing = ProjectOffer.Judge(e, look.Of, held.Filed.Contains(e.Key), held.Running.Contains(e.Key), old.Contains(e.Key));
                 var due = mayRemove && standing.RetireAfter is { } after && now - e.LastActive >= after && Keep?.Invoke(e.Key) != true;
                 lock (_lock)
                 {
@@ -472,7 +481,7 @@ internal sealed class ProjectRegistry
             {
                 var victim = _entries.Values
                     .Where(e => e.Key != adding && !e.Pinned && !UsedSinceLocked(e.Key, looked) && Keep?.Invoke(e.Key) != true
-                        && held?.Keys.Contains(e.Key) != true)
+                        && held?.Holds(e.Key) != true)
                     .MinBy(e => e.LastActive);
                 if (victim is null) break;
                 _entries.Remove(victim.Key);
@@ -547,21 +556,27 @@ internal sealed class ProjectRegistry
 
     /// <summary>
     /// The entry a typed reference names: an exact key, else a case-insensitive name (ambiguous when
-    /// two entries share it), else a checkout root or folder that contains the path. Null when none.
+    /// two entries share it), else a checkout root or folder that contains the path. A superseded entry
+    /// (<see cref="ProjectOffer.Superseded"/>) that lists leave out is not meant by its name while another
+    /// matches, and a path goes to the entry that took its place. Null when none.
     /// </summary>
     public (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) Find(string reference)
     {
         lock (_lock)
         {
             if (_entries.TryGetValue(reference, out var exact)) return (exact, []);
+            var old = ProjectOffer.Superseded([.. _entries.Values]);
             var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+            // One that is still listed, for what is filed under it, is as much meant by the name as its successor.
+            bool LeftOut(ProjectEntry e) => old.Contains(e.Key) && _notOffered.Contains(e.Key);
+            if (!named.TrueForAll(LeftOut)) named.RemoveAll(LeftOut);
             if (named.Count == 1) return (named[0], []);
             if (named.Count > 1) return (null, named);
             if (NormalizeFolder(reference) is { } p)
             {
                 ProjectEntry? best = null;
                 var bestLen = -1;
-                foreach (var e in _entries.Values)
+                foreach (var e in _entries.Values.OrderBy(e => old.Contains(e.Key)))
                 foreach (var c in e.Checkouts)
                     if (Within(p, c.Root) && c.Root.Length > bestLen) { best = e; bestLen = c.Root.Length; }
                 if (best is not null) return (best, []);

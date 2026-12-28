@@ -56,6 +56,13 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     /// <summary>The first notification (from <paramref name="after"/> on) matching, bounded.</summary>
     private async Task<(JsonElement Params, int Index)> WaitForAsync(string method, Func<JsonElement, bool>? match = null, int after = 0)
     {
+        var (_, p, index) = await WaitForAnyAsync((m, e) => m == method && (match is null || match(e)), after);
+        return (p, index);
+    }
+
+    /// <summary>The first notification of any method (from <paramref name="after"/> on) matching, in the order they arrived; bounded.</summary>
+    private async Task<(string Method, JsonElement Params, int Index)> WaitForAnyAsync(Func<string, JsonElement, bool> match, int after)
+    {
         using var cts = TestTimeouts.HangToken();
         while (true)
         {
@@ -63,8 +70,8 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
             lock (_gate)
             {
                 for (var i = after; i < _seen.Count; i++)
-                    if (_seen[i].Method == method && (match is null || match(_seen[i].Params)))
-                        return (_seen[i].Params, i);
+                    if (match(_seen[i].Method, _seen[i].Params))
+                        return (_seen[i].Method, _seen[i].Params, i);
                 wake = _signal.Task;
             }
             await wake.WaitAsync(cts.Token);
@@ -241,10 +248,10 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     /// <summary>What the chat hears next, from <paramref name="after"/> on: another question, or a terminal already running.</summary>
     private async Task<(bool Asked, JsonElement Params, int Index)> NextAskOrRunAsync(string chat, int after)
     {
-        var ask = WaitForAsync("acp.permissionRequest", p => Str(p, "sessionId") == chat, after);
-        var run = WaitForAsync("acp.terminal", p => Str(p, "sessionId") == chat && Str(p, "state") == "running", after);
-        var first = await await Task.WhenAny(ask, run);
-        return (ask.IsCompletedSuccessfully && (await ask).Index == first.Index, first.Params, first.Index);
+        // One wait for both: two waits raced by Task.WhenAny name the question first when both are already in.
+        var (method, next, index) = await WaitForAnyAsync((m, p) => Str(p, "sessionId") == chat
+            && (m == "acp.permissionRequest" || m == "acp.terminal" && Str(p, "state") == "running"), after);
+        return (method == "acp.permissionRequest", next, index);
     }
 
     private static string Title(JsonElement permissionParams)
