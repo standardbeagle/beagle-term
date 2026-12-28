@@ -44,6 +44,8 @@ export interface ChatMessage {
    * says by it whether the passage is short narration folded with the work.
    */
   segKey?: string;
+  /** The `/claude` CLI's id for the message this is: its later parts are added to it. */
+  cliMessageId?: string;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;

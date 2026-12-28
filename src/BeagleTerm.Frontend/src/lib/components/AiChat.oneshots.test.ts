@@ -109,6 +109,36 @@ describe('one-shot templates in an agent chat', () => {
     expect(session.status).toMatch(/after \/summarize/);
   });
 
+  describe('Enter on a command typed in full', () => {
+    const slashCommands = [{ name: 'clear' }, { name: 'clear-all' }, { name: 'model', input: { hint: '<name>' } }];
+    async function typed(text: string, key: KeyboardEventInit, before: string[] = []) {
+      const onSendMessage = vi.fn();
+      const session = live();
+      const el = mountChat(session, { onSendMessage, slashCommands });
+      await tick();
+      session.inputValue = text;
+      await tick();
+      for (const k of [...before.map((b) => ({ key: b })), key]) {
+        el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...k }));
+        await tick();
+      }
+      return { sent: onSendMessage.mock.calls.map((c) => c[1]), left: session.inputValue };
+    }
+
+    it('sends it', async () => {
+      expect(await typed('/clear', { key: 'Enter' })).toEqual({ sent: ['/clear'], left: '' });
+    });
+
+    it.each([
+      ['a name typed in part', '/cle', 'Enter', [], '/clear'],
+      ['Tab', '/clear', 'Tab', [], '/clear'],
+      ['another command picked in the list', '/clear', 'Enter', ['ArrowDown'], '/clear-all'],
+      ['a command that takes an argument', '/model', 'Enter', [], '/model ']
+    ])('still completes: %s', async (_what, text, key, before, left) => {
+      expect(await typed(text, { key }, before)).toEqual({ sent: [], left });
+    });
+  });
+
   it('offers the templates in slash completion', async () => {
     const session = live();
     const el = mountChat(session, {});

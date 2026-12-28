@@ -794,8 +794,12 @@
         e.preventDefault();
         slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
       case 'Tab':
-      case 'Enter':
-        e.preventDefault(); applySlash(slashMatches[slashIndex]); return true;
+      case 'Enter': {
+        const command = slashMatches[slashIndex];
+        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
+        if (e.key === 'Enter' && !command.input && session.inputValue === '/' + command.name) return false;
+        e.preventDefault(); applySlash(command); return true;
+      }
       case 'Escape':
         e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
       default:

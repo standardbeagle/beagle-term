@@ -7,9 +7,11 @@
    *
    * Three ways out, as the protocol has them: Submit (accept, with the form's values), Decline
    * (the user will not answer) and Cancel (dismissed; the agent goes on without an answer).
+   *
+   * `/claude` shows its questions with this card too, inside QuestionDialog, with its own wording.
    */
   import {
-    elicitationFields, initialValues, firstProblem, elicitationContent,
+    fieldsOf, ownWords, initialValues, firstProblem, elicitationContent,
     type AcpElicitation, type ElicitationValue
   } from '$lib/utils/acp-elicitation';
   import { openLink } from '$lib/stores/link-open.svelte';
@@ -24,15 +26,25 @@
     onAnswer: (action: 'accept' | 'decline', content?: Record<string, unknown>) => void;
     onCancel: () => void;
     onDismiss?: () => void;
+    /** What the form is called, and its sending button. */
+    label?: string;
+    submitLabel?: string;
+    /** False for an asker that knows one way out only: then there is Cancel, and no Decline. */
+    canDecline?: boolean;
+    /** Enter in a text field sends the answer (Shift+Enter is a new line). */
+    enterSends?: boolean;
+    /** The sentence for {@link failure}. */
+    failureText?: (why: string) => string;
   }
 
-  let { elicitation, failure, draft, onAnswer, onCancel, onDismiss }: Props = $props();
+  let { elicitation, failure, draft, onAnswer, onCancel, onDismiss, label = 'The agent is asking', submitLabel = 'Answer',
+    canDecline = true, enterSends = false, failureText = notDeliveredWord }: Props = $props();
 
-  const fields = $derived(elicitation.mode === 'form' ? elicitationFields(elicitation.requestedSchema) : []);
+  const fields = $derived(elicitation.mode === 'form' ? fieldsOf(elicitation) : []);
   // The card is keyed by its request in the parent, so the values start once per question.
   // svelte-ignore state_referenced_locally
   let values = $state<Record<string, ElicitationValue>>({
-    ...initialValues(elicitationFields(elicitation.requestedSchema)),
+    ...initialValues(fieldsOf(elicitation)),
     ...(draft as Record<string, ElicitationValue> | undefined)
   });
   let triedSubmit = $state(false);
@@ -50,15 +62,19 @@
     values[key] = on ? [...current, value] : current.filter((v) => v !== value);
   }
 
+  function handleTextKey(event: KeyboardEvent) {
+    if (enterSends && event.key === 'Enter' && !event.shiftKey && !event.isComposing) submit(event);
+  }
+
   function openUrl() {
     if (elicitation.url) void openLink(elicitation.url, {}, 'system');
   }
 </script>
 
-<form class="acp-question" data-testid="acp-question" onsubmit={submit} aria-label="The agent is asking">
-  <div class="acp-question-title">{elicitation.message}</div>
+<form class="acp-question" data-testid="acp-question" onsubmit={submit} aria-label={label}>
+  {#if elicitation.message}<div class="acp-question-title">{elicitation.message}</div>{/if}
   {#if failure}
-    <div class="acp-question-failure" role="alert">{notDeliveredWord(failure)}</div>
+    <div class="acp-question-failure" role="alert">{failureText(failure)}</div>
   {/if}
 
   {#if elicitation.mode === 'url'}
@@ -100,6 +116,7 @@
                   checked={Array.isArray(values[field.key]) && (values[field.key] as string[]).includes(choice.value)}
                   onchange={(e) => toggle(field.key, choice.value, (e.currentTarget as HTMLInputElement).checked)} />
                 <span>{choice.label}</span>
+                {#if choice.description}<span class="acp-q-choice-desc">{choice.description}</span>{/if}
               </label>
             {/each}
           </div>
@@ -117,22 +134,32 @@
           <input class="acp-q-input" type="password" autocomplete="off" value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {:else if field.multiline}
-          <textarea class="acp-q-input" rows="2" value={String(values[field.key] ?? '')}
+          <textarea class="acp-q-input" rows="2" value={String(values[field.key] ?? '')} onkeydown={handleTextKey}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
         {:else}
           <input class="acp-q-input" type="text" value={values[field.key] ?? ''}
             oninput={(e) => (values[field.key] = (e.currentTarget as HTMLInputElement).value)} />
         {/if}
+        {#if 'ownWordsKey' in field && field.ownWordsKey}
+          {@const ownKey = field.ownWordsKey}
+          <textarea class="acp-q-input" rows="1" aria-label={`${field.title}: your own answer`} placeholder="Or type your own answer..."
+            value={String(values[ownKey] ?? '')} onkeydown={handleTextKey}
+            oninput={(e) => (values[ownKey] = (e.currentTarget as HTMLTextAreaElement).value)}></textarea>
+          {#if field.kind === 'choice' && values[field.key] && ownWords(field, values)}
+            <div class="acp-q-desc">Your own answer is sent, not the option.</div>
+          {/if}
+        {/if}
       </fieldset>
     {/each}
 
-    {#if triedSubmit && problem}
-      <div class="acp-question-failure" role="alert" data-testid="acp-question-problem">{problem.message}</div>
-    {/if}
-
     <div class="acp-question-actions">
-      <button type="submit" class="acp-q-btn primary" data-testid="acp-question-submit">Answer</button>
-      <button type="button" class="acp-q-btn quiet" data-testid="acp-question-decline" onclick={() => onAnswer('decline')}>Decline</button>
+      {#if triedSubmit && problem}
+        <div class="acp-question-failure problem" role="alert" data-testid="acp-question-problem">{problem.message}</div>
+      {/if}
+      <button type="submit" class="acp-q-btn primary" data-testid="acp-question-submit">{submitLabel}</button>
+      {#if canDecline}
+        <button type="button" class="acp-q-btn quiet" data-testid="acp-question-decline" onclick={() => onAnswer('decline')}>Decline</button>
+      {/if}
       <button type="button" class="acp-q-btn quiet" onclick={onCancel}>Cancel</button>
       {#if failure && onDismiss}
         <button data-panel-close type="button" class="acp-q-btn quiet" title="Close this question without answering" onclick={onDismiss}>Dismiss</button>
@@ -147,7 +174,8 @@
   .acp-question-failure { font-size: 0.8em; color: var(--intent-error); }
   .acp-question-url { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--fg-secondary); }
   .acp-question-link { font-size: 0.8em; word-break: break-all; color: var(--text-muted); }
-  .acp-q-field { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .acp-question-failure.problem { flex-basis: 100%; }
+  .acp-q-field { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .acp-q-field legend { font-size: 0.85em; color: var(--fg-secondary); padding: 0; margin-bottom: 2px; }
   .req { color: var(--intent-warning); }
   .acp-q-desc { font-size: 0.75em; color: var(--text-muted); }

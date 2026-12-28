@@ -122,13 +122,20 @@ export const tasks = {
         await ev.shot(`${k}-${n}`);
         if (n === 1) await ui.aria('the question');
         if (k === 'permission') return ui.approve();
-        const t = ui.question.locator('textarea');
-        await t.click();
-        // All three questions stand above one box, so a user answers all three in it.
-        const answer = n === 1 ? 'Storage: Postgres. Currency: EUR. Extras: gift wrap and tracking.' : 'as I said';
-        await t.fill(answer); ev.did('typed', `typed the answer: ${answer}`, answer.length);
+        // Each question has its own options: the wanted ones, else (asked in another way) the first of each question.
+        const fields = ui.question.locator('.acp-q-field');
+        for (let i = 0; i < await fields.count(); i++) {
+          const options = fields.nth(i).locator('.acp-q-choice');
+          if (await options.count() === 0) {
+            await fields.nth(i).locator('textarea').fill('as I said'); ev.did('typed', 'typed the answer: as I said', 9);
+            continue;
+          }
+          const wanted = options.filter({has: ui.page.locator('span:not(.acp-q-choice-desc)', {hasText: /postgres|eur|gift|tracking/i})});
+          const picks = await wanted.count() ? await wanted.all() : [options.first()];
+          for (const pick of picks) await ui.click(pick, (await pick.locator('span').first().innerText()).trim());
+        }
         await ev.shot(`answer-${n}`);
-        await ui.click(ui.question.locator('.submit-btn'), 'Send');
+        await ui.click(ui.question.getByRole('button', {name: 'Send'}), 'Send');
       }});
       await ev.shot('finished');
     },
@@ -160,7 +167,7 @@ export const tasks = {
       await page.keyboard.press('Control+v'); ev.did('pastes', 'pressed Ctrl+V with a picture on the clipboard');
       await ui.sleep(1500); await ev.shot('pasted');
       await ui.say(LOOK);
-      await ui.settle({onPrompt: async (k, n) => { await ev.shot(`prompt-${n}`); if (k === 'permission') await ui.approve(); else await ui.click(ui.question.locator('.cancel-btn').last(), 'Cancel'); }});
+      await ui.settle({onPrompt: async (k, n) => { await ev.shot(`prompt-${n}`); if (k === 'permission') await ui.approve(); else await ui.click(ui.question.getByRole('button', {name: 'Cancel'}), 'Cancel'); }});
       await ev.shot('answer');
       await ui.say(`${LOOK} The picture is in the file ${file}`);
       ev.note('the way round: the picture is saved as a file first and its path is typed');

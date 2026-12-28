@@ -229,9 +229,28 @@ test.describe('/claude command', () => {
     await say(page, '/ask');
     await expect(question, "the CLI's question never reached the chat").toBeVisible({ timeout: 15_000 });
     await expect.soft(question, 'question text').toContainText('Which color?');
-    await question.getByPlaceholder('Type your response...').fill('blue');
-    await question.getByPlaceholder('Type your response...').press('Enter');
+    await question.getByRole('radio', { name: 'blue' }).check();
+    await question.getByRole('button', { name: 'Send' }).click();
     await expect.soft(chatMessages(page), 'answer reached the CLI').toContainText('ANSWER: blue', { timeout: 15_000 });
+
+    // Several in one call: an answer for each, from options or in the user's own words.
+    await say(page, '/ask several');
+    await expect(question).toBeVisible({ timeout: 15_000 });
+    await expect.soft(question, "an option's description").toContainText('A link by mail');
+    await question.getByRole('checkbox', { name: 'gift wrap' }).check();
+    await question.getByRole('checkbox', { name: 'tracking' }).check();
+    await question.getByRole('button', { name: 'Send' }).click();
+    await expect.soft(question.getByRole('alert'), 'a question left open is named').toContainText('Color');
+    await question.getByLabel('Color: your own answer').fill('teal');
+    await question.getByLabel('Color: your own answer').press('Enter');
+    await expect.soft(chatMessages(page), 'one answer for each question').toContainText('ANSWER: teal | gift wrap, tracking', { timeout: 15_000 });
+
+    // Text before a tool call stays when more follows it, and a failed turn says so.
+    await say(page, '/tools');
+    await expect.soft(chatMessages(page), 'text after a tool').toContainText('After the tool.', { timeout: 15_000 });
+    await expect.soft(chatMessages(page), 'text before a tool').toContainText('Before the tool.');
+    await say(page, '/fail');
+    await expect.soft(chatMessages(page), 'why a turn failed').toContainText('This turn failed: The mock disk is full', { timeout: 15_000 });
 
     // Stop interrupts a turn the CLI would never end, and the chat takes the next prompt.
     const stop = claudeChat(page).getByTestId('chat-stop');

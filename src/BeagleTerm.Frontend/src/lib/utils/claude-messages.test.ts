@@ -10,6 +10,8 @@ import {
 	describeGrants,
 	sessionGrantsOf,
 	buildQuestionResponse,
+	questionAnswers,
+	questionFields,
 	buildInterruptRequest,
 	buildControlErrorResponse,
 	classifyClaudeMessage,
@@ -40,6 +42,23 @@ const askPrompt = {
 		tool_name: 'AskUserQuestion',
 		input: { questions: [{ question: 'Which DB?', header: 'DB', options: [{ label: 'pg' }], multiSelect: false }] },
 		tool_use_id: 'toolu_q',
+	},
+};
+
+/** Two questions in one call, as the real CLI (2.1.358) sends them. */
+const askTwo = {
+	type: 'control_request',
+	request_id: 'q-2',
+	request: {
+		subtype: 'can_use_tool',
+		tool_name: 'AskUserQuestion',
+		input: { questions: [
+			{ question: 'Which color do you want?', header: 'Color', multiSelect: false,
+				options: [{ label: 'Red', description: 'Choose red.' }, { label: 'Blue', description: 'Choose blue.' }] },
+			{ question: 'Which extras do you want?', header: 'Extras', multiSelect: true,
+				options: [{ label: 'Wrap', description: 'Add wrapping.' }, { label: 'Tracking', description: 'Add tracking.' }, { label: 'Reviews', description: '' }] },
+		] },
+		tool_use_id: 'toolu_q2',
 	},
 };
 
@@ -82,9 +101,22 @@ describe('parseUserQuestion', () => {
 			question: 'Which DB?',
 			requestId: 'q-1',
 			input: askPrompt.request.input,
-			questions: ['Which DB?'],
+			questions: [{ question: 'Which DB?', header: 'DB', options: [{ label: 'pg' }], multiSelect: false }],
 			toolUseId: 'toolu_q',
 		});
+	});
+
+	it('keeps every question with its options, their descriptions and whether several may be chosen', () => {
+		expect(parseUserQuestion(askTwo)?.questions).toEqual([
+			{
+				question: 'Which color do you want?', header: 'Color', multiSelect: false,
+				options: [{ label: 'Red', description: 'Choose red.' }, { label: 'Blue', description: 'Choose blue.' }],
+			},
+			{
+				question: 'Which extras do you want?', header: 'Extras', multiSelect: true,
+				options: [{ label: 'Wrap', description: 'Add wrapping.' }, { label: 'Tracking', description: 'Add tracking.' }, { label: 'Reviews' }],
+			},
+		]);
 	});
 
 	it('returns null for a tool permission prompt', () => {
@@ -199,7 +231,7 @@ describe('control responses', () => {
 
 	it('answers a question by allowing it with answers keyed by question text', () => {
 		const question = parseUserQuestion(askPrompt)!;
-		const sent = JSON.parse(buildQuestionResponse(question, 'pg'));
+		const sent = JSON.parse(buildQuestionResponse(question, { 'Which DB?': 'pg' }));
 		expect(sent.response).toEqual({
 			subtype: 'success',
 			request_id: 'q-1',
@@ -209,8 +241,33 @@ describe('control responses', () => {
 
 	it('denies a dismissed question rather than leaving the CLI waiting', () => {
 		const question = parseUserQuestion(askPrompt)!;
-		const sent = JSON.parse(buildQuestionResponse(question, '  '));
+		const sent = JSON.parse(buildQuestionResponse(question, null));
 		expect(sent.response.response.behavior).toBe('deny');
+	});
+
+	it('gives each question its own answer: choices joined with commas, own words over a single choice', () => {
+		const question = parseUserQuestion(askTwo)!;
+		const fields = questionFields(question);
+		expect(fields.map((f) => [f.kind, f.title, f.description, f.required])).toEqual([
+			['choice', 'Color', 'Which color do you want?', true],
+			['multi', 'Extras', 'Which extras do you want?', true],
+		]);
+		expect(questionAnswers(question, { q0: 'Blue', q1: ['Tracking', 'Wrap'] })).toEqual({
+			'Which color do you want?': 'Blue', 'Which extras do you want?': 'Wrap, Tracking',
+		});
+		expect(questionAnswers(question, { q0: 'Blue', q0_other: ' teal ', q1: ['Wrap'], q1_other: 'a card' })).toEqual({
+			'Which color do you want?': 'teal', 'Which extras do you want?': 'Wrap, a card',
+		});
+	});
+
+	it('takes text for a question without options, and for a call that names no question', () => {
+		const ask = (input: object) => parseUserQuestion({ ...askPrompt, request: { ...askPrompt.request, input } })!;
+		const open = ask({ questions: [{ question: 'What name?' }] });
+		expect(questionFields(open)).toMatchObject([{ kind: 'text', key: 'q0', required: true, description: 'What name?' }]);
+		expect(questionAnswers(open, { q0: 'Ada' })).toEqual({ 'What name?': 'Ada' });
+		const none = ask({});
+		expect(questionFields(none)).toMatchObject([{ kind: 'text', key: 'q0', required: true }]);
+		expect(questionAnswers(none, { q0: 'Ada' })).toEqual({ answer: 'Ada' });
 	});
 
 	it('builds an interrupt and a refusal', () => {
@@ -262,7 +319,7 @@ describe('classifyClaudeMessage', () => {
 
 	it('classifies a permission prompt and a question', () => {
 		expect(classifyClaudeMessage(writePrompt)).toMatchObject({ type: 'permission_request', request: { tool: 'Write' } });
-		expect(classifyClaudeMessage(askPrompt)).toMatchObject({ type: 'question_request', question: { questions: ['Which DB?'] } });
+		expect(classifyClaudeMessage(askPrompt)).toMatchObject({ type: 'question_request', question: { questions: [{ question: 'Which DB?' }] } });
 	});
 
 	it('classifies a control request it does not implement, so it can be refused', () => {
@@ -289,7 +346,38 @@ describe('classifyClaudeMessage', () => {
 		})).toEqual({ type: 'user', toolResultIds: ['toolu_01L'] });
 		expect(classifyClaudeMessage({
 			type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
-		})).toEqual({ type: 'user', toolResultIds: [] });
+		})).toEqual({ type: 'user', toolResultIds: [], interrupted: true });
+	});
+
+	// The shapes below are the real CLI's (2.1.358), shortened.
+	it('says that a turn failed, and why', () => {
+		const failure = (fields: object) => {
+			const msg = classifyClaudeMessage({ type: 'result', ...fields });
+			return msg.type === 'result' ? msg.failure : undefined;
+		};
+		expect(failure({ subtype: 'success', is_error: false, result: 'done' })).toBeUndefined();
+		// The API refused the call: an error whose subtype still says success.
+		expect(failure({ subtype: 'success', is_error: true, terminal_reason: 'api_error', result: 'There\'s an issue with the selected model.' }))
+			.toEqual({ reason: 'There\'s an issue with the selected model.', stopped: false });
+		expect(failure({ subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (3)'] }))
+			.toEqual({ reason: 'Reached maximum number of turns (3)', stopped: false });
+		expect(failure({ subtype: 'error_during_execution', is_error: true })).toEqual({ reason: 'error during execution', stopped: false });
+		expect(failure({ subtype: 'success', is_error: true })).toEqual({ reason: '', stopped: false });
+	});
+
+	it('knows a turn the user stopped from one that failed', () => {
+		const msg = classifyClaudeMessage({
+			type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools',
+			errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+		});
+		expect(msg).toMatchObject({ type: 'result', failure: { reason: 'error during execution', stopped: true } });
+	});
+
+	it('keeps which message a record belongs to, and whether a subagent wrote it', () => {
+		const record = { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'hi' }] } };
+		expect(classifyClaudeMessage(record)).toMatchObject({ type: 'assistant', message: { id: 'msg_1' } });
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: null })).not.toHaveProperty('subagent');
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: 'toolu_1' })).toMatchObject({ subagent: true });
 	});
 
 	it('shows a seeded prompt (a terminal conversation opened as a chat) and never a CLI line\'s text', () => {

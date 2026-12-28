@@ -625,12 +625,166 @@ describe('ClaudeChat Stop and dialogs', () => {
     }]);
   });
 
+  describe('what the CLI says in a turn', () => {
+    // Records of one real turn (CLI 2.1.358): one content block each, blocks of a message under its id, stop_reason always null.
+    const say = (id: string, text: string, extra: object = {}) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'text', text }], stop_reason: null }, parent_tool_use_id: null, ...extra });
+    const tool = (id: string, toolId: string) =>
+      ({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'echo hi' } }], stop_reason: null } });
+    const toolResult = (toolId: string) =>
+      ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'hi' }] } });
+    const spoken = (session: AiChatSession) => session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+    const notes = (session: AiChatSession) => session.messages.filter((m) => m.role === 'system').map((m) => m.content);
+
+    it('keeps the text before a tool when more text follows it', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', "I'll run it."), tool('msg_1', 't1'), toolResult('t1'),
+        say('msg_2', 'It printed hi.'), tool('msg_2', 't2'), toolResult('t2'), say('msg_3', 'All done.'));
+      await settle();
+      expect(spoken(session)).toEqual(["I'll run it.", 'It printed hi.', 'All done.']);
+      expect(session.messages.filter((m) => m.isStreaming).map((m) => m.content)).toEqual(['All done.']);
+      output('proc-1', { type: 'result', subtype: 'success', is_error: false, result: 'All done.' });
+      await settle();
+      expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+      expect(notes(session)).toEqual([]);
+    });
+
+    it('keeps two texts of one message together, and leaves out what a subagent says', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'First.'), say('msg_sub', 'inner', { parent_tool_use_id: 't1' }), say('msg_1', 'Second.'));
+      await settle();
+      expect(spoken(session)).toEqual(['First.\n\nSecond.']);
+    });
+
+    it('says that a turn failed, and why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'),
+        { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (3)'] });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: Reached maximum number of turns (3)']);
+      expect(session.isProcessing).toBe(false);
+    });
+
+    it.each(['No such model.', 'No such model. '.repeat(50).trim()])('does not repeat a reason Claude has just said', async (reason) => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('x', reason), { type: 'result', subtype: 'success', is_error: true, result: reason });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed.']);
+    });
+
+    it('cuts a very long reason', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', { type: 'result', subtype: 'success', is_error: true, result: 'x'.repeat(5000) });
+      await settle();
+      expect(notes(session)[0].length).toBeLessThan(550);
+    });
+
+    it.each([
+      ['by its own reason', [], { terminal_reason: 'aborted_tools' }],
+      ['by the notice before it', [{ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }], {}]
+    ])('does not call a turn the user stopped a failure (%s)', async (_how, before, extra) => {
+      const session = await liveChat('proc-1');
+      output('proc-1', say('msg_1', 'Trying.'), ...before, { type: 'result', subtype: 'error_during_execution', is_error: true, ...extra });
+      await settle();
+      expect(notes(session)).toEqual([]);
+      // Only that turn: the next one can fail.
+      output('proc-1', { type: 'result', subtype: 'error_during_execution', is_error: true });
+      await settle();
+      expect(notes(session)).toEqual(['This turn failed: error during execution']);
+    });
+  });
+
+  describe('a call with several questions', () => {
+    const ask = {
+      type: 'control_request', request_id: 'q1',
+      request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 'tq', input: { questions: [
+        { question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cold' }] },
+        { question: 'Which extras?', header: 'Extras', multiSelect: true, options: [{ label: 'wrap', description: 'In paper' }, { label: 'tracking' }] }
+      ] } }
+    };
+    const pick = (value: string) => host!.querySelector<HTMLInputElement>(`.question-card input[value="${value}"]`)!;
+    const button = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('.question-card button')].find((b) => b.textContent === name);
+    const write = (field: string, text: string) => {
+      const box = host!.querySelector<HTMLTextAreaElement>(`.question-card [data-field="${field}"] textarea`)!;
+      box.value = text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      return box;
+    };
+    const answers = () => inputs('proc-1').at(-1)!.response.response.updatedInput?.answers;
+
+    it('shows every option with its description, and sends one answer for each question', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      const card = host!.querySelector('.question-card')!;
+      for (const text of ['Claude is asking', 'Which color?', 'Warm', 'Which extras?', 'In paper']) expect(card.textContent).toContain(text);
+      expect(button('Decline')).toBeUndefined();
+
+      const before = inputs('proc-1').length;
+      pick('blue').click();
+      button('Send')!.click();
+      await settle();
+      expect(inputs('proc-1'), 'one question is still open').toHaveLength(before);
+      expect(card.querySelector('[data-testid="acp-question-problem"]')?.textContent).toMatch(/Extras/);
+
+      pick('tracking').click();
+      pick('wrap').click();
+      button('Send')!.click();
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'blue', 'Which extras?': 'wrap, tracking' });
+      expect(session.pendingQuestion).toBeNull();
+    });
+
+    it('takes own words instead of an option, and Enter sends them', async () => {
+      await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      pick('wrap').click();
+      const box = write('q0', 'teal');
+      await settle();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle();
+      expect(answers()).toEqual({ 'Which color?': 'teal', 'Which extras?': 'wrap' });
+    });
+
+    it('keeps what was filled in when the answer was refused', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      await settle();
+      write('q0', 'teal');
+      pick('tracking').click();
+      await settle();
+      button('Send')!.click();
+      await settle();
+      deliver('process:error', { processId: 'proc-1', correlationId: sent('process:input').at(-1)!.correlationId, code: 'link-down', error: 'x' });
+      await settle();
+      expect(session.pendingQuestion?.requestId).toBe('q1');
+      expect(host!.querySelector('.question-card [role="alert"]')?.textContent)
+        .toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
+      expect(host!.querySelector<HTMLTextAreaElement>('[data-field="q0"] textarea')!.value).toBe('teal');
+      expect(pick('tracking').checked).toBe(true);
+      expect(button('Dismiss')).toBeTruthy();
+    });
+
+    it('Escape cancels it, and does not stop the turn', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', ask);
+      session.isProcessing = true;
+      await settle();
+      const before = inputs('proc-1').length;
+      pick('red').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle();
+      expect(session.pendingQuestion).toBeNull();
+      expect(inputs('proc-1').slice(before).map((i) => i.response?.response.behavior ?? i.request?.subtype)).toEqual(['deny']);
+    });
+  });
+
   it('a prompt whose answer cannot be sent is still dismissed', async () => {
     const session = openSession();
     mountChat(session);
     await settle();
     // Never spawned: no process to send to.
-    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: ['Which?'] };
+    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: [] };
     await settle();
 
     const cancel = [...host!.querySelectorAll('button')].find((b) => /cancel/i.test(b.textContent ?? ''));
