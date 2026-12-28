@@ -308,7 +308,7 @@ public sealed class ClaudeResumeFromListTests : IDisposable
         var copyId = reply.GetProperty("sessionId").GetString()!;
         Assert.NotEqual(id, copyId);
         Assert.StartsWith(Path.Combine(_temp.Path, ".worktrees", "app-thread-"), reply.GetProperty("cwd").GetString());
-        Assert.Contains("the original", Output(w.Client, copy));
+        await UntilAsync(() => Output(w.Client, copy).Contains("the original"), "what the copy knows of the original");
         await w.SayAsync(copy, "another way");
         Assert.Equal(before, await File.ReadAllTextAsync(file));
 
