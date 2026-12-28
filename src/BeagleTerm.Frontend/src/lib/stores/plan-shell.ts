@@ -5,6 +5,7 @@
 import type { Component } from 'svelte';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import type { SharedNoticeRead } from '$lib/utils/project-summary';
+import type { TalkLaunch } from '$lib/utils/project-talk';
 import type { ActionPlace } from './ui-actions.svelte';
 
 export interface PlanShell {
@@ -27,6 +28,8 @@ export interface PlanShell {
   sharedNotices?: SharedNoticeRead;
   /** Shows a project's notices, by the window's key. */
   openNotices?(projectKey: string): void;
+  /** Opens a talk about a project on its host. Null when it is opening, else why not. */
+  openTalk?(hostKey: string, launch: TalkLaunch): Promise<string | null>;
 }
 
 const NOWHERE = 'It cannot be opened from here.';
@@ -45,5 +48,6 @@ export const planShell = {
   get Actions() { return bound?.Actions; },
   whereOpens: (processId: string): string | null => bound?.whereOpens?.(processId) ?? null,
   get sharedNotices() { return bound?.sharedNotices; },
-  get openNotices() { return bound?.openNotices; }
+  get openNotices() { return bound?.openNotices; },
+  get openTalk() { return bound?.openTalk; }
 };

@@ -168,6 +168,7 @@
   import { on, send as sendMessage } from '$lib/stores/messages';
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
+  import { bindTalkChats } from '$lib/stores/project-talk-open';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { hostLinks } from '$lib/stores/host-links.svelte';
   import { connectionKindFromString, hostKeyOfRouteId } from '$lib/utils/connection';
@@ -1157,6 +1158,8 @@
       // What a CLI or agent on any host asks of the window's editor, viewer, panels, chats and
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
+      // The chats "Plan work" opens for a project.
+      bindTalkChats(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
       telemetryStore.start(),
       // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.

@@ -3,6 +3,7 @@ import UiActionButtons from '$lib/components/UiActionButtons.svelte';
 import { leavePlan } from './plan-leave';
 import { openAttention, openTerminalOf, openWebPage } from './plan-open';
 import { planShell } from './plan-shell';
+import { openTalk } from './project-talk-open';
 import { pressShowTerminal } from './show-terminal';
 import { notices } from './posts.svelte';
 import { actionRoute } from './ui-actions-wiring';
@@ -20,5 +21,6 @@ planShell.bind({
   Actions: UiActionButtons,
   whereOpens,
   sharedNotices: notices,
-  openNotices: (projectKey) => notices.openPanel(projectKey)
+  openNotices: (projectKey) => notices.openPanel(projectKey),
+  openTalk
 });

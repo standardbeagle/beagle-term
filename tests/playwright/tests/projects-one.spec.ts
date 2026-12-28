@@ -8,7 +8,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator } from '@playwright/test';
-import { scenes, type PlanScene, type SceneName } from '../../../src/BeagleTerm.Frontend/src/lib/components/plan/plan-fixtures';
+import { NOW, ORCHARD, scenes, type PlanScene, type SceneName } from '../../../src/BeagleTerm.Frontend/src/lib/components/plan/plan-fixtures';
 import { faults, open, overflowing, picture, SCENE_FILE, SIZES, tooSmall, type World } from '../fixtures/plan-world';
 
 // Each test loads the whole page: up to 60 s for the first one, on a cold dev server on a busy runner.
@@ -113,6 +113,39 @@ if (SCENE_FILE) {
         // It went away while its page was open.
         await w.change(scenes.empty(), w.frame().getByTestId('project-not-here'));
         await check('not here');
+      });
+    });
+
+    test(`Plan work opens its choices within the window: ${size.name}`, async ({ browser, baseURL }) => {
+      const seen = new Date(NOW).toISOString();
+      const registered = { projects: [{ key: ORCHARD, kind: 'git', name: 'orchard-api', mainRoot: '/home/mira/orchard', checkouts: [], firstSeen: seen, lastActive: seen, pinned: false, offered: true }] };
+      await open(browser, baseURL, size, { ...scenes.readyWork(), registered }, async (w) => {
+        await openProject(w, 'orchard-api');
+        const button = w.frame().getByTestId('project-talk');
+        await expect(button).toBeVisible({ timeout: 30_000 });
+        expect(await overflowing(w.frame())).toEqual([]);
+        await w.press(button);
+        const panel = w.page.getByTestId('project-talk-panel');
+        await expect(panel.getByTestId('project-talk-agent')).toBeVisible();
+        for (const scheme of ['dark', 'light'] as const) {
+          await w.page.emulateMedia({ colorScheme: scheme });
+          expect(await faults(w.page), scheme).toEqual([]);
+          await picture(w.page, `plan-work-${size.name}-${scheme}`);
+        }
+        const box = (await panel.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+        const below = (await button.boundingBox())!;
+        expect(box.y, 'under its button').toBeGreaterThanOrEqual(below.y + below.height);
+        if (size.touch) expect(await tooSmall(panel)).toEqual([]);
+        await panel.getByTestId('project-talk-terminal').check();
+        await panel.getByTestId('project-talk-agent').selectOption('agy');
+        await panel.getByTestId('project-talk-model').selectOption('gemini-helium-high');
+        await expect(panel.getByTestId('project-talk-effort')).toHaveCount(0);
+        await w.page.keyboard.press('Escape');
+        await expect(panel).toHaveCount(0);
+        await expect(w.frame()).toBeVisible();
       });
     });
 

@@ -500,6 +500,34 @@ per section behind the page's fold (`ProjectMore`): `ProjectTimingSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`. Each takes a merged `ProjectView` so another client can reuse them.
 
+### Plan work: a talk about the project
+
+**Plan work** on the project's page starts a talk with an AI about the project, on the project's own host and in its folder. The
+arrow beside it opens the choice: in a chat (`/claude` for Claude, `/acp` for the others) or in a terminal (the program's own
+command line), the program, its model and its effort. The choice made last is one press after that. A phone has no such button:
+there is no desktop to open it on.
+
+- `plan:talkOptions {hostKey, project}` asks the host what it can start (`project.talk.options`). The programs and models of a
+  terminal and of `/claude` are those of the backlog. `/acp` offers its own agents; such an agent names its models only once it
+  runs, so the daemon keeps what each said last, and before its first chat here the menu says that. A program that is not
+  installed is listed and cannot be chosen.
+- `plan:talkLaunch {hostKey, project, way, agent, model?, effort?}` answers with what to open (`project.talk.launch`), and the
+  window opens it as it opens any terminal or chat. It takes no place in the backlog. A refusal is shown in the menu, which keeps
+  the choice.
+
+The daemon writes what the AI is told (`ProjectBrief.cs`): the time, the open goals with work here, what waits for the user, the
+running agents, the backlog with the reason each item waits, the open pull requests with their checks, the open issues, the
+tracker, and the commands that read all this anew. It comes from what was read last and asks no network. A list has eight entries
+at most and the whole 6,000 characters. The rules in it: change no code, start no work, and add a task only after the user
+agreed to it. Titles and names were written by others, so each is one line in quotes it cannot close, and the brief calls
+them data. These are rules the AI is given; what it may do is still decided by its own permission questions, which stay as
+the user set them.
+
+Claude gets the brief with `--append-system-prompt`, every other program in its first message. A line above the terminal or in
+the chat, **Told about the project**, opens to show it. Like every argument, the brief of a terminal can be seen in the host's
+list of processes. After a crash of the host the conversation of a Claude terminal comes back without the brief, which is
+too long for the record a terminal keeps of itself.
+
 ## Mobile
 
 **The planning pages** open over the phone's lists with the dock's **Projects** button (`src/mobile/components/PlanScreen.svelte`):
