@@ -128,7 +128,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
             request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
-            request.RemoteWindow, request.OpenedByCaller, request.Mcp)
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp, request.Model, request.Effort)
             .ConfigureAwait(false);
     }
 

@@ -285,6 +285,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             CorrelationId = correlationId,
             Command = JsonPayload.String(payload, "command"),
             InitialPrompt = JsonPayload.String(payload, "initialPrompt"),
+            Model = JsonPayload.String(payload, "model"),
+            Effort = JsonPayload.String(payload, "effort"),
             Scope = scope,
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.

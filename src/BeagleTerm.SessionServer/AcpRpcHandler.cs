@@ -304,6 +304,41 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         catch (Exception ex) { RpcErrorScrub.LogFault("acp last agent", ex); }
     }
 
+    /// <summary>What the agent said it takes, for a picker that is shown before it runs again.</summary>
+    private void RecordSettings(string sessionId, string? command)
+    {
+        try
+        {
+            if (AcpAgentChoice.RecordableId(command) is { } id) LastAgents?.RecordSettings(id, AcpAgentSettings.From(_acp.ConfigOptionsOf(sessionId)));
+        }
+        catch (Exception ex) { RpcErrorScrub.LogFault("acp agent settings", ex); }
+    }
+
+    /// <summary>How long an agent has to take a model or effort before its chat goes on without.</summary>
+    internal TimeSpan SettingWait { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Puts a new chat's agent on the model or effort it was started with. One it does not take is said in the chat, which goes on.</summary>
+    private async Task ApplyChosenAsync(string sessionId, string category, string? value, CancellationToken ct)
+    {
+        if (value is not { Length: > 0 and <= AcpAgentSettings.MaxValueChars } || _acp.SignInOf(sessionId) is not null) return;
+        string? error = null;
+        // The chat's other requests wait behind its create, Stop and Close too: an agent that never answers must not hold them.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(SettingWait);
+        try
+        {
+            if (AcpAgentSettings.IdOf(_acp.ConfigOptionsOf(sessionId), category) is { } id) await _acp.SetConfigOptionAsync(sessionId, id, value, limit.Token);
+            else error = "The agent takes no choice of model or effort here; it uses its own setting";
+        }
+        catch (AcpUserFacingException ex) { error = ex.Message; }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            RpcErrorScrub.LogFault("acp.create setting", ex);
+            error = "The chosen model or effort could not be set; the agent uses its own setting";
+        }
+        if (error is not null) _surface.Send(sessionId, "acp.error", new { sessionId, error });
+    }
+
     /// <summary>The agent the project <paramref name="cwd"/> is in last started here, or null.</summary>
     internal string? LastAgentFor(string? cwd) => LastAgents?.Get(ProjectKeyFor(cwd));
 
@@ -753,6 +788,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
             RecordLastAgent(cwd, command);
+            RecordSettings(sessionId, command);
             ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), permission.Level);
 
             // null: nothing was asked to resume. false: a fresh conversation in place of the one asked for.
@@ -791,6 +827,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // effort options — now that the GUI has a session to attach them to.
             _surface.MarkCreated(sessionId);
             RefreshPlaceInBackground(sessionId);
+
+            // Before the first prompt, so that it is answered by the model that was chosen.
+            await ApplyChosenAsync(sessionId, AcpAgentSettings.ModelCategory, request.GetStringParam("model"), ct);
+            await ApplyChosenAsync(sessionId, AcpAgentSettings.EffortCategory, request.GetStringParam("effort"), ct);
 
             // A signed-out agent cannot take it; the chat keeps it, and Retry sends it to the new session.
             if (!string.IsNullOrEmpty(initialPrompt) && _acp.SignInOf(sessionId) is null)

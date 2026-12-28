@@ -1,10 +1,11 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The agent each project last started on this host (D10): what a bare <c>/acp</c> preselects, so one Enter in a
-/// project starts the agent it used last. The daemon's fact, not the window's — every window and <c>bctl</c> on
+/// project starts the agent it used last. And what each agent last said it takes (<see cref="AcpAgentSettings"/>). The daemon's fact, not the window's — every window and <c>bctl</c> on
 /// this host sees the same answer, and a project on another host has its own (each daemon keeps its own file).
 /// <para>
 /// Keyed by the project key the daemon's project registry uses (<c>origin:…</c>, <c>repo:…</c>, <c>folder:…</c>), so
@@ -27,6 +28,7 @@ internal sealed class AcpLastAgentStore
     private readonly TimeProvider _time;
     private readonly int _maxEntries;
     private readonly Dictionary<string, (string AgentId, DateTime UsedAt)> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AcpAgentSettings> _settings = new(StringComparer.Ordinal);
     private bool _persistent;
 
     /// <param name="path">The database; null keeps the store in memory (tests, a daemon with no data directory).</param>
@@ -50,6 +52,8 @@ internal sealed class AcpLastAgentStore
                     throw new InvalidOperationException($"acp-agents.db is schema {version}; this daemon reads {SchemaVersion}");
             }
             Exec(db, "CREATE TABLE IF NOT EXISTS last_agent(project_key TEXT PRIMARY KEY, agent_id TEXT NOT NULL, used_at TEXT NOT NULL)");
+            // An older daemon passes over this table.
+            Exec(db, "CREATE TABLE IF NOT EXISTS agent_settings(agent_id TEXT PRIMARY KEY, settings TEXT NOT NULL)");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
             using var read = db.CreateCommand();
             read.CommandText = "SELECT project_key, agent_id, used_at FROM last_agent";
@@ -60,11 +64,21 @@ internal sealed class AcpLastAgentStore
                     ? t : DateTime.MinValue;
                 _entries[r.GetString(0)] = (r.GetString(1), usedAt);
             }
+            using var readSettings = db.CreateCommand();
+            readSettings.CommandText = "SELECT agent_id, settings FROM agent_settings";
+            using var s = readSettings.ExecuteReader();
+            while (s.Read())
+            {
+                // One that cannot be read is learned again when the agent next starts; the rest of the store is not its business.
+                try { if (JsonSerializer.Deserialize<AcpAgentSettings>(s.GetString(1)) is { Models: not null, Efforts: not null } settings) _settings[s.GetString(0)] = settings; }
+                catch (JsonException) { ServerLog.Log($"acp last-agent store: the settings of {s.GetString(0)} could not be read"); }
+            }
             _persistent = true;
         }
         catch (Exception ex)
         {
             _entries.Clear();
+            _settings.Clear();
             ServerLog.Log($"acp last-agent store: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping last agents in memory for this daemon's life, the file is left as it is");
         }
@@ -127,6 +141,37 @@ internal sealed class AcpLastAgentStore
                 del.ExecuteNonQuery();
             }
             tx.Commit();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"acp last-agent store: write failed ({ex.GetType().Name}: {ex.Message}); kept in memory");
+        }
+    }
+
+    /// <summary>What <paramref name="agentId"/> said it takes when it last started here.</summary>
+    public AcpAgentSettings SettingsOf(string agentId)
+    {
+        lock (_lock) return _settings.GetValueOrDefault(agentId, AcpAgentSettings.Unknown);
+    }
+
+    /// <summary>Keeps what a known agent said. An agent that said nothing (signed out) does not take back what it said before.</summary>
+    public void RecordSettings(string agentId, AcpAgentSettings settings)
+    {
+        if (settings.Models.Count == 0 && settings.Efforts.Count == 0) return;
+        lock (_lock)
+        {
+            if (_settings.TryGetValue(agentId, out var before) && before.Models.SequenceEqual(settings.Models) && before.Efforts.SequenceEqual(settings.Efforts)) return;
+            _settings[agentId] = settings;
+            if (!_persistent) return;
+        }
+        try
+        {
+            using var db = Open();
+            using var upsert = db.CreateCommand();
+            upsert.CommandText = "INSERT INTO agent_settings(agent_id, settings) VALUES ($a, $s) ON CONFLICT(agent_id) DO UPDATE SET settings = excluded.settings";
+            upsert.Parameters.AddWithValue("$a", agentId);
+            upsert.Parameters.AddWithValue("$s", JsonSerializer.Serialize(settings));
+            upsert.ExecuteNonQuery();
         }
         catch (Exception ex)
         {
