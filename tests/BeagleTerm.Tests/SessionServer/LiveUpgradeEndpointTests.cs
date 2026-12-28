@@ -129,6 +129,7 @@ public sealed class LiveUpgradeEndpointTests
             await second.StartAsync();
 
             Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: true));
+            Assert.True(first.HandlerForTests<BeagleTerm.SessionServer.Fleet.FleetRpcHandler>().IsDisplaced, "the leases on file are the other server's");
             Assert.False(stopped.Task.IsCompleted, "a displaced server with a terminal is not stopped: that would end the terminal");
             Assert.True(LiveUpgradeTests.IsAlive(pid), "the terminal keeps running");
 
