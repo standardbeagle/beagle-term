@@ -140,12 +140,13 @@ internal sealed record ViewCall(string Line)
     private static readonly TimeSpan GitBudget = TimeSpan.FromSeconds(3);
 
     /// <summary>Whether the view has something to show. Starts git, so only a rule that already matched asks.</summary>
-    internal async Task<ViewFit> AppliesAsync(string cwd, CancellationToken ct)
+    /// <param name="gitBudget">For a test of git's answer, which a busy machine must not turn into <c>Unknown</c>; null is <see cref="GitBudget"/>.</param>
+    internal async Task<ViewFit> AppliesAsync(string cwd, CancellationToken ct, TimeSpan? gitBudget = null)
     {
         if (!NeedsConflicts && Rebase is null) return ViewFit.Yes;
         if (Unavailable(cwd) is not null) return ViewFit.No;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(GitBudget);
+        budget.CancelAfter(gitBudget ?? GitBudget);
         try
         {
             if (Rebase is { } rebase)
