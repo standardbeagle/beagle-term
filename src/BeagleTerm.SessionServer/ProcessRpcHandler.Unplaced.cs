@@ -112,7 +112,7 @@ internal sealed partial class ProcessRpcHandler
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,
                 @readonly = ReadonlyFlag(managed),
                 // A service's terminal: the window lists it with the services, never as work that runs (docs/features/services.md).
-                service = managed.IsService,
+                service = managed.StaysOn,
                 // What the window names a terminal by everywhere else (dock-identity.ts): the agent it runs (found in
                 // its process tree, so an alias or a wrapper counts), the title its program set, and the project it
                 // was started in. Read after CurrentActivity, which refreshes the agent lookup.

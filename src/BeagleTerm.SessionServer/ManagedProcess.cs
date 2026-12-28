@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using BeagleTerm.Agents;
 using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
@@ -1665,6 +1666,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <inheritdoc cref="CurrentActivity(DateTime)"/>
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow, out ActivityChanges changes)
     {
+        // Also when its own word decides below: whether an agent runs in it decides where it is listed (StaysOn).
+        if (StartedToStayOn && Model.State != ProcessModelState.Exited) EffectiveProgram(utcNow);
         long reading;
         lock (_activityLock)
         {
@@ -3311,6 +3314,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal bool IsService { get => Volatile.Read(ref _isService); set => Volatile.Write(ref _isService, value); }
     private bool _isService;
+
+    /// <summary>
+    /// Every surface lists it with the services, in their one quiet line, until it waits for the user: a declared service, or a
+    /// program started to stay on (<c>bctl op start --service</c>) that has no entry. Never an agent, which is work to follow, nor
+    /// one of which nobody knows yet whether an agent runs in it.
+    /// Read after <see cref="CurrentActivity"/>, which refreshes the agent lookup.
+    /// </summary>
+    internal bool StaysOn => IsService || StartedToStayOn && AgentLookedUp && DetectedAgent is null;
+
+    private bool StartedToStayOn => RelaunchSpec is { ValueKind: JsonValueKind.Object } spec
+        && spec.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True;
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }

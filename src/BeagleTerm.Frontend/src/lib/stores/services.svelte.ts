@@ -81,6 +81,14 @@ function createServices() {
   /** Null when done; else why not, in the daemon's words. Its host's list is read again either way. */
   async function act(service: PlacedService, action: ServiceAction): Promise<string | null> {
     if (service.host !== LOCAL_HOST && !hostLinks.routeTo(service.host)) return `${hostLabelOf(service.host, service.hostLabel)} is not connected.`;
+    if (!service.declared) {
+      // Nothing starts it again, so it ends as any terminal does: asked first.
+      if (!service.processId || !confirm(`End "${service.name}"? This stops what it is running, and nothing starts it again.`)) return null;
+      const ended = await tryRequest('process:kill', { processId: service.processId, ...via(service.host) },
+        { resultTypes: ['process:killed'], errorTypes: ['process:error'] });
+      await readHost(service.host);
+      return ended.ok ? null : ended.error.message;
+    }
     const r = await tryRequest(`service:${action}`, { name: service.name, ...via(service.host) });
     await readHost(service.host);
     return r.ok ? null : r.error.message;

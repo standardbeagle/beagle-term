@@ -18,6 +18,10 @@ internal sealed class AddonRecord
     public string? StoppedFingerprint { get; set; }
     /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
     public string? KnownFingerprint { get; set; }
+    /// <summary>That entry has this server run its command, as opposed to one that is off, another machine's, or started by something else.</summary>
+    public bool KnownRunsHere { get; set; }
+    public void Know(AddonEntry entry, string machine) =>
+        (KnownFingerprint, KnownRunsHere) = (entry.Stamp, entry is { Outside: false, Enabled: true } && entry.RunsOn(machine));
     /// <summary>
     /// The configuration that was started and must not be started again by itself (<see cref="RestartRules.Never"/>): written
     /// before the start, so a server or a computer that goes away under it cannot make it run twice.

@@ -12,6 +12,12 @@ describe('services', () => {
     expect(row({ supervisedBy: 'outside' }).outside).toBe(true);
   });
 
+  it('counts a program that only stays on, which can be stopped and not restarted', () => {
+    const loose = row({ supervisedBy: 'nobody', processId: 'p1' });
+    expect(servicesLine([row(), loose])).toBe('Background · 2 running');
+    expect(serviceActions(loose)).toEqual(['stop']);
+  });
+
   it('says the state, or what the program itself said while it runs', () => {
     expect(serviceWords(row())).toBe('Running');
     expect(serviceWords(row({ says: { state: 'idle', msg: 'waiting for a task' } }))).toBe('waiting for a task');

@@ -1189,6 +1189,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireRestartRecord(ledger);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        _processHandler.UndeclaredFailed = (name, command, code) => _hostNotices.Addon(name, code is null ? $"{name} ended, and nobody saw how" : $"{name} ended with exit code {code}",
+            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{Addons.AddonRpcHandler.CommandBlock(Addons.AddonRules.ShownArgs(command))}",
+            about: "ended.", prefix: Posts.HostNotices.ServiceKeyPrefix);
         _unsavedChoices.FilesAreAnothers = () => _displaced;
         _unsavedChoices.Tell = _hostNotices.ChoicesNotSaved;
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
@@ -1387,6 +1390,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             HostName = ShownHostName(),
             IsStartedBy = _processHandler.IsStartedBy,
             MarkOutside = _processHandler.TagOutsideService,
+            Undeclared = _processHandler.UndeclaredServices,
             LocateTerminal = who => _surfaceHandler.LocateTerminal(who),
             AskUser = (clientId, pid, title, md, ct) =>
                 _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your services", title, md, ct),

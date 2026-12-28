@@ -383,7 +383,7 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
-                var outcome = TrackTurn(id, verdict, now, process.IsService);
+                var outcome = TrackTurn(id, verdict, now, process.StaysOn);
                 // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
                 var attention = _waits.Observe(id, verdict, answers, now);
                 // How the terminal's time goes, by state, for the project view (ActivityLedger).
@@ -424,7 +424,7 @@ internal sealed class ActivityPublisher : IDisposable
                 // Is it stuck, and on what (ActivityWhy): decided once here for every window, kept for the listings.
                 var why = _processes.WhyOf(process, verdict, quiet, now);
                 process.LastWhy = why;
-                var service = process.IsService;
+                var service = process.StaysOn;
                 // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
                 // it is kept as it was, so the next comparison is against what the window was told.
                 if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
@@ -459,7 +459,7 @@ internal sealed class ActivityPublisher : IDisposable
                     held,
                     holderClientId,
                     sessionManagerId = process.Model.SessionManagerId,
-                    // A service's terminal, which a client lists with the services.
+                    // A program that stays on (ManagedProcess.StaysOn), which a client lists with the services.
                     service,
                     state = verdict.State,
                     // "background": the turn is over and the agent waits on work it started, which will

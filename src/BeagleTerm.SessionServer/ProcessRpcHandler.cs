@@ -1096,7 +1096,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             commandLine = name.CommandLine,
             spawnName = m.Name,
             // A service's terminal, as process.activity says it.
-            service = managed.IsService,
+            service = managed.StaysOn,
             state = verdict?.State ?? ActivityClassifier.Unknown,
             phase = ActivityPublisher.PhaseOf(verdict),
             // When the current turn began (the agent went from idle or waiting to working): "time on task", never the
@@ -2672,6 +2672,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
             stopped: exiting is { Stopped: true }, unknownExit: exitCodeKnown ? null : exiting?.UnknownExitCause);
         int? code = exitCodeKnown || neverRan ? exitCode : null;
+        TellIfUndeclaredFailed(exiting, lostWithHost ? null : code, outcome);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);

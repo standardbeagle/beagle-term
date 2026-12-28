@@ -34,7 +34,10 @@ internal sealed class DaemonAddonHost(
 
     /// <summary>A part that waits for the user, else one in error, else the program as a whole, else its newest part.</summary>
     public ProgramStatusRecord? WordOf(string processId) =>
-        processes.TryGetLiveProcess(processId, out var managed) && managed.ProgramStatus is { Count: > 0 } records
+        processes.TryGetLiveProcess(processId, out var managed) ? WordOf(managed) : null;
+
+    internal static ProgramStatusRecord? WordOf(ManagedProcess managed) =>
+        managed.ProgramStatus is { Count: > 0 } records
             ? records.OrderBy(r => r.Record switch
                 {
                     { State: ProgramStatusProtocol.Blocked } => 0,
@@ -185,9 +188,10 @@ internal sealed class DaemonAddonHost(
 
     public void Mark(string name, string? text, string? title, string? tone) => statusItems.PutAddon(name, text, title, tone);
 
-    public void AddedOutside(string name, string commandLine) => notices.Addon(name,
+    public void AddedOutside(string name, string? commandLine) => notices.Addon(name,
         $"The {kind.Name} {name} was added or changed in {kind.FileName}",
-        $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
+        (commandLine is null ? "Something else starts it now, and this session server no longer does."
+            : $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}") + $"\n\nIf you did not do this, turn it off or remove it {kind.Off}.",
         Posts.HostNotices.AddonAdded, NoticePrefix);
 
     public void ForgetCut(string processId)
