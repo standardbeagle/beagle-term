@@ -172,7 +172,8 @@ internal sealed class BranchReader(BacklogMain main)
         {
             string? Of(string key) => one.FirstOrDefault(l => l.StartsWith(key + " ", StringComparison.Ordinal))?[(key.Length + 1)..];
             if (Of("worktree") is { } path && Of("HEAD") is { } tip && tip.Any(c => c != '0'))
-                trees.Add(new(path, tip, Of("branch") is { } b ? b.StartsWith(Heads, StringComparison.Ordinal) ? b[Heads.Length..] : b : null));
+                // git writes "/" on Windows too; every other folder here is spelled the system's way, and they are compared as text.
+                trees.Add(new(Path.GetFullPath(path), tip, Of("branch") is { } b ? b.StartsWith(Heads, StringComparison.Ordinal) ? b[Heads.Length..] : b : null));
         }
         return trees;
     }
