@@ -41,7 +41,7 @@ internal sealed partial class BacklogService
         var hasSpare = SparePlanWriter is not null;
         if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn && !hasSpare) return;
         // A ready one whose plan is out of date may be so only because the account was short.
-        var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i is { State: BacklogStates.Ready, Plan.ChangedSince.Count: > 0 }).ToList();
+        var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i.State == BacklogStates.Ready && ChangedSince(i).Count > 0).ToList();
         if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.PlanAskedAt is not null)) return;
         bool now;
         var spare = false;
@@ -137,8 +137,9 @@ internal sealed partial class BacklogService
     private string PlanNote(BacklogItem item)
     {
         if (item.Plan is not { } plan) return "";
+        var changed = ChangedSince(item);
         var sb = new StringBuilder("\n\nThis folder is at commit ").Append(plan.CheckedCommit)
-            .Append(plan.ChangedSince.Count > 0 ? "; this work was planned against an earlier one. The plan: " : ", which this work was planned against. The plan: ").Append(plan.Summary);
+            .Append(changed.Count > 0 ? "; this work was planned against an earlier one. The plan: " : ", which this work was planned against. The plan: ").Append(plan.Summary);
         if (plan.TestedBy is { Length: > 0 } tested) sb.Append("\nTested by: ").Append(tested);
         if (plan.RefactorFirst is { Serves.Count: > 0 } first)
         {
@@ -152,11 +153,11 @@ internal sealed partial class BacklogService
         sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
         sb.Append(". Stay within that where you can.");
-        if (plan.ChangedSince.Count > 0)
+        if (changed.Count > 0)
         {
             sb.Append("\nMain changed after the plan was written, where it works, and nobody has compared the two. This folder has those changes. Before you edit, read them and correct the plan where it no longer fits. Changed: ")
-                .AppendJoin(", ", plan.ChangedSince.Take(50).Select(p => p.Length > 0 ? p : "any file (git could not say which)"));
-            if (plan.ChangedSince.Count > 50) sb.Append(" and ").Append(plan.ChangedSince.Count - 50).Append(" more");
+                .AppendJoin(", ", changed.Take(50).Select(p => p.Length > 0 ? p : "any file (git could not say which)"));
+            if (changed.Count > 50) sb.Append(" and ").Append(changed.Count - 50).Append(" more");
             sb.Append('.');
         }
         sb.Append("\nFiles that nearly every change touches, and how to merge them:");
@@ -220,7 +221,7 @@ internal sealed partial class BacklogService
             bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
             bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
             var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.PlanAskedAt is not null || MayPlan(i))) is { } some && RoomToPlan(some);
-            if (PlanTurn.Next(items, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
+            if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
                     IsBeingPlanned, MayPlan, Now) is not { } next) return false;
             lookFirst = WantsOverview(next, items);
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
@@ -365,10 +366,10 @@ internal sealed partial class BacklogService
         PlanUse? used = null;
         var said = await InCopyAsync(item, async (folder, main) =>
         {
-            var asked = item.Plan is { } old && main.Changed.Count > 0
-                ? item with { Plan = old with { ChangedSince = [.. old.ChangedSince.Union(main.Changed)] } } : item;
+            var shared = SharedIn(RepositoryOf(item));
+            var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
             begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), SharedIn(RepositoryOf(item))), folder, main.Head!, ct).ConfigureAwait(false);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";

@@ -14,6 +14,7 @@ internal sealed partial class BacklogRpcHandler
         if (!Service.PlansFirst) return null;
         var why = Service.NotReadyBecause(i);
         var planning = Service.IsPlanning(i.Id);
+        var changed = Service.ChangedSince(i);
         return new
         {
             revision = i.PlanRevision,
@@ -32,8 +33,8 @@ internal sealed partial class BacklogRpcHandler
                 touchesTotal = p.Touches.Count,
                 reliesOn = p.ReliesOn.Take(MaxWirePaths).ToArray(),
                 reliesOnTotal = p.ReliesOn.Count,
-                changedSince = p.ChangedSince.Take(MaxWirePaths).ToArray(),
-                changedSinceTotal = p.ChangedSince.Count,
+                changedSince = changed.Take(MaxWirePaths).ToArray(),
+                changedSinceTotal = changed.Count,
                 commit = p.CheckedCommit == BacklogMain.NoGit ? null : p.CheckedCommit,
                 checkedAt = Ms(p.CheckedAt),
                 testedBy = p.TestedBy,
@@ -92,7 +93,8 @@ internal sealed partial class BacklogRpcHandler
         };
     }
 
-    private object? PlansWire(string? project)
+    /// <param name="proposed">Documents that could be shared too; null where nobody looked, or main's history can't be read.</param>
+    private object? PlansWire(string? project, IReadOnlyList<SharedFileProposal>? proposed = null)
     {
         if (!Service.PlansFirst) return null;
         var used = Service.List().Where(i => i.PlanUse is not null).Select(i => i.PlanUse!).ToList();
@@ -105,6 +107,7 @@ internal sealed partial class BacklogRpcHandler
             used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
             usedItems = used.Count,
             shared = project is null ? null : Service.SharedIn(project).All.Select(f => new { path = f.Path, merge = f.Merge }).ToArray(),
+            proposedShared = proposed?.Select(p => new { path = p.File.Path, merge = p.File.Merge, changes = p.Changes, days = (int)SharedFileProposals.Within.TotalDays }).ToArray(),
         };
     }
 
@@ -218,7 +221,8 @@ internal sealed partial class BacklogRpcHandler
                 return;
             }
         }
-        if (onItsOwn is not null || shared is not null)
+        var changes = onItsOwn is not null || shared is not null;
+        if (changes)
         {
             var outcome = Service.SetPlanSettings(onItsOwn, project, shared);
             if (outcome != BacklogService.Outcome.Done)
@@ -227,7 +231,9 @@ internal sealed partial class BacklogRpcHandler
                 return;
             }
         }
-        await client.ReplyAsync(request, new { plans = PlansWire(project) }, ct);
+        // Reads git, so a change is answered without it.
+        var proposed = project is null || changes || !Service.PlansFirst ? null : await Service.ProposeSharedAsync(project, ct);
+        await client.ReplyAsync(request, new { plans = PlansWire(project, proposed) }, ct);
     }
 
     private static (BacklogService.Outcome, BacklogItem?, string?) With((BacklogService.Outcome Outcome, BacklogItem? Item) answer) => (answer.Outcome, answer.Item, null);

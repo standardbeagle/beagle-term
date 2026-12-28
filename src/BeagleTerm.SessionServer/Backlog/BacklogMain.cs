@@ -62,6 +62,24 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     public async Task<IReadOnlyList<string>> ChangedAsync(string folder, string from, string to, CancellationToken ct) =>
         await RepositoryGit.PathsAsync(folder, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--"], ct).ConfigureAwait(false) ?? Everything;
 
+    /// <summary>
+    /// The paths each commit of main's own line changed within <paramref name="within"/>, a merge with all it brought. From the copy of main that
+    /// is here: nothing is fetched. Null when it cannot be read.
+    /// </summary>
+    public async Task<IReadOnlyList<IReadOnlyList<string>>?> RecentCommitsAsync(string folder, TimeSpan within, CancellationToken ct)
+    {
+        if (RepoIdentityResolver.Locate(folder) is null) return null;
+        var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false);
+        if (reference is null) return null;
+        var since = (_time.GetUtcNow() - within).UtcDateTime.ToString("s") + "Z";
+        // Each commit begins with \x01; its paths end with \0, the first after a line break.
+        var log = await RepositoryGit.ReadAsync(folder, ["log", "--first-parent", "-m", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--format=%x01",
+            "--since=" + since, "--end-of-options", reference, "--"], ct).ConfigureAwait(false);
+        if (log.ExitCode != 0 || log.TimedOut || log.Truncated) return null;
+        return [.. log.Stdout.Split('\x01', StringSplitOptions.RemoveEmptyEntries)
+            .Select(c => c.Split('\0').Select(p => p.TrimStart('\n')).Where(p => p.Length > 0).ToArray())];
+    }
+
     /// <summary>What was changed in an item's folder compared with where it left main. Null when it cannot be read.</summary>
     public async Task<WorkDone?> WorkAsync(string folder, CancellationToken ct)
     {

@@ -129,6 +129,23 @@ public class BacklogReadinessTests
     }
 
     [Fact]
+    public void AFileSharedAfterThePlanWasMarked_NoLongerCounts()
+    {
+        var plan = Plan(["src", "docs"]) with { ChangedSince = ["docs/states/x.md"] };
+        Assert.True(Weigh(Item("a", plan)).IsReady);
+        var both = plan with { ChangedSince = ["docs/states/x.md", "src/a.cs"] };
+        Assert.Equal(new ReadyVerdict(NotReady.CodeChanged, null, "src/a.cs"), Weigh(Item("a", both)));
+
+        var fits = BacklogReadiness.Against(plan, "c2", ["docs/states/x.md"], Shared, Now.AddHours(1));
+        Assert.Equal(("c2", 0), (fits.CheckedCommit, fits.ChangedSince.Count));
+        var still = BacklogReadiness.Against(both, "c2", ["docs/states/x.md", "src/a.cs"], Shared, Now);
+        Assert.Equal("c1", still.CheckedCommit);
+        Assert.Equal(["src/a.cs"], still.ChangedSince);
+        // Git could not say which files changed: that is not a shared one.
+        Assert.Equal(NotReady.CodeChanged, Weigh(Item("a", plan with { ChangedSince = [""] })).Why);
+    }
+
+    [Fact]
     public void AnAgentLooksAgain_OnlySoOften()
     {
         var checks = new PlanChecks(3, TimeSpan.FromHours(24), TimeSpan.FromMinutes(30));

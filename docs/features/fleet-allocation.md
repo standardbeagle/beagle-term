@@ -803,7 +803,8 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 - per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
   `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
   `predictedEndAt` as `estimatedEndAt` (only while the run's history speaks: 3 runs or more, and not yet past its
-  usual length; to any other run tman gives its age again, an end that never comes nearer), `toComeMb`,
+  usual length; to any other run tman gives its age again, an end that never comes nearer; a service has
+  neither a usual length nor an end, so it only shows how long it has been up), `toComeMb`,
   `restPeakMb`. (`waitedSeconds` is not sent: it moves on
   every poll; the wait is `queuedAt`'s age.)
 - `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it

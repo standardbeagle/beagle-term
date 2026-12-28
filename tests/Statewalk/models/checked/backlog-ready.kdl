@@ -20,6 +20,9 @@
 // ("Beside"), and nothing else starts there. Its terminal may also be closed before anybody saw it go on: what was said of its work before
 // that no longer counts, and its folder is looked at once more.
 //
+// The user may name a file as shared after main changed there. When nothing else had changed, the plan fits again without a look, whatever the
+// item is doing at that moment.
+//
 // The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
 // plan is there. That too may fall between the weighing and the write.
 //
@@ -63,10 +66,26 @@ machine "Plan" {
         roles "agent"
         requires "a is Entered" bound=#true
     }
+    action "share-what-changed" environment=#true description="the user names all that changed there as shared files: the plan fits as it is" {
+        move from="Passed" to="Fits"
+        roles "user"
+        requires "f is Open" bound=#true
+    }
     action "no-longer-fits" environment=#true description="an agent looked again: the plan must be written anew" {
         move from="Passed" to="None"
         roles "agent"
         requires "a is Entered" bound=#true
+    }
+}
+
+machine "Sharing" {
+    state "Open" initial=#true terminal=#true observe="the user may still name what changes there as shared files"
+    state "Never" terminal=#true observe="what changes there is nothing to share, so no item may count on it"
+    instance "f"
+
+    action "nothing-to-share" environment=#true description="what changes there has to be compared with the plan" {
+        move from="Open" to="Never"
+        roles "user"
     }
 }
 

@@ -87,6 +87,26 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Fact]
+    public async Task Recent_commits_are_those_of_mains_own_line_with_all_a_merge_brought()
+    {
+        await NewRepos();
+        await Git(Other, "checkout", "-q", "-b", "topic");
+        await Save(Other, "docs/a b.md", "1");
+        await Save(Other, "docs/ü.md", "1");
+        await Git(Other, "checkout", "-q", "main");
+        await Git(Other, "merge", "-q", "--no-ff", "-m", "merge", "topic");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+
+        // Git dates the commits by the real clock.
+        var commits = await new BacklogMain().RecentCommitsAsync(Checkout, TimeSpan.FromDays(1), CancellationToken.None);
+        Assert.Equal(["docs/a b.md|docs/ü.md", "src/one/a.cs"], commits!.Select(c => string.Join('|', c)));
+        var later = new BacklogMain(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(3)));
+        Assert.Empty((await later.RecentCommitsAsync(Checkout, TimeSpan.FromDays(1), CancellationToken.None))!);
+        Assert.Null(await _main.RecentCommitsAsync(_temp.Path, TimeSpan.FromDays(1), CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Without_a_remote_the_local_main_counts()
     {
         var repo = Path.Combine(_temp.Path, "alone");

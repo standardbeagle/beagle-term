@@ -31,8 +31,9 @@ const backlogReadyUsage = `
                                     if it goes on, it needs its files again
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
-                                    the files that nearly every change touches. --shared replaces the
-                                    project's own list`
+                                    the files that nearly every change touches. With --project also the
+                                    documents that change so often on main that they could be shared.
+                                    --shared replaces the project's own list`
 
 const backlogMaxPlanBytes = 256 * 1024
 
@@ -371,6 +372,12 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 					Path  string `json:"path"`
 					Merge string `json:"merge"`
 				} `json:"shared"`
+				ProposedShared []struct {
+					Path    string `json:"path"`
+					Merge   string `json:"merge"`
+					Changes int    `json:"changes"`
+					Days    int    `json:"days"`
+				} `json:"proposedShared"`
 			} `json:"plans"`
 		}
 		if err := json.Unmarshal(raw, &reply); err != nil {
@@ -395,6 +402,13 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		for _, s := range p.Shared {
 			fmt.Fprintf(r.out, "shared  %s: %s\n", s.Path, s.Merge)
+		}
+		for _, s := range p.ProposedShared {
+			path := oneLine(stripControl(s.Path), 300)
+			fmt.Fprintf(r.out, "could be shared  %s: changed %d times on main in %d days  (--shared %s)\n", path, s.Changes, s.Days, shellQuote(path+"="+s.Merge))
+		}
+		if len(p.ProposedShared) > 0 {
+			fmt.Fprintln(r.out, "A change of a shared file makes no plan wrong. --shared replaces the project's list: name those it should keep as well.")
 		}
 		return 0, true
 	}

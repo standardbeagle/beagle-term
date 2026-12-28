@@ -93,9 +93,16 @@ internal static class BacklogReadiness
             if (Overlap(item, other, shared) is { } path) return new(NotReady.Overlaps, other.Id, path);
         }
         // Last: a look at a plan that could not start anyway would be out of date by the time it can.
-        if (plan.ChangedSince.Count > 0 && !item.ChecksSpent) return new(NotReady.CodeChanged, About: plan.ChangedSince[0]);
+        if (!item.ChecksSpent && ChangedSince(plan, shared) is [var changed, ..]) return new(NotReady.CodeChanged, About: changed);
         return ReadyVerdict.Ready;
     }
+
+    /// <summary>
+    /// What changed in the plan's area and still counts: <see cref="WorkPlan.ChangedSince"/> without the shared files. A file may be named as shared
+    /// after the plan was marked, so whoever asks whether a plan is out of date, or names what changed, asks here.
+    /// </summary>
+    public static IReadOnlyList<string> ChangedSince(WorkPlan plan, SharedFiles shared) =>
+        plan.ChangedSince.Count == 0 ? plan.ChangedSince : [.. shared.Without(plan.ChangedSince)];
 
     /// <summary>
     /// The item whose work this one is planned after. The overview only read what the items ask for, so its word keeps nobody waiting for one
@@ -141,8 +148,9 @@ internal static class BacklogReadiness
         if (head == plan.CheckedCommit) return plan;
         string[] area = [.. plan.Touches, .. plan.ReliesOn];
         var hits = shared.Without(changed).Where(c => area.Any(a => WorkArea.Meets(a, c))).ToList();
-        return hits.Count > 0
-            ? plan with { ChangedSince = [.. plan.ChangedSince.Union(hits)] }
-            : plan.ChangedSince.Count > 0 ? plan : plan with { CheckedCommit = head, CheckedAt = now };
+        var before = ChangedSince(plan, shared);
+        return hits.Count > 0 ? plan with { ChangedSince = [.. before.Union(hits)] }
+            : before.Count > 0 ? plan
+            : plan with { ChangedSince = [], CheckedCommit = head, CheckedAt = now };
     }
 }

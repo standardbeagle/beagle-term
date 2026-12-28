@@ -38,6 +38,16 @@ internal sealed partial class BacklogService
     /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
     public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
 
+    /// <summary>What changed since the item's plan was checked, for everyone who asks (<see cref="BacklogReadiness.ChangedSince"/>); empty without a plan.</summary>
+    public IReadOnlyList<string> ChangedSince(BacklogItem item) =>
+        item.Plan is { ChangedSince.Count: > 0 } plan ? BacklogReadiness.ChangedSince(plan, SharedIn(RepositoryOf(item))) : [];
+
+    /// <summary>The documents main's history says should be shared in a project; null when it can't be read here.</summary>
+    public async Task<IReadOnlyList<SharedFileProposal>?> ProposeSharedAsync(string project, CancellationToken ct) =>
+        Main is { } main && CheckoutOf(ProjectRoot(project), _store.List()) is { } folder
+        && await main.RecentCommitsAsync(folder, SharedFileProposals.Within, ct).ConfigureAwait(false) is { } commits
+            ? SharedFileProposals.From(commits, SharedIn(project)) : null;
+
     public PlanChecks PlanChecks { get; set; } = PlanChecks.Default;
 
     private string NewState => PlansFirst ? BacklogStates.Entered : BacklogStates.Queued;
@@ -84,7 +94,7 @@ internal sealed partial class BacklogService
     private IReadOnlyCollection<PlannedItem> Facts(IReadOnlyList<BacklogItem> items)
     {
         var facts = items.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
-        foreach (var i in BacklogOrder.WithinProject(items.Where(i => i is { State: BacklogStates.Entered, Plan.ChangedSince.Count: > 0 })))
+        foreach (var i in BacklogOrder.WithinProject(items.Where(i => i.State == BacklogStates.Entered && ChangedSince(i).Count > 0)))
             if (Claims(i, facts.Values)) facts[i.Id] = facts[i.Id] with { Claims = true };
         return facts.Values;
     }
@@ -94,7 +104,7 @@ internal sealed partial class BacklogService
     /// change them once more, and so on for ever. Where nobody is going to look, the item keeps nobody waiting. A look the user asked for counts too.
     /// </summary>
     private bool Claims(BacklogItem item, IEnumerable<PlannedItem> all) =>
-        item.Plan is { ChangedSince.Count: > 0 } && PlanWriter is not null
+        ChangedSince(item).Count > 0 && PlanWriter is not null
         && (IsPlanning(item.Id) || item.PlanAskedAt is not null || !_store.Pause.Blocks(item.Project) && !MayNotLook(item))
         && Weigh(item, AsPlanned(item) with { PlanAsked = false, ChecksSpent = false }, all).Why == NotReady.CodeChanged;
 
@@ -236,10 +246,12 @@ internal sealed partial class BacklogService
             if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit
                 || now.ChangedSince.Count != plan.ChangedSince.Count) return i;
             if (main.Head is not { } head) return i with { NotBefore = Now + MainRetry, Reason = main.Error ?? "The project's main branch can't be read" };
-            var compared = BacklogReadiness.Against(now, head, main.Changed, SharedIn(RepositoryOf(i)), Now);
+            var shared = SharedIn(RepositoryOf(i));
+            var compared = BacklogReadiness.Against(now, head, main.Changed, shared, Now);
+            var fresh = BacklogReadiness.ChangedSince(compared, shared).Count == 0;
             // It goes all the same when nobody may look: on main as it is now, with what changed named to its agent.
-            if (compared.ChangedSince.Count > 0 && MayNotLook(i) && compared.CheckedCommit != head) compared = compared with { CheckedCommit = head, CheckedAt = Now };
-            (fits, commit) = (compared.ChangedSince.Count == 0 || MayNotLook(i), compared.CheckedCommit);
+            if (!fresh && MayNotLook(i) && compared.CheckedCommit != head) compared = compared with { CheckedCommit = head, CheckedAt = Now };
+            (fits, commit) = (fresh || MayNotLook(i), compared.CheckedCommit);
             return ReferenceEquals(compared, now) ? i : i with { Plan = compared };
         });
         Settle();
