@@ -363,7 +363,6 @@ describe('classifyClaudeMessage', () => {
 			.toEqual({ reason: 'Reached maximum number of turns (3)', stopped: false });
 		expect(failure({ subtype: 'error_during_execution', is_error: true })).toEqual({ reason: 'error during execution', stopped: false });
 		expect(failure({ subtype: 'success', is_error: true })).toEqual({ reason: '', stopped: false });
-		expect(failure({ subtype: 'success', is_error: true, result: 'x'.repeat(5000) })?.reason.length).toBeLessThanOrEqual(500);
 	});
 
 	it('knows a turn the user stopped from one that failed', () => {

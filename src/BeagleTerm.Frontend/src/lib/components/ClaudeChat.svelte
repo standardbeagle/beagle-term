@@ -1104,11 +1104,14 @@
   /** The CLI said the user stopped the running turn: the error its `result` then reports is not a failure. */
   let turnInterrupted = false;
 
+  const MAX_FAILURE_CHARS = 500;
+
   /** Says in the transcript that a turn failed, and why. */
   function noteTurnFailed({ reason }: ClaudeTurnFailure) {
     // A refused API call arrives as Claude's own message and again as the reason.
     const said = session.messages.findLast((m) => m.role === 'assistant')?.content.trim();
-    systemNote(reason && reason !== said ? `This turn failed: ${reason}` : 'This turn failed.');
+    const short = reason.length > MAX_FAILURE_CHARS ? `${reason.slice(0, MAX_FAILURE_CHARS - 1)}…` : reason;
+    systemNote(reason && reason !== said ? `This turn failed: ${short}` : 'This turn failed.');
   }
 
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {

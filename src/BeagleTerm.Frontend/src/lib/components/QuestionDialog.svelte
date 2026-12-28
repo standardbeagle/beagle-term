@@ -31,6 +31,9 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
+    // Answered here: the chat's own Escape would stop the turn as well.
+    event.preventDefault();
+    event.stopPropagation();
     if (failure && onDismiss) onDismiss();
     else onCancel();
   }

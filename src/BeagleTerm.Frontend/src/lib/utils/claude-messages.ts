@@ -328,13 +328,11 @@ export interface ClaudeUserMessage {
 
 /** Why a turn ended without finishing. */
 export interface ClaudeTurnFailure {
-  /** The CLI's words, cut to {@link MAX_FAILURE_CHARS}, or its name for the error; empty when it gave neither. */
+  /** The CLI's words, or its name for the error; empty when it gave neither. */
   reason: string;
   /** The user stopped the turn: the CLI reports that as an error too. */
   stopped: boolean;
 }
-
-export const MAX_FAILURE_CHARS = 500;
 
 export interface ClaudeResultMessage {
   type: 'result';
@@ -445,7 +443,7 @@ function parseTurnFailure(raw: Record<string, unknown>): ClaudeTurnFailure | und
   const subtype = str(raw.subtype);
   const reason = (str(raw.result) ?? errors.join('\n')).trim() || (subtype && subtype !== 'success' ? subtype.replace(/_/g, ' ') : '');
   return {
-    reason: reason.length > MAX_FAILURE_CHARS ? `${reason.slice(0, MAX_FAILURE_CHARS - 1)}…` : reason,
+    reason,
     stopped: str(raw.terminal_reason)?.startsWith('aborted') === true,
   };
 }

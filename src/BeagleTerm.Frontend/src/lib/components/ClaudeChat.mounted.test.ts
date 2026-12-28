@@ -650,11 +650,18 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(session.isProcessing).toBe(false);
     });
 
-    it('does not repeat a reason Claude has just said', async () => {
+    it.each(['No such model.', 'No such model. '.repeat(50).trim()])('does not repeat a reason Claude has just said', async (reason) => {
       const session = await liveChat('proc-1');
-      output('proc-1', say('x', 'No such model.'), { type: 'result', subtype: 'success', is_error: true, result: 'No such model.' });
+      output('proc-1', say('x', reason), { type: 'result', subtype: 'success', is_error: true, result: reason });
       await settle();
       expect(notes(session)).toEqual(['This turn failed.']);
+    });
+
+    it('cuts a very long reason', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', { type: 'result', subtype: 'success', is_error: true, result: 'x'.repeat(5000) });
+      await settle();
+      expect(notes(session)[0].length).toBeLessThan(550);
     });
 
     it.each([
@@ -744,14 +751,16 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(button('Dismiss')).toBeTruthy();
     });
 
-    it('Escape cancels it', async () => {
+    it('Escape cancels it, and does not stop the turn', async () => {
       const session = await liveChat('proc-1');
       output('proc-1', ask);
+      session.isProcessing = true;
       await settle();
+      const before = inputs('proc-1').length;
       pick('red').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await settle();
       expect(session.pendingQuestion).toBeNull();
-      expect(inputs('proc-1').at(-1)!.response.response.behavior).toBe('deny');
+      expect(inputs('proc-1').slice(before).map((i) => i.response?.response.behavior ?? i.request?.subtype)).toEqual(['deny']);
     });
   });
 
