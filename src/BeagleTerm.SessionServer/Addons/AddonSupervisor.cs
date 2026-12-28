@@ -427,12 +427,12 @@ internal sealed partial class AddonSupervisor : IDisposable
         if (known is null) _records[entry.Name] = known = new AddonRecord();
         else if (known.KnownFingerprint is null && known.State is not null)
         {
-            known.Know(entry); // declared before the daemon kept this: nothing new
+            known.Know(entry, _host.MachineName); // declared before the daemon kept this: nothing new
             return;
         }
-        var ranHere = known.KnownFingerprint is not null && !known.KnownOutside;
+        var ranHere = known.KnownRunsHere;
         var same = known.KnownFingerprint == entry.Stamp;
-        known.Know(entry);
+        known.Know(entry, _host.MachineName);
         if (same || entry.Outside && !ranHere) return;
         // The health command of its recycling is run too.
         _host.AddedOutside(entry.Name, entry.Outside ? null : entry.CommandLine + (entry.Recycle?.Health is { } health ? " (health command: " + AddonRules.ShownLine(health) + ")" : ""));
@@ -972,7 +972,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             Expect(current, name, expected);
             if (rt is not null) RefuseOutside(rt.Entry);
             if (_records.TryGetValue(name, out var record) && current.Entries.FirstOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) is { } was)
-                record.Know(was with { Enabled = enabled });
+                record.Know(was with { Enabled = enabled }, _host.MachineName);
             var entries = current.Entries.Select(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) ? e with { Enabled = enabled } : e).ToList();
             await AddonConfigFile.WriteAsync(_configPath, entries, ct, current.Off, _kind).ConfigureAwait(false);
             if (!enabled || rt is null) return;
@@ -1023,7 +1023,7 @@ internal sealed partial class AddonSupervisor : IDisposable
             // One the file did not name is new, whatever a record from before says of its end.
             if (!_records.TryGetValue(entry.Name, out var record)) _records[entry.Name] = record = new AddonRecord();
             else if (at < 0) _records[entry.Name] = record = record.ForNewEntry();
-            record.Know(entry);
+            record.Know(entry, _host.MachineName);
             await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
             return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"{_kind.Title} '{entry.Name}' was not read back");
         }

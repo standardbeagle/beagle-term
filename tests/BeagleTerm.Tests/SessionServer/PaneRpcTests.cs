@@ -24,7 +24,7 @@ public class PaneRpcTests
         public KillablePty() => ReaderStream = new Reader(_killed.Task);
         public Stream ReaderStream { get; }
         public Stream WriterStream { get; } = new MemoryStream();
-        public int Pid => 0;
+        public int Pid { get; init; }
         public int ExitCode => 0;
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
@@ -1224,6 +1224,9 @@ public class PaneRpcTests
         Seed("feed", "feed", longLived: true);
         Seed("agent", "claude", longLived: true);
         Seed("build", "make", longLived: false);
+        // An agent a script runs is found among its processes. Its own word, which decides its state, does not hide it.
+        Seed("wrapped", "bash", longLived: true, () => [new(1, 0, "bash", []), new(2, 1, "claude", ["claude"])], says: "working");
+        Seed("unread", "bash", longLived: true, () => []);
         rig.Handler.SeedProcessForTest(NewProcess("mine", "htop", new KillablePty()));
 
         foreach (var method in new[] { "process.unplaced", "process.listActivity" })
@@ -1233,6 +1236,8 @@ public class PaneRpcTests
             Assert.True(rows["feed"], method);
             Assert.False(rows["agent"], method);
             Assert.False(rows["build"], method);
+            Assert.False(rows["wrapped"], method);
+            Assert.False(rows["unread"], method);
             Assert.False(rows["mine"], method);
         }
 
@@ -1240,21 +1245,24 @@ public class PaneRpcTests
         Assert.Equal(("feed", "running"), (listed.ProcessId, listed.State));
 
         // Nothing else shows it, so its failure is said; that of the others is theirs to say.
-        var failed = new List<(string, int)>();
-        rig.Handler.UndeclaredFailed = (_, command, code) => failed.Add((command, code));
+        var failed = new List<(string, int?)>();
+        rig.Handler.UndeclaredFailed = (_, command, code) => failed.Add((string.Join(' ', command), code));
         foreach (var id in new[] { "feed", "agent", "build", "mine" }) rig.Handler.OnProcessExited("sm-7", id, 3);
-        Assert.Equal([("feed", 3)], failed);
+        Assert.Equal([("feed --watch", 3)], failed);
         Seed("quiet", "feed", longLived: true);
         rig.Handler.OnProcessExited("sm-7", "quiet", 0);
         Seed("interrupted", "feed", longLived: true);
         rig.Handler.OnProcessExited("sm-7", "interrupted", 130);
         Assert.Single(failed);
 
-        void Seed(string id, string command, bool longLived)
+        void Seed(string id, string command, bool longLived, Func<IReadOnlyList<AgentProcessDetector.ProcInfo>>? table = null, string? says = null)
         {
-            var process = NewProcess(id, command, new KillablePty());
+            var process = NewProcess(id, command, new KillablePty { Pid = 1 });
+            process.ProcessTable = table ?? (() => [new(1, 0, command, [])]);
+            // As with a launch under tman: what runs is not what was asked for.
             process.RelaunchSpec = BeagleTerm.SessionServer.Shutdown.OperationRelaunch.SpecOf(
-                JsonSerializer.SerializeToElement(new { command, launch = "operation", longLived }));
+                JsonSerializer.SerializeToElement(new { command, args = new[] { "--watch" }, launch = "operation", longLived }));
+            if (says is not null) process.OnOscForTest($"7501;state={says}");
             rig.Handler.SeedProcessForTest(process);
         }
     }

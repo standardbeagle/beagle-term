@@ -1188,8 +1188,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireRestartRecord(ledger);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
-        _processHandler.UndeclaredFailed = (name, command, code) => _hostNotices.Addon(name, $"{name} ended with exit code {code}",
-            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{Addons.AddonRpcHandler.CommandBlock([command])}",
+        _processHandler.UndeclaredFailed = (name, command, code) => _hostNotices.Addon(name, code is null ? $"{name} ended, and nobody saw how" : $"{name} ended with exit code {code}",
+            $"It ran in the background and is not a declared service, so nothing starts it again:\n\n{Addons.AddonRpcHandler.CommandBlock(Addons.AddonRules.ShownArgs(command))}",
             about: "ended.", prefix: Posts.HostNotices.ServiceKeyPrefix);
         _unsavedChoices.FilesAreAnothers = () => _displaced;
         _unsavedChoices.Tell = _hostNotices.ChoicesNotSaved;

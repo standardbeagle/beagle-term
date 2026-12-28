@@ -57,10 +57,13 @@ internal sealed class ServiceRpcHandler : SupervisedRpcHandler
     {
         if (await UnsupportedAsync(client, request, ct)) return;
         var (services, problems) = await _addons!.ListAsync(ct).ConfigureAwait(false);
+        // Every request, and a client's row, goes by the name: one that is taken gets its terminal's id behind it.
+        var names = services.Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var undeclared = _sources.Undeclared().Select(v => names.Add(v.Name) ? v : v with { Name = $"{v.Name} ({v.ProcessId})" });
         await client.ReplyAsync(request, new
         {
             // Those without an entry last: they are listed, and nothing here starts them again.
-            services = services.Select(Wire).Concat(_sources.Undeclared().Select(v => Wire(v, NobodyWord))).ToArray(),
+            services = services.Select(Wire).Concat(undeclared.Select(v => Wire(v, NobodyWord))).ToArray(),
             problems,
             path = _addons.ConfigPath,
             host = Posts.PostRpcHandler.HostName(),

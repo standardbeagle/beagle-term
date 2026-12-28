@@ -12,7 +12,7 @@ import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { whileInUse } from './page-use';
 import { hostLabelOf } from '$lib/utils/host-name';
-import { parseServices, serviceId, sortServices, type ServiceRow } from '$lib/utils/services';
+import { parseServices, sortServices, type ServiceRow } from '$lib/utils/services';
 
 export const SERVICES_POLL_MS = 15_000;
 const LOCAL_HOST = 'local';
@@ -46,7 +46,7 @@ function createServices() {
     // It went while it was asked.
     if (host !== LOCAL_HOST && !hostLinks.all.some((l) => l.connectionKey === host)) return;
     const rows = r.ok ? parseServices(r.value.services) : [];
-    byHost = { ...byHost, [host]: rows.map((s) => ({ ...s, key: `${host}/${serviceId(s)}`, host, hostLabel: label })) };
+    byHost = { ...byHost, [host]: rows.map((s) => ({ ...s, key: `${host}/${s.name}`, host, hostLabel: label })) };
     flushSync();
   }
 

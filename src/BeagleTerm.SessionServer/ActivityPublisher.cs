@@ -383,7 +383,7 @@ internal sealed class ActivityPublisher : IDisposable
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
-                var outcome = TrackTurn(id, verdict, now, process.IsService);
+                var outcome = TrackTurn(id, verdict, now, process.StaysOn);
                 // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
                 var attention = _waits.Observe(id, verdict, answers, now);
                 // How the terminal's time goes, by state, for the project view (ActivityLedger).

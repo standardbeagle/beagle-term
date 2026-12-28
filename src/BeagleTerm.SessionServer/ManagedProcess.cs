@@ -1666,6 +1666,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <inheritdoc cref="CurrentActivity(DateTime)"/>
     internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow, out ActivityChanges changes)
     {
+        // Also when its own word decides below: whether an agent runs in it decides where it is listed (StaysOn).
+        if (StartedToStayOn && Model.State != ProcessModelState.Exited) EffectiveProgram(utcNow);
         long reading;
         lock (_activityLock)
         {
@@ -3315,10 +3317,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// Every surface lists it with the services, in their one quiet line, until it waits for the user: a declared service, or a
-    /// program started to stay on (<c>bctl op start --service</c>) that has no entry. Never an agent, which is work to follow.
+    /// program started to stay on (<c>bctl op start --service</c>) that has no entry. Never an agent, which is work to follow, nor
+    /// one of which nobody knows yet whether an agent runs in it.
     /// Read after <see cref="CurrentActivity"/>, which refreshes the agent lookup.
     /// </summary>
-    internal bool StaysOn => IsService || StartedToStayOn && DetectedAgent is null;
+    internal bool StaysOn => IsService || StartedToStayOn && AgentLookedUp && DetectedAgent is null;
 
     private bool StartedToStayOn => RelaunchSpec is { ValueKind: JsonValueKind.Object } spec
         && spec.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True;

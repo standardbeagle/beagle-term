@@ -2672,7 +2672,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
             stopped: exiting is { Stopped: true }, unknownExit: exitCodeKnown ? null : exiting?.UnknownExitCause);
         int? code = exitCodeKnown || neverRan ? exitCode : null;
-        TellIfUndeclaredFailed(exiting, neverRan || lostWithHost ? null : code, outcome);
+        TellIfUndeclaredFailed(exiting, lostWithHost ? null : code, outcome);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);

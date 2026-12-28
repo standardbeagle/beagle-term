@@ -233,8 +233,8 @@ internal sealed partial class ProcessRpcHandler
         bool Goes(string tag) => tag.StartsWith(OutsideServiceTagPrefix, StringComparison.Ordinal) && gone(tag);
     }
 
-    /// <summary>One of <see cref="UndeclaredServices"/> failed: its name, its command and its exit code.</summary>
-    internal Action<string, string, int>? UndeclaredFailed { get; set; }
+    /// <summary>One of <see cref="UndeclaredServices"/> failed: its name, its command and its exit code, null when nobody saw how it ended.</summary>
+    internal Action<string, IReadOnlyList<string>, int?>? UndeclaredFailed { get; set; }
 
     /// <summary>
     /// The services' line is the only place that showed it, so its failure is said, as that of a service nothing starts again.
@@ -242,9 +242,9 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     private void TellIfUndeclaredFailed(ManagedProcess? process, int? exitCode, RunOutcome outcome)
     {
-        if (exitCode is not { } code || code == 0 || outcome.Outcome == RunOutcome.Cancelled
-            || process is not { StaysOn: true, IsService: false, Stopped: false }) return;
-        try { UndeclaredFailed?.Invoke(TerminalNameOf(process).Name, process.Model.Command, code); }
+        if (exitCode == 0 || outcome.Outcome == RunOutcome.Cancelled || process is not { StaysOn: true, IsService: false, Stopped: false, NeverRan: false }) return;
+        var command = AskedCommandOf(process);
+        try { UndeclaredFailed?.Invoke(TerminalNameOf(process).Name, command is { } c ? [c.Command, .. c.Args] : [process.Model.Command], exitCode); }
         catch (Exception ex) { ServerLog.Log($"process.exited: the failure of {process.Model.Id} was not said: {ex.GetType().Name}"); }
     }
 
@@ -258,7 +258,7 @@ internal sealed partial class ProcessRpcHandler
             p.CurrentActivity(now); // looks its agent up
             return p.StaysOn;
         }).OrderBy(p => p.Model.StartedAt).Select(p => new Addons.AddonView(TerminalNameOf(p).Name,
-            OperationCommandOf(p.Id)?.Command ?? p.Model.Command,
+            AskedCommandOf(p)?.Command ?? p.Model.Command,
             Posts.PostRpcHandler.HostName(), Enabled: true, Service: false, Addons.AddonStates.Running, p.Id,
             new DateTimeOffset(DateTime.SpecifyKind(p.Model.StartedAt, DateTimeKind.Utc)), RetryAt: null, LastError: null, LastErrorAt: null,
             LastOutput: null, RecentCrashes: 0, Says: Addons.DaemonAddonHost.WordOf(p))).ToList();
@@ -268,9 +268,12 @@ internal sealed partial class ProcessRpcHandler
     /// The program an operation's terminal was started to run, as it was asked (<c>bctl op start -- prog args</c>, before any
     /// booking wrapped it); null for a terminal that is not an operation. What Settings > Add-ons offers to keep running.
     /// </summary>
-    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId)
+    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId) =>
+        TryGetLiveProcess(processId, out var managed) ? AskedCommandOf(managed) : null;
+
+    private static (string Command, IReadOnlyList<string> Args)? AskedCommandOf(ManagedProcess managed)
     {
-        if (!TryGetLiveProcess(processId, out var managed) || managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
+        if (managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
             || !spec.TryGetProperty("command", out var c) || c.GetString() is not { Length: > 0 } command) return null;
         var args = spec.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Array
             ? a.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString()! : x.GetRawText()).ToList() : [];

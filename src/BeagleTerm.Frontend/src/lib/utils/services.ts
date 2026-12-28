@@ -135,9 +135,6 @@ export function serviceActions(s: ServiceRow): ('start' | 'restart' | 'stop')[] 
   return s.enabled ? ['restart', 'stop'] : ['start'];
 }
 
-/** What a list tells it by: names are unique among a host's entries only. */
-export const serviceId = (s: ServiceRow): string => (s.declared ? s.name : `${s.name}/${s.processId}`);
-
 export function sortServices<T extends ServiceRow>(rows: readonly T[]): T[] {
   return [...rows].sort((a, b) => Number(inTrouble(b)) - Number(inTrouble(a)) || a.name.localeCompare(b.name));
 }

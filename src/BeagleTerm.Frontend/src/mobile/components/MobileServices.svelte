@@ -7,7 +7,7 @@
   import { onMount, untrack } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, serviceId, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
+  import { inTrouble, lastStartWords, parseServices, recycleWords, serviceActions, servicesLine, serviceWords, sortServices, type ServiceRow } from '$lib/utils/services';
   import type { MobileTransport } from '../transport';
   import BottomSheet from './BottomSheet.svelte';
 
@@ -59,7 +59,7 @@
         mine.again = false;
         const r = await transport.request<{ services?: unknown }>('service:list', to(host));
         // Could not ask is not "has none"; a computer from before services has never answered.
-        if (r.ok && !gone) byHost = { ...byHost, [key]: parseServices(r.value.services).map((s) => ({ ...s, uid: `${key}/${serviceId(s)}`, host })) };
+        if (r.ok && !gone) byHost = { ...byHost, [key]: parseServices(r.value.services).map((s) => ({ ...s, uid: `${key}/${s.name}`, host })) };
       } while (mine.again && !gone);
     })().finally(() => reading.delete(key));
     return mine.done;
