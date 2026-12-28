@@ -95,6 +95,13 @@ internal sealed partial class ProcessRpcHandler
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             var cwd = resume.Cwd ?? terminal.LaunchCwd ?? sm.Cwd;
 
+            // Nobody else may start on it between the end of the one CLI and the start of the other.
+            if (TakeConversation(sessionId!, out var start) is { } taken)
+            {
+                await RefuseHandoverAsync(client, request, ClaudeTerminalToChat.Refusals.Busy, taken, ct);
+                return;
+            }
+            using var reserved = start;
             if (!await EndTerminalClaudeAsync(ownerPid, ct))
             {
                 await RefuseHandoverAsync(client, request, ClaudeTerminalToChat.Refusals.StopTimedOut,
