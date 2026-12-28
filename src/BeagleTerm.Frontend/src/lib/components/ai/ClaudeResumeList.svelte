@@ -90,6 +90,8 @@
 
   async function open(id: string, folder?: ResumeFolder) {
     if (opening) return;
+    // The pressed button is disabled now and would drop the focus out of the list, and Escape with it.
+    dialog.focus();
     opening = { id, copy: folder === 'copy' };
     failure = null;
     if (folder === undefined || gone?.id !== id) gone = null;
@@ -97,6 +99,7 @@
     if (!outcome.ok) {
       opening = null;
       failure = { id, message: outcome.error.message };
+      await backTo(id);
       return;
     }
     const answer = outcome.value;
@@ -118,8 +121,16 @@
       ? await onShow({ processId: answer.processId, sessionManagerId: answer.sessionManagerId ?? undefined, state: answer.state, title: titleOf(id) })
       : 'This conversation is just being opened somewhere else. Try again in a moment.';
     opening = null;
-    if (why) failure = { id, message: why };
-    else if (!closed) onClose();
+    if (why) {
+      failure = { id, message: why };
+      await backTo(id);
+    } else if (!closed) onClose();
+  }
+
+  /** The keyboard goes on at the row that was tried, unless the user is somewhere else by now. */
+  async function backTo(id: string) {
+    await tick();
+    if (!closed && document.activeElement === dialog) (dialog.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] .row`) ?? search).focus();
   }
 
   const STATES: Record<ConversationState, string> = {

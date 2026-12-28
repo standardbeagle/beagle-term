@@ -84,6 +84,20 @@ describe('ClaudeResumeList', () => {
     expect(rowOf(A).querySelector<HTMLButtonElement>('.row')!.disabled).toBe(false);
   });
 
+  it('keeps the keyboard while it opens one and after a refusal, so Escape closes it', async () => {
+    let refuse = (_: Error) => {};
+    resume = () => new Promise((_, no) => { refuse = no; });
+    await render();
+    rowOf(A).querySelector<HTMLElement>('.row')!.focus();
+    await press(rowOf(A).querySelector('.row'));
+    expect(host.querySelector('[role="dialog"]')).toBe(document.activeElement);
+    refuse(new Error('Claude could not resume this conversation.'));
+    await settle();
+    expect(document.activeElement).toBe(rowOf(A).querySelector('.row'));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('asks where to go on when the folder is gone, and sends only what the user chose', async () => {
     resume = () => ({ status: 'folder-gone', cwd: '/home/dev/wt/x', branch: 'thread/x', canRecreate: true, project: '/home/dev/app' });
     await render();
