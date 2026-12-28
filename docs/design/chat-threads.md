@@ -184,6 +184,19 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **Undo** counts as `undone`, and the message is not judged again. `moved` counts the moves.
 - **Statewalk.** [`chat-auto-move-race`](../states/chat-auto-move-race.md): the answer against the turn's end, an edit, a move by hand and the switch; then Undo and a failed folder, each with the turn running and ended.
 
+### 4.6 Resuming an earlier conversation, as built
+
+- **Asking.** `/resume` in a `/claude` chat, or Resume on an empty one, lists the project's conversations, newest first: those of its main folder and of all its worktrees, also removed ones. Words after `/resume` search; an id goes straight to that conversation. A thread is shown under the chat it came from.
+- **Where it runs.** The session server on the conversation's host reads and starts everything, so WSL and SSH work the same (`claudeconv.list`, `process.claudeResume`). It reads only Claude's own projects folder, also a moved one, and only the start and end of each file. An older conversation can therefore be found by its title, first message, folder and branch, not by what was said in it.
+- **Resuming** opens a chat of its own with the earlier messages, in the conversation's own folder. The chat that asked stays as it is.
+- **It counts as resumed only when its CLI answers.** One that ends, stays silent or names another conversation is ended, the list stays open and says so. A fresh conversation is never shown in its place.
+- **Already open.** The window goes to the chat or terminal that has it, also on another or a detached desktop. A thread at rest is gone to as well; its next message starts it (4.3).
+- **The folder is gone.** Nothing starts until the user chose: make the worktree again if its branch still exists and is free, go on in the project's folder, or a copy. The choice is remembered for that conversation.
+- **A copy** (`--resume <id> --fork-session`) goes on in a new worktree and branch, made as a thread's (4.1), and takes one of the shared places. The original stays as it is. A later restart of the copy resumes the copy.
+- **What is remembered.** Claude's files do not say which chat a thread came from, or that a folder was chosen. The daemon keeps that beside its transcripts, one small file per conversation. If it is missing, the thread is listed without its parent.
+- **States:** [`claude-resume-list`](../states/claude-resume-list.md), driven against the daemon.
+- **Not covered.** A window's own Restart on a conversation that another chat has open is not checked, as before.
+
 ## 5. Three directions
 
 | | A · Ask first | B · Moves by itself | C · Side by side |
@@ -204,6 +217,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 5. **The judge in "Ask me" mode (built):** marks waiting messages. Counts moves, undos and misses on this machine only.
 6. **"Move by themselves"**, the off switch, and the pause after failures **(built)**.
 7. **The typing hint (built):** a switch of its own in Settings, off by default.
+8. **Resume an earlier conversation**, or a copy of it in a new worktree **(built)**.
 
 Before 6 becomes the default, read the counts from 5: at least 50 judged moves, with 9 in 10 accepted.
 
