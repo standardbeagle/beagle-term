@@ -380,7 +380,7 @@ export function barCells(p: HistoryPreview): Cell[] {
   // With a draft they are listed beside Apply, each with what becomes of it.
   if (others.length && (p.stack === null || !p.draft)) cells.push({ id: 'branches', label: 'Also on these commits', value: others.join(', '), tone: 'plain' });
   const pushed = new Set(p.rows.filter((r) => r.onRemote && r.outcome !== 'same').map((r) => commitOf(r.hash))).size;
-  if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}: would need a force push`, tone: 'warn' });
+  if (pushed) cells.push({ id: 'pushed', label: 'Already pushed', value: `${count(pushed, 'commit')}. The next push has to replace ${pushed === 1 ? 'it' : 'them'} there`, tone: 'warn' });
   return cells;
 }
 
@@ -426,6 +426,11 @@ export function layout(p: HistoryPreview, plan: Plan = p.plan): Columns {
 }
 
 export interface Columns { before: HistoryRow[]; after: ResultRow[]; joins: Join[] }
+
+/** Every commit is still its own and in its place, under its own title: beside it the branch as it is now says nothing. */
+export function isSameList({ before, after }: Columns): boolean {
+  return before.length === after.length && after.every((r, i) => r.sources.length === 1 && !r.reworded && r.sources[0].hash === before[i].hash);
+}
 
 /** The branch without any change, in the same shape, to look at in place of the result. */
 export function asItIs(p: HistoryPreview): Columns {

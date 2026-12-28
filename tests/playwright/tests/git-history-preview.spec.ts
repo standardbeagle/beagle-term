@@ -44,7 +44,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await expect(view.locator('[data-cell=conflicts]')).toContainText('At least 1');
   await expect(view.locator('[data-cell=uncommitted]')).toContainText('1 file');
   const after = view.getByRole('region', { name: 'After the rebase' });
-  await expect(after.getByRole('button')).toHaveText([
+  await expect(after.locator('[data-side]')).toHaveText([
     /Explain the filter.*depends on the conflict/s,
     /Sort the list.*Conflict in list\.txt/s,
     /Add a filter.*no conflict/s,
@@ -57,7 +57,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   // Edited: the conflicting commit goes to the bottom, then out.
   await after.getByRole('button', { name: /Sort the list/ }).click();
   await page.keyboard.press('Alt+j');
-  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Add a filter/, /Sort the list.*Conflict in list\.txt/s]);
+  await expect(after.locator('[data-side]')).toHaveText([/Explain the filter/, /Add a filter/, /Sort the list.*Conflict in list\.txt/s]);
   await page.keyboard.press('d');
   await expect(view.getByRole('heading', { name: '3 commits become 2 on top of main' })).toBeVisible();
   await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
@@ -81,7 +81,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await view.screenshot({ path: writingShot });
   await test.info().attach('rebase-message', { path: writingShot, contentType: 'image/png' });
   await page.keyboard.press('Control+Enter');
-  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list.*new message/s]);
+  await expect(after.locator('[data-side]')).toHaveText([/Explain the filter/, /Filter the list.*new message/s]);
 
   // Dragged below the other one with the mouse, and back with Undo.
   const top = (await after.getByRole('button', { name: /Explain the filter/ }).boundingBox())!;
@@ -90,9 +90,9 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await page.mouse.down();
   await page.mouse.move(bottom.x + 40, bottom.y + bottom.height - 4, { steps: 5 });
   await page.mouse.up();
-  await expect(after.getByRole('button')).toHaveText([/Filter the list/, /Explain the filter/]);
+  await expect(after.locator('[data-side]')).toHaveText([/Filter the list/, /Explain the filter/]);
   await page.keyboard.press('Control+z');
-  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list/]);
+  await expect(after.locator('[data-side]')).toHaveText([/Explain the filter/, /Filter the list/]);
 
   // Both selected with Shift; B shows the branch without the changes for as long as it is held.
   await after.getByRole('button', { name: /Explain the filter/ }).click();
@@ -103,9 +103,9 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await test.info().attach('rebase-selected', { path: selectedShot, contentType: 'image/png' });
   await page.keyboard.down('b');
   const without = view.getByRole('region', { name: 'Your branch without changes' });
-  await expect(without.getByRole('button')).toHaveText([/Explain the filter/, /Sort the list/, /Add a filter/]);
+  await expect(without.locator('[data-side]')).toHaveText([/Explain the filter/, /Sort the list/, /Add a filter/]);
   await page.keyboard.up('b');
-  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list/]);
+  await expect(after.locator('[data-side]')).toHaveText([/Explain the filter/, /Filter the list/]);
 
   // Found by a word of the message, and ready for the keys.
   await page.keyboard.press('/');
@@ -160,6 +160,14 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   // Its title asks for the fold, so the view offers it: A goes there and Enter takes it.
   await after.getByRole('button', { name: /fixup! Add a filter/ }).click();
   const suggested = view.getByRole('region', { name: 'Suggested clean-up' });
+  // Beside the commits where there is room, above them where there is not.
+  const places = async () => [(await suggested.boundingBox())!, (await after.boundingBox())!];
+  let [offer, list] = await places();
+  expect(offer.x + offer.width).toBeLessThan(list.x);
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 640, height: size.height });
+  await expect.poll(async () => { [offer, list] = await places(); return offer.y + offer.height <= list.y; }).toBe(true);
+  await page.setViewportSize(size);
   const suggestedShot = test.info().outputPath('rebase-suggested.png');
   await view.screenshot({ path: suggestedShot });
   await test.info().attach('rebase-suggested', { path: suggestedShot, contentType: 'image/png' });
@@ -173,7 +181,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await apply.click();
 
   await expect(view).toContainText('Applied to feature: 2 commits became 1. Your uncommitted changes are as you left them.');
-  await expect(view.getByRole('region', { name: 'Your branch now' }).getByRole('button')).toHaveText([/Add a filter/]);
+  await expect(after.locator('[data-side]')).toHaveText([/Add a filter/]);
   expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
   expect(files()).toBe(before);
   const shot = test.info().outputPath('rebase-applied.png');
@@ -182,7 +190,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
 
   await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
   await expect(view).toContainText('feature is back on its earlier commits.');
-  await expect(after.getByRole('button')).toHaveText([/fixup! Add a filter/, /Add a filter/]);
+  await expect(after.locator('[data-side]')).toHaveText([/fixup! Add a filter/, /Add a filter/]);
   expect(git('rev-parse', 'feature')).toBe(old);
   expect(files()).toBe(before);
 
@@ -479,7 +487,7 @@ test('A commit is split, a part of it goes into another commit, and Go back puts
   await split.getByRole('textbox').fill('Shout at the end');
   await picture('rebase-split');
   await split.getByRole('textbox').press('Control+Enter');
-  await expect(after.getByRole('button')).toHaveText([/Sort the list.*part 2 of 2/s, /Shout at the end.*part 1 of 2/s, /Add help/]);
+  await expect(after.locator('[data-side]')).toHaveText([/Sort the list.*part 2 of 2/s, /Shout at the end.*part 1 of 2/s, /Add help/]);
   await expect(view.getByRole('heading', { name: /2 commits become 3/ })).toBeVisible();
 
   // The help goes to where it belongs.
@@ -490,7 +498,7 @@ test('A commit is split, a part of it goes into another commit, and Go back puts
   await expect(view).toContainText('Move 1 change from “Sort the list” into which commit?');
   await picture('rebase-move');
   await after.getByRole('button', { name: /Add help/ }).click();
-  await expect(after.getByRole('button')).toHaveText([/Sort the list/, /Shout at the end/, /Add help.*1 folded in/s]);
+  await expect(after.locator('[data-side]')).toHaveText([/Sort the list/, /Shout at the end/, /Add help.*1 folded in/s]);
   await expect(view.locator('[data-cell=files]')).toContainText('The same as now');
   const apply = view.getByRole('button', { name: /^Apply/ });
   await expect(apply).toBeEnabled();
@@ -541,7 +549,7 @@ test('Each commit of the result is tested before Apply, and an edit keeps the re
   await view.getByLabel('Command', { exact: true }).fill('test -e packages && ! grep half list.txt');
   await view.getByRole('button', { name: 'Test 3 commits' }).click();
 
-  await expect(after.getByRole('button')).toHaveText([/Finish the sorting.*passed/s, /Sort the list.*failed/s, /Add a filter.*passed/s]);
+  await expect(after.locator('[data-side]')).toHaveText([/Finish the sorting.*passed/s, /Sort the list.*failed/s, /Add a filter.*passed/s]);
   await expect(view).toContainText('1 of 3 commits fails.');
   await after.getByRole('button', { name: /Sort the list/ }).click();
   await expect(view.locator('.detail pre').last()).toContainText('half done');
@@ -552,7 +560,7 @@ test('Each commit of the result is tested before Apply, and an edit keeps the re
   // Folded together, the commit has the files that passed: nothing has to run again.
   await after.getByRole('button', { name: /Finish the sorting/ }).click();
   await page.keyboard.press('f');
-  await expect(after.getByRole('button')).toHaveText([/Sort the list.*passed/s, /Add a filter.*passed/s]);
+  await expect(after.locator('[data-side]')).toHaveText([/Sort the list.*passed/s, /Add a filter.*passed/s]);
   await expect(view).toContainText('All 2 commits pass.');
   expect(state()).toBe(before);
 });
