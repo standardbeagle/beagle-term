@@ -101,6 +101,7 @@ tests/playwright/e2e-durations.json
 
 # State of the fake claude sign-in (claude-accounts.spec.ts)
 tests/playwright/.fake-claude/
+/ui-configs-out/
 
 # The dev server's per-launch token (scripts/start-backend.*): a secret, never committed.
 /.beagle-dev/

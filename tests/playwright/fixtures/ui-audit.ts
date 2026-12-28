@@ -155,6 +155,12 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
       }
       return false;
     };
+    /** The one button of a card, laid over all of it beside its text (DockOpen): it does the card's click and says its name. */
+    const coverButton = (card: Element) => [...card.children].find((c) => {
+      if (c.tagName !== 'BUTTON' || getComputedStyle(c).position !== 'absolute') return false;
+      const [over, whole] = [rectOf(c), rectOf(card)];
+      return over.l <= whole.l + 2 && over.t <= whole.t + 2 && over.r >= whole.r - 2 && over.b >= whole.b - 2;
+    });
     const small: { el: HTMLElement; hit: DOMRect }[] = [];
     const targets: { el: HTMLElement; hit: DOMRect }[] = [];
     for (const el of controls) {
@@ -200,7 +206,9 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
       if (near) report('small-target', el, `${Math.round(hit.width)}x${Math.round(hit.height)}px, next to ${name(near.el)}`);
     }
     for (const el of all<HTMLElement>('*')) {
-      if (getComputedStyle(el).cursor !== 'pointer' || el.closest(`${CONTROL}, label, [tabindex], ${ROVING}`)) continue;
+      // tabindex -1 is no way in for the keyboard: a list or a panel has it only to take the focus itself.
+      if (getComputedStyle(el).cursor !== 'pointer' || el.closest(`${CONTROL}, label, [tabindex]:not([tabindex="-1"]), [data-no-tab], ${ROVING}`)) continue;
+      if (roves(el) || coverButton(el)) continue;
       if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
       if (el.querySelector('.xterm textarea')) continue; // a click on a terminal's frame puts the keys in it, as Tab does
       report('mouse-only', el, 'a pointer cursor and no focusable control');
@@ -236,13 +244,7 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
           let ok = false;
           for (let i = 0, n: Element | null = el; i < 4 && n; i++, n = n.parentElement) {
             ok ||= holds(n.getAttribute('title')) || holds(n.getAttribute('aria-label'));
-            // A card whose one button is laid over all of it, beside its text (DockOpen): that button says the name.
-            const card = rectOf(n);
-            ok ||= [...n.children].some((c) => {
-              if (c.tagName !== 'BUTTON' || getComputedStyle(c).position !== 'absolute' || !holds(c.getAttribute('aria-label'))) return false;
-              const over = rectOf(c);
-              return over.l <= card.l + 2 && over.t <= card.t + 2 && over.r >= card.r - 2 && over.b >= card.b - 2;
-            });
+            ok ||= holds(coverButton(n)?.getAttribute('aria-label') ?? null);
           }
           if (!ok) report('no-full-text', el, lost);
         } else report('text-cut', el, lost);

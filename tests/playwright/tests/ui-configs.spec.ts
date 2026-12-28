@@ -26,6 +26,7 @@ import { join, resolve } from 'node:path';
 import { addDesktop, closeAllSessions, isWindows, openConnectionPicker, statusMenu, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { runLeader } from '../fixtures/leader';
+import { putAllAway } from '../fixtures/questions';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { auditUi, type UiFault } from '../fixtures/ui-audit';
 
@@ -533,6 +534,13 @@ test.describe('ui configurations', () => {
     temp?.dispose();
   });
 
+  /** Posts outlive their terminals and `closeAllSessions`: put away while a host is there to take it. */
+  async function putPostsAway(browser: Browser, baseURL: string | undefined, url: string): Promise<void> {
+    const page = await openWindow(browser, baseURL, { viewport: size(1600, 1000) }, url);
+    await putAllAway(page);
+    await page.close();
+  }
+
   /** Names the desktop in front, starts `commands` in its console, and docks `docked` as terminals of its own. */
   async function fill(page: Page, desktopName: string, commands: string[], docked: { command: string; name: string }[] = []): Promise<void> {
     await withStore(page, DESKTOP, (m, n) => m.desktopStore.renameDesktop(m.desktopStore.activeDesktopId, n), desktopName);
@@ -654,12 +662,14 @@ test.describe('ui configurations', () => {
       });
       await context.close();
     }
+    await putPostsAway(browser, baseURL, '/');
     settle('work', found, notes);
   });
 
   test('a first run: nothing set up, nothing connected', async ({ browser, baseURL }) => {
     const found: Found[] = [];
     const notes: string[] = [];
+    await putPostsAway(browser, baseURL, '/?auto-session'); // also what a spec before this file left
     await closeAllSessions();
     for (const c of CONFIGS.filter((x) => x.screens !== 'main')) {
       const page = await newWindow(browser, baseURL, c.context);
