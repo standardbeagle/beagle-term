@@ -47,7 +47,11 @@ internal static class HistoryTestProblem
 internal sealed class HistoryTestChangedException : Exception;
 
 /// <summary>What a run is about. A later version has a higher number.</summary>
-internal sealed record HistoryTestDraft(string OntoHash, long Version);
+internal sealed record HistoryTestDraft(string OntoHash, long Version)
+{
+    /// <summary>A proposal's: no version of the user's own draft takes commits out of it.</summary>
+    public static HistoryTestDraft Nobodys(string ontoHash) => new(ontoHash, long.MaxValue);
+}
 
 /// <summary>
 /// Runs a command on every commit of a draft, one after the other, and keeps what it said.
@@ -117,6 +121,13 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
     public HistoryTestRun? RunOf(string cwd, string? branch)
     {
         lock (_gate) return _runs.TryGetValue((cwd, branch ?? ""), out var work) ? work.Run : null;
+    }
+
+    /// <summary>The runs that go on in this worktree for other branches: it may have been switched since.</summary>
+    public IReadOnlyList<(string Branch, HistoryTestCommand Command)> Others(string cwd, string? branch)
+    {
+        lock (_gate) return [.. _runs.Where(r => r.Key.Cwd == cwd && r.Key.Branch != (branch ?? "") && r.Value.Run.Phase != HistoryTestPhase.Done)
+            .Select(r => (r.Key.Branch, r.Value.Run.Command))];
     }
 
     public IReadOnlyList<HistoryTestResult> Results(string cwd, HistoryTestCommand command, IEnumerable<string> trees)
@@ -294,7 +305,7 @@ internal sealed class HistoryTestRuns(string place, IHistoryTestHost host, TimeP
     private sealed class NotStartedException(string message) : Exception(message);
 
     /// <summary>A command that could not run said nothing about the files: it is worth another try.</summary>
-    private static bool IsKnown(HistoryTestResult? result) => result?.Outcome.Outcome is RunOutcome.Passed or RunOutcome.FailedVerdict;
+    internal static bool IsKnown(HistoryTestResult? result) => result?.Outcome.Outcome is RunOutcome.Passed or RunOutcome.FailedVerdict;
 
     /// <summary>Short, because Windows programs often take no path of over 260 characters.</summary>
     private static string ShortName() => Guid.NewGuid().ToString("N")[..8];

@@ -21,10 +21,11 @@ internal static class HistoryApplyQuestion
     /// <summary>The other branches that Allow moves too.</summary>
     public static IEnumerable<HistoryStackBranch> Along(HistoryPreview p) => (p.Stack ?? []).Where(b => b.Moves);
 
+    /// <param name="folder">The worktree: an agent can name any on this host.</param>
     /// <param name="result">The commits Apply would make.</param>
     /// <param name="ownDraft">The user has a draft of their own for this branch.</param>
     /// <returns>Null when it is too long to be shown in full.</returns>
-    public static (string Title, string Detail)? For(HistoryProposal proposal, HistoryPreview p, HistoryResult result, string? terminal, bool ownDraft)
+    public static (string Title, string Detail)? For(string folder, HistoryProposal proposal, HistoryPreview p, HistoryResult result, string? terminal, bool ownDraft)
     {
         var rows = p.Rows.ToDictionary(r => r.Hash, StringComparer.Ordinal);
         var same = p.Rows.Where(r => r.Outcome == HistoryRowOutcome.Same).ToList();
@@ -32,7 +33,7 @@ internal static class HistoryApplyQuestion
         var text = new StringBuilder();
 
         text.Append("An agent wants to rewrite a branch, as it proposed:\n\n")
-            .Append(Fenced("proposal", $"terminal: {Line(terminal ?? "(no name)")}\nbranch:   {Line(p.Branch ?? "?")}\nproposal: {Line(proposal.Summary.Title)}")).Append('\n')
+            .Append(Whose(folder, proposal, p, terminal)).Append('\n')
             .Append($"**{Count(p.CommitCount, "commit")} become{(p.CommitCount == 1 ? "s" : "")} {after}.** ")
             .Append(p.FileCount == 0 ? "Final files: the same.\n\n" : $"Final files: {Count(p.FileCount, "file")} different.\n\n");
         if (p.NewOnBase > 0)
@@ -95,6 +96,37 @@ internal static class HistoryApplyQuestion
         var branch = Line(p.Branch ?? "?");
         return ($"Apply the proposed history to {(branch.Length > MaxTitleBranch ? branch[..MaxTitleBranch] + "\u2026" : branch)}?", detail);
     }
+
+    /// <summary>What the user reads before an agent's command runs on the commits of its proposal: the commands in full, as a shell gets them.</summary>
+    /// <param name="known">So many commits have a result for these commands, and are left out.</param>
+    public static (string Title, string Detail) ForTest(string folder, HistoryProposal proposal, HistoryPreview p, HistoryResult result,
+        HistoryTests.HistoryTestCommand command, string? terminal, int known)
+    {
+        var text = new StringBuilder("An agent wants to run a command on every commit of the history it proposed:\n\n")
+            .Append(Fenced("command", Line(command.Command))).Append('\n');
+        if (command.First is { } first) text.Append("Once before that:\n\n").Append(Fenced("command", Line(first))).Append('\n');
+        text.Append(Whose(folder, proposal, p, terminal)).Append('\n');
+
+        string[] commits = [.. result.Kept.Select(c => $"{c.Hash[..7]} {Short(c.Subject)}"),
+            .. result.Commits.Select(c => $"new     {Short(c.Message.Split('\n')[0])}")];
+        text.Append("The commits, oldest first:\n\n").Append(Fenced("commits", Some(commits))).Append('\n');
+        if (known > 0) text.Append($"{Count(known, "commit")} of them {(known == 1 ? "has" : "have")} a result for this already and {(known == 1 ? "is" : "are")} left out.\n\n");
+        string[] written = [.. p.Rows.SelectMany(r => r.Answered).Where(a => a.Take == HistoryAnswer.Written).Select(a => Line(a.Path)).Distinct(StringComparer.Ordinal)];
+        if (written.Length > 0)
+            text.Append("**The agent wrote these files itself**, to answer conflicts. The history view shows what is in them:\n\n")
+                .Append(Fenced("files", Some(written))).Append('\n');
+        text.Append("The commits are put in a folder of their own, and BeagleTerm leaves your branch and files as they are. The command itself can do ")
+            .Append("whatever a command of yours can. You can stop it in the history view of this repository.");
+        return ($"Test {Count(p.ResultCommits!.Count - known, "commit")} of a proposed history?", text.ToString());
+    }
+
+    private static string Whose(string folder, HistoryProposal proposal, HistoryPreview p, string? terminal) =>
+        Fenced("proposal", $"terminal: {Line(terminal ?? "(no name)")}\nfolder:   {Line(folder)}\nbranch:   {Line(p.Branch ?? "?")}\nproposal: {Line(proposal.Summary.Title)}");
+
+    private static string Some(string[] lines) =>
+        string.Join('\n', lines.Take(MaxFiles)) + (lines.Length > MaxFiles ? $"\nand {lines.Length - MaxFiles} more" : "");
+
+    private static string Short(string subject) => Line(subject.Length > 120 ? subject[..120] + "\u2026" : subject);
 
     private static string Becomes(HistoryStackBranch b)
     {

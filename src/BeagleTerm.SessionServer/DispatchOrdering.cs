@@ -524,7 +524,7 @@ internal static class DispatchOrdering
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
             // A draft edit names the version it was made on, which decides the order.
             G.HistoryPreview, G.HistoryChanges, G.HistoryTry, G.HistoryPropose, G.HistorySettle, G.HistoryEdit, G.HistoryGoTo, G.HistoryRestorePoints,
-            G.HistoryTest, G.HistoryTestStop, G.HistoryTestResults);
+            G.HistoryTest, G.HistoryRequestTest, G.HistoryTestStop, G.HistoryTestResults);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -656,8 +656,9 @@ internal static class DispatchOrdering
     /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
     /// (a message, a surface's answer): it would be lost between the two. <see cref="G.HistoryRequestApply"/> waits for the
     /// user, and a question nobody waits for must go; once it is allowed, the Apply no longer looks at the connection.
+    /// <see cref="G.HistoryRequestTest"/> is the same.
     /// </summary>
-    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply;
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity" or G.HistoryRequestApply or G.HistoryRequestTest;
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

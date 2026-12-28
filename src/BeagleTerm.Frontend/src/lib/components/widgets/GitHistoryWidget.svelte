@@ -23,6 +23,7 @@
   import HistoryQuestion from './HistoryQuestion.svelte';
   import HistorySplit from './HistorySplit.svelte';
   import HistoryTest from './HistoryTest.svelte';
+  import HistoryTestRuns from './HistoryTestRuns.svelte';
   import { markText, Tester } from './history-test.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
@@ -90,7 +91,8 @@
     return key ? `${key} ${target.repoPath}` : null;
   });
   /** What is on screen is the draft as it is now, so that a mark stands beside the commit it is about. */
-  const showsTests = $derived(!!preview?.draft && preview.canTest && !!preview.resultCommits?.length && !peeking && !draft.updating);
+  const canTest = $derived(!!preview?.draft && !preview.refusal && preview.canTest && !!preview.resultCommits?.length);
+  const showsTests = $derived(canTest && !peeking && !draft.updating);
   const markOf = (row: ResultRow) => (showsTests ? tester.markOf(row) : null);
   /** A commit that did not pass is never inside a line of many. */
   const fails = (hash: string): boolean => {
@@ -859,6 +861,7 @@
       onSelect={(hash) => { selected = order.find((h) => h === hash || commitOf(h) === hash) ?? hash; anchor = null; }}
     />
   {/if}
+  <HistoryTestRuns {tester} {connected} branch={preview?.branch ?? null} shown={canTest} />
   {#if !preview}
     <div class="empty">{!connected ? 'Reconnect this panel to see the result.' : failed ? 'Could not work out the result.' : 'Working out the result…'}</div>
   {:else if preview.refusal}
@@ -897,7 +900,7 @@
         />
         </div>
       {/if}
-      {#if preview.draft && preview.canTest && preview.resultCommits?.length}
+      {#if canTest}
         <HistoryTest {tester} {connected} busy={loading || pending || draft.updating} />
       {/if}
       {#if preview.draft}

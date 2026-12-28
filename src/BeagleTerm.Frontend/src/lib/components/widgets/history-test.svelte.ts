@@ -56,6 +56,8 @@ export class Tester {
   working = $state(false);
   error = $state<string | null>(null);
   run = $state.raw<TestRun | null>(null);
+  /** Runs in this worktree for a branch it is no longer on. */
+  others = $state.raw<{ branch: string; command: string }[]>([]);
   private results = $state.raw<ReadonlyMap<string, TestResult>>(new Map());
   /** The command that the results on screen are of. */
   private about = $state.raw<TestCommand | null>(null);
@@ -72,6 +74,8 @@ export class Tester {
 
   /** A run is on its way, also one for another command, from another window. */
   readonly active = $derived(this.run !== null && this.run.phase !== 'done');
+  /** Something goes on here that has to be asked about again. */
+  readonly busy = $derived(this.active || this.others.length > 0);
   readonly stopping = $derived(this.run?.phase === 'stopping');
   /** The results are of what stands in the fields. Else none is shown: it would read as one of the new command. */
   readonly current = $derived(this.about !== null && same(this.about, this.typed));
@@ -136,7 +140,8 @@ export class Tester {
   async read(): Promise<void> {
     const about = this.about;
     const branch = this.preview()?.branch;
-    if (!this.trees.length) return;
+    // Also without commits to test: an agent's run can go on while the user's own draft has none, and has to be stopped here.
+    if (!this.preview()?.canTest) return;
     const mine = ++this.asked;
     this.reading++;
     const outcome = await this.client().call<Record<string, unknown>>('git:historyTestResults', {
@@ -146,13 +151,15 @@ export class Tester {
     if (mine !== this.asked) return;
     if (!outcome.ok) {
       // While a run goes on it is asked again anyway.
-      if (outcome.error.code === 'aborted' || this.active || this.retried) return;
+      if (outcome.error.code === 'aborted' || this.busy || this.retried) return;
       this.retried = true;
       setTimeout(() => this.poll(), 3000);
       return;
     }
     this.retried = false;
     this.run = extractRun(outcome.value.run);
+    this.others = (Array.isArray(outcome.value.others) ? outcome.value.others : [])
+      .map((o: Record<string, unknown>) => ({ branch: str(o.branch), command: str(o.command) }));
     if (!about && this.run) this.take({ command: this.run.command, first: this.run.first });
     this.results = new Map((Array.isArray(outcome.value.results) ? outcome.value.results : []).flatMap((r: Record<string, unknown>) => {
       const read = parseRunOutcome(r);
@@ -185,11 +192,10 @@ export class Tester {
     await this.read();
   }
 
-  async stop(): Promise<void> {
-    if (this.working || !this.active) return;
+  async stop(branch = this.preview()?.branch ?? ''): Promise<void> {
+    if (this.working || !this.busy) return;
     this.working = true;
     this.error = null;
-    const branch = this.preview()?.branch;
     const outcome = await this.client().call('git:historyTestStop', branch ? { branch } : {});
     this.working = false;
     if (!outcome.ok) this.fail(outcome.error);

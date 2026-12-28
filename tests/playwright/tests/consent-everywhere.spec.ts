@@ -85,6 +85,9 @@ test('a question from an ignored terminal on another desktop is answered where t
     await expect(dialog, 'the question is not shown on this desktop').toBeVisible({ timeout: 45_000 });
     await expect(dialog).toContainText(name('deny'));
     await expect(dialog.locator('pre code').filter({ hasText: 'Start-Sleep 3600' }).first()).toBeVisible({ timeout: 30_000 });
+    // What the user allows is never cut off at the edge.
+    await expect(dialog.locator('pre code').first()).toHaveCSS('white-space-collapse', 'preserve');
+    await expect(dialog.locator('pre code').first()).toHaveCSS('text-wrap-mode', 'wrap');
     await expect.poll(() => said('deny'), { message: 'the command does not say that it waits' }).toContain('Waiting for the user to answer');
     await shoot('1-asked-on-another-desktop');
     await dialog.getByTestId('consent-deny').click();

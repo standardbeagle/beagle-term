@@ -141,6 +141,8 @@ public static class GitCapabilityMethods
     /// <summary>Runs a command on every commit of the result on screen, in a folder apart from the repository.</summary>
     public const string HistoryTest = "git.history.test";
     public const string HistoryTestStop = "git.history.teststop";
+    /// <summary>An agent asks the user, on its terminal, for such a run on the commits of its proposal.</summary>
+    public const string HistoryRequestTest = "git.history.requesttest";
     /// <summary>What such a run found, and where it is now.</summary>
     public const string HistoryTestResults = "git.history.testresults";
     public const string HistoryRestorePoints = "git.history.restorepoints";

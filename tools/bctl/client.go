@@ -92,7 +92,7 @@ var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "oper
 // git.history.propose and .requestapply say which terminal a proposed rebase comes from, where the user is asked; notice.* proves its poster the same way (notice_cli.go); browser.watch passes its caller to the window
 // as window.call does (browser_watch.go).
 func init() {
-	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply")
+	callerTokenMethods = append(callerTokenMethods, "notice.", "browser.", "git.history.propose", "git.history.requestapply", "git.history.requesttest")
 }
 
 func wantsCallerToken(method string) bool {

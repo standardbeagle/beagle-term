@@ -22,7 +22,7 @@ public sealed record HistoryProposal(
 /// <param name="Reasons">Only with <paramref name="Shown"/>.</param>
 public sealed record HistoryProposalOffer(HistoryProposalSummary Summary, bool Current, bool Shown, IReadOnlyList<HistoryReason>? Reasons);
 
-/// <summary>Why a proposal was not applied for an agent, beside what <see cref="HistoryApplyRefusal"/> names.</summary>
+/// <summary>Why a proposal was not applied, or its commits not tested, for an agent, beside what <see cref="HistoryApplyRefusal"/> names.</summary>
 public static class HistoryRequestRefusal
 {
     public const string Declined = "declined";
@@ -37,4 +37,6 @@ public static class HistoryRequestRefusal
     public const string ProposalGone = "proposal-gone";
     /// <summary>The question could not show everything it is about.</summary>
     public const string TooLongToAsk = "too-long-to-ask";
+    /// <summary>One test of this branch's commits runs already.</summary>
+    public const string TestRunning = "test-running";
 }

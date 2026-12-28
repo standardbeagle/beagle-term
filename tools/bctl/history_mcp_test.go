@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHistoryDraftSendsWhatWasGiven_AndNothingElse(t *testing.T) {
@@ -89,6 +90,51 @@ func TestHistoryApplyIsAskedOnTheTerminalItComesFrom(t *testing.T) {
 		}
 	}
 	t.Fatal("no history_apply")
+}
+
+func TestHistoryTestSendsTheCommandsAsGiven_AndIsAskedOnItsTerminal(t *testing.T) {
+	got, err := historyTestPlan(map[string]any{"path": "/repo", "command": "npm test", "first": "npm ci", "steps": "x"})
+	if want := map[string]any{"cwd": "/repo", "command": "npm test", "first": "npm ci"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, _ := historyTestPlan(map[string]any{"path": "/repo", "command": "npm test"}); got["first"] != nil {
+		t.Fatalf("got %v", got)
+	}
+	if !wantsCallerToken("git.history.requesttest") || wantsCallerToken("git.history.test") || wantsCallerToken("git.history.testresults") {
+		t.Fatal("only the question is asked on the agent's terminal")
+	}
+}
+
+type phases struct {
+	left  []string
+	calls int
+}
+
+func (p *phases) Call(string, any) (json.RawMessage, error) {
+	now := p.left[min(p.calls, len(p.left)-1)]
+	p.calls++
+	return json.RawMessage(now), nil
+}
+
+func TestHistoryTestResultsWaitsForTheEndOfTheRun(t *testing.T) {
+	running, done := `{"run":{"phase":"running"},"results":[]}`, `{"run":{"phase":"done"},"results":[]}`
+	never := make(chan struct{})
+	host := &phases{left: []string{running, running, done}}
+	if out, err := historyTestResults(host, nil, time.Hour, time.Millisecond, never); err != nil || out != done || host.calls != 3 {
+		t.Fatalf("got %v, %v after %d calls", out, err, host.calls)
+	}
+	for name, first := range map[string]string{"not asked to wait": running, "no run": `{"results":[]}`} {
+		host = &phases{left: []string{first}}
+		if out, err := historyTestResults(host, nil, 0, time.Millisecond, never); err != nil || out != first || host.calls != 1 {
+			t.Fatalf("%s: got %v, %v after %d calls", name, out, err, host.calls)
+		}
+	}
+	gone := make(chan struct{})
+	close(gone)
+	host = &phases{left: []string{running}}
+	if out, err := historyTestResults(host, nil, 2*time.Hour, time.Hour, gone); err != nil || out != running || host.calls != 1 {
+		t.Fatalf("an agent that leaves: got %v, %v after %d calls", out, err, host.calls)
+	}
 }
 
 // A cancelled call, or an agent that leaves, must close the connection: that is what takes the question back.

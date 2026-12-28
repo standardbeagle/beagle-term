@@ -18,6 +18,8 @@ public sealed record HistoryTryResult
     public IReadOnlyList<HistoryPreviewRow>? Rows { get; init; }
     /// <summary>The commits as they would be, without those that nothing is left of.</summary>
     public IReadOnlyList<IReadOnlyList<string>>? Steps { get; init; }
+    /// <summary>The same commits by their files, to ask for test results with; null while a conflict leaves them open.</summary>
+    public IReadOnlyList<HistoryResultFiles>? ResultCommits { get; init; }
     /// <summary>A rebase would stop and ask, wherever the branch ends.</summary>
     public bool? Conflicts { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
@@ -41,6 +43,7 @@ public sealed record HistoryTryResult
         {
             Rows = p.Rows,
             Steps = [.. p.Steps.Where(s => !s.All(nothingLeft.Contains))],
+            ResultCommits = p.ResultCommits,
             Conflicts = p.Rows.Any(r => r.Outcome == HistoryRowOutcome.Conflict),
             Files = p.Files,
             FileCount = p.Files is null ? null : p.FileCount,
