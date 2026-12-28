@@ -115,13 +115,27 @@ internal sealed partial class BacklogService
         finally { _follows.Release(); }
     }
 
-    /// <summary>One project's branches, now: also after somebody merged or dropped one.</summary>
+    /// <summary>One project's branches, now: also after somebody merged or dropped one. Null: this server hands over, and does nothing about them.</summary>
     public async Task<ProjectBranches?> FollowBranchesAsync(string project, string name, CancellationToken ct)
     {
         if (Branches is not { } ledger) return null;
-        await _follows.WaitAsync(ct).ConfigureAwait(false);
-        try { return await FollowAsync(ledger, project, name, ct).ConfigureAwait(false); }
-        finally { _follows.Release(); }
+        Task<ProjectBranches> look;
+        lock (_cleanups)
+        {
+            // While another daemon takes over, that one acts on what it finds; this one only looks.
+            if (IsFrozen || _displaced) return null;
+            _cleanups.RemoveAll(t => t.IsCompleted);
+            // A freeze waits for it, and ends it.
+            _cleanups.Add(look = Task.Run(async () =>
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
+                await _follows.WaitAsync(cts.Token).ConfigureAwait(false);
+                try { return await FollowAsync(ledger, project, name, cts.Token).ConfigureAwait(false); }
+                finally { _follows.Release(); }
+            }, CancellationToken.None));
+        }
+        try { return await look.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
 
     private async Task<ProjectBranches> FollowAsync(BranchLedger ledger, string project, string name, CancellationToken ct)
@@ -133,12 +147,13 @@ internal sealed partial class BacklogService
             && await ledger.TidyAsync(project, MayGo, ct).ConfigureAwait(false) > 0)
             now = await ledger.LookAsync(project, ct).ConfigureAwait(false);
 
+        var given = ledger.Drops.List().Where(d => d.Project == project).Select(d => d.Branch).ToHashSet(StringComparer.Ordinal);
         foreach (var item in _store.List().Where(i => i.Project == project))
         {
-            Record(item, now);
+            Record(item, now, given);
             await AskToLandAsync(item, now, ct).ConfigureAwait(false);
         }
-        ForgetSettled(project, now);
+        ForgetSettled(project, now, given);
         foreach (var b in now.Leftovers.Where(b => IsOurs(b.Facts.Name)).ToList()) SettleBranch(project, name, b, byUser: false);
         // What can't be read now is not settled by that: what held the project before goes on holding it.
         Hold(project, now.Leftovers.Any() || (now.Unread && !first && _heldByBranches.Contains(project)));
@@ -148,13 +163,13 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>An item that waits to settle a branch goes with it: somebody merged or dropped that first, and no agent is sent for nothing.</summary>
-    private void ForgetSettled(string project, ProjectBranches now)
+    private void ForgetSettled(string project, ProjectBranches now, IReadOnlySet<string> given)
     {
         var left = now.NotOnMain.Select(b => b.Facts.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var item in _store.List().Where(i => i.Project == project && i.IsWaiting && i.Settles is { } s && !left.Contains(s.Branch)))
         {
             // What could not be read is not settled for that; a drop is known either way.
-            if (now.Problem is not null && !Branches!.Drops.List().Any(d => d.Project == project && d.Branch == item.Settles!.Branch)) continue;
+            if (now.Problem is not null && !given.Contains(item.Settles!.Branch)) continue;
             if (Remove(item.Id) == Outcome.Done) ServerLog.Log($"backlog: {item.Id} is not needed any more: {item.Settles!.Branch} is merged or dropped");
         }
     }
@@ -202,33 +217,39 @@ internal sealed partial class BacklogService
 
     /// <summary>Every branch an item's agents worked on here, those of its earlier starts too.</summary>
     private HashSet<string> OwnBranches(BacklogItem item) =>
-        BranchesOf(item).Concat(item.BranchTips?.Keys ?? []).Concat((item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch)).Append(item.Worktree?.Branch)
+        BranchesOf(item).Concat(item.BranchTips?.Keys ?? []).Concat((item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch)).Append(item.Worktree?.Branch).Append(item.Settles?.Branch)
             .OfType<string>().ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// What became of an ended item's work, on the item: a plan has it watched already (<see cref="WatchAsync"/>), one without a plan learns it
     /// here. And its worktree is gone once somebody has removed it.
     /// </summary>
-    private void Record(BacklogItem item, ProjectBranches now)
+    private void Record(BacklogItem item, ProjectBranches now, IReadOnlySet<string> given)
     {
         if (item.IsActive || item.Worktree is not { } worktree) return;
         var own = OwnBranches(item);
         var left = now.NotOnMain.Any(b => own.Contains(b.Facts.Name));
+        var there = Directory.Exists(worktree.Path);
+        var gaveUp = own.Overlaps(given);
         Touch(item.Id, i =>
         {
             if (i.IsActive || i.Worktree != worktree) return i;
-            if (i.WorktreeState is not (null or "removed" or "active") && !Directory.Exists(worktree.Path)) i = i with { WorktreeState = "removed" };
+            if (i.WorktreeState is not (null or "removed" or "active") && !there) i = i with { WorktreeState = "removed" };
             if (i is not { State: BacklogStates.Finished, Plan: null }) return i;
             return i.Landing switch
             {
                 null when left => i with { Landing = BacklogLanding.Waiting },
                 // What could not be read is not on main for that.
                 BacklogLanding.Waiting when !left && now.Problem is null =>
-                    i with { Landing = Branches!.Drops.List().Any(d => own.Contains(d.Branch)) ? BacklogLanding.GivenUp : BacklogLanding.Landed },
+                    i with { Landing = gaveUp ? BacklogLanding.GivenUp : BacklogLanding.Landed },
                 _ => i,
             };
         });
     }
+
+    /// <summary>An item that settled a branch, or tried to: it stays while the branch does, or the next look would send another agent.</summary>
+    private bool StillSettles(BacklogItem item) =>
+        item.Settles is { } s && Branches?.Last(item.Project) is { } seen && (seen.Problem is not null || seen.NotOnMain.Any(b => b.Facts.Name == s.Branch));
 
     /// <summary>What an item's own branches hold that is not on main, in words; null: nothing, so the item may be forgotten.</summary>
     public async Task<string?> WorkLeftAsync(BacklogItem item, CancellationToken ct) =>
@@ -239,8 +260,9 @@ internal sealed partial class BacklogService
     {
         var left = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Branches is not { } ledger) return left;
-        foreach (var group in items.Where(i => i.Worktree is not null || i.KeptWorktrees is { Count: > 0 })
-                     .GroupBy(i => (i.Worktree ?? i.KeptWorktrees![0].Worktree).Checkout, StringComparer.Ordinal))
+        // One that settles a branch has no worktree of its own; it is what says that an agent was sent for that commit already.
+        foreach (var group in items.Select(i => (Item: i, Checkout: (i.Worktree ?? i.KeptWorktrees?.FirstOrDefault()?.Worktree)?.Checkout ?? (i.Settles is null ? null : ProjectRoot(i.Project))))
+                     .Where(i => i.Checkout is not null).GroupBy(i => i.Checkout!, i => i.Item, StringComparer.Ordinal))
         {
             var branches = group.ToDictionary(i => i.Id, OwnBranches, StringComparer.Ordinal);
             var (found, problem) = await ledger.LeftAsync(group.Key, branches.Values.SelectMany(b => b).ToHashSet(StringComparer.Ordinal), ct).ConfigureAwait(false);

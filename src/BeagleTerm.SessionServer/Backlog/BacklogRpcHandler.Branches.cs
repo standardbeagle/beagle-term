@@ -17,11 +17,12 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleBranches(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await BranchProjectAsync(client, request, ct) is not { } project) return;
-        var seen = await Service.FollowBranchesAsync(project.Key, project.Name, ct).ConfigureAwait(false);
+        var seen = await Service.FollowBranchesAsync(project.Key, project.Name, ct).ConfigureAwait(false)
+            ?? await Service.Branches!.LookAsync(project.Key, ct).ConfigureAwait(false);
         await client.ReplyAsync(request, new
         {
             project = project.Key,
-            at = seen!.At,
+            at = seen.At,
             problem = seen.Problem,
             branches = seen.NotOnMain.Select(BranchWire).ToArray(),
             dropped = Service.Branches!.Drops.List().Where(d => d.Project == project.Key).Select(DropWire).ToArray(),

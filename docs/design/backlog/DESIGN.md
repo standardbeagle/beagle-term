@@ -734,7 +734,8 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   holds new work, and waits for "Merge it" or "Drop it". A first look at an old repository would otherwise start an agent for each.
 - **Dropping** (`Branches/BranchDrops.cs`) takes a reason and the commit the caller saw. Files nobody committed are committed first.
   Then a bundle of the commits is written and verified, then the record, and only then does the branch go. While somebody has its folder open or
-  its remote does not answer, that waits for a later look. The bundle is kept for 90 days in the server's data folder; to read one
+  its remote does not answer, that waits for a later look, which checks the bundle again first. A dropped branch that somebody brings back is
+  a branch like any other. Files git ignores are not in the copy, and a folder with another repository in it can't be dropped. The bundle is kept for 90 days in the server's data folder; to read one
   back: `git fetch <bundle> <branch>`.
 - **Refused meanwhile**: `backlog.remove`, `backlog.clear` (which keeps such items and clears the rest) and closing a chat's thread.
   The refusal names the branch and both ways on. Force is no way around it.

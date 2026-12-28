@@ -87,6 +87,17 @@ public sealed class GitBacklogWorktreesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_branch_with_work_stays_when_its_worktree_went_on_to_another_one()
+    {
+        var repo = await NewRepo();
+        var tree = (await _worktrees.CreateAsync(repo, "bl_cccccccccc", CancellationToken.None))!;
+        await Git(tree.Path, "commit", "-q", "--allow-empty", "-m", "fix");
+        await Git(tree.Path, "switch", "-q", "-c", "other", tree.BaseSha);
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(tree, CancellationToken.None));
+        await Git(repo, "rev-parse", "--verify", "refs/heads/" + tree.Branch);
+    }
+
+    [Fact]
     public async Task A_name_an_earlier_worktree_or_branch_still_has_is_not_taken_again()
     {
         var repo = await NewRepo();

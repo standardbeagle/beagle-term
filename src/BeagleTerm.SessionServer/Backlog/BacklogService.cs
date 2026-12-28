@@ -319,6 +319,7 @@ internal sealed partial class BacklogService : IDisposable
     internal static readonly TimeSpan FolderRetry = TimeSpan.FromSeconds(30);
 
     internal const string FolderTakenText = "Another agent works in this folder. It is not in git, so there is no copy to work in";
+    internal const string BranchFolderTakenText = "The agent that left this branch still has its terminal open. Close it, or have it finish the work";
 
     /// <summary>Whether this host has a session to start a terminal in (the start would answer no-session otherwise).</summary>
     public Func<bool> HasSession { get; set; } = () => true;
@@ -768,7 +769,7 @@ internal sealed partial class BacklogService : IDisposable
         try
         {
             // Nothing is booked or claimed for an item that could only wait: its source would see a lease come and go.
-            if (Worktrees is not null && checkout is not null && RepoIdentityResolver.Locate(checkout) is null && Taken(checkout, next.Id))
+            if (checkout is not null && (next is { Settles: not null, Cwd: not null } || Worktrees is not null && RepoIdentityResolver.Locate(checkout) is null) && Taken(checkout, next.Id))
                 throw new BacklogFolderTakenException();
             if (Capacity is { } capacity)
             {
@@ -883,7 +884,7 @@ internal sealed partial class BacklogService : IDisposable
         }
         catch (BacklogFolderTakenException)
         {
-            result = new BacklogStartResult(null, FolderTakenText, RetryIn: FolderRetry);
+            result = new BacklogStartResult(null, next is { Settles: not null, Cwd: not null } ? BranchFolderTakenText : FolderTakenText, RetryIn: FolderRetry);
         }
         catch (BacklogWorktreeException ex)
         {
@@ -1321,7 +1322,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            var leaving = ended.Skip(MaxEnded).Where(CanBeForgotten).ToList();
+            var leaving = ended.Skip(MaxEnded).Where(i => CanBeForgotten(i) && !StillSettles(i)).ToList();
             // They stay until the file takes writes again: gone here alone, they would be imported anew.
             if (leaving.Count == 0 || _store.SaveError is not null) return;
             drop = leaving.Select(i => i.Id).ToList();

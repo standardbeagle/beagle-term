@@ -163,6 +163,38 @@ public sealed class BacklogBranchesTests : IDisposable
     }
 
     [Fact]
+    public async Task What_says_that_an_agent_was_sent_stays_as_long_as_the_branch()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        await End(s, item);
+        await Look(s, ADay);
+        await s.TickAsync(CancellationToken.None);
+        var settler = Settler(s)!;
+        await End(s, settler);
+        Assert.NotNull(await s.WorkLeftAsync(s.Store.Get(settler.Id)!, CancellationToken.None));
+        var left = Assert.Single((await Look(s)).Leftovers).Facts;
+        Assert.Equal(settler.Id, Settler(s)!.Id);
+        await s.Branches!.DropAsync(Project, left.Name, left.Tip, "not needed", "the user", null, CancellationToken.None);
+        Assert.Null(await s.WorkLeftAsync(s.Store.Get(settler.Id)!, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task While_the_agent_that_left_a_branch_has_its_terminal_open_nobody_else_starts_there_and_it_says_so()
+    {
+        using var s = await NewService();
+        await Worked(s);
+        _finished = true;
+        _time.Advance(ADay);
+        var seen = await Look(s);
+        s.SettleBranch(Project, "app", Assert.Single(seen.NotOnMain), byUser: true);
+        await s.TickAsync(CancellationToken.None);
+        var settler = s.Store.Get(Settler(s)!.Id)!;
+        Assert.True(settler.IsWaiting);
+        Assert.Contains(BacklogService.BranchFolderTakenText, settler.Reason);
+    }
+
+    [Fact]
     public async Task What_the_user_drops_first_needs_no_agent_any_more()
     {
         using var s = await NewService();

@@ -129,16 +129,18 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
             await RepositoryGit.RunAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, wt.BaseSha], ct).ConfigureAwait(false);
             return "removed";
         }
-        if (await WhatItHoldsAsync(wt, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
+        // Its agent can have gone on to another branch in it: the branch it was made for is looked at too, and goes only as it was then.
+        var (tip, told) = await RepositoryGit.CommitAsync(wt.Checkout, "refs/heads/" + wt.Branch, ct).ConfigureAwait(false);
+        if (!told) return "kept: its branch could not be read";
+        if (await WhatItHoldsAsync(wt, tip, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
         var remove = await RepositoryGit.RunAsync(wt.Checkout, ["worktree", "remove", "--", wt.Path], ct).ConfigureAwait(false);
         if (remove.ExitCode != 0) return "kept: git worktree remove failed (" + FirstLine(remove.Stderr) + ")";
-        // Its branch holds nothing the checks above did not find elsewhere: -D, since "merged" is judged against HEAD.
-        await RepositoryGit.RunAsync(wt.Checkout, ["branch", "-D", "--", wt.Branch], ct).ConfigureAwait(false);
+        if (tip is not null) await RepositoryGit.RunAsync(wt.Checkout, ["update-ref", "-d", "refs/heads/" + wt.Branch, tip], ct).ConfigureAwait(false);
         return "removed";
     }
 
     /// <summary>What would be lost with the worktree and its branch, or null: nothing. A check that failed is a reason too.</summary>
-    private static async Task<string?> WhatItHoldsAsync(BacklogWorktree wt, CancellationToken ct)
+    private static async Task<string?> WhatItHoldsAsync(BacklogWorktree wt, string? tip, CancellationToken ct)
     {
         var status = await RepositoryGit.RunAsync(wt.Path, ["status", "--porcelain", "--untracked-files=all"], ct).ConfigureAwait(false);
         if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
@@ -146,7 +148,8 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
         // Pushed is not merged: until its work is on main it stays, and goes with its branch then (BranchLedger).
         var (reference, _) = await RepositoryGit.MainOfAsync(wt.Checkout, ct).ConfigureAwait(false);
         string[] onMain = reference is null or "HEAD" ? [] : [reference];
-        var own = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", "HEAD", "--not", wt.BaseSha, .. onMain], ct).ConfigureAwait(false);
+        string[] tips = tip is null ? ["HEAD"] : ["HEAD", tip];
+        var own = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", .. tips, "--not", wt.BaseSha, .. onMain], ct).ConfigureAwait(false);
         if (own.ExitCode != 0 || !int.TryParse(own.Stdout.Trim(), out var count)) return "its commits could not be read";
         return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on main" : null;
     }
