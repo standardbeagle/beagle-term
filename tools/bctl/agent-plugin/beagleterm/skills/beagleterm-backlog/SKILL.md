@@ -88,8 +88,21 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 
 An item runs in its `cwd`, else the project's checkout on that host. If another backlog item or
 any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
-worktree in `.worktrees` beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
-unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
+worktree in `.worktrees` beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree whose
+work is all on main is removed; one that holds work is kept and its state says why (`kept: 2 commits not on main`).
+
+## Your work ends on main, or is dropped
+
+An item is finished when its work is on main. End with work left on a branch and you are asked to go on; once your terminal is gone,
+a branch that nobody touches for a day (an open pull request too) is left over: an item that settles it is queued, and no new item of
+the project starts until it is merged or dropped. `remove`, `clear` and closing a thread are refused meanwhile.
+
+    bctl branches                                    # what is not on main, and who is on it
+    bctl branches merge bl/3f9a0c1d2e                # queue an agent that brings it there
+    bctl branches drop bl/3f9a0c1d2e --reason "main has it by another way"   # keeps the commits for 90 days
+
+Never delete a branch or its worktree by hand. After the merge both go by themselves.
+MCP: `branch_list`, `branch_merge`, `branch_drop` (`branch`, `reason`).
 
 ## See and change the queue
 
