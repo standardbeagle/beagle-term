@@ -14,6 +14,7 @@
   import { capitalized, least, notListed, plural } from '$lib/utils/plan-words';
   import { projectRootOf } from '$lib/utils/ui-actions';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import ProjectTalk from './ProjectTalk.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
@@ -251,6 +252,7 @@
   {#if queues.length > 0}
     {#if planAccess.mayManage}<button type="button" class="plan-btn" data-testid="project-pause" onclick={togglePause}>{paused ? 'Resume project' : 'Pause project'}</button>{/if}
     {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>{/if}
+    {#if planShell.openTalk}<ProjectTalk places={queues} />{/if}
   {/if}
   {#if terminals.length > 0}
     <button type="button" class="plan-btn" onclick={() => go(planShell.openTerminal(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>

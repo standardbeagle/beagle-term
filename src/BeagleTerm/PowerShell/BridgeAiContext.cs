@@ -37,7 +37,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
         string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
-        JsonElement? mcp = null)
+        JsonElement? mcp = null, string? model = null, string? effort = null)
     {
         var bridge = await _getHostBridge(ct);
         // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
@@ -57,6 +57,8 @@ internal sealed class BridgeAiContext : ISessionAgents
             ["openedByCaller"] = openedByCaller,
             ["sessionManagerId"] = _sessionManagerId(),
             ["mcp"] = mcp,
+            ["model"] = model,
+            ["effort"] = effort,
         }), ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an

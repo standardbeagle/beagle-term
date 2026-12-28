@@ -11,11 +11,14 @@ namespace BeagleTerm.App.Handlers;
 /// <c>plan:backlog {hostKey?, move?}</c>, each answered <c>{hosts: [{hostKey, label, kind, result, error, unsupported}]}</c>.
 /// A <c>move</c> is only looked at, and names its host. <c>plan:move {hostKey, …}</c> makes one there (<c>backlog.reorder</c>),
 /// with the <c>order</c> it was looked at on; its answer's <c>undo</c> is sent back the same way to undo it.
+/// <c>plan:talkOptions {hostKey, project}</c> and <c>plan:talkLaunch {hostKey, project, way, agent, model?, effort?}</c>: a talk with
+/// an AI about a project ("Plan work"), of its own host.
 /// </summary>
 internal sealed class ProjectPlanMessageHandler : IMessageHandler
 {
     private const int MaxIdChars = 64;
     private const int MaxPriorityChars = 16;
+    private const int MaxChoiceChars = 128;
     private const int MaxProjectKeyChars = 4200;
 
     private readonly MessageSender _sender;
@@ -36,6 +39,12 @@ internal sealed class ProjectPlanMessageHandler : IMessageHandler
         register("plan:work", p => HostKey(p) is { } host && Str(p, "project", MaxProjectKeyChars) is { } project
             ? ReadAsync("plan:work", p, host, (proxy, ct) => proxy.WorkAsync(project, Refresh(p), ct))
             : BadRequest("plan:work", p));
+        register("plan:talkOptions", p => HostKey(p) is { } host && Str(p, "project", MaxProjectKeyChars) is { } project
+            ? ReadAsync("plan:talkOptions", p, host, (proxy, ct) => proxy.TalkOptionsAsync(project, ct))
+            : BadRequest("plan:talkOptions", p));
+        register("plan:talkLaunch", p => HostKey(p) is { } host && TalkChoice(p) is { } choice
+            ? ReadAsync("plan:talkLaunch", p, host, (proxy, ct) => proxy.TalkLaunchAsync(choice, ct))
+            : BadRequest("plan:talkLaunch", p));
         register("plan:backlog", BacklogAsync);
         register("plan:move", MoveAsync);
     }
@@ -137,6 +146,12 @@ internal sealed class ProjectPlanMessageHandler : IMessageHandler
         if (Str(p, "priority", MaxPriorityChars) is { } priority) args["priority"] = priority;
         return args;
     }
+
+    /// <summary>The choice as it was made; the daemon judges it.</summary>
+    private static Dictionary<string, object?>? TalkChoice(JsonElement p) =>
+        Str(p, "project", MaxProjectKeyChars) is { } project && Str(p, "way", 16) is { } way && Str(p, "agent", MaxChoiceChars) is { } agent
+            ? new() { ["project"] = project, ["way"] = way, ["agent"] = agent, ["model"] = Str(p, "model", MaxChoiceChars), ["effort"] = Str(p, "effort", MaxChoiceChars) }
+            : null;
 
     /// <summary>What a move's answer gave to undo it: <c>{id, priority, rank, from: {priority, rank}}</c>.</summary>
     private static Dictionary<string, object?>? UndoArgs(JsonElement p) =>

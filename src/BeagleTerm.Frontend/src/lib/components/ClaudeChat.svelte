@@ -70,6 +70,7 @@
     holdEarly, takeEarly, type QueueNews
   } from '$lib/stores/chat-queue-state.svelte';
   import { openedWith } from '$lib/stores/user-open';
+  import { briefInArgs, splitBrief } from '$lib/utils/project-brief';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
@@ -155,6 +156,9 @@
    * component — and shared in shape with ACP's (chat-queue-state.svelte.ts).
    */
   const queueState = chatQueueStateOf(untrack(() => session));
+
+  /** What it was told about the project it plans. After a reload the host says it with the attach. */
+  let brief = $state.raw(untrack(() => briefInArgs(args)));
 
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -1576,6 +1580,8 @@
       const attachedHandover = (payload as { handover?: unknown }).handover;
       if (attachedHandover) applyHandover(attachedHandover);
       claudeRests.set(attachProcessId, (payload as { rest?: unknown }).rest);
+      const told = (payload as { projectBrief?: unknown }).projectBrief;
+      if (typeof told === 'string') brief = splitBrief(told)?.brief ?? null;
       confirmAttached();
     });
 
@@ -2038,6 +2044,7 @@
 
 <AiChat
   {session}
+  {brief}
   {surfaceOwner}
   {reattachFailure}
   recoveredNotice={shownNotice}

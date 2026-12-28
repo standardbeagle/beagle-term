@@ -65,6 +65,9 @@ export interface PtyRequestEvent {
    * with no Allow from the user (`openedByCaller`: never started at Allow all). The host decides.
    */
   permission?: string;
+  /** The model and effort an `/acp` agent is put on before its first prompt (a talk about a project). */
+  model?: string;
+  effort?: string;
   openedByCaller?: boolean;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
@@ -720,6 +723,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...asked,
           ...(event.cwd ? { cwd: event.cwd } : {}),
           ...(event.permission ? { permission: event.permission } : {}),
+          ...(event.model ? { model: event.model } : {}),
+          ...(event.effort ? { effort: event.effort } : {}),
           ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }

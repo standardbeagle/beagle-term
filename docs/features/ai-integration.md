@@ -133,6 +133,9 @@ example) shows the new value. An agent that reports its mode or model only throu
 `modes` and `models` blocks gets the same controls, changed with `session/set_mode` and
 `session/set_model`.
 
+A chat that **Plan work** opens (docs/features/project-view.md) can name a model and an effort. The host puts the agent on them
+before the first message. One the agent does not take is said in the chat, which goes on with the agent's own setting.
+
 ### Questions, compaction and usage
 
 **Questions.** An agent can ask you something in the middle of a turn: Codex in plan mode and

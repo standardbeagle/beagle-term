@@ -270,6 +270,7 @@
       ...(command ? { command } : {}),
       ...(cwd ? { cwd } : {}),
       ...(initialPrompt ? { initialPrompt } : {}),
+      ...chosenSettings(),
       ...carriedPermission()
     });
   } : undefined);
@@ -461,6 +462,12 @@
     });
   }
 
+  /** What a new chat was asked to run on. A resumed conversation keeps what it had. */
+  function chosenSettings() {
+    const { model, effort } = (session.init ?? {}) as { model?: unknown; effort?: unknown };
+    return resumeAgentSessionId ? {} : { ...(typeof model === 'string' ? { model } : {}), ...(typeof effort === 'string' ? { effort } : {}) };
+  }
+
   /**
    * Create / attach / bind / close — the machine all three agent chats share
    * (agent-chat-lifecycle.ts). This chat supplies only ACP's messages and payloads. Both go out
@@ -483,6 +490,7 @@
         resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
         ...(resumeAgentSessionId ? autoContinueFields() : {}),
         ...acpPermissionFields(permission, openedByCaller),
+        ...chosenSettings(),
         ...openedWith(session.init),
         // Settings → Add-ons, as facts: the daemon on the agent's host decides what is offered.
         mcp: acpMcpFacts()
