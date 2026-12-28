@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, outcomeText, refusalText, textsOf, title, type HistoryPreview,
+  asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, isSameList, layout, outcomeText, refusalText, textsOf, title, type HistoryPreview,
 } from './git-history';
 import { appliedText, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
 
@@ -115,6 +115,17 @@ describe('an edited draft', () => {
     commitCount: 4, mergeBase: hash('0'), draft: { version: 5, at: 1, versions: ['x'], gone: 0 },
     rows: [row(a, 'replayed'), row(b, 'dropped'), row(c, 'conflict', { conflictFiles: ['x'] }), row(d, 'unknown')],
     steps: [[c, a], [d]], ...extra,
+  });
+
+  it('is the same list only while every commit is its own, in its place and under its title', () => {
+    const rows = [row(a, 'replayed'), row(b, 'replayed')];
+    const same = (steps: string[][], extra: Record<string, unknown> = {}) => isSameList(layout(edited({ rows, commitCount: 2, steps, ...extra })));
+    expect(same([[a], [b]])).toBe(true);
+    expect(same([[b], [a]])).toBe(false);
+    expect(same([[a, b]])).toBe(false);
+    expect(same([[a]], { dropped: [b] })).toBe(false);
+    expect(same([[a], [b]], { messages: [{ hash: a, text: 'Another title' }] })).toBe(false);
+    expect(isSameList(layout(make({ rows: [row('a', 'replayed'), row('b', 'already-there')] })))).toBe(false);
   });
 
   it('joins every commit to the one it becomes part of, and a dropped one to none', () => {

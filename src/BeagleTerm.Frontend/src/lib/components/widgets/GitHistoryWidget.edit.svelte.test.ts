@@ -559,7 +559,7 @@ describe('splitting a commit in GitHistoryWidget', () => {
     await tick();
     button('As it is now').click();
     await settled();
-    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(0);
   });
 
   it('moves a change into the commit chosen for it, as one step', async () => {
@@ -782,6 +782,65 @@ describe('editing in GitHistoryWidget', () => {
     await settled();
     expect(subjects()).toHaveLength(3);
     expect(button('Redo').disabled).toBe(false);
+  });
+
+  it('shows the branch as it is now only once it differs, or when asked', async () => {
+    const before = () => host!.querySelectorAll('[data-side=before]').length;
+    const h = fakeHost();
+    render(h);
+    expect(before()).toBe(0);
+    expect(after()[0].querySelector('code')!.textContent).toBe(C.slice(0, 7));
+    after()[0].focus();
+    press('d');
+    await settled();
+    expect(before()).toBe(3);
+
+    // Back to the same list: the keys go on in the one that stays.
+    host!.querySelector<HTMLElement>(`[data-side=before][data-hash="${B}"]`)!.focus();
+    press('z', { ctrlKey: true });
+    await waitFor(() => before() === 0, 'one list');
+    await waitFor(() => (document.activeElement as HTMLElement).dataset.side === 'after', 'the focus');
+
+    press('B', { shiftKey: true });
+    await tick();
+    expect(before()).toBe(3);
+    // The button that was used is gone; the other one has the focus, and the keys go on.
+    button('Hide').focus();
+    button('Hide').click();
+    await waitFor(() => document.activeElement === button('Compare with your branch now'), 'the focus');
+    button('Compare with your branch now').click();
+    await waitFor(() => document.activeElement === button('Hide'), 'the focus back');
+    press('B', { shiftKey: true });
+    await waitFor(() => before() === 0, 'the key');
+
+    after()[0].focus();
+    press('d');
+    await settled();
+    // Hidden on purpose, so it stays so, and says what is missing.
+    expect(before()).toBe(0);
+    expect(host!.querySelector('.head')!.textContent).toContain('1 commit left out');
+
+    // Finding that commit shows it where it still is.
+    press('/');
+    await waitFor(() => !!host!.querySelector('.list input'), 'the search');
+    const input = host!.querySelector<HTMLInputElement>('.list input')!;
+    input.value = C.slice(0, 7);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor(() => before() === 3, 'the dropped commit');
+  });
+
+  it('says that commits are left out while the list with them is hidden', async () => {
+    const h = fakeHost();
+    h.save({ name: 'x', steps: [[C], [A]], dropped: [B] });
+    h.proposal = { name: 'Less', steps: [[A]], dropped: [B, C], onto: 'main' };
+    render(h);
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(3);
+    button('Hide').click();
+    await tick();
+    expect(host!.querySelector('.head')!.textContent).toContain('1 commit left out');
+    // Another list, so the choice is open again.
+    button('Look at it').click();
+    await waitFor(() => host!.querySelectorAll('[data-side=before]').length === 3, 'both lists');
   });
 
   it('puts a dropped commit back from the left side', async () => {
@@ -1017,6 +1076,8 @@ describe('editing in GitHistoryWidget', () => {
     render(h);
     // The newest eight are always there; the twelve older ones are one line on each side.
     expect(subjects()).toEqual([...Array.from({ length: 8 }, (_, i) => `Commit ${20 - i}`), '12 commits']);
+    button('Compare with your branch now').click();
+    await tick();
     expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(9);
     after()[7].focus();
     press('j');

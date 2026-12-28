@@ -148,16 +148,17 @@ typing. They are also listed in the F1 help under **Git panel**.
 ## See a rebase before you do it
 
 In the status panel's **Branches** tab, **Preview rebase** on a branch opens the **rebase preview**: your
-branch as it is now on the left, and as it would be on top of that branch on the right. Nothing in the
+branch as it would be on top of that branch. Once that is another list of commits than you have now, your branch as it is now
+stands to the left of it, joined by lines. **Hide** and **Compare with your branch now** (`Shift+B`) switch it off and on. Nothing in the
 repository changes until you choose **Apply**: no branch, no file and nothing you staged.
 
-Above the two columns, the bar says:
+The line at the top says:
 
 - **Conflicts:** none, or how many there are. A commit that conflicts names its files. When the commits after it
-  depend on how you resolve it, they say so instead of guessing, and the bar says "At least 1".
+  depend on how you resolve it, they say so instead of guessing, and the line says "At least 1".
 - **Final files:** which files would differ from what you have committed now.
 - **Not committed:** how many changed or untracked files you have. You can [put them into a commit](#put-a-changed-file-into-an-older-commit).
-- **Already pushed:** commits a remote already has, which would need a force push afterwards.
+- **Already pushed:** commits a remote already has. After Apply, the next push has to replace them there (git calls that a force push).
 
 ### Try out changes in the preview
 
@@ -167,7 +168,7 @@ after every change, still without touching the repository.
 | Key | Button | What it does |
 |-----|--------|--------------|
 | `J` / `K` or the arrow keys | | Go to the commit below or above |
-| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit on the right |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit in the result |
 | `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
 | `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
 | `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
@@ -175,9 +176,10 @@ after every change, still without touching the repository.
 | `U` | **Put into this commit** | Go to the list of changed files, to [put one into this commit](#put-a-changed-file-into-an-older-commit) |
 | `X` | **Split…** | [Make two commits of one](#split-a-commit) |
 | `M` | **Move to another commit…** | Tick changes of the commit, press `M` again, and choose the commit [they go into](#split-a-commit) |
-| `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
-| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `D` | **Drop** | Leave the commit out. It stays in the list of your branch now, crossed out, with **Put back** |
+| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other in the result. The keys and buttons above, and dragging, then act on all of them |
 | `A` / `Shift+A` | **Put in the draft** / **Put all folds in the draft** | Go to the first suggested clean-up, or take every suggested fold |
+| `Shift+B` | **Compare with your branch now** / **Hide** | Show or hide your branch as it is now, beside the result |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
 
 **Suggested clean-up** lists what your commit messages ask for. Nothing happens until you choose **Put in the draft**, and
@@ -210,14 +212,14 @@ Nothing is chosen for you, and the file on disk stays as it is until you choose 
   file name that is not UTF-8 cannot be answered here yet.
 
 Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
-its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
+its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the result shows your
 branch without your changes.
 
 On a long branch, more than eight commits in a row that you did not change are one line. Click it to see them. The
 newest eight commits, conflicts and commits with another branch on them always have their own line.
 
 Every change is also a button in the row of versions above the columns, so you can go back to any of them;
-**As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
+**As it is now** is your branch without changes. To take a folded commit out again, choose it in the list of your branch now.
 **Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
 
 There you are asked less than by `git rebase`. Where git would stop with a conflict, or an earlier conflict is still
