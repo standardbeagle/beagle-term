@@ -291,6 +291,15 @@ internal sealed partial class ChatQueueService
     /// <summary>A thread's agent was started again under the same id: its turns count from one again.</summary>
     private void RestartedThread(string chatId) => FollowThread(chatId, chatId);
 
+    /// <summary>The folders of the threads that are listed: each can be written to again, also while its agent is stopped.</summary>
+    public IReadOnlyList<string> ThreadFolders()
+    {
+        var folders = new List<string>();
+        foreach (var st in _chats.Values)
+            lock (st.Items) folders.AddRange(st.Threads.Where(t => !t.Hidden).Select(t => t.Root).OfType<string>());
+        return folders;
+    }
+
     /// <summary>What a thread's branch holds that is not on main, in words for the user; null: nothing.</summary>
     public Func<ChatThread, Task<string?>>? WorkLeft { get; set; }
 

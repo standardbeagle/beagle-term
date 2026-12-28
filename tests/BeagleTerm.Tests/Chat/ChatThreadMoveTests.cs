@@ -363,9 +363,12 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.Equal(left, refused.Message);
         Assert.Single(_svc.Snapshot(Chat).Threads);
         Assert.Empty(_host.Stopped);
+        // Somebody can write to it again, so its folder is not taken away meanwhile.
+        Assert.Equal([FakeHost.Folder.Root], _svc.ThreadFolders());
 
         left = null;
         Assert.Empty((await _svc.ApplyAsync(Chat, act, null, id)).Threads);
+        Assert.Empty(_svc.ThreadFolders());
     }
 
     [Fact]

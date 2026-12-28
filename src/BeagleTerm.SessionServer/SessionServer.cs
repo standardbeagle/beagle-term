@@ -1837,7 +1837,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside), agent, lastAt);
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
