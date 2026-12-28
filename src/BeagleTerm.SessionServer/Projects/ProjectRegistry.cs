@@ -557,7 +557,8 @@ internal sealed class ProjectRegistry
     /// <summary>
     /// The entry a typed reference names: an exact key, else a case-insensitive name (ambiguous when
     /// two entries share it), else a checkout root or folder that contains the path. A superseded entry
-    /// (<see cref="ProjectOffer.Superseded"/>) is named only by its key, or when nothing else matches. Null when none.
+    /// (<see cref="ProjectOffer.Superseded"/>) that lists leave out is not meant by its name while another
+    /// matches, and a path goes to the entry that took its place. Null when none.
     /// </summary>
     public (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) Find(string reference)
     {
@@ -566,7 +567,9 @@ internal sealed class ProjectRegistry
             if (_entries.TryGetValue(reference, out var exact)) return (exact, []);
             var old = ProjectOffer.Superseded([.. _entries.Values]);
             var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (named.Any(e => !old.Contains(e.Key))) named.RemoveAll(e => old.Contains(e.Key));
+            // One that is still listed, for what is filed under it, is as much meant by the name as its successor.
+            bool LeftOut(ProjectEntry e) => old.Contains(e.Key) && _notOffered.Contains(e.Key);
+            if (!named.TrueForAll(LeftOut)) named.RemoveAll(LeftOut);
             if (named.Count == 1) return (named[0], []);
             if (named.Count > 1) return (null, named);
             if (NormalizeFolder(reference) is { } p)

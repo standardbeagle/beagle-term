@@ -288,6 +288,9 @@ public sealed class ProjectOfferTests : IDisposable
         filed.Add(old);
         reg.Review();
         Assert.True(reg.IsOffered(old));
+        // Both listed, so the name means either; the path is where new work goes.
+        Assert.Equal(2, reg.Find("app").Ambiguous.Count);
+        Assert.Equal(cloned, reg.Find(folder).Entry?.Key);
         filed.Clear();
         reg.SetPinned(old, true);
         reg.Review();
