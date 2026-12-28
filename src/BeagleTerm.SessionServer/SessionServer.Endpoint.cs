@@ -258,7 +258,7 @@ public sealed partial class SessionServer
             $"this one (pid {Environment.ProcessId}) is unreachable to new clients and stops claiming the path. " +
             (works
                 ? "It keeps the terminals and other work it runs; stop this process to hand them to the server that serves the path" +
-                  (PtyHost.PtyHostRouting.Enabled ? " (they stay in the PTY host and that server takes them over)." : ".")
+                  (PtyHost.PtyHostRouting.TakesTerminals ? " (they stay in the PTY host and that server takes them over)." : ".")
                 : "It runs nothing, so it stops now."));
         if (!works) await EndDisplacedAsync().ConfigureAwait(false);
         return EndpointCheck.Displaced;

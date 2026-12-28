@@ -10,7 +10,10 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </summary>
 internal sealed record HandoverManifest
 {
-    /// <summary>The format of a handover by descriptors (Linux). A newer build that still reads 1 keeps accepting it.</summary>
+    /// <summary>
+    /// The format of a handover by descriptors (Linux), beside which an entry may name a host session
+    /// (<see cref="FeatureMixedTerminals"/>). A newer build that still reads 1 keeps accepting it.
+    /// </summary>
     internal const int Format = 1;
 
     /// <summary>
@@ -77,8 +80,14 @@ internal sealed record HandoverManifest
     /// </summary>
     internal const string FeatureRemoteManagers = "remote-managers";
 
+    /// <summary>
+    /// An adopter's <c>hello</c> lists this when it takes terminals by descriptor and terminals in the PTY host (or a holder)
+    /// from one manifest. The donor hands an older one such a mix not at all.
+    /// </summary>
+    internal const string FeatureMixedTerminals = "mixed-terminals";
+
     /// <summary>What this build reads beyond its formats, offered in its <c>hello</c>.</summary>
-    internal static readonly string[] ReadableFeatures = [FeaturePipes, FeatureRemoteManagers];
+    internal static readonly string[] ReadableFeatures = [FeaturePipes, FeatureRemoteManagers, FeatureMixedTerminals];
 
     /// <summary>How many descriptors follow the manifest, in the order the entries index them.</summary>
     public int FdCount { get; init; }

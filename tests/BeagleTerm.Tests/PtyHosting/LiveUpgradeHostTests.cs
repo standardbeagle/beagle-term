@@ -369,6 +369,141 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
         }
     }
 
+    /// <summary>One terminal the daemon starts itself and one in the host: what a host that could not be started for a while leaves.</summary>
+    private async Task<((string Id, int Pid) Direct, (string Id, int Pid) Hosted)> StartOneOfEachAsync(Daemon daemon)
+    {
+        PtyHostRouting.Configure(null);
+        var (direct, directPid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(daemon);
+        PtyHostRouting.Configure(_options);
+        var (hosted, hostedPid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(daemon);
+        Assert.Null(await HostSessionOfAsync(directPid));
+        Assert.NotNull(await HostSessionOfAsync(hostedPid));
+        return ((direct, directPid), (hosted, hostedPid));
+    }
+
+    private static async Task AssertGoesOnAsync(Daemon daemon, params (string Id, int Pid)[] terminals)
+    {
+        foreach (var (id, pid) in terminals)
+        {
+            Assert.True(LiveUpgradeTests.IsAlive(pid), $"child {pid} is gone");
+            await using var client = await DaemonWireClient.ConnectAsync(daemon);
+            var attach = await client.RequestAsync("process.attach", new { processId = id, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach: {err}");
+            var before = await LiveUpgradeTests.WaitForOutputAsync(client, id, s => s.Contains(LiveUpgradeTests.Marker) && LiveUpgradeTests.MaxTick(s) >= 0, "its screen and a tick");
+            var first = LiveUpgradeTests.MaxTick(before);
+            await LiveUpgradeTests.WaitForOutputAsync(client, id, s => LiveUpgradeTests.MaxTick(s) > first + 3, "ticks going on");
+        }
+    }
+
+    [SkippableFact]
+    public async Task TerminalsInsideAndOutsideTheHost_MoveTogether()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "a terminal outside the host moves by its descriptor, on Linux");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (direct, hosted) = await StartOneOfEachAsync(donor);
+            Assert.Null(donor.ReadinessForLiveUpgrade().Reason);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(successor, arg); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(2, outcome.Moved);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            await AssertGoesOnAsync(successor, direct, hosted);
+            Assert.True((await HostSessionOfAsync(hosted.Pid))?.Attached, "the successor holds the host session");
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>Stopped at any step, or offered to a build that does not read such a mix, neither terminal is lost.</summary>
+    [SkippableTheory]
+    [InlineData("adopter-before-mixed-terminals", "format")]
+    [InlineData("adopter-after-fds", null)]
+    [InlineData("donor-after-ready", null)]
+    [InlineData("adopter-after-released", null)]
+    public async Task AMixThatCannotMove_StaysWhole(string failAt, string? stage)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "a terminal outside the host moves by its descriptor, on Linux");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        try
+        {
+            var (direct, hosted) = await StartOneOfEachAsync(donor);
+            Task? adoption = null;
+            LiveUpgradeFaults.Override = failAt;
+            Daemon.UpgradeOutcome outcome;
+            try { outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(successor, arg); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.False(outcome.Upgraded);
+            if (stage is not null) Assert.Equal(stage, outcome.Stage);
+            try { await adoption!.WaitAsync(TestTimeouts.Hang); } catch (Exception) { /* the injected failure */ }
+            Assert.False(donor.HandedOver);
+            await AssertGoesOnAsync(donor, direct, hosted);
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>What a Linux host is set to by default: a chat goes to the host, a terminal is the daemon's own, and an upgrade cuts neither.</summary>
+    [SkippableFact]
+    public async Task WithTheHostForPipesOnly_AChatAndATerminal_BothGoOn()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the default of a Linux host");
+        PtyHostRouting.Configure(_options with { Terminals = false });
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (terminal, terminalPid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            int chatPid;
+            string chat;
+            await using (var client = await DaemonWireClient.ConnectAsync(donor))
+            {
+                var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+                {
+                    sessionManagerId = smId, command = "bash", args = new[] { "-c", PipesAgent }, usePty = false, cols = 80, rows = 24,
+                }), "process.spawn (pipes)");
+                (chat, chatPid) = (spawned.GetProperty("processId").GetString()!, spawned.GetProperty("pid").GetInt32());
+                Assert.NotNull(await HostSessionOfAsync(chatPid));
+                Assert.Null(await HostSessionOfAsync(terminalPid));
+            }
+            Assert.Empty(donor.UpgradeCutLinesNow());
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(successor, arg); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            await AssertGoesOnAsync(successor, (terminal, terminalPid));
+            Assert.True(LiveUpgradeTests.IsAlive(chatPid), "the chat went on");
+            await using var after = await DaemonWireClient.ConnectAsync(successor);
+            LiveUpgradeTests.Result(await after.RequestAsync("process.attach", new { processId = chat, cols = 80, rows = 24 }), "process.attach (chat)");
+            LiveUpgradeTests.Result(await after.RequestAsync("process.input", new { processId = chat, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input");
+            await LiveUpgradeTests.WaitForOutputAsync(after, chat, s => LineNumbers(s).Count >= 2, "the chat answering the successor");
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task ADaemonStoppedWithoutAHandover_EndsItsTerminals_AsBefore()
     {

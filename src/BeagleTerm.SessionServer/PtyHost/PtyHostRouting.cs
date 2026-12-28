@@ -9,8 +9,9 @@ namespace BeagleTerm.SessionServer.PtyHost;
 /// <summary>
 /// Whether this daemon's terminals live in the PTY host, and the one connection to it
 /// (docs/design/live-upgrade.md §10). On by default on Windows for the real daemon (the only way its
-/// terminals can outlive it); off elsewhere, where descriptor passing does the same job, unless
-/// <c>BEAGLE_PTY_HOST=on</c>. <c>BEAGLE_PTY_HOST=off</c> turns it off. A daemon that cannot reach or
+/// terminals can outlive it). On Linux, where a terminal moves by its descriptor, it is by default for the pipes
+/// processes only (<see cref="Options.Terminals"/>): a <c>/claude</c> chat then goes on through a live upgrade.
+/// <c>BEAGLE_PTY_HOST=on</c> sends everything there, <c>BEAGLE_PTY_HOST=off</c> nothing. A daemon that cannot reach or
 /// start a host, or finds one it cannot drive, spawns its terminals itself exactly as before.
 /// </summary>
 internal static class PtyHostRouting
@@ -28,6 +29,9 @@ internal static class PtyHostRouting
         /// </summary>
         public string CopiesRoot { get; init; } = InstallRoot;
 
+        /// <summary>Terminals go there too; false: only pipes processes, and where there is no host to be had nobody is told.</summary>
+        public bool Terminals { get; init; } = true;
+
         /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
         public string? PlainName { get; init; }
 
@@ -42,29 +46,37 @@ internal static class PtyHostRouting
     private static DateTime _retryAfter;
     private static Timer? _logCheck;
 
+    /// <summary>Anything goes to the host.</summary>
     public static bool Enabled => Volatile.Read(ref _options) is not null;
+    /// <summary>Terminals do.</summary>
+    public static bool TakesTerminals => Current is { Terminals: true };
     public static Options? Current => Volatile.Read(ref _options);
 
     /// <summary>The options the real daemon runs with, or null when the host is off for it.</summary>
     public static Options? FromEnvironment()
     {
         var setting = Environment.GetEnvironmentVariable(EnvVar)?.Trim().ToLowerInvariant();
-        var on = setting switch
+        var sourceDir = Path.Combine(AppContext.BaseDirectory, HostDirName);
+        bool? terminals = setting switch
         {
-            "off" or "0" or "false" => false,
+            "off" or "0" or "false" => null,
             "on" or "1" or "true" => true,
-            _ => OperatingSystem.IsWindows(),
+            _ when OperatingSystem.IsWindows() => true,
+            // The self-contained payload has no host.
+            _ when OperatingSystem.IsLinux() && File.Exists(Path.Combine(sourceDir, HostDll)) => false,
+            _ => null,
         };
-        if (!on) return null;
+        if (terminals is not { } withTerminals) return null;
         var installRoot = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
         var name = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
             ? p
             : PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName);
         // A given name too: a plain one is resolved here, once, and not by each side under its own TMPDIR.
         var pipe = HostPipeEndpoint.For(name);
-        return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
+        return new Options(pipe, sourceDir, installRoot,
             Path.Combine(installRoot, "ptyhost.log"), [])
         {
+            Terminals = withTerminals,
             PlainName = pipe == name ? null : name,
             CopiesRoot = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
         };
@@ -83,7 +95,7 @@ internal static class PtyHostRouting
             _client = null;
             _ = c.DisposeAsync().AsTask();
         }
-        if (options is not null) ServerLog.Log($"ptyhost: terminals go to the PTY host at {options.PipeName}");
+        if (options is not null) ServerLog.Log($"ptyhost: {(options.Terminals ? "terminals" : "pipes processes")} go to the PTY host at {options.PipeName}");
     }
 
     /// <summary>
@@ -121,7 +133,7 @@ internal static class PtyHostRouting
         {
             _trouble = trouble;
             if (_client is { IsClosed: false }) trouble?.Invoke(null);
-            else if (Enabled && _standing is { } said) trouble?.Invoke(said);
+            else if (TakesTerminals && _standing is { } said) trouble?.Invoke(said);
             else if (notLooked is not null) notLooked();
             else trouble?.Invoke(null);
         }
@@ -133,14 +145,14 @@ internal static class PtyHostRouting
         {
             if (PtyHostTrouble.Explain(why, ++_failures) is not { } said) return;
             _standing = said;
-            _trouble?.Invoke(said);
+            if (TakesTerminals) _trouble?.Invoke(said);
         }
     }
 
     /// <summary>For whoever could not pass it on the first time.</summary>
     private static void SayAgain()
     {
-        lock (TroubleLock) { if (_standing is { } said) _trouble?.Invoke(said); }
+        lock (TroubleLock) { if (TakesTerminals && _standing is { } said) _trouble?.Invoke(said); }
     }
 
     /// <summary>The one way a connection becomes the daemon's own: from here on new terminals go to the host again.</summary>
@@ -243,6 +255,8 @@ internal static class PtyHostRouting
         {
             if (SilentForTests?.Invoke() == true) return null;
             if (_client is { IsClosed: false } live) return live;
+            // Asking a host that is not there takes half a second, which on Linux every start would wait for.
+            if (!options.Terminals && !HostRuns()) return null;
             try { return await ConnectToRunningAsync(options, ct).ConfigureAwait(false) is { } running ? Took(running) : null; }
             catch (PtyHostIncompatibleException ex)
             {
