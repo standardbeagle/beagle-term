@@ -1751,7 +1751,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ActivityOf = _processHandler.ActivityStateOf,
             WhyOf = _processHandler.BacklogWhyOf,
             FactsOf = RestFactsOf,
-            ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
+            ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,

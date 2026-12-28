@@ -34,7 +34,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
 | `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
-| `cwd` | Optional absolute folder. Null means the project's most recently active checkout on this host, read at start time (`ProjectRegistry.RootOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
+| `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
 | `rank` | The user's order within a priority band (§3). |
 | `estimate` | Optional `{cores, memMb}`. The core never reads it; a capacity provider may. |
@@ -207,7 +207,8 @@ agent still works in that checkout gets a fresh worktree.**
 
 - **Decided by the service** (`BacklogService.TryStartNextAsync`, `Taken`) last, once capacity is booked and the
   item's source has answered, just before its terminal starts. Its checkout is its `cwd`, else the project's root on
-  this host. It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
+  this host: the repository's main working tree, never a linked worktree somebody made, whose folder they may remove
+  with all that is beside it (only a bare repository has no other). It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
   another `starting` or `running` item of any project (`WorksIn`: its worktree, else its checkout), or **any agent on
   the host, whoever started it** (`AgentFolders`: agents in terminals, `/claude` and `/acp` chats, threads). An idle
   agent counts: it may have unsaved work there, and its user may have another word for it. An item already in a
@@ -252,9 +253,8 @@ until then, so two finished agents could keep every queued item waiting for as l
 **The rule** (`BacklogSlotRule`, decided by the service on every tick): an agent that is done, and stays so for
 `BacklogService.IdleGrace` (2 minutes), stops counting towards the running cap. The item stays `running` and is
 shown as **"finished, waiting for you"**. Its terminal is never closed, and it keeps its worktree or checkout: the
-user may still have a word for it, so a new item of the same project gets a worktree (§5.1). The project's most
-recently active checkout may be such an agent's worktree: an item that names no folder is then placed against the
-checkout behind it, never in the worktree.
+user may still have a word for it, so a new item of the same project gets a worktree (§5.1). An
+item that names no folder is placed against the project's main checkout, never in such an agent's worktree.
 
 **When it works again** it counts again, from that tick. That can put the host over its cap: nothing running is
 stopped, and new items wait until the count is back under it.
