@@ -408,11 +408,21 @@ describe('dockStore visibility', () => {
     expect(mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement')).toHaveLength(0);
   });
 
+  const listed = (id: string, ...procs: Array<string | [string, string]>) => ({
+    id,
+    processes: procs.map((p) => (Array.isArray(p) ? { id: p[0], placement: { kind: p[1] } } : { id: p }))
+  });
+  const placementWrites = () => mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement');
+  const writtenIds = () => placementWrites().map((c) => (c[1] as { processId: string }).processId);
+
   it('migrates dock.docked to the daemon once, keeps the pref, and marks it done', async () => {
     dockStore.initialize();
     await completeLoad({ d1: ['a', 'b'] });
     await reply('dock.migrated', null);
-    const writes = mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement');
+    // Nothing is written until the owner has listed the desktop.
+    expect(placementWrites()).toHaveLength(0);
+    dockStore.desktopsListed([listed('d1', 'a', 'b')]);
+    const writes = placementWrites();
     expect(writes.map((c) => (c[1] as { processId: string }).processId)).toEqual(['a', 'b']);
     expect(setCalls('dock.migrated')).toHaveLength(0);
     for (const [, p] of writes) {
@@ -428,16 +438,64 @@ describe('dockStore visibility', () => {
     dockStore.initialize();
     await completeLoad({ d1: ['a'] });
     await reply('dock.migrated', '1');
-    expect(mockSend.mock.calls.filter((c) => c[0] === 'desktop:setPlacement')).toHaveLength(0);
+    dockStore.desktopsListed([listed('d1', 'a')]);
+    expect(placementWrites()).toHaveLength(0);
 
     dockStore.cleanup();
     mockSend.mockClear();
     dockStore.initialize();
     await completeLoad({ d1: ['a'] });
     await reply('dock.migrated', null);
-    const w = mockSend.mock.calls.find((c) => c[0] === 'desktop:setPlacement')!;
+    dockStore.desktopsListed([listed('d1', 'a')]);
+    const w = placementWrites()[0];
     emit('desktop:setPlacement:error', { correlationId: (w[1] as { correlationId: string }).correlationId, error: 'no' });
     await vi.advanceTimersByTimeAsync(0);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+  });
+
+  it('uses rows listed before the prefs arrived', async () => {
+    dockStore.initialize();
+    dockStore.desktopsListed([listed('d1', 'a')]);
+    await completeLoad({ d1: ['a'] });
+    await reply('dock.migrated', null);
+    expect(writtenIds()).toEqual(['a']);
+  });
+
+  it('never writes a docked id its owner no longer holds, nor one already placed', async () => {
+    // The E2E instance's record held 16 ids from desktops long shut down; each was a refused
+    // setPlacement on every start, and the refusals kept dock.migrated unset forever.
+    dockStore.initialize();
+    await completeLoad({ gone: ['x', 'y'], d1: ['stale', 'placed', 'live'] });
+    await reply('dock.migrated', null);
+    dockStore.desktopsListed([listed('d1', ['placed', 'pane'], 'live', 'other')]);
+    expect(writtenIds()).toEqual(['live']);
+    const [, p] = placementWrites()[0];
+    emit('desktop:setPlacement:result', { correlationId: (p as { correlationId: string }).correlationId, status: 'ok' });
+    await vi.advanceTimersByTimeAsync(0);
+    // `gone` was never listed: unproven, so it waits, unsent, and the migration is not done.
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+    // Its owner lists it without them: nothing to move, and the migration finishes.
+    dockStore.desktopsListed([listed('gone')]);
+    expect(writtenIds()).toEqual(['live']);
+    expect(setCalls('dock.migrated')).toHaveLength(1);
+  });
+
+  it('moves a docked process its owner lists on another desktop than the record names', async () => {
+    dockStore.initialize();
+    await completeLoad({ d1: ['moved'] });
+    await reply('dock.migrated', null);
+    dockStore.desktopsListed([listed('d1', 'other'), listed('d2', 'moved')]);
+    expect(writtenIds()).toEqual(['moved']);
+    expect(setCalls('dock.migrated')).toHaveLength(0);
+  });
+
+  it('a record that could not be read is not marked as moved', async () => {
+    dockStore.initialize();
+    emit('ui:pref:error', { key: 'dock.docked', error: 'no', correlationId: getId('dock.docked') });
+    await completeLoad();
+    dockStore.desktopsListed([listed('d1', 'a')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockSend.mock.calls.some((c) => c[0] === 'ui:pref:get' && (c[1] as { key: string }).key === 'dock.migrated')).toBe(false);
     expect(setCalls('dock.migrated')).toHaveLength(0);
   });
 });
