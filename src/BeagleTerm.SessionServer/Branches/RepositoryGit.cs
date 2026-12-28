@@ -79,11 +79,25 @@ internal static class RepositoryGit
     /// </summary>
     public static async Task<List<GitWorktree>?> WorktreesAsync(string folder, CancellationToken ct)
     {
-        const string heads = "refs/heads/";
+        var end = '\0';
         var r = await ReadAsync(folder, ["worktree", "list", "--porcelain", "-z"], ct).ConfigureAwait(false);
-        if (r is not { ExitCode: 0, TimedOut: false, Truncated: false }) return null;
+        if (r is { ExitCode: UsageError, TimedOut: false })
+        {
+            // Before git 2.36 (Ubuntu 22.04 has 2.34) the list knows no -z, and ends each line with a newline.
+            end = '\n';
+            r = await ReadAsync(folder, ["worktree", "list", "--porcelain"], ct).ConfigureAwait(false);
+        }
+        return r is { ExitCode: 0, TimedOut: false, Truncated: false } ? ParseWorktrees(r.Stdout, end) : null;
+    }
+
+    /// <summary>What git exits with when it does not know an option.</summary>
+    private const int UsageError = 129;
+
+    internal static List<GitWorktree> ParseWorktrees(string porcelain, char end)
+    {
+        const string heads = "refs/heads/";
         var trees = new List<GitWorktree>();
-        foreach (var one in r.Stdout.Split("\0\0", StringSplitOptions.RemoveEmptyEntries).Select(t => t.Split('\0')))
+        foreach (var one in porcelain.Split($"{end}{end}", StringSplitOptions.RemoveEmptyEntries).Select(t => t.Split(end)))
         {
             string? Of(string key) => one.FirstOrDefault(l => l.StartsWith(key + " ", StringComparison.Ordinal))?[(key.Length + 1)..];
             if (Of("worktree") is { } path && Of("HEAD") is { } tip && tip.Any(c => c != '0'))
