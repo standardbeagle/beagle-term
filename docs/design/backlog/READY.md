@@ -70,7 +70,7 @@ stood on. A branch that is gone counts with the last commit seen on it. Someone 
 When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
 
 **An agent whose terminal stays open** holds nothing either once it rests and all its work is on main, for the files and for the items
-that depend on it. Its session, its place among the running ones and its source's lease stay as they are. It counts as resting when it said that its
+that depend on it. Its session and its source's lease stay as they are, and one that never said how its turn ended gives up its place among the running ones too (DESIGN.md §5.2). It counts as resting when it said that its
 turn is over and nothing is left (`BacklogSlotRule`), or after 15 minutes at its prompt when it did not say, with nothing known to run, to be scheduled
 or to be asked. An open question keeps the files. There must be something to show: a commit of its own that came to main by a merge or a squash, or
 one seen before it was on main. A file it changed and never committed does not count. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that

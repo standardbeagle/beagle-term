@@ -303,6 +303,10 @@ with nothing left running, while an interrupt leaves it `idle` and background wo
 whether its closing message asked something, so it is not taken for finished: its slot is given up as for a question, after 15
 minutes with nothing busy behind it. Models: [backlog-slot-agy](../../states/backlog-slot-agy.md).
 
+An agent that does not say how its turn ended (after `/clear`, or read off its screen) gives its slot up once its files are free
+([READY.md](READY.md)): it has rested for 15 minutes and all it did is on main, or the user said what became of its work. This is on record, so a
+live upgrade does not take the slot back.
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
 still runs"). Where the daemon cannot tell (an older Claude Code that leaves a field out,
 an agy that says nothing of its state), the slot is kept too and the text says what is missing. The item waiting for the cap names the
