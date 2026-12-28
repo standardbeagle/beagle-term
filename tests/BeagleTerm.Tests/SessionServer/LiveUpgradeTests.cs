@@ -386,13 +386,13 @@ public sealed class LiveUpgradeTests
             var action = Assert.Single(actions);
             Assert.Equal(("upgrade-count", processId), (action.GetProperty("id").GetString(), action.GetProperty("ownerProcessId").GetString()));
 
+            // The item and the action end with their terminal on the successor too.
             Result(await client.RequestAsync("process.kill", new { processId }), "process.kill");
-            var sw = Stopwatch.StartNew();
+            using var hang = TestTimeouts.HangToken();
             while (successor.HandlerForTests<StatusRpcHandler>().Store.List().Any(i => i.OwnerProcessId == processId)
                    || successor.HandlerForTests<UiActionRpcHandler>().Store.Get("upgrade-count") is not null)
             {
-                Assert.True(sw.Elapsed < TestTimeouts.Hang, "the item and the action end with their terminal on the successor too");
-                await Task.Delay(50);
+                await Task.Delay(50, hang.Token);
             }
         }
         finally
