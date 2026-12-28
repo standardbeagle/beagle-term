@@ -1829,6 +1829,7 @@
       <button
         type="button"
         tabindex="-1"
+        data-no-tab
         class="focus-hint"
         class:beside-line={desktopStore.inputBuffer !== ''}
         data-testid="focus-hint"
@@ -1842,7 +1843,7 @@
     {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
       <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type, or the focus leaves the
            input: Tab passes it, or it would vanish with the focus on it. F1 does the same. -->
-      <button type="button" class="focus-hint idle-hint" tabindex="-1" title="Open the keyboard help (F1)"
+      <button type="button" class="focus-hint idle-hint" tabindex="-1" data-no-tab title="Open the keyboard help (F1)"
         onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
         <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
         <kbd>F1</kbd><span class="focus-hint-label">help</span>
