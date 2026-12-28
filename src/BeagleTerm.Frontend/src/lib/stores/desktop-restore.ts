@@ -2965,10 +2965,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
         }
 
         if (verdict.verdict === 'exited') {
-          // Proven exited on the daemon that owned it: forget the row, or a dead tile comes back
-          // on every reload. The session this verify just connected holds a runspace for nothing,
-          // so it is released with it.
           restoreResults.settle(processId, { kind: 'live-verified', alive: [], exited: [ptyWorkKey(daemonProcessId)] });
+          if (verdict.exitCode) {
+            // It failed while nobody was told: the tile says so until it has been seen, as one that fails in front of the
+            // user does (ended-leave.ts), and its row then goes with it.
+            ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'exited', exitCode: verdict.exitCode ?? undefined }));
+            flushSync();
+            return;
+          }
+          // Proven exited: forget the row, or a dead tile comes back on every reload. The session this verify just connected
+          // holds a runspace for nothing, so it is released with it.
           ctx.removeProcess(desktopId, processId);
           releaseFor(sessionManagerId, desktopId, p);
           onEnded?.();

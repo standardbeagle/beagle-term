@@ -1844,7 +1844,14 @@ function createDesktopStore() {
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
-    if (blocks.length === 0 && !live) return false;
+    if (blocks.length === 0 && !live) {
+      // A tile that draws no terminal: placed or restored, its host not connected through yet. Its row says "running" all
+      // the same, and nothing else would ever tell it.
+      const tiles = desktops.flatMap((d) => d.processes)
+        .filter((p) => p.type === 'pty' && p.daemonProcessId === sessionId && p.state !== 'exited' && !holdsRunningTerminal(p.id));
+      for (const tile of tiles) retireExitedTile(tile.id, exitCode, outcome);
+      return tiles.length > 0;
+    }
     // Its program never ran (the daemon says so, in words): the block ends as any failed start, and can ask again.
     if (failedStart) for (const { executionId, ownerId } of held) updateProcessStateFn(ownerId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
