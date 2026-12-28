@@ -15,17 +15,17 @@ namespace BeagleTerm.Statewalk;
 /// (fleet-run stamps it) and which reads no notes.
 ///
 /// Bindings (docs/features/fleet-allocation.md, "Over-use"):
-///   detect*            (environment) r1 runs at 7 cores (threshold 4), polled until the incident starts (60 s across 2+
-///                      polls) — Slowed: on a machine tman has reported pressure on for over two minutes; Severe: and 9 GB
-///                      with 31 of the machine's 32 GB in use; NoAgent: no btproc label and no provenance
-///   reply*             fleet.overuseReply {incident, action} from the agent's terminal (its token; as stranger, another terminal's), through
+///   detect             (environment) r1 runs at 7 cores (threshold 4), polled until the incident starts (60 s across 2+
+///                      polls) — slowed: on a machine tman has reported pressure on for over two minutes; oom-risk: and 9 GB
+///                      with 31 of the machine's 32 GB in use; agent false: no btproc label and no provenance
+///   reply              fleet.overuseReply {incident, action} from the agent's terminal (its token; as stranger, another terminal's), through
 ///                      FleetRpcHandler, then one poll; with no incident yet, an id nothing issued
-///   userLetsFinish     the window's answer "leave" to the posted question (the surfaces' daemon-question
-///   userKills          callback, FleetOveruse.TryAnswer); "cancel" — the fake tman takes the kill and drops
+///   userAnswers        the window's answer to the posted question (the surfaces' daemon-question callback,
+///                      FleetOveruse.TryAnswer): "leave", or "cancel" — the fake tman takes the kill and drops
 ///                      r1 from its next listing (no reply polls after it). With no open question, the last one asked (or none)
 ///   fiveMinutes (clock) 20 polls 15 s apart, r1 still over
-///   slowsMachine       tman reports pressure; polled until two minutes of it have passed
-///   workWaits          w1 waits for 12 cores with 10 free; polled for five minutes and a quarter
+///   conditionStarts    slowed: tman reports pressure; polled until two minutes of it have passed.
+///                      waiting: w1 waits for 12 cores with 10 free; polled for five minutes and a quarter
 ///   conditionEnds      pressure, w1 and the memory are gone, r1 still at 7 cores; one poll
 ///   runsOutOfMemory    r1's memory grows to 9 GB and the machine's use to 31 GB; polled for a minute and a quarter
 ///   excessEnds         r1 drops to 1 core and 1 GB; polled until the incident ends (2 readings under)
@@ -52,7 +52,7 @@ sealed class OveruseDriver : IScenarioDriver
     private readonly Peer _otherPeer = new();
     private readonly string _otherPid = "sw-other-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _otherToken;
-    private string _answeredBy = "";               // the role whose answer was let through last
+    private string _answeredBy = "none";           // the role whose answer was let through last
     private DateTimeOffset _polled = T0;
 
     // The fake tman's one run, as its last poll listed it (the snapshot changes only when tman is polled).
@@ -151,30 +151,23 @@ sealed class OveruseDriver : IScenarioDriver
     {
         switch (r.Action)
         {
-            case "detect" or "detectNoAgent" or "detectSlowed" or "detectNoAgentSlowed" or "detectSevere":
+            case "detect":
             {
-                _withAgent = !r.Action.StartsWith("detectNoAgent", StringComparison.Ordinal);
-                if (r.Action.EndsWith("Slowed", StringComparison.Ordinal))
+                _withAgent = r.Args!["agent"] == "true";
+                var condition = r.Args["condition"];
+                if (condition == "slowed")
                 {
                     _slowed = true;
                     await PollForAsync(OveruseRule.SlowedFor + Poll);
                 }
-                if (r.Action == "detectSevere") (_memNow, _inUse) = (9216, 31744);
+                if (condition == "oom-risk") (_memNow, _inUse) = (9216, 31744);
                 _coresNow = 7;
                 return await PollUntilAsync(() => Open is not null, 20)
                     ? Reply.Done() : Reply.Fault("no incident started within 20 polls of r1 at 7 cores");
             }
-            case var a when a!.StartsWith("reply", StringComparison.Ordinal):
+            case "reply":
             {
-                var action = a switch
-                {
-                    "replyFinishing" => "finishing",
-                    "replyFixedFuture" => "fixed-future",
-                    "replyRestarting" => "restarting",
-                    "replyKilled" => "killed",
-                    "replyNeedsUser" => "needs-user",
-                    _ => throw new InvalidOperationException(a),
-                };
+                var action = r.Args!["answer"];
                 var incident = Open?.Incident ?? _lastIncident ?? "ov-000000000000";
                 var stranger = r.Role == "stranger";
                 var frame = await Rpc.CallAsync(_handler, stranger ? _otherPeer : _agentPeer, "fleet.overuseReply",
@@ -186,21 +179,21 @@ sealed class OveruseDriver : IScenarioDriver
                 if (!_killTaken && (action == "needs-user" || _inUse < 31744)) await PollAsync();
                 return Reply.Done();
             }
-            case "userLetsFinish" or "userKills":
+            case "userAnswers":
             {
                 var q = _asked.LastOrDefault();
-                var answered = q is not null && _check.TryAnswer(q.OwnerProcessId, q.Id, r.Action == "userKills" ? FleetOveruse.CancelChoice : FleetOveruse.LeaveChoice);
+                var answered = q is not null && _check.TryAnswer(q.OwnerProcessId, q.Id, r.Args!["answer"] == "kill" ? FleetOveruse.CancelChoice : FleetOveruse.LeaveChoice);
                 if (answered) _open.Remove(q!.Id);
                 return answered ? Reply.Done() : Reply.Refused("no-question", q is null ? "nothing was asked" : "the question is not open");
             }
             case "fiveMinutes":
                 for (var i = 0; i < 20; i++) await PollAsync();
                 return Reply.Done();
-            case "slowsMachine":
+            case "conditionStarts" when r.Args!["condition"] == "slowed":
                 _slowed = true;
                 await PollForAsync(OveruseRule.SlowedFor + Poll);
                 return Reply.Done();
-            case "workWaits":
+            case "conditionStarts":
                 _waiter = true;
                 await PollForAsync(OveruseRule.WaitLimit + Poll);
                 return Reply.Done();
@@ -230,31 +223,27 @@ sealed class OveruseDriver : IScenarioDriver
         var mark = _check.Annotate(Snapshot()).Allocations.FirstOrDefault(a => a.Id == RunId)?.Overuse;
         if (mark is null)
         {
-            if (_lastIncident is { } done && _events.Contains("ended:" + done)) return Task.FromResult(Reply.Ok(_withAgent ? "Ended" : "EndedNoAgent"));
+            if (_lastIncident is { } done && _events.Contains("ended:" + done)) return Task.FromResult(Reply.Ok("Ended", new() { ["owned"] = _withAgent }));
             return Task.FromResult(Reply.Ok(_lastIncident is null ? "None" : "Gone(no ended event)"));
         }
         _lastIncident = mark.Incident;
-        var handled = mark.Reply is not null and not "killed";
-        var harm = mark.Need switch { null => "Quiet", "oom-risk" => "Severe", _ => "" };
         var state = mark.Stage switch
         {
-            "told" when _notes > 0 => "Told" + harm,
-            "replied" => (handled ? "Replied" : "Killed") + harm,
-            "watching" when mark.Need is null && (_notes == 0 || mark.Owner is null) => mark.Owner is null ? "WatchedNoAgent" : "Watched",
-            "asked" when mark.Escalated == "needs-user" => "AskedForUser",
-            "asked" when mark.Reply is not null => handled ? "AskedInHand" : "AskedKilled",
-            "asked" when mark.Owner is null => "AskedNoAgent",
-            "asked" when _notes > 0 => "AskedUnanswered",
-            "left" => mark.Owner is null ? "LeftNoAgent" : "Left",
-            "cancelling" => mark.Owner is null ? "CancellingNoAgent" : "Cancelling",
+            "told" when _notes > 0 => "Told",
+            "replied" => mark.Reply == "killed" ? "Killed" : "Replied",
+            "watching" when mark.Need is null && (_notes == 0 || mark.Owner is null) => "Watched",
+            "asked" when mark.Reply is not null || mark.Owner is null || _notes > 0 => "Asked",
+            "left" => "Left",
+            "cancelling" => "Cancelling",
             var s => $"Other({s}, need {mark.Need ?? "none"}, {_notes} note(s))",
         };
         if (_open.Count != (mark.Stage == "asked" ? 1 : 0)) state = $"{state}({_open.Count} question(s) up)";
         return Task.FromResult(Reply.Ok(state, new()
         {
-            ["need"] = mark.Need ?? "",
-            ["escalated"] = mark.Escalated ?? "",
-            ["reply"] = mark.Reply ?? "",
+            ["owned"] = mark.Owner is not null,
+            ["need"] = mark.Need ?? "none",
+            ["escalated"] = mark.Escalated ?? "none",
+            ["reply"] = mark.Reply ?? "none",
             ["answeredBy"] = _answeredBy,
         }));
     }
