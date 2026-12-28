@@ -138,27 +138,6 @@ internal static class ClaudeTerminalToChat
         return env;
     }
 
-    /// <summary>
-    /// Claude Code's transcript of <paramref name="sessionId"/>: <c>&lt;config&gt;/projects/&lt;project&gt;/&lt;id&gt;.jsonl</c>.
-    /// Searched by name rather than by re-deriving the project folder, whose naming is the CLI's to change.
-    /// </summary>
-    internal static string? FindTranscript(string configDir, string sessionId)
-    {
-        if (!ClaudeTurnTail.IsUuid(sessionId)) return null;
-        var projects = Path.Combine(configDir, "projects");
-        try
-        {
-            if (!Directory.Exists(projects)) return null;
-            foreach (var dir in Directory.EnumerateDirectories(projects))
-            {
-                var file = Path.Combine(dir, sessionId + ".jsonl");
-                if (File.Exists(file)) return file;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        return null;
-    }
-
     /// <summary>The last <see cref="MaxSeedBytes"/> of a transcript, as whole lines.</summary>
     internal static IEnumerable<string> ReadTail(string path)
     {

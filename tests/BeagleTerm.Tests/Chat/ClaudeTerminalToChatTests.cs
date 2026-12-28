@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Chat;
@@ -157,10 +158,10 @@ public sealed class ClaudeTerminalToChatTests
         var dir = Path.Combine(root, "projects", "-tmp-scratch-work");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, Session + ".jsonl"), "{}\n");
-        Assert.Equal(Path.Combine(dir, Session + ".jsonl"), ClaudeTerminalToChat.FindTranscript(root, Session));
-        Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "0f8fad5b-d9cb-469f-a165-70867728950e"));
-        Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "../../etc/passwd"));
-        Assert.Null(ClaudeTerminalToChat.FindTranscript(Path.Combine(root, "missing"), Session));
+        Assert.Equal(Path.Combine(dir, Session + ".jsonl"), ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(root), Session)?.FullName);
+        Assert.Null(ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(root), "0f8fad5b-d9cb-469f-a165-70867728950e"));
+        Assert.Null(ClaudeSessionDirectory.Find(ClaudeSessionDirectory.ProjectsRootIn(root), "../../etc/passwd"));
+        Assert.Null(ClaudeSessionDirectory.Find(Path.Combine(root, "missing"), Session));
     }
 
     // ── What the chat opens on ───────────────────────────────────────────────────────────────
