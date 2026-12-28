@@ -452,6 +452,51 @@ describe('the Inbox from the keyboard', () => {
     expect(card('project-notice:n1')).toBeNull();
   });
 
+  describe('Dismiss all under To review', () => {
+    const wire = (id: string, extra: object = {}) => ({
+      id, projectKey: 'host:', projectName: 'this machine', kind: 'update', severity: 'error', demand: 'outcome', title: `The service ${id} was added`, body: null, actions: [],
+      from: { processId: null, name: 'BeagleTerm', agent: null }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      readAt: null, cleared: false, waits: 'none', state: 'open', answerable: false, ...extra
+    });
+    const push = (post: object) => emit('post:changed', { sessionManagerId: 'sm1', post });
+    const all = () => host!.querySelector<HTMLButtonElement>('[data-testid="inbox-dismiss-all"]');
+    beforeEach(() => {
+      needsYou.provide({ list: () => ({ waits: [], total: 0, hidden: [] }), refresh: async () => {} });
+      sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    });
+
+    it('says how many, takes the listed notices that only inform, and leaves the rest and what comes after', async () => {
+      push(wire('a'));
+      push(wire('b'));
+      push(wire('todo', { kind: 'action', demand: null, title: 'The nightly crashed', replyable: true }));
+      push(wire('ask', { kind: 'action', demand: null, title: 'Which one?', question: { options: [{ id: 'a', label: 'A' }], recommended: [], multiple: false, freeText: true }, answerable: true, waits: 'new' }));
+      await render();
+      expect(all()?.textContent?.trim()).toBe('Dismiss all 2');
+      expect(all()?.title).toMatch(/questions.*stay/i);
+      all()!.focus();
+      all()!.click();
+      push(wire('late'));
+      await settle();
+      expect([card('project-notice:a'), card('project-notice:b')]).toEqual([null, null]);
+      expect(!!card('project-notice:late') && !!card('project-notice:todo') && !!card('project-notice:ask')).toBe(true);
+      // The keyboard stays with the list, not with a button that now means the late one.
+      expect(document.activeElement).not.toBe(all());
+      expect(host!.contains(document.activeElement)).toBe(true);
+      expect(sent('post:dismiss')).toEqual([]);
+
+      posts.dismissedAll!.undo!();
+      await settle();
+      expect(all()?.textContent?.trim()).toBe('Dismiss all 3');
+    });
+
+    it('is not there when nothing listed only informs', async () => {
+      push(wire('todo', { kind: 'action', demand: null, title: 'The nightly crashed', replyable: true }));
+      await render();
+      expect(host!.querySelector('[data-testid="inbox-review"]')).not.toBeNull();
+      expect(all()).toBeNull();
+    });
+  });
+
   it('lists the terminals the user ignores, and Stop ignoring asks the daemon that runs it', async () => {
     const report = (ignored: boolean) =>
       emit('process:activity', { processId: 'ig-1', sessionManagerId: 'sm1', state: 'needs-input', attention: { ask: 3, cleared: false, ignored } });

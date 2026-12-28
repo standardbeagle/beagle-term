@@ -32,6 +32,7 @@ import { followGiven, given } from './given.svelte';
 import { answerToGive, gotNoReply, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notConfirmed, notSentAway, withGiven } from './given-list.svelte';
 import { surfaces, type Surface } from './surfaces.svelte';
 import { questionFiles } from './question-files';
+import { createDismissAll } from './dismiss-all.svelte';
 import { fileQuestionOf, postQuestion, type Given } from '$lib/utils/question-files';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
@@ -85,6 +86,9 @@ const refusalCode = (e: { payload?: unknown }): string | null => {
   const code = objOf(e.payload)?.code ?? objOf(objOf(e.payload)?.payload)?.code;
   return typeof code === 'string' ? code : null;
 };
+
+/** The most ids a host takes in one request (`ProjectMessageHandler.MaxNoticeIds`). */
+const MAX_IDS = 500;
 
 /** Exported for tests that need a second window's copy; the app uses `posts`. */
 export function createPostsStore() {
@@ -411,9 +415,37 @@ export function createPostsStore() {
     return { refused: notKept && tried ? notConfirmed(hostLabelOf(n.hostKey)) : notKept };
   }
 
+  /** Dismisses notices: gone from the host. One that waits to be done elsewhere stays. */
+  async function dismiss(all: readonly Notice[]): Promise<string | null> {
+    const list = all.filter((n) => !errandWaits(n));
+    let refused: string | null = null;
+    for (const n of list) ownActs.mark(askedAs(n));
+    const batches = [...byManager(list)].flatMap(([route, group]) =>
+      Array.from({ length: Math.ceil(group.length / MAX_IDS) }, (_, i) => [route, group.slice(i * MAX_IDS, (i + 1) * MAX_IDS)] as const));
+    for (const [sessionManagerId, group] of batches) {
+      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id), ...versionsOf(group) });
+      if (!outcome.ok) {
+        for (const n of group) ownActs.undo(askedAs(n));
+        refused ??= outcome.error.message;
+        continue;
+      }
+      // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
+      const now = new Date().toISOString();
+      // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
+      // Not over one posted again meanwhile: that is a new question, and it waits.
+      const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
+      for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, cleared: true, state: n.state === 'open' ? 'dismissed' : n.state });
+      drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
+    }
+    syncAttention();
+    flushSync();
+    return refused;
+  }
+
   const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).map((p) => withGiven(p, given)).sort(newestFirst);
+  const together = createDismissAll({ held: (n) => byHost[n.hostKey]?.[n.id], dismiss });
   /** The queue: what is posted and not dismissed or withdrawn. */
-  const allNotices = (): Notice[] => everyPost().filter(inQueue);
+  const allNotices = (): Notice[] => everyPost().filter((n) => inQueue(n) && !together.isAway(n));
 
   return {
     /** The queue — every post not dismissed or withdrawn — newest first. */
@@ -483,7 +515,7 @@ export function createPostsStore() {
      */
     unreadCount(windowKey: string): number {
       let count = 0;
-      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
+      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n) && !together.isAway(n)) count++;
       return count;
     },
     /** Marks notices read: they were opened. One that asks something stays listed. Resolves to the first refusal text, or null. */
@@ -514,30 +546,16 @@ export function createPostsStore() {
       flushSync();
       return null;
     },
-    /** Dismisses notices: gone from the host. One that waits to be done elsewhere stays. */
-    async dismiss(all: readonly Notice[]): Promise<string | null> {
-      const list = all.filter((n) => !errandWaits(n));
-      let refused: string | null = null;
-      for (const n of list) ownActs.mark(askedAs(n));
-      for (const [sessionManagerId, group] of byManager(list)) {
-        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id), ...versionsOf(group) });
-        if (!outcome.ok) {
-          for (const n of group) ownActs.undo(askedAs(n));
-          refused ??= outcome.error.message;
-          continue;
-        }
-        // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
-        const now = new Date().toISOString();
-        // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
-        // Not over one posted again meanwhile: that is a new question, and it waits.
-        const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
-        for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, cleared: true, state: n.state === 'open' ? 'dismissed' : n.state });
-        drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
-      }
-      syncAttention();
-      flushSync();
-      return refused;
+    dismiss,
+    /** Dismisses what of the list only wants to be read; it can be undone for a moment (`dismiss-all.svelte.ts`). */
+    dismissAll: together.dismissAll,
+    /** Dismissed with others a moment ago: off the lists, still to be undone or on its way. */
+    isAway: together.isAway,
+    /** What the last `dismissAll` did, with its Undo while there is one. */
+    get dismissedAll() {
+      return together.said;
     },
+    closeDismissedAll: together.closeSaid,
     /** The user pressed one of a notice's actions: recorded on the host and reported to the poster. */
     async press(n: Notice, actionId: string): Promise<string | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
@@ -622,6 +640,7 @@ export function createPostsStore() {
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;
+      together.reset();
       questionFiles.reset();
       resetPostDrafts();
     }
