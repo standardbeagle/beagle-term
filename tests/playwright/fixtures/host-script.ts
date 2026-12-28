@@ -39,3 +39,8 @@ export function containerScript(container: string, user: string, script: string)
     ? runScript('wsl.exe', ['docker', ...docker], script)
     : runScript('docker', docker, script);
 }
+
+/** Runs `script` on this computer. */
+export function localScript(script: string): string {
+  return runScript('sh', ['-s'], script);
+}

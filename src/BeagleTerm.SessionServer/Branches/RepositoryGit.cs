@@ -73,6 +73,40 @@ internal static class RepositoryGit
         return r.ExitCode == 0 && r.Stdout.Trim() is { Length: > 0 } sha ? sha : null;
     }
 
+    /// <summary>
+    /// The checkouts of the repository, the main one first, without those that have no commit. One whose folder was removed is
+    /// still named until git prunes it. Null when git gave no answer.
+    /// </summary>
+    public static async Task<List<GitWorktree>?> WorktreesAsync(string folder, CancellationToken ct)
+    {
+        var end = '\0';
+        var r = await ReadAsync(folder, ["worktree", "list", "--porcelain", "-z"], ct).ConfigureAwait(false);
+        if (r is { ExitCode: UsageError, TimedOut: false })
+        {
+            // Before git 2.36 (Ubuntu 22.04 has 2.34) the list knows no -z, and ends each line with a newline.
+            end = '\n';
+            r = await ReadAsync(folder, ["worktree", "list", "--porcelain"], ct).ConfigureAwait(false);
+        }
+        return r is { ExitCode: 0, TimedOut: false, Truncated: false } ? ParseWorktrees(r.Stdout, end) : null;
+    }
+
+    /// <summary>What git exits with when it does not know an option.</summary>
+    private const int UsageError = 129;
+
+    internal static List<GitWorktree> ParseWorktrees(string porcelain, char end)
+    {
+        const string heads = "refs/heads/";
+        var trees = new List<GitWorktree>();
+        foreach (var one in porcelain.Split($"{end}{end}", StringSplitOptions.RemoveEmptyEntries).Select(t => t.Split(end)))
+        {
+            string? Of(string key) => one.FirstOrDefault(l => l.StartsWith(key + " ", StringComparison.Ordinal))?[(key.Length + 1)..];
+            if (Of("worktree") is { } path && Of("HEAD") is { } tip && tip.Any(c => c != '0'))
+                // git writes "/" on Windows too; every other folder here is spelled the system's way, and they are compared as text.
+                trees.Add(new(Path.GetFullPath(path), tip, Of("branch") is { } b ? b.StartsWith(heads, StringComparison.Ordinal) ? b[heads.Length..] : b : null));
+        }
+        return trees;
+    }
+
     /// <summary>The paths a command names, separated by <c>-z</c>; null when it failed, or there are too many.</summary>
     public static async Task<IReadOnlyList<string>?> PathsAsync(string folder, IReadOnlyList<string> args, CancellationToken ct)
     {
@@ -82,3 +116,6 @@ internal static class RepositoryGit
         return paths.Length > MaxPaths ? null : paths;
     }
 }
+
+/// <summary>One checkout of a repository; <paramref name="Branch"/> null: on none.</summary>
+internal sealed record GitWorktree(string Path, string Tip, string? Branch);

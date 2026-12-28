@@ -765,6 +765,14 @@ function createDesktopStore() {
     return entry ? { desktopId: entry.id, name: entry.name } : undefined;
   }
 
+  /** The desktop, open or detached, that has the /claude chat on a daemon process. */
+  function locateClaudeChat(daemonProcessId: string): { desktopId: string; processId: string; detached: boolean } | undefined {
+    const found = membership.find((p) => p.type === 'agent' && p.agentKind === 'claude' && p.agentChatId === daemonProcessId);
+    if (found) return { desktopId: found.desktopId, processId: found.process.id, detached: found.detached };
+    const recorded = restore.detachedWithClaudeChat(daemonProcessId);
+    return recorded && { ...recorded, detached: true };
+  }
+
   /**
    * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
    * program run from the command bar). Activity is reported by daemon process id; only this store
@@ -3065,6 +3073,7 @@ function createDesktopStore() {
     locateDaemonProcess,
     locateDaemonProcessPane,
     detachedDesktopShowing,
+    locateClaudeChat,
     sessionManagerOfSource,
     daemonProcessesInPane,
     resolveNotificationTarget,

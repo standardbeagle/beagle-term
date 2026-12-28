@@ -1,0 +1,202 @@
+// A conversation the user picks in the resume list of a /claude chat (process.claudeResume, ProcessRpcHandler.ClaudeResume).
+// The daemon decides three things, and the window shows its answer: whether somebody has the conversation already, which
+// folder its CLI starts in, and whether the CLI that was started really has it.
+//
+// The request is answered only once the new CLI has spoken. A CLI that cannot find the conversation ends without an answer,
+// so an answer is what proves it (measured with the real CLI 2.1.358). Until then the list stays on screen.
+//
+// Safety: one conversation has one CLI (`one-cli`); a folder that is gone is never replaced by another one unless the user
+// said which (`folder-chosen`); and a chat is opened only on the conversation that was asked for (`the-one-asked-for`).
+// Each has a variant without its protection:
+//   variant `two-clis`   another start does not look at a resume that is under way
+//   variant `guessed`    a conversation whose folder is gone starts in the project's folder without a question
+//   variant `unproven`   the request is answered as soon as the CLI runs, before it has said anything
+//
+// Not modelled: what the list shows (ClaudeConversationListTests), a copy into a new worktree (a conversation of its own, which
+// nobody else can have: ClaudeResumeFromListTests), an ordinary start (process.spawn --resume, a window's Restart) on a conversation
+// that a chat has open already, which the daemon does not look at, a finished thread at rest (thread-wake), and a conversation in a terminal
+// (claude-handover).
+model "claude-resume-list"
+fixture "a-closed-conversation"
+
+actor "window" role="window"
+
+machine "Conversation" {
+    state "Closed" initial=#true terminal=#true observe="no CLI runs it"
+    state "Starting" observe="a CLI was started on it for the list, and has said nothing yet"
+    state "Open" terminal=#true observe="one CLI runs it"
+    state "Twice" terminal=#true observe="two CLIs run it"
+    instance "c"
+
+    action "openedElsewhere" environment=#true description="another window starts a chat on it (process.spawn with --resume)" {
+        move from="Closed" to="Open"
+        roles "window"
+        refusal "conversation-in-terminal" from="Starting" reason="state"
+    }
+    action "closedElsewhere" environment=#true description="the chat that has it is closed" {
+        move from="Open" to="Closed"
+        roles "window"
+        effect instance="s" from="Own" to="None"
+        effect instance="s" from="Chosen" to="None"
+    }
+}
+
+machine "Folder" {
+    state "There" initial=#true terminal=#true observe="the folder the conversation worked in exists"
+    state "Gone" terminal=#true observe="it was removed"
+    state "Moved" terminal=#true observe="the user said where it goes on, and it did: that is its folder from then on"
+    instance "f"
+
+    action "removed" environment=#true description="the worktree is removed" {
+        move from="There" to="Gone"
+        roles "window"
+        requires "not (r is Starting)" bound=#true
+    }
+    action "madeAgain" environment=#true description="the user makes the worktree again" {
+        move from="Gone" to="There"
+        roles "window"
+        requires "not (r is Starting)" bound=#true
+    }
+}
+
+machine "Start" {
+    state "None" initial=#true terminal=#true observe="no CLI was started for the list, or it is gone"
+    state "Own" terminal=#true observe="it was started in the conversation's own folder"
+    state "Chosen" terminal=#true observe="it was started in the folder the user chose"
+    state "Guessed" terminal=#true observe="it was started in another folder, and nobody was asked"
+    instance "s"
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="nothing was picked"
+    state "AskedWhere" terminal=#true observe="answered folder-gone: the list says so and offers the choices"
+    state "Elsewhere" terminal=#true observe="answered with the chat that has it, which is brought to the front"
+    state "Starting" observe="not answered yet; the list says that it is starting"
+    state "Shown" terminal=#true observe="answered with the new chat, which had the conversation"
+    state "Refused" terminal=#true observe="answered not-resumed; the list is still there"
+    state "ShownFresh" terminal=#true observe="answered with a new chat that does not have the conversation"
+    instance "r"
+
+    action "pick" description="the user picks it, and its folder is there" {
+        move from="None" to="Starting"
+        move from="Elsewhere" to="Starting"
+        move from="Refused" to="Starting"
+        move from="AskedWhere" to="Starting"
+        move from="Shown" to="Starting"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Closed and f is There" bound=#true
+        effect instance="c" from="Closed" to="Starting"
+        effect instance="s" from="None" to="Own"
+    }
+    action "pickMoved" description="the user picks it, and said earlier where it goes on" {
+        move from="None" to="Starting"
+        move from="Elsewhere" to="Starting"
+        move from="Refused" to="Starting"
+        move from="AskedWhere" to="Starting"
+        move from="Shown" to="Starting"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Closed and f is Moved" bound=#true
+        effect instance="c" from="Closed" to="Starting"
+        effect instance="s" from="None" to="Chosen"
+    }
+    action "pickGone" description="the user picks it, and its folder is gone" {
+        move from="None" to="AskedWhere"
+        move from="Elsewhere" to="AskedWhere"
+        move from="Refused" to="AskedWhere"
+        move from="AskedWhere" to="AskedWhere"
+        move from="Shown" to="AskedWhere"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Closed and f is Gone" bound=#true
+    }
+    action "pickOpen" description="the user picks it, or says where, and a chat has it" {
+        move from="None" to="Elsewhere"
+        move from="AskedWhere" to="Elsewhere"
+        move from="Refused" to="Elsewhere"
+        move from="Elsewhere" to="Elsewhere"
+        move from="Shown" to="Elsewhere"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Open" bound=#true
+    }
+    action "choose" description="the user says where it goes on: the project's folder, or the worktree made again" {
+        move from="AskedWhere" to="Starting"
+        move from="None" to="Starting"
+        move from="Elsewhere" to="Starting"
+        move from="Refused" to="Starting"
+        move from="Shown" to="Starting"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Closed and not (f is There)" bound=#true
+        effect instance="c" from="Closed" to="Starting"
+        effect instance="s" from="None" to="Chosen"
+    }
+    action "chooseTooLate" description="the same, and its own folder is back: it goes on there" {
+        move from="AskedWhere" to="Starting"
+        move from="None" to="Starting"
+        move from="Elsewhere" to="Starting"
+        move from="Refused" to="Starting"
+        move from="Shown" to="Starting"
+        refusal "being-resumed" from="Starting" reason="state"
+        roles "window"
+        requires "c is Closed and f is There" bound=#true
+        effect instance="c" from="Closed" to="Starting"
+        effect instance="s" from="None" to="Own"
+    }
+    action "answers" environment=#true description="the CLI answers: it has the conversation" {
+        move from="Starting" to="Shown"
+        roles "window"
+        effect instance="c" from="Starting" to="Open"
+        effect instance="f" from="Gone" to="Moved"
+    }
+    action "ends" environment=#true description="the CLI ends without an answer: it has no such conversation" {
+        move from="Starting" to="Refused"
+        roles "window"
+        effect instance="c" from="Starting" to="Closed"
+        effect instance="s" from="Own" to="None"
+        effect instance="s" from="Chosen" to="None"
+    }
+    action "staysSilent" environment=#true description="the CLI says nothing for too long, and is ended" {
+        move from="Starting" to="Refused"
+        roles "window"
+        effect instance="c" from="Starting" to="Closed"
+        effect instance="s" from="Own" to="None"
+        effect instance="s" from="Chosen" to="None"
+    }
+    action "namesAnother" environment=#true description="the CLI names another conversation, and is ended" {
+        move from="Starting" to="Refused"
+        roles "window"
+        effect instance="c" from="Starting" to="Closed"
+        effect instance="s" from="Own" to="None"
+        effect instance="s" from="Chosen" to="None"
+    }
+}
+
+invariant "one-cli" "not (c is Twice)"
+invariant "folder-chosen" "not (s is Guessed)"
+invariant "the-one-asked-for" "not (r is ShownFresh)"
+
+variant "two-clis" expect="one-cli" description="another start does not look at a resume that is under way" {
+    remove "Conversation.openedElsewhere" "refusal" "conversation-in-terminal"
+    add "Conversation.openedElsewhere" {
+        move from="Starting" to="Twice"
+    }
+}
+
+variant "guessed" expect="folder-chosen" description="a conversation whose folder is gone starts in the project's folder, and nobody is asked" {
+    add "Request" {
+        action "pickAnywhere" description="the daemon takes the project's folder by itself" {
+            move from="None" to="Starting"
+            roles "window"
+            requires "c is Closed and f is Gone" bound=#true
+            effect instance="c" from="Closed" to="Starting"
+            effect instance="s" from="None" to="Guessed"
+        }
+    }
+}
+
+variant "unproven" expect="the-one-asked-for" description="the request is answered as soon as the CLI runs" {
+    change "Request.ends" "move" from="Starting" to="ShownFresh"
+}

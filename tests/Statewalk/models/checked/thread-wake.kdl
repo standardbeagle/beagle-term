@@ -1,6 +1,6 @@
 // Checked only: ClaudeThreadRestTests (AfterAStartNobodyCanBeSureOf, AFailureOfAnEarlierStart, AStartThatFails, AResumeWhose)
 // and ClaudeChatQueueIntegrationTests (AThreadThatMayHaveStarted, AThreadThatCannotStartAgain, WithNoRoom,
-// AResumeAfterAnUnsureStart, AnEndingServer) drive the cases.
+// AResumeAfterAnUnsureStart, AnEndingServer, AThreadAtRest) drive the cases.
 //
 // A finished /claude thread rests: the daemon stopped its CLI. Its next message starts the CLI again in the same
 // conversation, once there is room for one more agent. That start can fail, and it can also end with nobody knowing
@@ -13,6 +13,9 @@
 // none: it asks when the thread wants a slot, and again just before the CLI is made. The message stays in the queue;
 // the next server restores the chat with its queue paused, and the user's Resume sends it.
 //
+// Its conversation can also be picked in the resume list of another chat (process.claudeResume). The thread has it, also while
+// no CLI runs, so the user is taken to the thread and nothing is started (`thread-keeps-it`).
+//
 // Left open on purpose: a CLI that was being made when the server was told to end may still answer and be given the message
 // before it is killed (CutOff to Awake).
 //
@@ -23,7 +26,7 @@
 // and a second doubt after a Resume, which is handled as the first.
 // The unprotected variants: variant `unprotected` lets any message start the CLI again after an unsure start;
 // variant `late-slot` gives a slot back after the next start may have begun;
-// variant `old-resume` keeps a Resume whose message was removed; variant `ending` makes
+// variant `picked` starts a second CLI from the resume list; variant `old-resume` keeps a Resume whose message was removed; variant `ending` makes
 // the CLI of a thread that had its slot when the server was told to end (message, room, stop, spawn).
 model "thread-wake"
 fixture "one-resting-thread"
@@ -46,6 +49,17 @@ machine "Thread" {
         move from="Resting" to="Waiting"
         move from="Failed" to="Waiting"
         roles "server"
+    }
+    action "picked" description="the user picks its conversation in the resume list, and is taken to the thread" {
+        move from="Resting" to="Resting"
+        move from="Failed" to="Failed"
+        move from="Unsure" to="Unsure"
+        move from="Awake" to="Awake"
+        move from="Waiting" to="Waiting"
+        move from="Booked" to="Booked"
+        move from="Waking" to="Waking"
+        move from="CutOff" to="CutOff"
+        roles "user"
     }
     action "resume" description="Resume, pressed after the doubt was said" {
         move from="Unsure" to="Waiting"
@@ -134,6 +148,13 @@ machine "Slot" {
     instance "slot"
 }
 
+machine "Beside" {
+    state "None" initial=#true terminal=#true observe="no other chat was started on the conversation"
+    state "Started" terminal=#true observe="the resume list started a CLI of its own on it"
+    instance "beside"
+}
+
+invariant "thread-keeps-it" "beside is None"
 invariant "no-second-cli-unasked" "earlier is Maybe => not (thread is Booked or thread is Waking or thread is CutOff or thread is Awake)"
 invariant "every-cli-is-counted" "(thread is Booked or thread is Waking or thread is CutOff or thread is Awake) => slot is Held"
 invariant "a-resume-ends-with-its-message" "earlier is Resumed => thread is Waiting"
@@ -144,6 +165,16 @@ variant "unprotected" expect="no-second-cli-unasked" description="any message st
         move from="Unsure" to="Waiting"
     }
     change "Thread.room" "requires" from="server is Serving and (earlier is None or earlier is Accepted)" to="server is Serving and not (earlier is Resumed)"
+}
+
+variant "picked" expect="thread-keeps-it" description="the resume list takes a thread at rest for a closed conversation, because no CLI runs" {
+    add "Thread" {
+        action "pickedAsClosed" description="the list starts a chat on it" {
+            move from="Resting" to="Resting"
+            roles "user"
+            effect instance="beside" from="None" to="Started"
+        }
+    }
 }
 
 variant "ending" expect="no-cli-on-an-ending-server" description="the CLI is made without a second look at whether the server ends" {

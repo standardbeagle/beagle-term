@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
@@ -164,6 +165,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:thread-diff", HandleThreadDiffAsync);
         register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
+        register("claudeconv:list", HandleClaudeConversationsAsync);
+        register("process:claude-resume", HandleClaudeResumeAsync);
         register("process:place", HandlePlaceAsync);
     }
 
@@ -1866,6 +1869,68 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         foreach (var name in new[] { "handover", "chatProcessId", "sessionId", "cwd" })
             if (result.TryGetProperty(name, out var value)) fields[name] = value.Clone();
         scope.Result(fields);
+    }
+
+    /// <summary>
+    /// <c>claudeconv:list {cwd, query?, cursor?, limit?}</c> → <c>claudeconv.list</c> on the chat's host: a page of the Claude Code
+    /// conversations of that folder's project. Answered with the host's page as it is. Cancellable: a new search replaces the last.
+    /// </summary>
+    private async Task HandleClaudeConversationsAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "claudeconv:list", ids);
+        if (JsonPayload.String(payload, "cwd") is not { Length: > 0 } cwd)
+        {
+            scope.Error("Missing required 'cwd' parameter");
+            return;
+        }
+        var asked = Fields(("cwd", cwd), ("query", JsonPayload.String(payload, "query")),
+            ("cursor", JsonPayload.String(payload, "cursor")), ("limit", IntOf(payload, "limit")));
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), ClaudeConversationMethods.List, asked, scope, GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        RelayClaudeReply(reply, scope, "This host cannot list its Claude conversations yet", "The conversations could not be read.");
+    }
+
+    /// <summary>
+    /// <c>process:claude-resume {sessionId, cwd, command, args, folder?}</c> → <c>process.claudeResume</c>: opens a conversation of
+    /// that folder's project in a chat. Answered with the host's status (<c>resumed</c>, <c>elsewhere</c>, <c>folder-gone</c>), or an
+    /// error carrying its reason as <c>code</c>.
+    /// </summary>
+    private async Task HandleClaudeResumeAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:claude-resume", ids);
+        // sessionId is the window's word for a session manager on some messages, so the conversation has its own name here.
+        if (JsonPayload.String(payload, "conversationId") is not { Length: > 0 } conversation
+            || JsonPayload.String(payload, "cwd") is not { Length: > 0 } cwd
+            || JsonPayload.String(payload, "command") is not { Length: > 0 } command
+            || !payload.TryGetProperty("args", out var args) || args.ValueKind != JsonValueKind.Array)
+        {
+            scope.Error("process:claude-resume needs a conversationId, cwd, command and args", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.claudeResume",
+            Fields(("sessionManagerId", sessionManagerId), ("sessionId", conversation), ("cwd", cwd), ("command", command),
+                ("args", args.Clone()), ("folder", JsonPayload.String(payload, "folder"))), scope);
+        if (reply.Answered) return;
+        RelayClaudeReply(reply, scope, "This host cannot resume a conversation from the list yet", "The conversation could not be resumed.");
+    }
+
+    /// <summary>The host's answer as it is, or its refusal in its own words with the reason the window acts on.</summary>
+    private static void RelayClaudeReply(BridgeReply reply, ReplyScope scope, string unknownToHost, string failed)
+    {
+        if (reply.IsRefused)
+            scope.Error(reply.Refusal!.Code == JsonRpcProtocol.MethodNotFound ? unknownToHost : reply.Refusal.Message ?? failed,
+                BridgeRefusals.DataString(reply.Refusal, "reason"));
+        else if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+            scope.Error(failed);
+        else
+        {
+            var fields = MessageSenderReplyExtensions.Flatten(result);
+            if (fields.Remove("sessionId", out var conversation)) fields["conversationId"] = conversation;
+            scope.Result(fields);
+        }
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)

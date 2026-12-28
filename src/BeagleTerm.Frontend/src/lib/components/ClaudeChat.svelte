@@ -69,6 +69,8 @@
     applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads,
     holdEarly, takeEarly, type QueueNews
   } from '$lib/stores/chat-queue-state.svelte';
+  import ClaudeResumeList from '$lib/components/ai/ClaudeResumeList.svelte';
+  import { flagsToPassOn, parseResumeCommand, type AskingChat, type ConversationState } from '$lib/stores/claude-conversations';
   import { openedWith } from '$lib/stores/user-open';
   import { briefInArgs, splitBrief } from '$lib/utils/project-brief';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
@@ -134,10 +136,16 @@
     onOpenThread?: (thread: { threadOf: string; threadItem: string; title: string }, args: string[]) => void;
     /** Brings a thread's chat, by its process id, to the front. */
     onShowThread?: (chatProcessId: string) => void;
+    /** The folder this chat works in, as far as the window knows it: whose project `/resume` lists. */
+    folder?: string | null;
+    /** Opens a conversation the host started in a chat process. Supplied by the overlay stack; without it there is no `/resume`. */
+    onResumed?: (chat: { chatProcessId: string; sessionManagerId?: string; cwd?: string }) => void;
+    /** Goes to the chat or terminal that has a conversation: null, or why it could not. */
+    onShowConversation?: (holder: { processId: string; sessionManagerId?: string; state: ConversationState; title: string }) => Promise<string | null>;
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal, onOpenThread, onShowThread }: Props = $props();
+        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal, onOpenThread, onShowThread, folder = null, onResumed, onShowConversation }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -565,9 +573,15 @@
   const modelChoice = $derived(controls ? currentModelChoice(controls.models, runningModel, chosenModel) : null);
   const permissionModes = $derived(CLAUDE_PERMISSION_MODES.filter(
     (m) => !m.needsAutoMode || modelChoice?.supportsAutoMode || m.value === cliPermissionMode));
-  const slashCommands = $derived((controls?.commands ?? []).map((c) => ({
-    name: c.name, description: c.description, input: c.argumentHint ? { hint: c.argumentHint } : null,
-  })));
+  /** `/resume` needs a host to ask and somewhere to open what it starts. */
+  const canResume = $derived(!!sessionManagerId && !!onResumed && !!onShowConversation);
+  const RESUME_COMMAND = { name: 'resume', description: 'Open an earlier conversation of this project: /resume [id, or words to search for]' };
+  const slashCommands = $derived([
+    ...(controls?.commands ?? []).filter((c) => c.name !== RESUME_COMMAND.name).map((c) => ({
+      name: c.name, description: c.description, input: c.argumentHint ? { hint: c.argumentHint } : null,
+    })),
+    ...(canResume ? [RESUME_COMMAND] : [])
+  ]);
   const controlsEnabled = $derived(controls !== null && !recovered && !rest);
 
   let processId: string | null = null;
@@ -1994,6 +2008,28 @@
     });
   });
 
+  // --- /resume: another conversation of this project, in a chat of its own. This one stays as it is. ---
+  /** The open resume list: from whom it asks, and what the command named. */
+  let resuming = $state.raw<{ from: AskingChat; query?: string; pick?: string } | null>(null);
+
+  function openResumeList(what: { query?: string; pick?: string } = {}): void {
+    const here = claudeCwd ?? folder ?? cwd;
+    if (!sessionManagerId) return;
+    if (!here) {
+      systemNote('The folder of this chat is not known yet, so its conversations cannot be listed. Try again in a moment.');
+      return;
+    }
+    const argv = ['claude', ...buildClaudeSpawnArgs(flagsToPassOn(args, { model: runningModel, permissionMode: cliPermissionMode }))];
+    resuming = { from: { sessionManagerId, cwd: here, argv }, ...what };
+  }
+
+  function handleLocalCommand(content: string): boolean {
+    const asked = canResume ? parseResumeCommand(content) : null;
+    if (!asked) return false;
+    openResumeList('id' in asked ? { pick: asked.id } : { query: asked.query });
+    return true;
+  }
+
   /** This chat's queue, as the daemon addresses it: its process, on its session manager. */
   function queueTarget(): ChatQueueTarget | null {
     return processId ? { kind: 'process', processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
@@ -2057,6 +2093,7 @@
   onNewThread={canThread ? handleNewThread : undefined}
   queuedCount={waitingCount(queueState.queue)}
   onAbortRequest={interruptTurn}
+  onLocalCommand={handleLocalCommand}
   {onClose}
   {onEnd}
   {onBackground}
@@ -2132,7 +2169,16 @@
     {/if}
   {/snippet}
 
+  {#snippet emptyExtra()}
+    {#if canResume}
+      <button type="button" class="claude-resume-entry" data-testid="claude-resume-entry" onclick={() => openResumeList()}>Resume an earlier conversation</button>
+    {/if}
+  {/snippet}
+
   {#snippet overlays()}
+    {#if resuming && onResumed && onShowConversation}
+      <ClaudeResumeList {...resuming} onClose={() => { resuming = null; }} {onResumed} onShow={onShowConversation} />
+    {/if}
     {#if reviewing && queueTarget()}
       <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
     {/if}
@@ -2173,6 +2219,7 @@
   }
 
   .claude-handover-btn,
+  .claude-resume-entry,
   .claude-handover-confirm button {
     background: var(--bg-tertiary);
     color: var(--text-primary);

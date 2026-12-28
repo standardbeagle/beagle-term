@@ -424,6 +424,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
   const restoredPtyExecutionIds = new Set<string>();
   ctx.onRetireExecution((executionId) => { restoredPtyExecutionIds.delete(executionId); });
 
+  /** The desktop, detached before this page loaded, whose record has the /claude chat on a daemon process. */
+  function detachedWithClaudeChat(chatId: string): { desktopId: string; processId: string } | undefined {
+    for (const d of detachedWire) {
+      const chat = d.processes?.find((p) => p.type === 'agent' && p.command === 'claude' && p.sessionKey === chatId);
+      if (chat && ctx.getDetachedDesktops().some((x) => x.id === d.id)) return { desktopId: d.id, processId: chat.id };
+    }
+    return undefined;
+  }
+
   /**
    * Records a desktop's live process bindings as its tab is detached.
    *
@@ -3191,6 +3200,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     renderRestoredLayout,
     bringBackDesktopPty,
     rememberDetached,
+    detachedWithClaudeChat,
     noteChangedElsewhere,
     forgetDetached,
     forgetDesktop,
