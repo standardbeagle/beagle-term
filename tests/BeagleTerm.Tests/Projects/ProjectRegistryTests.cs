@@ -86,6 +86,36 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
+    public void The_backlog_works_from_the_main_checkout_whichever_worktree_was_used_last()
+    {
+        var main = MakeRepo("app", "github.com/acme/app");
+        var somebodys = Directory.CreateDirectory(Path.Combine(_root, "elsewhere", "topic")).FullName;
+        var reg = NewRegistry();
+        // Known from the worktree alone, too: nobody need have been in the main checkout.
+        var key = reg.Record(somebodys, Repo(somebodys, "github.com/acme/app", "topic", main), opened: false)!;
+        Assert.Equal(somebodys, ProjectRegistry.RootOf(reg.Get(key)));
+        Assert.Equal(main, ProjectRegistry.MainCheckoutOf(reg.Get(key)));
+
+        // A clone of its own is a main checkout, and the latest one counts.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var clone = MakeRepo("clone", "github.com/acme/app");
+        reg.Record(clone, Repo(clone, "github.com/acme/app"), opened: false);
+        Assert.Equal(clone, ProjectRegistry.MainCheckoutOf(reg.Get(key)));
+        Assert.Null(ProjectRegistry.MainCheckoutOf(null));
+    }
+
+    [Fact]
+    public void The_backlog_stays_in_the_worktree_where_there_is_no_main_checkout()
+    {
+        var bare = Directory.CreateDirectory(Path.Combine(_root, "work", "app.git")).FullName;
+        var worktree = Directory.CreateDirectory(Path.Combine(_root, "work", "app-main")).FullName;
+        var reg = NewRegistry();
+        var key = reg.Record(worktree, Repo(worktree, mainRoot: bare), opened: false)!;
+
+        Assert.Equal(worktree, ProjectRegistry.MainCheckoutOf(reg.Get(key)));
+    }
+
+    [Fact]
     public void A_repository_without_an_origin_is_keyed_by_its_main_root_and_worktrees_are_its_checkouts()
     {
         var reg = NewRegistry();

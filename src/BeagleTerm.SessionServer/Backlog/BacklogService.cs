@@ -1246,8 +1246,8 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// A project's folder is its most recently active checkout, and that may be the worktree an item was given: its agent
-    /// still works there, or left work there. An item that names no folder is placed against the checkout behind it.
+    /// A project's folder may be the worktree an item was given, where the repository has no main working tree (bare): its
+    /// agent still works there, or left work there. An item that names no folder is placed against the checkout behind it.
     /// </summary>
     private static string? CheckoutOf(string? root, IReadOnlyCollection<BacklogItem> items)
     {
