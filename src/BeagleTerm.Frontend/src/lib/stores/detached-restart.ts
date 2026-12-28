@@ -33,6 +33,7 @@ export interface DetachedDesktopWire {
   processes?: Array<{
     id: string;
     type?: string;
+    command?: string | null;
     sourceKind?: string | null;
     sourceUri?: string | null;
     sessionKey?: string | null;

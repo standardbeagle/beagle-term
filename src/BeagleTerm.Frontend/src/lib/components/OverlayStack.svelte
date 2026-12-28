@@ -14,6 +14,8 @@
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
+  import { goToTerminal } from '$lib/utils/post-owner';
+  import { openNode } from '$lib/utils/rail-open';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
   import IframeView from '$lib/components/IframeView.svelte';
@@ -488,6 +490,34 @@
     return d?.processes.find((p) => p.id === slot.ownerProcessId)?.sessionManagerId ?? null;
   }
 
+  /** Opens a chat on a /claude process its host runs already, beside the one that asked. */
+  function attachClaudeChat(asker: AgentChatSlot, chatProcessId: string, at: { sessionManagerId?: string; cwd?: string } = {}): void {
+    overlayManager.handlePtyRequest(overlay, {
+      type: 'claude',
+      args: [],
+      attachProcessId: chatProcessId,
+      // Finished and stopped by its host: there is no process to attach to, only its conversation to read back.
+      ...(claudeRests.of(chatProcessId) ? { recovered: true } : {}),
+      ...(at.cwd ? { cwd: at.cwd } : {}),
+      sessionManagerId: at.sessionManagerId ?? (asker.session.init?.sessionManagerId as string | undefined),
+      ownerProcessId: asker.ownerProcessId
+    });
+  }
+
+  /** Goes to the chat or terminal that has a conversation, on whatever desktop; a chat no desktop shows is opened here. */
+  async function showConversation(
+    asker: AgentChatSlot, holder: { processId: string; sessionManagerId?: string; state: string; title: string }
+  ): Promise<string | null> {
+    const here = overlay.findChat('claude', holder.processId);
+    if (here) { overlay.selectChat('claude', here.id); return null; }
+    if (holder.state === 'terminal') return goToTerminal({ processId: holder.processId, name: holder.title });
+    const there = desktopStore.locateClaudeChat(holder.processId);
+    if (!there) { attachClaudeChat(asker, holder.processId, holder); return null; }
+    const show = () => openNode({ to: 'process', desktopId: there.desktopId, processId: there.processId }, overlayManager);
+    if (there.detached) desktopStore.reattachDesktop(there.desktopId, show); else show();
+    return null;
+  }
+
   function chatCwd(slot: AgentChatSlot): string | null {
     return slot.session.agentCwd
       ?? (slot.session.init?.cwd as string | undefined)
@@ -892,16 +922,11 @@
               const open = overlay.findChat('claude', chatProcessId);
               if (open) { overlay.selectChat('claude', open.id); return; }
               // Its chat is not open here (closed, or on another desktop): attach to it, as restore does.
-              overlayManager.handlePtyRequest(overlay, {
-                type: 'claude',
-                args: [],
-                attachProcessId: chatProcessId,
-                // Finished and stopped by its host: there is no process to attach to, only its conversation to read back.
-                ...(claudeRests.of(chatProcessId) ? { recovered: true } : {}),
-                sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
-                ownerProcessId: slot.ownerProcessId
-              });
+              attachClaudeChat(slot, chatProcessId);
             }}
+            folder={chatCwd(slot)}
+            onResumed={(chat) => attachClaudeChat(slot, chat.chatProcessId, chat)}
+            onShowConversation={(holder) => showConversation(slot, holder)}
           />
           </ChatPaneSlot>
         {/if}
