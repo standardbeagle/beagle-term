@@ -61,6 +61,8 @@ public sealed record GitHistoryProposeRequest(string Cwd, string Title, IReadOnl
 /// <summary><c>Take</c>: put the proposal in the draft of its branch, as one more version. Either way it is then gone.</summary>
 public sealed record GitHistorySettleRequest(string Cwd, string Proposal, bool Take) : GitCwdRequest(Cwd);
 public sealed record GitHistoryRequestApplyRequest(string Cwd, string Proposal) : GitCwdRequest(Cwd);
+/// <summary><c>Command</c>, <c>First</c> and <c>Again</c> as in <see cref="GitHistoryTestRequest"/>.</summary>
+public sealed record GitHistoryRequestTestRequest(string Cwd, string Proposal, string Command, string? First = null, bool Again = false) : GitCwdRequest(Cwd);
 /// <summary><c>Text</c>: the whole message, title and body; in a proposal's reasons, one line.</summary>
 public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary>
@@ -85,7 +87,7 @@ public sealed record GitHistoryApplyRequest(string Cwd, string Head, string Onto
 public sealed record GitHistoryTestRequest(string Cwd, string Head, string OntoHash, long Version, string Command, string? First = null,
     bool Again = false, string? Onto = null, string? Remembered = null, string? Uncommitted = null) : GitCwdRequest(Cwd);
 public sealed record GitHistoryTestStopRequest(string Cwd, string? Branch = null) : GitCwdRequest(Cwd);
-/// <summary>The results of these commands for <c>Trees</c>, as <c>resultCommits</c> of the preview names them; without a command only the run.</summary>
+/// <summary>The results of these commands for <c>Trees</c>, as <c>resultCommits</c> of the preview names them; without a command only the run, and those of other branches of this worktree.</summary>
 public sealed record GitHistoryTestResultsRequest(string Cwd, string? Command, IReadOnlyList<string> Trees, string? First = null, string? Branch = null)
     : GitCwdRequest(Cwd);
 /// <summary>Another branch to move along, if it is still at the commit <c>From</c>.</summary>

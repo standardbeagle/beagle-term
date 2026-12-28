@@ -31,7 +31,7 @@ public sealed class HistoryApplyQuestionTests
         [new HistoryNewCommit("tree", message, Reworded: true, "Ann", "ann@example.com", "1 +0000", [Hashes[1], Hashes[2]])]);
 
     private static (string Title, string Detail)? For(HistoryPreview p, HistoryResult? result = null, bool ownDraft = false, string terminal = "Claude", string title = "Tidy up") =>
-        HistoryApplyQuestion.For(
+        HistoryApplyQuestion.For("/work/app",
             new HistoryProposal(new("id", "Claude", title, "main", 4, 2, false, 32, 2), "feature", "h", "o", new HistoryPlan([], [], [], []), []),
             p, result ?? Result(), terminal, ownDraft);
 
@@ -50,6 +50,24 @@ public sealed class HistoryApplyQuestionTests
         })
             Assert.Contains(part, detail);
         Assert.DoesNotContain("a draft of your own", For(Preview())!.Value.Detail);
+    }
+
+    [Fact]
+    public void ATest_IsAskedForWithItsCommandsCommitsAndTheFilesTheAgentWrote()
+    {
+        var p = Preview() with { ResultCommits = [new("t0", [Hashes[0]]), new("tree", [Hashes[1], Hashes[2]])] };
+        var result = Result() with { Kept = [new(Hashes[0], "t0", "Commit 0", [Hashes[0]])] };
+        var proposal = new HistoryProposal(new("id", "Claude", "Tidy up", "main", 4, 2, false, 32, 2), "feature", "h", "o", new HistoryPlan([], [], [], []), []);
+        var sly = "npm test" + new string(' ', 300) + "; echo ``` \u202e done";
+        var (title, detail) = HistoryApplyQuestion.ForTest("/work/app", proposal, p, result, new(sly, "npm ci"), "Claude", known: 1);
+        Assert.Equal("Test 1 commit of a proposed history?", title);
+        foreach (var part in new[]
+        {
+            "````command\n" + sly.Replace('\u202e', '\ufffd') + "\n````", "```command\nnpm ci\n```", "folder:   /work/app", "branch:   feature",
+            "aaaaaaa Commit 0\nnew     New title\n", "1 commit of them has a result", "**The agent wrote these files itself**", "```files\na.txt\n```",
+        })
+            Assert.Contains(part, detail);
+        Assert.DoesNotContain("b.txt", detail);
     }
 
     [Fact]
