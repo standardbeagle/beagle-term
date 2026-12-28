@@ -25,18 +25,6 @@
   const something = $derived(tester.active || tester.status !== null || tester.verdict !== null);
   $effect(() => { if (something) open = true; });
 
-  // Also when the commits change, and again while a run goes on.
-  $effect(() => tester.recall());
-  $effect(() => {
-    void tester.trees;
-    if (connected) void tester.read();
-  });
-  $effect(() => {
-    if (!connected || !tester.active) return;
-    const timer = setInterval(() => tester.poll(), 1000);
-    return () => clearInterval(timer);
-  });
-
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (can) void tester.start(all);

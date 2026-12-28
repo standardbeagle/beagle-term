@@ -109,6 +109,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     /** Holds the answers about the tests back. */
     slow: undefined as Promise<void> | undefined,
     testRun: null as Record<string, unknown> | null,
+    testOthers: [] as { branch: string; command: string }[],
     testResults: [] as Record<string, unknown>[],
     /** The files after a commit are those of all up to it, whatever their order. */
     trees: (): string[] => {
@@ -152,7 +153,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
       await h.gate;
       if (method === 'git:historyTestResults') {
         await h.slow;
-        return { ok: true, value: { run: h.testRun, results: h.testResults.filter((r) => r.command === p.command && p.trees.includes(r.tree)) } };
+        return { ok: true, value: { run: h.testRun, others: h.testOthers, results: h.testResults.filter((r) => r.command === p.command && p.trees.includes(r.tree)) } };
       }
       if (method === 'git:historyTest') {
         if (h.testRun && h.testRun.phase !== 'done') return { ok: true, value: { started: false, run: h.testRun } };
@@ -160,6 +161,10 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         return { ok: true, value: { started: true, run: h.testRun } };
       }
       if (method === 'git:historyTestStop') {
+        if (h.testOthers.some((o) => o.branch === p.branch)) {
+          h.testOthers = h.testOthers.filter((o) => o.branch !== p.branch);
+          return { ok: true, value: { stopped: true } };
+        }
         h.testRun = { ...h.testRun, phase: 'done', problem: 'stopped', tree: null };
         return { ok: true, value: { stopped: true } };
       }
@@ -345,6 +350,29 @@ describe('tests of each commit in GitHistoryWidget', () => {
     await waitFor(() => say()!.startsWith('Stopped.'), 'the end');
     expect(host!.querySelector<HTMLDetailsElement>('.test')!.open).toBe(true);
     expect(marks()).toEqual([null, null, null]);
+  });
+
+  it('lets the user stop a run that the section for tests does not show', async () => {
+    localStorage.clear();
+    const h = fakeHost();
+    h.canTest = true;
+    // As with an open conflict: the draft has no commits to test.
+    h.trees = () => [];
+    const run = { command: 'make check', phase: 'running', total: 3, finished: 1, tree: null };
+    h.testRun = run;
+    h.testOthers = [{ branch: 'left', command: 'make old' }];
+    render(h);
+    const lines = () => [...host!.querySelectorAll<HTMLElement>('.run')].filter((l) => l.querySelector('code'));
+    await waitFor(() => lines().length === 2, 'both runs');
+    expect(host!.querySelector('.test')).toBeNull();
+    expect(lines().map((l) => l.querySelector('code')!.textContent)).toEqual(['make check', 'make old']);
+
+    lines()[1].querySelector('button')!.click();
+    await waitFor(() => lines().length === 1, 'the end of the other');
+    expect(h.sent.filter(([m]) => m === 'git:historyTestStop').map(([, p]) => p)).toEqual([{ branch: 'left' }]);
+    lines()[0].querySelector('button')!.click();
+    await waitFor(() => lines().length === 0, 'the end of this one');
+    expect(h.sent.filter(([m]) => m === 'git:historyTestStop').at(-1)![1]).toEqual({ branch: 'feature' });
   });
 
   it('is not there with an older session server', () => {
