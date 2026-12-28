@@ -280,7 +280,7 @@
       {#if resumeError}<p class="error" role="alert" data-testid="chat-resume-error">{resumeError}</p>{/if}
     </div>
   {:else if view.canPrompt}
-    <PromptCacheNote record={chat.busy ? undefined : promptCache} now={view.now} inset />
+    <PromptCacheNote record={chat.busy ? undefined : promptCache} now={view.now} />
     <form class="composer" onsubmit={(e) => void send(e)}>
       <textarea bind:value={draft} rows="2" maxlength={MAX_PROMPT_CHARS} enterkeyhint="send" onkeydown={onKey}
         placeholder={queued ? 'Queue a prompt for when it finishes' : `Message ${agentName(chat.agent)}`}

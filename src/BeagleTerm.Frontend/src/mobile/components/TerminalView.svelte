@@ -545,7 +545,7 @@
       <RecentCommands limit={3} disabled={sending} onpick={(c) => { text = c; compose?.focus(); }} />
     {/if}
 
-    <PromptCacheNote record={promptCache?.working ? undefined : promptCache} {now} inset />
+    <PromptCacheNote record={promptCache?.working ? undefined : promptCache} {now} />
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         autocapitalize={target.agent ? 'sentences' : 'off'} {...{ autocorrect: target.agent ? 'on' : 'off' }} spellcheck={!!target.agent}
