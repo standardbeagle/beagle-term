@@ -158,6 +158,19 @@ public sealed class PromptAnswerTests : IDisposable
     }
 
     [Fact]
+    public async Task ASetupQuestion_IsAnsweredInTheProgramsOwnWords_AndIsNoPermission()
+    {
+        _program.Title = PromptReaderTests.Entries;
+        var prompt = await AskAsync("Adds to your settings.", ["Add to them", "Start fresh", "Cancel"]);
+        Assert.True(prompt.IsSetup);
+        Assert.Equal(PromptReaderTests.Entries, prompt.Question);
+        Assert.Equal([("Add to them", null, null), ("Start fresh", null, null), ("Cancel", null, null)], prompt.Choices.Select(c => (c.Label, c.Title, c.Effect)));
+
+        Assert.Null(await PressAsync(prompt, "Cancel"));
+        Assert.Equal([("Adds to your settings.", "Cancel")], _program.Heard);
+    }
+
+    [Fact]
     public async Task OnlyTheUsersWindow_MayPress()
     {
         var prompt = await AskAsync();
@@ -564,6 +577,8 @@ public sealed class PromptAnswerTests : IDisposable
 
         public bool AppCursor { get; set; }
         public bool IsTrust { get; set; }
+        /// <summary>It asks this, one of Claude Code's setup questions.</summary>
+        public string? Title { get; set; }
         public bool IgnoresArrows { get; set; }
         public bool StaysUp { get; set; }
         public string? AsksOnArrow { get; set; }
@@ -598,6 +613,7 @@ public sealed class PromptAnswerTests : IDisposable
             var menu = string.Concat(_choices.Select((c, i) => $" {(i == _highlighted ? '❯' : ' ')} {(IsTrust ? "" : $"{i + 1}. ")}{c}\r\n"));
             Print((AppCursor ? "\u001b[?1h" : "") + "\u001b[2J\u001b[H" + state + (_subject is null ? "● Working\r\n"
                 : IsTrust ? $"{Rule}\r\n Trust this folder?\r\n\r\n {_subject}\r\n\r\n{menu}\r\n Enter to confirm\r\n"
+                : Title is not null ? $"{new string('▔', 100)}\r\n  {Title}\r\n\r\n  {_subject}\r\n\r\n{menu}\r\n  enter to confirm · esc to cancel\r\n"
                 : $"{Rule}\r\n Bash command\r\n   {_subject}\r\n\r\n Do you want to proceed?\r\n{menu}\r\n Esc to cancel · Tab to amend\r\n"));
         }
 

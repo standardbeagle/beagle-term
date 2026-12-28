@@ -12,7 +12,7 @@ public static class AttentionKinds
     public const string Decision = "decision";
     /// <summary>A program stopped at a prompt on its screen, and says which answers it takes.</summary>
     public const string Permission = "permission";
-    /// <summary>A terminal says it waits for the user, without a prompt that could be read.</summary>
+    /// <summary>A terminal waits for the user: without a prompt that could be read, or with a question about its program's own setup.</summary>
     public const string Waiting = "waiting";
     /// <summary>Something of BeagleTerm's own does not work for the user now.</summary>
     public const string Outage = "outage";

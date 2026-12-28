@@ -109,6 +109,86 @@ public class PromptReaderTests
         Assert.Equal(["Yes", "No"], read.Choices.Select(c => c.Label));
     }
 
+    // ---- Claude Code's own setup of auto mode, as captured from 2.1.358 at 150 columns ------------------------------------------
+
+    internal const string Entries = "You already have auto-mode entries — add to them, or start fresh?";
+    private const string SetupOffer = "Auto mode can learn your environment: set it up?";
+
+    internal static string Captured(string name) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "claude-auto-mode", name + ".txt")).ReplaceLineEndings("\n");
+
+    private static ReadPrompt? ReadCaptured(string screen) => PromptReader.Read("claude", Frame(screen, cols: 150));
+
+    [Fact]
+    public void ItsQuestionAboutEarlierEntries_IsReadWhole_AndIsNoPermission()
+    {
+        var read = ReadCaptured(Captured("entries"))!;
+        Assert.Equal(PromptKind.Setup, read.Kind);
+        Assert.Equal(Entries, read.Question);
+        Assert.Empty(read.Detail);
+        Assert.Equal(["Add to them (keeps your existing entries)", "Start fresh (replaces the environment section)", "Cancel"], read.Choices.Select(c => c.Label));
+        Assert.Equal(0, read.Highlighted);
+    }
+
+    /// <summary>
+    /// The offer was never captured: its two sentences are the program's, its choices here are made up. Whatever menu stands there
+    /// is what is read.
+    /// </summary>
+    [Theory]
+    [InlineData("\n\n")]
+    [InlineData("\n")]
+    public void TheOffer_IsReadWithTheMenuThatStandsThere(string gap)
+    {
+        const string about = "Setup teaches auto mode about your repos, tools, and services. It takes about a minute.";
+        var read = ReadCaptured(Captured("entries").Replace(Entries, $"{SetupOffer}{gap}  {about}").Replace("Add to them (keeps your existing entries)", "Yes"))!;
+        Assert.Equal((PromptKind.Setup, SetupOffer), (read.Kind, read.Question));
+        Assert.Equal([about], read.Detail);
+        Assert.Equal("Yes", read.Choices[0].Label);
+    }
+
+    [Fact]
+    public void ASetupQuestionOverTwoRows_IsOneQuestion() =>
+        Assert.Equal(Entries, ReadCaptured(Captured("entries").Replace(" start fresh?", "\n  start fresh?"))!.Question);
+
+    public static TheoryData<string, string> SetupWithoutButtons
+    {
+        get
+        {
+            var entries = Captured("entries");
+            var review = Captured("review");
+            var dialog = entries[entries.IndexOf('▔')..].TrimEnd();
+            var words = dialog[dialog.IndexOf("  You", StringComparison.Ordinal)..];
+            var edge = dialog[..dialog.IndexOf('\n')];
+            var box = $"\n\n{new string('─', 150)}\n❯ \n{new string('─', 150)}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+            return new()
+            {
+                { "a form with switches", Captured("environment") },
+                { "a scan that asks nothing", Captured("scan") },
+                { "a review whose text is not whole", review },
+                { "a review whose text is whole", edge + "\n" + review.Replace(" ↑ 10 more lines\n", "") },
+                { "a review under a question that is known", edge + "\n  " + SetupOffer + "\n\n" + review },
+                { "its beginning has scrolled away", words },
+                { "another question", entries.Replace(Entries, "Delete every entry?") },
+                { "more words in the question", entries.Replace(Entries, Entries + " (all projects)") },
+                { "something stands before the question", entries.Replace("  " + Entries, "  Saved.\n\n  " + Entries) },
+                { "choices below the last one shown", entries.Replace("    3. Cancel", "  ↓ 3. Cancel") },
+                { "lines not shown", entries.Replace("  enter to confirm", " ↑ 10 more lines\n  enter to confirm") },
+                { "a choice that stands apart from the others", $"{edge}\n  {SetupOffer}\n\n    Yes, set it up\n\n  ❯ Not now\n    Never\n\n  enter to confirm · esc to cancel\n" },
+                { "the end of all questions", entries.Replace(Entries, "Switch to bypass permissions?") },
+                { "it can answer a prompt under it", entries.Replace(Entries, "Use auto mode instead?\n\n  Another prompt is waiting under this one. Switching mode can answer it without showing it.") },
+                { "no room for all of it", entries.Replace(Entries, Entries + "\n\n  In this mode nothing is asked (needs a taller window)") },
+                { "an agent prints it", "● Claude shows this:\n\n" + words + box },
+                { "an agent prints it with its edge", "● Claude shows this:\n\n  " + dialog.Replace("\n", "\n  ") + box },
+                { "an agent prints it, and nothing stands below", "● Claude shows this:\n\n  " + dialog.Replace("\n", "\n  ") },
+                { "an agent prints it under an older edge", edge + "\n● Claude shows this:\n\n" + words },
+            };
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(SetupWithoutButtons))]
+    public void ASetupQuestionNotCertainOrNotWhole_IsNotRead(string why, string screen) => Assert.True(ReadCaptured(screen) is null, why);
+
     [Theory]
     [InlineData(null)]
     [InlineData("codex")]
@@ -135,6 +215,7 @@ public class PromptReaderTests
         { "other words for trust", Trust.Replace("Yes, I trust this folder", "Yes, I trust this folder and its repository") },
         { "another trust question", Trust.Replace("Trust this folder?", "Trust this repository and your home folder?") },
         { "more trust choices", Trust.Replace("   Yes, I trust this folder\n", "   Yes, I trust this folder\n   No, start without it\n") },
+        { "a choice further down that is not shown", Ruled.Replace("\n\n Esc to cancel", "\n ↓ 3. No, and stop\n\n Esc to cancel") },
         { "a shell prompt", "$ ls\nbuild  src\n$ " },
         { "nothing", "" },
     };
