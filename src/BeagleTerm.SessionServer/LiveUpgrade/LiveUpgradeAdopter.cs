@@ -8,7 +8,8 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// <summary>
 /// Test seam for the failure-injection tests: <c>BEAGLE_HANDOVER_FAIL_AT=&lt;point&gt;</c> makes the named
 /// step throw. Read per call, so a test sets it around one upgrade. Points: <c>donor-after-ready</c>,
-/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>; <c>adopter-before-remote-managers</c> says hello as an older build does.
+/// <c>adopter-after-fds</c>, <c>adopter-after-released</c>; <c>adopter-before-remote-managers</c> and
+/// <c>adopter-before-mixed-terminals</c> say hello as an older build does.
 /// </summary>
 internal static class LiveUpgradeFaults
 {
@@ -119,7 +120,9 @@ internal sealed class LiveUpgradeAdopter : IDisposable
             await channel.SendAsync("hello", new
             {
                 format = HandoverManifest.ReadableFormats,
-                features = LiveUpgradeFaults.Is("adopter-before-remote-managers") ? [HandoverManifest.FeaturePipes] : HandoverManifest.ReadableFeatures,
+                features = LiveUpgradeFaults.Is("adopter-before-remote-managers") ? [HandoverManifest.FeaturePipes]
+                    : LiveUpgradeFaults.Is("adopter-before-mixed-terminals") ? [HandoverManifest.FeaturePipes, HandoverManifest.FeatureRemoteManagers]
+                    : HandoverManifest.ReadableFeatures,
                 pid = Environment.ProcessId,
                 slots = HandoverManifest.SlotTransfer,
             }, step.Token).ConfigureAwait(false);
