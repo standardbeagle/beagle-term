@@ -2,7 +2,7 @@
 import UiActionButtons from '$lib/components/UiActionButtons.svelte';
 import UntakenAnswers from '$lib/components/plan/UntakenAnswers.svelte';
 import { leavePlan } from './plan-leave';
-import { openAttention, openTerminalOf, openWebPage } from './plan-open';
+import { openAttention, openPlanQuestion, openTerminalOf, openWebPage } from './plan-open';
 import { planShell } from './plan-shell';
 import { openTalk } from './project-talk-open';
 import { pressShowTerminal } from './show-terminal';
@@ -16,6 +16,7 @@ planShell.bind({
   openTerminal: (processId) => openTerminalOf(processId),
   openWebPage: (url) => openWebPage(url),
   openAttention: (item) => openAttention(item),
+  openPlanQuestion,
   pressShowTerminal: (processId, show) => pressShowTerminal(processId, show),
   leave: () => void leavePlan(),
   watchTerminals: () => unplacedStore.start(),

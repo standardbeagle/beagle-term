@@ -41,9 +41,8 @@ import { planShell } from '$lib/stores/plan-shell';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
-import { workActs } from '$lib/stores/work-acts.svelte';
+import type { Post } from '$lib/stores/post-model';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
-import type { WorkRow } from '$lib/utils/work-list';
 import type { LinkStatus, MobileTransport } from '../transport';
 import type { RemoteHost } from '../mobile-inbox.svelte';
 import { updateHolds } from '../update-holds';
@@ -58,6 +57,7 @@ const rows: string[] = [];
 const messages: unknown[] = [];
 let link: ((status: LinkStatus, reconnected: boolean) => void) | null = null;
 let mayMove = true;
+let rounds: Post[] = [];
 const transport = {
   scopes: async () => { planAccess.ofDevice(mayMove); return []; },
   onLink: (h: typeof link) => { link = h; return () => { if (link === h) link = null; }; }
@@ -69,7 +69,7 @@ const one = (name: string) => document.querySelector<HTMLElement>(`[data-testid=
 const tab = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="mobile-plan-tabs"] [data-page="${name}"]`)!;
 async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
 async function show(offline = false) {
-  const places = { get remoteHosts() { return hosts; }, open: (id: string) => { opened.push(id); return id !== 'gone'; }, promptCache: () => undefined };
+  const places = { get remoteHosts() { return hosts; }, open: (id: string) => { opened.push(id); return id !== 'gone'; }, promptCache: () => undefined, planRound: (hostKey: string, itemId: string) => rounds.find((p) => p.hostKey === hostKey && p.itemId === itemId) };
   page = mount(PlanScreen, { target: host, props: { places, transport, offline, showRow: (ref: string) => rows.includes(ref), showMessages: (at: unknown) => { messages.push(at); } } });
   await settle();
 }
@@ -81,6 +81,7 @@ beforeEach(() => {
   hosts = [];
   opened.length = rows.length = messages.length = 0;
   mayMove = true;
+  rounds = [];
 });
 afterEach(async () => {
   if (page) await unmount(page);
@@ -218,6 +219,20 @@ describe('the planning pages on the phone', () => {
     expect(planView.isOpen).toBe(false);
   });
 
+  it('opens a plan\'s question in the inbox, or among the messages when it was cleared there', async () => {
+    planView.open('days');
+    await show();
+    expect(await planShell.openPlanQuestion('local', 'e1')).toContain('has not come through');
+    rounds = [{ id: 'r1', hostKey: 'local', itemId: 'e1', projectKey: ORCHARD, projectName: 'orchard-api' } as Post];
+    expect(await planShell.openPlanQuestion('local', 'e1')).toBeNull();
+    expect(messages).toEqual([{ hostKey: 'local', key: ORCHARD, name: 'orchard-api' }]);
+    rows.push('post:r1');
+    planView.open('days');
+    expect(await planShell.openPlanQuestion('local', 'e1')).toBeNull();
+    expect(messages).toHaveLength(1);
+    expect(planView.isOpen).toBe(false);
+  });
+
   it('holds an app update back while the Add work form has text, also when it is closed', async () => {
     planView.open('days');
     await show();
@@ -226,14 +241,6 @@ describe('the planning pages on the phone', () => {
     flushSync();
     expect(updateHolds()).toBe(before + 1);
     addWork.prompt = '';
-    flushSync();
-    expect(updateHolds()).toBe(before);
-    // So does an answer to a plan that is half written, whose host may be away for a moment.
-    const row = { key: 'gone e1', hostKey: 'gone', item: { id: 'e1' } } as WorkRow;
-    workActs.write(row, 'Keep it?', 'Yes, bec');
-    flushSync();
-    expect(updateHolds()).toBe(before + 1);
-    workActs.write(row, 'Keep it?', '');
     flushSync();
     expect(updateHolds()).toBe(before);
   });

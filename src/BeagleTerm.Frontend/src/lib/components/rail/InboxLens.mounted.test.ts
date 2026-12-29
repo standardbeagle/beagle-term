@@ -269,7 +269,7 @@ describe('what only a daemon lists', () => {
     const c = card('listed:local:b1')!;
     expect(c.closest('section')?.getAttribute('aria-labelledby')).toBe('inbox-sec-needs');
     for (const said of ['Keep the old columns?', 'question in a plan', 'web']) expect(c.textContent).toContain(said);
-    expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['', 'Answer']);
+    expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['', 'See the question']);
     expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('1');
     expect(host!.querySelector('[data-testid="inbox-not-listed"]')).toBeNull();
   });

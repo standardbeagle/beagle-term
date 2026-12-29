@@ -148,7 +148,8 @@ describe('what waits', () => {
     expect(attentionAct(errand)).toEqual({ act: 'answer', label: 'Show it' });
     expect(attentionWords(errand, NOW).why).toMatch(/^Waits for you/);
     const inPlan = { ...q, surfaceId: null, owner: null, itemId: 'b1' };
-    expect(attentionAct(inPlan)).toEqual({ act: 'item', label: 'Answer' });
+    expect(attentionAct(inPlan)).toEqual({ act: 'item', label: 'See the question' });
+    expect(attentionAct({ ...inPlan, noticeId: 'n2' })).toEqual({ act: 'answer', label: 'Answer' });
     expect(attentionWords(inPlan, NOW).why).toBe('Question in a plan, waiting 52 min');
   });
 

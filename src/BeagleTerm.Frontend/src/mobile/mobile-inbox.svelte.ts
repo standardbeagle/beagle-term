@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, errandsUp, onlyInforms, parseOver, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, errandsUp, onlyInforms, parseOver, planRoundOf, versionsOf, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -1166,6 +1166,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** What answering a paused agent costs, when its host says that it does. */
     promptCache(agentId: string | null | undefined): PromptCacheRecord | undefined {
       return promptCache.of(agentId);
+    },
+    /** The open round with the questions of a backlog item's plan. */
+    planRound(hostKey: string, itemId: string): Post | undefined {
+      return planRoundOf(Object.values(posts), hostKey, itemId);
     },
     preview(processId: string): string[] | undefined {
       return previews[processId];

@@ -10,7 +10,9 @@ import { openPostInColumn } from '$lib/utils/post-open';
 import { openPage } from './browser-open';
 import { desktopStore } from './desktop.svelte';
 import { openPlanItem } from './plan-item-open';
+import { NO_ROUND } from './plan-shell';
 import { planView } from './plan-view.svelte';
+import { planRoundOf } from './post-model';
 import { posts, type Post } from './posts.svelte';
 import { questionsStore } from './questions.svelte';
 import { pressShowTerminal, showTerminal } from './show-terminal';
@@ -39,7 +41,7 @@ export async function openTerminalOf(processId: string): Promise<string | null> 
 /** A web page the user asked for by name goes to their own browser, where they are signed in, and the planning page stays. */
 export const openWebPage = (url: string): Promise<string | null> => openPage({ url, target: 'system' });
 
-/** Any wait, from outside the planning pages too: a plan's question in its item, the rest as `openAttention`. */
+/** Any wait, from outside the planning pages too: a plan's question of an older daemon in its item, the rest as `openAttention`. */
 export async function openWait(i: PlanAttentionItem): Promise<string | null> {
   return attentionAct(i).act === 'item' ? openPlanItem(i) : openAttention(i);
 }
@@ -54,6 +56,15 @@ export async function openAttention(i: PlanAttentionItem): Promise<string | null
   }
   const post = postOf(i);
   if (!post) return i.owner ? openTerminalOf(i.owner.processId) : 'This window does not have it any more. It may have been answered already.';
+  return openPost(post);
+}
+
+export async function openPlanQuestion(hostKey: string, itemId: string): Promise<string | null> {
+  const round = planRoundOf(posts.all, hostKey, itemId);
+  return round ? openPost(round) : NO_ROUND;
+}
+
+async function openPost(post: Post): Promise<string | null> {
   if (!desktopStore.activeDesktopId) return 'There is no open desktop to show it on. Open a new tab, then press again.';
   await toDesktop();
   openPostInColumn(post);

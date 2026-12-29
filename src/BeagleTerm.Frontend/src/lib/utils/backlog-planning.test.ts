@@ -17,6 +17,11 @@ describe('an item and its plan, as the host sends them', () => {
     expect(p.plan).toMatchObject({ touches: ['src/logging/'], touchesTotal: 3, needs: { cores: 4, memMb: 8192, kind: null }, questions: ['Keep the old form?'] });
   });
 
+  it('asks while its host says so; one from before asks until the answer waits for a plan', () => {
+    const asks = (over: object) => parsePlanning({ why: { code: 'question', text: 'x' }, plan: PLAN, ...over })!.asks;
+    expect([asks({ asks: true }), asks({ asks: false }), asks({}), asks({ waits: true }), asks({ why: { code: 'held', text: 'x' } })]).toEqual([true, false, true, false, false]);
+  });
+
   it('says what is refactored first, or that nothing is; a plan of an older host says neither', () => {
     const first = (refactorFirst?: unknown) => parsePlanning({ plan: { ...PLAN, size: 'l', refactorFirst } })!.plan!.refactorFirst;
     expect(first({ what: 'One reader', serves: ['a', 'b'] })).toEqual({ what: 'One reader', serves: ['a', 'b'] });
