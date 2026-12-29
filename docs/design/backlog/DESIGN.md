@@ -425,10 +425,11 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 | `work` | commits of its branches that are not on main, or files nobody committed |
 | `untold` | git or GitHub gave no answer; it is asked again |
 
-- **Its work is more than its own branch.** Every branch something was committed on in its folder since it began counts, by git's record of that folder (the reflog), also one it has
-  left again. Nobody records who made a worktree elsewhere: one with work from after the agent began, that no other agent or item is known to have had, keeps the session open for an
-  hour after the agent finished. After that it is only listed with the project's branches. What is in the project's own folder is the user's, unless the agent stood there.
-- **An item that settles old branches** stays open until each that was left over when it started, or is now, is on main or dropped; one that is only proposed is not.
+- **Its work is more than its own branch.** What was committed in its folder since it began counts, by git's record of that folder (the reflog): every branch that has such a commit,
+  also one it has left again, and a commit on no branch. Nobody records who made a worktree elsewhere: work from after the agent began, that no other agent or item is known to have
+  had, keeps the session open for an hour after the agent finished. After that it is only listed with the project's branches. What is in the project's own folder is the user's; for
+  an agent that worked there itself, what it was not seen on counts for that hour too.
+- **An item that settles old branches** stays open until each that was left over at one of its starts, or is now, is on main or dropped; one that is only proposed is not.
 - **When it can't tell, it stays open**, also where the repository has no main branch. Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
 - **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to
   the terminal in between keeps it open, and a word to stay open that comes after that step is refused. That the task was not solved can be said at any time: after that step it no longer keeps the terminal, but the task is not completed. A daemon that ends in between finds the item `closing` and counts its end as the close it was.

@@ -45,28 +45,50 @@ internal sealed class BranchReader(BacklogMain main)
         return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
     }
 
+    /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>
+    /// <param name="Left">The last commit before each move, and the branch it was made on, or the commit when it was on none; null: not known.</param>
+    /// <param name="Any">False: git keeps no such record here.</param>
+    internal sealed record Trail(IReadOnlyList<(string Tip, string? On)> Left, bool Any);
+
     /// <summary>
-    /// The branches something was committed on in this folder since then, by git's own record of what stood there, those it has left again
-    /// included. One that was only looked at or pulled is none of them. Null: git did not say.
+    /// The commits a folder has moved away from since then. What stands there now is <see cref="StandsOnAsync"/>'s, and what was only looked
+    /// at, pulled or taken over by a fast-forward is none of them. Null: git did not say.
     /// </summary>
-    public static async Task<IReadOnlySet<string>?> CommittedOnAsync(string folder, DateTime since, CancellationToken ct)
+    public static async Task<Trail?> TrailAsync(string folder, DateTime since, CancellationToken ct)
     {
-        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs", "HEAD", "--"], ct).ConfigureAwait(false);
+        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%H%x00%gd%x00%gs", "HEAD", "--"], ct).ConfigureAwait(false);
         if (!Whole(log)) return null;
         const string Moved = "checkout: moving from ";
         var from = new DateTimeOffset(since).ToUnixTimeSeconds();
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        // Newest first: what is older than a move was done on the branch it moved from. What stands there now is StandsOnAsync's.
+        var left = new List<(string, string?)>();
+        // Newest first: what is older than a move was done where it moved from.
         string? on = null;
-        foreach (var line in Lines(log.Stdout))
+        var hasMoved = false;
+        var lines = Lines(log.Stdout);
+        foreach (var line in lines)
         {
-            if (line.Split('\0', 2) is not [var at, var what] || at.IndexOf('{') is not (>= 0 and var open)
+            if (line.Split('\0', 3) is not [var tip, var at, var what] || at.IndexOf('{') is not (>= 0 and var open)
                 || !long.TryParse(at.AsSpan(open + 1).TrimEnd('}'), NumberStyles.None, CultureInfo.InvariantCulture, out var second)) return null;
             if (second < from) break;
-            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.IndexOf(" to ", Moved.Length, StringComparison.Ordinal) is > 0 and var end) on = what[Moved.Length..end];
-            else if (on is not null && !what.StartsWith("pull", StringComparison.Ordinal) && !what.StartsWith("reset", StringComparison.Ordinal)) found.Add(on);
+            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.IndexOf(" to ", Moved.Length, StringComparison.Ordinal) is > 0 and var end)
+                (on, hasMoved) = (what[Moved.Length..end], true);
+            // A branch may have been made of what a reset took away. It says nothing of where a rebase came from.
+            else if (what.StartsWith("reset", StringComparison.Ordinal)) hasMoved = true;
+            else if (what.StartsWith("rebase (start)", StringComparison.Ordinal)) (on, hasMoved) = (null, true);
+            else if (hasMoved && what.Length > 0 && !what.StartsWith("pull", StringComparison.Ordinal) && !what.EndsWith(": Fast-forward", StringComparison.Ordinal))
+            {
+                left.Add((tip, on));
+                hasMoved = false;
+            }
         }
-        return found;
+        return new(left, lines.Count > 0);
+    }
+
+    /// <summary>The local branches that hold a commit; null: git did not say.</summary>
+    public static async Task<IReadOnlyList<string>?> HoldersOfAsync(string folder, string commit, CancellationToken ct)
+    {
+        var r = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--contains", commit, "--format=%(refname)", Heads], ct).ConfigureAwait(false);
+        return Whole(r) ? [.. Lines(r.Stdout).Select(n => n[Heads.Length..])] : null;
     }
 
     /// <param name="only">Those to read, by name; null: all of them.</param>

@@ -154,6 +154,9 @@ internal sealed partial class BacklogService
         foreach (var item in _store.List().Where(i => i.Project == project))
         {
             Record(item, now, given);
+            // Started before the branches were first read.
+            if (item is { SettlesBranches: true, State: BacklogStates.Running, ToSettle: null } && !now.Unread)
+                Touch(item.Id, i => i is { State: BacklogStates.Running, ToSettle: null } ? i with { ToSettle = WithLeftovers(null, now) } : i);
             await AskToLandAsync(item, now, ct).ConfigureAwait(false);
         }
         ForgetSettled(project, now, given);
@@ -237,6 +240,9 @@ internal sealed partial class BacklogService
     /// <summary>Whether it is one of these branches, or what only the remote's copy of one holds.</summary>
     private static bool IsOneOf(IReadOnlySet<string> names, BranchFacts facts) => names.Contains(facts.Name) || names.Contains(BranchLedger.NameThere(facts));
 
+    private static IReadOnlyList<string> WithLeftovers(IReadOnlyList<string>? names, ProjectBranches now) =>
+        [.. (names ?? []).Union(now.Leftovers.Select(b => b.Facts.Name), StringComparer.Ordinal)];
+
     /// <summary>Every branch an item's agents worked on here, those of its earlier starts too.</summary>
     private HashSet<string> OwnBranches(BacklogItem item) =>
         BranchesOf(item).Concat(item.BranchTips?.Keys ?? []).Concat((item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch)).Append(item.Worktree?.Branch).Append(item.Settles?.Branch)
@@ -250,7 +256,7 @@ internal sealed partial class BacklogService
     {
         if (item.IsActive || item.Worktree is not { } worktree) return;
         var own = OwnBranches(item);
-        var left = now.NotOnMain.Any(b => own.Contains(b.Facts.Name));
+        var left = now.NotOnMain.Any(b => IsOneOf(own, b.Facts));
         var there = Directory.Exists(worktree.Path);
         var gaveUp = own.Overlaps(given);
         Touch(item.Id, i =>
@@ -326,7 +332,7 @@ internal sealed partial class BacklogService
     private async Task AskToSettleAsync(BacklogItem item, string pid, ProjectBranches now, Func<string, string, CancellationToken, Task<bool>> ask, CancellationToken ct)
     {
         var own = OwnBranches(item);
-        var left = now.NotOnMain.Where(b => b.Standing == BranchStanding.Leftover || own.Contains(b.Facts.Name) && b.Request is not { State: "open" }).Select(b => b.Facts).ToList();
+        var left = now.NotOnMain.Where(b => b.Standing == BranchStanding.Leftover || IsOneOf(own, b.Facts) && b.Request is not { State: "open" }).Select(b => b.Facts).ToList();
         var asked = item.AskedToSettle ?? [];
         if (left.All(f => asked.Contains(At(f)))) return;
         // Those that are gone need no more record. On record first, as with one branch.

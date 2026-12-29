@@ -879,7 +879,7 @@ internal sealed partial class BacklogService : IDisposable
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
-                            ToSettle = next.SettlesBranches && Branches?.Last(next.Project) is { } old ? [.. old.Leftovers.Select(b => b.Facts.Name)] : null,
+                            ToSettle = next.SettlesBranches && Branches?.Last(next.Project) is { } old ? WithLeftovers(next.ToSettle, old) : next.ToSettle,
                             PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null || inPlace : null,
                         };
                         recorded = _store.Commit(put: [next]);
@@ -1788,7 +1788,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, ToSettle = null, Unsolved = false, Close = null, StayOpen = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,

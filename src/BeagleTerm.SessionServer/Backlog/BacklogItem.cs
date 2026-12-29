@@ -149,7 +149,10 @@ internal sealed record BacklogItem
     /// name, for those that hold only files nobody committed are all at main's commit.
     /// </summary>
     public IReadOnlyList<string>? AskedToSettle { get; init; }
-    /// <summary>The branches that were left over when it started, where it settles all of a project's: it is not done while one is not on main.</summary>
+    /// <summary>
+    /// The branches that were left over at any of its starts, where it settles all of a project's: it is not done while one is not on main. An
+    /// earlier try may have proposed one, which is then no leftover any more. Null: none were read yet.
+    /// </summary>
     public IReadOnlyList<string>? ToSettle { get; init; }
 
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>

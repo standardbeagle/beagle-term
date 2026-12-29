@@ -131,6 +131,29 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     }
 
     /// <summary>
+    /// What was committed in a folder since then and left there for something else: the branches that have it, whatever they are called now,
+    /// and a commit that no branch has and that is not on main. <c>Any</c> is false where git keeps no record of it.
+    /// </summary>
+    public async Task<(IReadOnlySet<string> Names, string? Loose, bool Any, string? Problem)> LeftBehindAsync(string folder, DateTime since, CancellationToken ct)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (await BranchReader.TrailAsync(folder, since, ct).ConfigureAwait(false) is not { } trail) return (names, null, true, "git can't tell what was committed in its folder");
+        string? loose = null;
+        foreach (var (tip, on) in trail.Left.Distinct())
+        {
+            // On no branch, git writes down the whole commit.
+            var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
+            if (on is not null && !detached) names.Add(on);
+            if (await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false)) continue;
+            if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
+            names.UnionWith(holders);
+            // One that a branch had and has no more was amended, rebased or taken back there.
+            if (detached && holders.Count == 0) loose ??= tip[..12];
+        }
+        return (names, loose, trail.Any, null);
+    }
+
+    /// <summary>
     /// Each repository once, however many of its working trees the project lists: a folder of it, and its git folder. <c>Closed</c>: a folder
     /// that is a repository and that git did not open.
     /// </summary>

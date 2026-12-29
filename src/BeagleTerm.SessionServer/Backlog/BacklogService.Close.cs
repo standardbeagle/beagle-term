@@ -169,11 +169,19 @@ internal sealed partial class BacklogService
         var names = OwnBranches(item);
         // It may have made a branch in its folder that nobody has seen it on.
         if (await BranchReader.StandsOnAsync(folder, ct).ConfigureAwait(false) is not { } stands) return Untold("git can't tell what its folder stands on");
-        names.Add(stands);
+        var isNew = SlotOf(item) is { } rest && IsWithin(rest.Since, GuessHolds);
         // And others, committed on and left again within one turn. Git counts in whole seconds.
         var began = item.StartedAt is { } at ? new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc) : DateTime.UnixEpoch;
-        if (await BranchReader.CommittedOnAsync(folder, began, ct).ConfigureAwait(false) is not { } committed) return Untold("git can't tell what was committed in its folder");
-        names.UnionWith(committed);
+        // In the project's own folder the user works too: what nobody saw the agent on there may be theirs, and counts only for a time.
+        if (item.Worktree is not null || isNew)
+        {
+            names.Add(stands);
+            var behind = await ledger.LeftBehindAsync(folder, began, ct).ConfigureAwait(false);
+            if (behind.Problem is { } silent) return Untold(silent);
+            if (!behind.Any && isNew) return Untold("git keeps no record of what was committed in its folder");
+            if (behind.Loose is { } loose) return new(BacklogKeepsOpen.Work, $"commit {loose} is on no branch, and not on main");
+            names.UnionWith(behind.Names);
+        }
         var (left, problem) = await ledger.LeftAsync(folder, names, ct).ConfigureAwait(false);
         if (problem is not null) return Untold(problem);
         var (open, unheard) = await ledger.OpenRequestAsync(item.Project, names, ct).ConfigureAwait(false);
@@ -181,12 +189,14 @@ internal sealed partial class BacklogService
             return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
         if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on main");
         if (unheard) return Untold("GitHub did not say which pull requests are open");
-        var isNew = SlotOf(item) is { } rest && IsWithin(rest.Since, GuessHolds);
         if (!item.SettlesBranches && !isNew) return null;
         // One look serves every item of a project in one pass.
         var all = ledger.Last(item.Project) is { } last && last.At >= _closePass ? last : await ledger.LookAsync(item.Project, ct).ConfigureAwait(false);
         if (all.Problem is { } unread) return Untold(unread);
-        return all.NotOnMain.FirstOrDefault(b => item.SettlesBranches && IsToSettle(item, b) || isNew && MayBeIts(item, b, began)) is not { } its ? null
+        // What was committed in the project's own folder is the user's.
+        IReadOnlySet<string> theirs = new HashSet<string>();
+        if (isNew && ProjectRoot(item.Project) is { } root && root != folder && Directory.Exists(root)) theirs = (await ledger.LeftBehindAsync(root, began, ct).ConfigureAwait(false)).Names;
+        return all.NotOnMain.FirstOrDefault(b => item.SettlesBranches && IsToSettle(item, b) || isNew && !theirs.Contains(b.Facts.Name) && MayBeIts(item, b, began)) is not { } its ? null
             : its.Request is { State: "open" } request ? new(BacklogKeepsOpen.Request, $"pull request #{request.Number} is {(request.Draft ? "a draft" : "open")}")
             : its.Standing == BranchStanding.Untold ? Untold($"git can't read {its.Facts.Name}")
             : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on main");
@@ -199,15 +209,16 @@ internal sealed partial class BacklogService
         branch.Standing == BranchStanding.Leftover || item.ToSettle is { } names && (names.Contains(branch.Facts.Name) || names.Contains(BranchLedger.NameThere(branch.Facts)));
 
     /// <summary>
-    /// Whether an item's agent may have left this work in a worktree it made elsewhere: git does not say who made one. It is from after the
+    /// Whether an item's agent may have left this work in a worktree it made elsewhere, there still or not: git does not say who made one. It is from after the
     /// agent began, and nobody else is known to be or to have been there. A guess, so it holds only for a time (<see cref="GuessHolds"/>).
     /// </summary>
     private bool MayBeIts(BacklogItem item, BranchWork branch, DateTime began)
     {
         // The project's own folder has a directory there: what is in it is the user's.
-        if (branch.InUse || branch.Facts.Worktree is not { } tree || Path.Combine(tree, ".git") is var link && !File.Exists(link)) return false;
+        var link = branch.Facts.Worktree is { } tree ? Path.Combine(tree, ".git") : null;
+        if (branch.InUse || link is not null && !File.Exists(link)) return false;
         // Git writes that file when it makes the worktree. Files that git could not read, or that keep an old time, have no other.
-        if (branch.Facts.ChangedAt < began && File.GetLastWriteTimeUtc(link) < began) return false;
+        if (branch.Facts.ChangedAt < began && (link is null || File.GetLastWriteTimeUtc(link) < began)) return false;
         if (branch.Seen is { } seen && seen.ProcessId != item.ProcessId && seen.At >= began) return false;
         return !_store.List().Any(i => i.Id != item.Id && i.Project == item.Project && (i.IsActive || i.EndedAt >= began) && OwnBranches(i).Contains(branch.Facts.Name));
     }
