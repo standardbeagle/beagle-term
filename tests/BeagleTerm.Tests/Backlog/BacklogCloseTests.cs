@@ -28,6 +28,8 @@ public sealed class BacklogCloseTests : IDisposable
     private readonly Dictionary<string, BranchSighting> _seen = [];
     /// <summary>What happens while git and GitHub are asked.</summary>
     private Action? _meanwhile;
+    /// <summary>What happens when the terminal is looked at.</summary>
+    private Action? _onFacts;
     /// <summary>What the terminal says when it is told to end: true, it ended.</summary>
     private Func<bool> _mayEnd = () => true;
 
@@ -64,7 +66,7 @@ public sealed class BacklogCloseTests : IDisposable
                 FoldersOf = _ => [Checkout], RequestsOf = (_, _) => { _meanwhile?.Invoke(); return Task.FromResult(_requests); },
             },
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts(_works ? "working" : "ready", OwnWord: true, TurnEnded: !_works, WakeUps: 0, Asked: false) : null,
-            CloseFactsOf = pid => _live.Contains(pid) ? _facts : null,
+            CloseFactsOf = pid => { _onFacts?.Invoke(); return _live.Contains(pid) ? _facts : null; },
             CloseTerminal = (pid, _) =>
             {
                 if (!_mayEnd()) return Task.FromResult(false);
@@ -166,25 +168,57 @@ public sealed class BacklogCloseTests : IDisposable
         Assert.Contains("fix/other", now.Close!.Text);
     }
 
-    /// <summary>Made, worked on and left again within one turn: it was never seen there.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_branch_it_left_again_counts_unless_somebody_else_was_at_it(bool inAFolderOfItsOwn)
+    /// <summary>Made, committed on and left again within one turn: it was never seen there, and git has it on record.</summary>
+    [Fact]
+    public async Task A_branch_it_committed_on_and_left_again_keeps_it_open()
     {
         using var s = await NewService();
         var item = await Finished(s);
         var tree = item.Worktree!.Path;
-        if (inAFolderOfItsOwn) await Git(tree, "worktree", "add", "-q", "-b", "fix/a", tree = Path.Combine(_temp.Path, "beside"));
-        else await Git(tree, "checkout", "-q", "-b", "fix/a");
+        await Git(tree, "checkout", "-q", "-b", "fix/a");
         await Commit(tree);
-        if (!inAFolderOfItsOwn) await Git(tree, "checkout", "-q", item.Worktree.Branch);
+        await Git(tree, "checkout", "-q", item.Worktree.Branch);
+        _time.Advance(BacklogService.GuessHolds);
+        var now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Work, now);
+        Assert.Contains("fix/a", now.Close!.Text);
+    }
+
+    [Fact]
+    public async Task A_branch_it_only_looked_at_keeps_nothing_open()
+    {
+        using var s = await NewService();
+        await Git(Checkout, "checkout", "-q", "-b", "theirs");
+        await Commit(Checkout);
+        await Git(Checkout, "checkout", "-q", "main");
+        var item = await Finished(s);
+        await Git(item.Worktree!.Path, "checkout", "-q", "theirs");
+        await Git(item.Worktree.Path, "checkout", "-q", item.Worktree.Branch);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+    }
+
+    /// <summary>Nobody records who made a worktree, so it counts as the agent's only for a time.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_worktree_made_elsewhere_keeps_it_open_for_a_time_or_until_somebody_else_is_known_there(bool somebodyElse)
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        var tree = Path.Combine(_temp.Path, "beside");
+        await Git(item.Worktree!.Path, "worktree", "add", "-q", "-b", "fix/a", tree);
+        // Not committed, and with a time from long before the agent.
+        await File.WriteAllTextAsync(Path.Combine(tree, "work.txt"), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(tree, "work.txt"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var now = await Look(s, item);
         KeptFor(BacklogKeepsOpen.Work, now);
         Assert.Contains("fix/a", now.Close!.Text);
 
-        _seen["fix/a"] = new BranchSighting("p-other", _time.GetUtcNow().UtcDateTime);
+        if (somebodyElse) _seen["fix/a"] = new BranchSighting("p-other", _time.GetUtcNow().UtcDateTime);
+        else _time.Advance(BacklogService.GuessHolds);
         Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        Assert.True(File.Exists(Path.Combine(tree, "work.txt")));
         await s.CleanupsSettled();
     }
 
@@ -196,6 +230,8 @@ public sealed class BacklogCloseTests : IDisposable
         var item = await Finished(s);
         await Git(Checkout, "checkout", "-q", "-b", "mine");
         await Commit(Checkout);
+        // Left again: it has no folder any more, and nobody was seen on it.
+        await Git(Checkout, "checkout", "-q", "main");
         await File.WriteAllTextAsync(Path.Combine(Checkout, "notes.txt"), "x");
         Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
         await s.CleanupsSettled();
@@ -208,11 +244,19 @@ public sealed class BacklogCloseTests : IDisposable
         await Git(Checkout, "branch", "old");
         await Git(Checkout, "worktree", "add", "-q", Path.Combine(_temp.Path, "old"), "old");
         await Commit(Path.Combine(_temp.Path, "old"));
-        // From before its agent began.
-        _time.Advance(TimeSpan.FromHours(1));
-        var item = await Finished(s);
-        s.Store.Put(item with { SettlesBranches = true });
-        // Too young for a leftover, and nobody saw the agent there.
+        _time.Advance(BranchRule.DefaultQuiet + TimeSpan.FromHours(1));
+        Assert.Single((await s.Branches!.LookAsync(Project, CancellationToken.None)).Leftovers);
+        Assert.Equal(BacklogService.Outcome.Done, s.SettleBranches(Project, "app").Outcome);
+        await s.TickAsync(CancellationToken.None);
+        var item = Assert.Single(s.Store.List());
+        Assert.Equal(["old"], item.ToSettle!);
+        s.Runs(item.ProcessId!, "c-1");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        KeptFor(BacklogKeepsOpen.Work, await Look(s, item));
+
+        // Proposed, so it is no leftover any more, and nobody saw the agent there.
         _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 1)
         {
             PullRequests = [new GitHubPullRequest(7, "old", "https://example.com/7", null, false, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), "old", "", false,
@@ -255,14 +299,29 @@ public sealed class BacklogCloseTests : IDisposable
     {
         using var s = await NewService();
         var item = await Finished(s);
-        _meanwhile = () => Assert.Equal(BacklogService.Outcome.Done, s.StayOpen(item.Id, TimeSpan.FromMinutes(3)));
+        // At the last look at the terminal before it is marked: after everything else was read once more.
+        var looks = 0;
+        _meanwhile = () => looks = 0;
+        _onFacts = () => { if (++looks == 2) Assert.Equal(BacklogService.Outcome.Done, s.StayOpen(item.Id, TimeSpan.FromMinutes(3))); };
         KeptFor(BacklogKeepsOpen.Stay, await Look(s, item));
-        _meanwhile = null;
+        _meanwhile = _onFacts = null;
         BacklogService.Outcome? late = null;
         _mayEnd = () => { late = s.StayOpen(item.Id, TimeSpan.FromMinutes(3)); return true; };
         await Look(s, item);
         Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
         Assert.Equal(BacklogService.Outcome.NotQueued, late);
+        await s.CleanupsSettled();
+    }
+
+    /// <summary>Too late to keep the terminal, and not too late to count.</summary>
+    [Fact]
+    public async Task That_it_was_not_solved_counts_even_when_it_is_said_while_it_closes()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        _mayEnd = () => { s.SetLanding(item.Id, BacklogLanding.GivenUp); return true; };
+        var now = await Look(s, item);
+        Assert.True(now is { State: BacklogStates.Finished, Unsolved: true, Succeeded: false });
         await s.CleanupsSettled();
     }
 

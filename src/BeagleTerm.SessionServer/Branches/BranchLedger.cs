@@ -100,7 +100,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 var workers = WorkersOf(project, facts);
                 // An agent can be at it for a day without a commit: it is quiet from when that agent left.
                 var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
-                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)) { Seen = workers.Seen });
+                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)) { Seen = workers.Seen, InUse = workers.InUse });
             }
         }
         return new(project, Now, [.. branches.OrderByDescending(b => b.Standing).ThenBy(b => b.Facts.ChangedAt)], problem, dropped, unread);
@@ -149,7 +149,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     private static bool IsRepository(string folder) => Path.Exists(Path.Combine(folder, ".git"));
 
     /// <summary>Its name on the remote: one that differs from the branch here is listed as <c>origin/name</c>.</summary>
-    private static string NameThere(BranchFacts facts) =>
+    internal static string NameThere(BranchFacts facts) =>
         !facts.Local && facts.Remote is { } r && facts.Name.StartsWith(r + "/", StringComparison.Ordinal) ? facts.Name[(r.Length + 1)..] : facts.Name;
 
     private static (BranchRequest? Request, bool Told) RequestOf(GitHubWork? work, BranchFacts facts)

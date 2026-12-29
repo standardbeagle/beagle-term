@@ -45,6 +45,30 @@ internal sealed class BranchReader(BacklogMain main)
         return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
     }
 
+    /// <summary>
+    /// The branches something was committed on in this folder since then, by git's own record of what stood there, those it has left again
+    /// included. One that was only looked at or pulled is none of them. Null: git did not say.
+    /// </summary>
+    public static async Task<IReadOnlySet<string>?> CommittedOnAsync(string folder, DateTime since, CancellationToken ct)
+    {
+        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%gd%x00%gs", "HEAD", "--"], ct).ConfigureAwait(false);
+        if (!Whole(log)) return null;
+        const string Moved = "checkout: moving from ";
+        var from = new DateTimeOffset(since).ToUnixTimeSeconds();
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        // Newest first: what is older than a move was done on the branch it moved from. What stands there now is StandsOnAsync's.
+        string? on = null;
+        foreach (var line in Lines(log.Stdout))
+        {
+            if (line.Split('\0', 2) is not [var at, var what] || at.IndexOf('{') is not (>= 0 and var open)
+                || !long.TryParse(at.AsSpan(open + 1).TrimEnd('}'), NumberStyles.None, CultureInfo.InvariantCulture, out var second)) return null;
+            if (second < from) break;
+            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.IndexOf(" to ", Moved.Length, StringComparison.Ordinal) is > 0 and var end) on = what[Moved.Length..end];
+            else if (on is not null && !what.StartsWith("pull", StringComparison.Ordinal) && !what.StartsWith("reset", StringComparison.Ordinal)) found.Add(on);
+        }
+        return found;
+    }
+
     /// <param name="only">Those to read, by name; null: all of them.</param>
     public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
     {

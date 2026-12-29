@@ -234,6 +234,9 @@ internal sealed partial class BacklogService
     /// <summary>Not one an item is being started on: its agent has done nothing yet, which is not the same as merged.</summary>
     private bool MayGo(BranchFacts facts) => IsOurs(facts.Name) && !_store.List().Any(i => i.IsActive && i.Worktree?.Branch == facts.Name);
 
+    /// <summary>Whether it is one of these branches, or what only the remote's copy of one holds.</summary>
+    private static bool IsOneOf(IReadOnlySet<string> names, BranchFacts facts) => names.Contains(facts.Name) || names.Contains(BranchLedger.NameThere(facts));
+
     /// <summary>Every branch an item's agents worked on here, those of its earlier starts too.</summary>
     private HashSet<string> OwnBranches(BacklogItem item) =>
         BranchesOf(item).Concat(item.BranchTips?.Keys ?? []).Concat((item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch)).Append(item.Worktree?.Branch).Append(item.Settles?.Branch)
@@ -287,7 +290,7 @@ internal sealed partial class BacklogService
             var (found, problem) = await ledger.LeftAsync(group.Key, branches.Values.SelectMany(b => b).ToHashSet(StringComparer.Ordinal), ct).ConfigureAwait(false);
             foreach (var (id, own) in branches)
                 if (problem is not null) left[id] = "Whether its work is on main can't be told: " + problem;
-                else if (found.FirstOrDefault(f => own.Contains(f.Name)) is { } f) left[id] = LeftText(f);
+                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f);
         }
         return left;
     }
@@ -309,7 +312,7 @@ internal sealed partial class BacklogService
             return;
         }
         var own = OwnBranches(item);
-        var work = now.NotOnMain.FirstOrDefault(b => own.Contains(b.Facts.Name) && b.Request is not { State: "open" });
+        var work = now.NotOnMain.FirstOrDefault(b => IsOneOf(own, b.Facts) && b.Request is not { State: "open" });
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
         // On record first: asked twice is worse than, after a crash, once by the next look at the branch.
         if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToLand = work.Facts.Tip } : i)?.AskedToLand != work.Facts.Tip) return;

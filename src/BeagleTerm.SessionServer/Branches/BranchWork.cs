@@ -45,6 +45,8 @@ internal sealed record BranchSighting(string ProcessId, DateTime At);
 internal sealed record BranchWork(BranchFacts Facts, BranchRequest? Request, bool RequestTold, string? Agent, BranchStanding Standing)
 {
     public BranchSighting? Seen { get; init; }
+    /// <summary>Somebody has its folder open: a terminal or a chat.</summary>
+    public bool InUse { get; init; }
 }
 
 /// <summary>The one rule for where a branch stands. Pure.</summary>

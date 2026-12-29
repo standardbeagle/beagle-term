@@ -149,6 +149,8 @@ internal sealed record BacklogItem
     /// name, for those that hold only files nobody committed are all at main's commit.
     /// </summary>
     public IReadOnlyList<string>? AskedToSettle { get; init; }
+    /// <summary>The branches that were left over when it started, where it settles all of a project's: it is not done while one is not on main.</summary>
+    public IReadOnlyList<string>? ToSettle { get; init; }
 
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
     public WorkPlan? Plan { get; init; }
