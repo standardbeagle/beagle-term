@@ -37,7 +37,7 @@ sealed class ProjectListedOnceDriver : IScenarioDriver
         _folder = Directory.CreateDirectory(Path.Combine(home, "app")).FullName;
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1) { NudgeOnChange = false };
         // The temp directory is the driver's own, so the home beside it is a real place.
-        var offer = new ProjectOffer(new FolderPlaces([tmp], home));
+        var offer = new ProjectOffer(new FolderPlaces([tmp], home), _ => DateTime.UnixEpoch);
         offer.Reasons.Add(new OfferReason("backlog", Keys: () => _backlog.List().Select(i => i.Project), Move: m =>
         {
             if (_fails) throw new IOException("the backlog could not be saved");
@@ -72,6 +72,8 @@ sealed class ProjectListedOnceDriver : IScenarioDriver
             case "originChanges":
                 _time.Advance(ProjectRegistry.TouchInterval);
                 Record("github.com/acme/app", opened: false);
+                // What is filed moves once the old key has been out of use for a while.
+                _time.Advance(ProjectOffer.MoveAfter);
                 break;
             case "files": Add(_key); break;
             case "filesFromFolder": Add(_registry.Find(_folder).Entry!.Key); break;

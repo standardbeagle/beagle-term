@@ -37,8 +37,9 @@ themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
   `.local/state`, `.local/share`, the agents' own dot folders and those named after them such as `.claude-empty-…`, and a
   folder named `scratch`, all under the home directory).
 - One folder is one project: when its remote changes, or it gains one, the entry under the old key is listed no more. What is
-  filed under it (backlog items and sources, posts, goals, sightings, dropped branches, the pin) moves to the new key at the
-  daemon's next look; what can't be moved then stays listed where it is until it can. Posts the user has dealt with move as far
+  filed under it (backlog items and sources, posts, goals, sightings, dropped branches, the pin) moves to the new key once
+  the old one has been out of use for an hour, unless the folder now holds a repository made since (another project). What
+  is not moved yet keeps the old entry listed. Goals are shared by all hosts, so they are copied and stay under the old key too. Posts the user has dealt with move as far
   as the new project has room. A folder named in a request always means the project its remote says now.
 - Removed, and written to the daemon's log: temporary ones a day after their last use, ones whose folders are gone after a
   week. Never one that is pinned or held, and none while something that could hold it can't be read.

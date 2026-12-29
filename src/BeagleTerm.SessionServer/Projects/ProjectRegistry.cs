@@ -401,17 +401,20 @@ internal sealed class ProjectRegistry
             var entries = List();
             foreach (var root in entries.SelectMany(ProjectOffer.RootsOf)) look.Of(root);
             var now = _time.GetUtcNow().UtcDateTime;
-            var held = Offer.HeldNow(entries);
+            var held = Offer.HeldNow(entries, look.Of);
             var mayRemove = held.Complete && now - _startedAt >= SettleTime;
             // A store that can't be read may keep something under the old key: then it stays listed.
-            IReadOnlyDictionary<string, string> old = held.Complete ? Offer.Superseded(entries) : new Dictionary<string, string>();
-            if (old.Count > 0)
+            IReadOnlyDictionary<string, string> old = held.Complete ? Offer.Superseded(entries, look.Of) : new Dictionary<string, string>();
+            var moves = old.Where(m => entries.First(e => e.Key == m.Key) is var e && Offer.MayMove(e, look.Of, now)).ToList();
+            if (moves.Count > 0)
             {
-                foreach (var (from, to) in old) MoveTo(from, to);
+                foreach (var (from, to) in moves) MoveTo(from, to);
                 entries = List();
-                held = Offer.HeldNow(entries);
+                held = Offer.HeldNow(entries, look.Of);
                 if (!held.Complete) (old, mayRemove) = (new Dictionary<string, string>(), false);
             }
+            var gone = entries.SelectMany(ProjectOffer.RootsOf).Where(r => look.Of(r) == FolderPlace.Missing).ToHashSet(StringComparer.Ordinal);
+            lock (_lock) _gone = gone;
             List<ProjectEntry> changed = [];
             List<string> retired = [];
             foreach (var e in entries)
@@ -459,6 +462,8 @@ internal sealed class ProjectRegistry
         ServerLog.Log($"project registry: the pin of {from} moved to {to}");
     }
 
+    /// <summary>The folders that were gone at the last review.</summary>
+    private IReadOnlySet<string> _gone = new HashSet<string>();
     private readonly object _reviewing = new();
     private long _reviewedAt;
     private Task _review = Task.CompletedTask;
@@ -583,7 +588,7 @@ internal sealed class ProjectRegistry
         lock (_lock)
         {
             if (_entries.TryGetValue(reference, out var exact)) return (exact, []);
-            var old = Offer?.Superseded([.. _entries.Values]);
+            var old = Offer is { } offer ? offer.Superseded([.. _entries.Values], f => _gone.Contains(f) ? FolderPlace.Missing : offer.Places.ByPath(f)) : null;
             ProjectEntry Now(ProjectEntry e) => old is not null && old.TryGetValue(e.Key, out var to) ? _entries[to] : e;
             // One that is still listed, for what is filed under it, is as much meant by the name as its successor.
             var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase))

@@ -1520,6 +1520,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
+        registry.Offer?.Reasons.Add(new("thread choices", Move: m => _threadJudgeModes?.MoveProject(m.From, m.To)));
         registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects, Move: m => host.Goals.MoveProject(m.From, m.To)));
         registry.Offer?.Reasons.Add(new("work sightings", Move: m => host.Sightings.MoveProject(m.From, m.To)));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
@@ -2392,6 +2393,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         catch (Exception ex) { ServerLog.Log($"state summary: could not start ({ex.GetType().Name})"); }
     });
 
+    private volatile ThreadJudgeModes? _threadJudgeModes;
+
     /// <summary>
     /// Marks waiting <c>/claude</c> messages that look like separate work (<see cref="ThreadJudge"/>). Real daemons only, as the
     /// summarizer: a test never starts the user's CLI. Off the start path, because finding the CLI asks the user's shell.
@@ -2405,7 +2408,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             var modes = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeModes.FileName);
             var repos = _smHandler.Repos;
             _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)),
-                new ThreadJudgeModes(modes, m => ServerLog.Log(m), _unsavedChoices), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
+                _threadJudgeModes = new ThreadJudgeModes(modes, m => ServerLog.Log(m), _unsavedChoices), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
         }
         catch (Exception ex) { ServerLog.Log($"thread judge: could not start ({ex.GetType().Name})"); }
     });

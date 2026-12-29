@@ -38,14 +38,17 @@ internal readonly record struct ProjectStanding(bool Offered, TimeSpan? RetireAf
 /// agent's work folder does not offer it.</item>
 /// <item>Not offered either: a <see cref="Superseded">superseded</see> entry, so that one repository is listed once. Running
 /// things do not offer it: they are listed under the entry that took its place, and what is filed under it moves there
-/// (<see cref="OfferReason.Move"/>).</item>
+/// (<see cref="OfferReason.Move"/>) once <see cref="MayMove"/> says so. Until then that keeps it listed.</item>
 /// <item>Removed from the registry, and logged: the temporary ones after <see cref="TemporaryKeep"/> without use, the ones
 /// whose folders are gone after <see cref="MissingKeep"/>. An agent's work folder stays for as long as it is there. Nothing
 /// pinned or held is ever removed. Not being offered removes nothing.</item>
 /// </list>
 /// </summary>
-internal sealed class ProjectOffer(FolderPlaces places)
+/// <param name="repositoryMade">When the repository in a working tree was made, null when that can't be said; the default reads the disk.</param>
+internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>? repositoryMade = null)
 {
+    /// <summary>How long an old key is out of use before what is filed under it moves: a remote may be switched for a moment only.</summary>
+    internal static readonly TimeSpan MoveAfter = TimeSpan.FromHours(1);
     internal static readonly TimeSpan TemporaryKeep = TimeSpan.FromDays(1);
     internal static readonly TimeSpan MissingKeep = TimeSpan.FromDays(7);
 
@@ -63,12 +66,12 @@ internal sealed class ProjectOffer(FolderPlaces places)
     }
 
     /// <summary>Asks every reason. Reads other owners' stores, so never under the registry's lock.</summary>
-    public Held HeldNow(IReadOnlyList<ProjectEntry> entries)
+    public Held HeldNow(IReadOnlyList<ProjectEntry> entries, Func<string, FolderPlace>? placeOf = null)
     {
         var filed = new HashSet<string>(StringComparer.Ordinal);
         var running = new HashSet<string>(StringComparer.Ordinal);
         var complete = true;
-        var successors = Superseded(entries);
+        var successors = Superseded(entries, placeOf);
         foreach (var reason in Reasons)
         {
             try
@@ -125,10 +128,12 @@ internal sealed class ProjectOffer(FolderPlaces places)
     /// The entries whose folders have another key now, each with the key of the entry that took its place. A folder means the
     /// project its remote says now: a repository entry under another key has used every working tree of the old one since. It happens when
     /// a folder becomes a repository, and when a repository gains an origin or gets another one. Clones in temp directories and
-    /// agents' work folders do not count: they are thrown away and say nothing about where the project is.
+    /// agents' work folders do not count: they are thrown away and say nothing about where the project is. Nor do folders that are gone.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Superseded(IReadOnlyList<ProjectEntry> entries)
+    /// <param name="placeOf">What each folder is; the default goes by the path alone, and reads no disk.</param>
+    public IReadOnlyDictionary<string, string> Superseded(IReadOnlyList<ProjectEntry> entries, Func<string, FolderPlace>? placeOf = null)
     {
+        placeOf ??= Places.ByPath;
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         // For each working tree, or main one of a linked worktree: when each repository entry used it last.
         var used = new Dictionary<string, Dictionary<string, DateTime>>(comparer);
@@ -149,7 +154,7 @@ internal sealed class ProjectOffer(FolderPlaces places)
             var folder = e.Key.StartsWith("folder:", StringComparison.Ordinal) ? e.Key["folder:".Length..]
                 : e.Key.StartsWith("repo:", StringComparison.Ordinal) ? e.Key["repo:".Length..] : null;
             string?[] now = folder is not null ? [LaterUser(folder, e.Key, e.LastActive)]
-                : [.. e.Checkouts.Select(c => c.MainRoot ?? c.Root).Distinct(comparer).Where(t => Places.ByPath(t) == FolderPlace.Real)
+                : [.. TreesOf(e).Distinct(comparer).Where(t => placeOf(t) is FolderPlace.Real or FolderPlace.Unknown && Places.ByPath(t) == FolderPlace.Real)
                     .Select(t => LaterUser(t, e.Key, used[t][e.Key])).Distinct(StringComparer.Ordinal)];
             if (now is [{ } successor]) successors[e.Key] = successor;
         }
@@ -157,6 +162,31 @@ internal sealed class ProjectOffer(FolderPlaces places)
         foreach (var key in successors.Keys.ToList())
             for (var steps = 0; steps < successors.Count && successors.TryGetValue(successors[key], out var next) && next != key; steps++) successors[key] = next;
         return successors;
+    }
+
+    private static IEnumerable<string> TreesOf(ProjectEntry e) => e.Checkouts.Select(c => c.MainRoot ?? c.Root);
+
+    /// <summary>
+    /// Whether what is filed under a superseded entry may go to its successor: the old key has been out of use for <see cref="MoveAfter"/>,
+    /// and each folder holds the repository it held then. One made since, cloned where the old one was, is another project.
+    /// </summary>
+    public bool MayMove(ProjectEntry old, Func<string, FolderPlace> placeOf, DateTime now)
+    {
+        if (now - old.LastActive < MoveAfter) return false;
+        if (old.Kind != ProjectRegistry.KindGit) return true;
+        return old.Checkouts.GroupBy(c => c.MainRoot ?? c.Root).Where(t => placeOf(t.Key) == FolderPlace.Real)
+            .All(t => (repositoryMade ?? RepositoryMade)(t.Key) is { } made && made <= t.Max(c => c.LastActive));
+    }
+
+    /// <summary>When the <c>.git</c> in a folder was made. On a file system that does not keep that, a later time.</summary>
+    private static DateTime? RepositoryMade(string tree)
+    {
+        try
+        {
+            var git = Path.Combine(tree, ".git");
+            return Directory.Exists(git) || File.Exists(git) ? File.GetCreationTimeUtc(git) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The rule for one project, given what each of its folders is.</summary>

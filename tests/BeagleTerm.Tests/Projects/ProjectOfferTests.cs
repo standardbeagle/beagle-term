@@ -27,13 +27,16 @@ public sealed class ProjectOfferTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>When the repositories in the folders were made; null: that can't be told.</summary>
+    private DateTime? _repositoryMade = DateTime.UnixEpoch;
+
     private ProjectRegistry NewRegistry(string? db = null, params OfferReason[] reasons) => NewRegistry(db, ProjectRegistry.MaxProjects, reasons);
 
     private ProjectRegistry NewRegistry(int max, params OfferReason[] reasons) => NewRegistry(null, max, reasons);
 
     private ProjectRegistry NewRegistry(string? db, int max, OfferReason[] reasons)
     {
-        var offer = new ProjectOffer(new FolderPlaces([_tmp], _home, () => _mounts, () => _fstab));
+        var offer = new ProjectOffer(new FolderPlaces([_tmp], _home, () => _mounts, () => _fstab), _ => _repositoryMade);
         offer.Reasons.AddRange(reasons);
         return new ProjectRegistry(db, _time, max, _home, offer);
     }
@@ -283,6 +286,8 @@ public sealed class ProjectOfferTests : IDisposable
         _time.Advance(ProjectRegistry.TouchInterval);
         var renamed = OpenCloned(reg, folder, RenamedOrigin);
 
+        _time.Advance(ProjectOffer.MoveAfter);
+
         // What can't all be read is not moved at all; what can't be moved stays listed where it is.
         reg.Review();
         Assert.True(reg.IsOffered(old));
@@ -298,6 +303,68 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal([new ProjectMove(old, renamed, "app-public")], moves);
         Assert.Equal([renamed], filed);
         Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+    }
+
+    [Fact]
+    public void A_remote_that_is_switched_for_a_moment_moves_nothing()
+    {
+        List<ProjectMove> moves = [];
+        HashSet<string> filed = [];
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => filed, Move: moves.Add));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        OpenCloned(reg, folder, RenamedOrigin);
+        After(ProjectOffer.MoveAfter - ProjectRegistry.TouchInterval * 2, reg);
+        Assert.Empty(moves);
+        Assert.True(reg.IsOffered(old));
+
+        OpenCloned(reg, folder);
+        After(ProjectOffer.MoveAfter * 2, reg);
+        Assert.DoesNotContain(moves, m => m.From == old);
+    }
+
+    [Fact]
+    public void Another_repository_in_the_folder_of_an_old_one_takes_nothing_of_it()
+    {
+        List<ProjectMove> moves = [];
+        HashSet<string> filed = [];
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => filed, Move: moves.Add));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        _repositoryMade = _time.GetUtcNow().UtcDateTime;
+        var other = OpenCloned(reg, folder, RenamedOrigin);
+
+        After(ProjectOffer.MoveAfter, reg);
+        Assert.Empty(moves);
+        Assert.Equal(new[] { old, other }.Order(), reg.ListOffered().Select(e => e.Key).Order());
+
+        _repositoryMade = null;
+        reg.Review();
+        Assert.Empty(moves);
+        _repositoryMade = DateTime.UnixEpoch;
+        reg.Review();
+        Assert.Equal([new ProjectMove(old, other, "app-public")], moves);
+    }
+
+    [Fact]
+    public void A_folder_that_is_gone_does_not_keep_the_old_key_of_the_one_that_is_there()
+    {
+        var reg = NewRegistry();
+        var (gone, folder) = (Folder(_home, "old/app"), Folder(_home, "work/app"));
+        OpenCloned(reg, gone);
+        OpenCloned(reg, folder);
+        Directory.Delete(gone);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal(renamed, reg.Find("app").Entry?.Key);
     }
 
     private const string RenamedOrigin = "github.com/acme/app-public";
@@ -389,6 +456,8 @@ public sealed class ProjectOfferTests : IDisposable
         // The user pinned the project, not its key.
         reg.SetPinned(old, true);
         reg.Review();
+        Assert.True(reg.IsOffered(old));
+        After(ProjectOffer.MoveAfter, reg);
         Assert.False(reg.IsOffered(old));
         Assert.Equal((false, true), (reg.Get(old)!.Pinned, reg.Get(cloned)!.Pinned));
 
