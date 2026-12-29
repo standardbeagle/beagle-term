@@ -26,6 +26,8 @@ export interface RoundQuestion {
   /** What the PROGRAM will use if the round expires: shown, never applied (option ids, or text). */
   default: string[] | string | null;
   scale: { min: number; max: number; step: number; minLabel: string | null; maxLabel: string | null } | null;
+  /** Why it asks, or recommends what it does, in a line. Only a plan's questions say it. */
+  why?: string;
 }
 
 export interface PostRound {
@@ -41,6 +43,8 @@ export interface PostRound {
   column: number | null;
   baseHash: string | null;
   withdrawReason: string | null;
+  /** BeagleTerm asks it for the plan of a backlog item: no program waits for the answer. */
+  forPlan?: true;
   /** An offer's view: `file`, or `diff` against `against`. */
   view: 'file' | 'diff';
   against: { path: string } | { git: string } | null;
@@ -114,7 +118,8 @@ export function parseRound(raw: unknown): PostRound | null {
           default: def,
           scale: scale
             ? { min: num(scale.min, 0), max: num(scale.max, 10), step: num(scale.step, 1), minLabel: str(scale.minLabel), maxLabel: str(scale.maxLabel) }
-            : null
+            : null,
+          ...(str(x.why) ? { why: str(x.why)! } : {})
         }];
       })
     : [];
@@ -123,6 +128,7 @@ export function parseRound(raw: unknown): PostRound | null {
     id: r.id,
     state: str(r.state) ?? 'open',
     app: str(r.app),
+    ...(r.bind === 'item' ? { forPlan: true as const } : {}),
     expiresAt: str(r.expiresAt),
     questions,
     path: str(r.path),
@@ -248,6 +254,7 @@ export function defaultsText(round: PostRound): string | null {
 /** How a round that takes no answer any more ended, in words; null while it is open. */
 export function roundEnding(round: PostRound): string | null {
   const program = round.app ?? 'the program';
+  if (round.forPlan && round.state === 'withdrawn') return 'The plan has changed or ended since, so this needs no answer any more.';
   switch (round.state) {
     case 'open': return null;
     case 'withdrawn': return `${program} withdrew this${round.withdrawReason ? `: ${round.withdrawReason}` : ''}.`;

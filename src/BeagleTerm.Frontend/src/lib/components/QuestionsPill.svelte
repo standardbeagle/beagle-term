@@ -55,14 +55,14 @@
     return q.kind === 'post' || q.kind === 'surface' || isPlan(q);
   }
   function isPlan(q: QuestionItem): q is QuestionItem & { kind: 'listed' } {
-    return q.kind === 'listed' && q.item.itemId !== null;
+    return q.kind === 'listed' && q.item.itemId !== null && q.item.noticeId === null;
   }
 
   function press(e: MouseEvent & { currentTarget: HTMLElement }) {
     const next = opens && card ? card : nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
     if (!next) return;
     last = { key: next.key, since: next.since };
-    // A plan's question is answered in its item. One that cannot be opened says why in the queue.
+    // An older daemon has no round for a plan's question: its item shows it. One that cannot be opened says why in the queue.
     if (isPlan(next) && openPlanItem(next.item) === null) return;
     const ref = isCard(next) ? null : needsYouTarget(next, (id) => desktopStore.locateDaemonProcessPane(id));
     if (!ref) {

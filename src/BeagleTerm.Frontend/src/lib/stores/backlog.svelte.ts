@@ -320,9 +320,6 @@ function createBacklogStore() {
     hold(hostKey: string, id: string, held: boolean): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:hold', { id, held });
     },
-    answerPlan(hostKey: string, id: string, revision: number, answers: { question: string; answer: string }[]): Promise<string | null> {
-      return itemAct(hostOf(hostKey), 'backlog:answerPlan', { id, revision, answers });
-    },
     /** Says what became of a finished item's work: on main, or given up. Either way it holds its files no longer. */
     settle(hostKey: string, id: string, landed: boolean): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:finish', { id, landed });

@@ -10,6 +10,16 @@ internal sealed record WorkNeeds(double? Cores, long? MemMb, string? Kind);
 /// <param name="Serves">The items it makes simpler or lets run side by side, the one it is planned with among them.</param>
 internal sealed record RefactorFirst(string What, IReadOnlyList<string> Serves);
 
+/// <summary>One way to answer a plan's question.</summary>
+internal sealed record PlanOption(string Label, string? Detail = null);
+
+/// <summary>What helps the user answer one of a plan's questions.</summary>
+/// <param name="Question">The question as <see cref="WorkPlan.Questions"/> has it.</param>
+/// <param name="Options">The answers to choose from; the user may always say something else.</param>
+/// <param name="Recommended">The label of the one the planner would take.</param>
+/// <param name="Why">Why it asks, or why it would take that one, in a line.</param>
+internal sealed record PlanChoices(string Question, IReadOnlyList<PlanOption> Options, string? Recommended = null, string? Why = null);
+
 /// <summary>
 /// What an item is going to change, written by an agent (or a client) before the item may start, and the commit it was
 /// compared with (docs/design/backlog/READY.md). Paths are relative to the repository's root; one that names a folder
@@ -40,6 +50,8 @@ internal sealed record WorkPlan
     public IReadOnlyList<string> DependsOn { get; init; } = [];
     /// <summary>What only the user can answer. While there is one, the item is not ready.</summary>
     public IReadOnlyList<string> Questions { get; init; } = [];
+    /// <summary>What was said beside some of the <see cref="Questions"/>. Apart from them, so that an older build still reads what is asked.</summary>
+    public IReadOnlyList<PlanChoices>? Choices { get; init; }
     /// <summary>
     /// What changed in the plan's area since somebody compared the two. Until somebody looks, the item is not ready; when nobody may for now
     /// (<see cref="PlanChecks"/>), it starts on <see cref="CheckedCommit"/>, which then has these changes, and its agent is told of them.

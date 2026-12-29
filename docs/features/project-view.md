@@ -184,7 +184,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 
 | `kind` | What |
 |---|---|
-| `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
+| `question` | An open question, an agent's turn that ended on one and was not read yet, or the questions of a backlog item's plan (`noticeId` is their round, `itemId` the item) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
 | `waiting` | A terminal that waits for the user, also at a question about its program's own setup. With `guess`, a model read that off the screen |
@@ -197,7 +197,8 @@ terminal that has it in hand. Without one, nobody on this host has.
 
 - **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
-- **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
+- **A plan's questions are one wait**: one round among the posts, answered where every question is
+  ([READY.md, Questions](../design/backlog/READY.md#questions)). An item the user put back, or whose plan is being
   written again, asks nothing. Nor does any on a host that starts items without a plan.
 - **What the user put away stays away**: a dismissed notice, a question cleared or marked read without an answer, a cleared
   wait, an ignored terminal. The terminal that asked such a question is not listed in its place, unless it stops at a prompt or
@@ -459,7 +460,7 @@ same moments. Where that is not shown, both stay and each names its host (`merge
 `WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
 Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
-and the folder. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
+and the folder. Answer opens the plan's round in the question panel, on the phone in the inbox: the page has no form for it. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
 what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with no
 host and no agent, and with the last chosen project and priority. A move has two steps:
 `plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with

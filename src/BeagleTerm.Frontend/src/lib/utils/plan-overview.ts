@@ -162,7 +162,8 @@ export function waitingTerminalsAsItems(view: ProjectView, now: number): PlanAtt
 }
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
-  if (i.itemId !== null) return { act: 'item', label: 'Answer' };
+  // Only a daemon from before a plan's questions were a round.
+  if (i.itemId !== null && i.noticeId === null) return { act: 'item', label: 'See the question' };
   if (isErrand(i)) return { act: 'answer', label: 'Show it' };
   if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
   if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };

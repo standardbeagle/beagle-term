@@ -1239,6 +1239,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAddons();
         WireServices();
         WireHistoryTests();
+        _capabilities.Git.Terminals = _processHandler;
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1749,7 +1750,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ThreadWorkLeft = async thread =>
         {
             if (thread.Root is not { } root) return null;
-            var (left, problem) = await ledger.LeftAsync(root, new HashSet<string>(StringComparer.Ordinal) { thread.Branch }, CancellationToken.None);
+            var (left, problem) = await ledger.LeftAsync(root, name => name == thread.Branch, CancellationToken.None);
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();
@@ -1785,11 +1786,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
         var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);
+        var questions = new Backlog.BacklogPlanQuestions(service, _noticeHandler.Store);
+        _noticeHandler.AnswerItemRound = questions.Answer;
         _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,
+            Questions = questions,
             Uploads = _capabilities.Paste,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
@@ -1820,7 +1824,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
-        })], _backlogHandler.Service.AskingUser());
+        })]);
     }
 
     /// <summary>
@@ -1841,12 +1845,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         var backlog = _backlogHandler.Service;
         DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
         var lastAt = times.Max();
-        var seen = last is null ? null : new Branches.BranchSighting(last.ProcessId, last.LastSeen);
-        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt, seen);
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt, seen);
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
@@ -2111,7 +2114,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// does not wait for that: a TERM-then-KILL, a supervisor's short grace, a cgroup stop. A daemon on an SSH host took
     /// a SIGTERM from outside (2026-12-19), wrote nothing after it, and its inline <c>claude</c> died with it; with no
     /// ledger the next daemon had nothing to bring back, and the terminal stayed a tombstone the user had to resume by
-    /// hand. Recording is idempotent per terminal, so dispose's record adds only what started since. Never throws: the
+    /// hand. Dispose does not record again after this (<see cref="_savedOnSignal"/>). Never throws: the
     /// caller still has the run loop to end.
     /// </para>
     /// </summary>
@@ -2127,7 +2130,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Last: it is the largest, and the sender may not wait.
         KeepWhatIsCutOff();
+        _savedOnSignal = !HandedOver;
     }
+
+    /// <summary>
+    /// The teardown does not save again after <see cref="RecordAndSaveOnSignal"/>: when that took long, the sender has started the
+    /// next server by then, and the ledger is that one's.
+    /// </summary>
+    private volatile bool _savedOnSignal;
 
     /// <summary>
     /// Lands what is still being written — queued messages, transcripts, smart cd visits, terminal
@@ -3171,6 +3181,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private async Task HandleHealth(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
+        client.TakeOutputCodec(request);
         if (request.IsNotification)
             return;
 
@@ -3306,7 +3317,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
-        if (_pqListener is not null) await _pqListener.DisposeAsync();
+        if (_pqListener is { } questions)
+            await (_displaced || (_boundSocket && SomeoneElseClaimsEndpoint()) ? questions.LeaveAsync() : questions.DisposeAsync());
         _activityPublisher?.Dispose();
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
@@ -3321,7 +3333,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
         // it: recorded for the next daemon, not only on server.shutdown — unless it was handed over live.
-        if (!HandedOver && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
+        if (!HandedOver && !_savedOnSignal && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
         _shutdown?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
@@ -3330,8 +3342,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         // SocketInUseException. A teardown that stops halfway is worse than one that logs.
 
         // Save state for crash recovery before tearing down
-        RunDisposeStep("save-state", SaveState);
-        RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        if (!_savedOnSignal)
+        {
+            RunDisposeStep("save-state", SaveState);
+            RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        }
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);
@@ -3379,6 +3394,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         _clients.Clear();
 
+        // Whoever sent the stop signal may have waited only so long and started another server on this path: the socket, pid
+        // and key files there are that one's by now.
+        if (_boundSocket && SomeoneElseClaimsEndpoint())
+        {
+            _boundSocket = false;
+            AbandonListener(_listener);
+            _listener = null;
+        }
         try { _listener?.Close(); } catch { }
         try { _listener?.Dispose(); } catch { }
 
@@ -3899,7 +3922,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
     {
-        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeResponse(id, result)), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeResponse(id, result)), null, default, null, 0, cancellationToken);
     }
 
     /// <summary>
@@ -3917,7 +3940,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message,
         CancellationToken cancellationToken = default)
     {
-        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message), null, default, null, 0, cancellationToken);
     }
 
     /// <summary>
@@ -3927,7 +3950,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message, object? data,
         CancellationToken cancellationToken)
     {
-        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeErrorResponse(id, code, message, data)), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeErrorResponse(id, code, message, data)), null, default, null, 0, cancellationToken);
     }
 
     // The reply forms: a JSON-RPC notification carries no id and must get no answer, so these
@@ -3946,7 +3969,7 @@ internal sealed class ServerClient : IAsyncDisposable
         => request.IsNotification ? Task.CompletedTask : WriteErrorAsync(request.Id, code, message, data, cancellationToken);
 
     public Task WriteLineAsync(string line, CancellationToken cancellationToken)
-        => WriteCoreAsync(null, line, default, 2L * line.Length, cancellationToken);
+        => WriteCoreAsync(null, line, default, null, 2L * line.Length, cancellationToken);
 
     /// <summary>
     /// Writes one already-framed, newline-terminated UTF-8 line (<see cref="OutputNotificationFrame"/>)
@@ -3957,14 +3980,47 @@ internal sealed class ServerClient : IAsyncDisposable
     /// <see cref="IsFaulted"/> afterwards.
     /// </summary>
     public Task WriteUtf8Async(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
-        => WriteCoreAsync(null, null, frame, frame.Length, cancellationToken);
+        => WriteCoreAsync(null, null, frame, null, frame.Length, cancellationToken);
+
+    private volatile bool _wantsCompressedOutput;
+    private OutputCompressor? _compressor; // under _writeLock
+
+    /// <summary>
+    /// What this client's <c>health</c> request says about compressed output. A client that never says anything gets plain output;
+    /// a later request that says nothing changes nothing.
+    /// </summary>
+    internal void TakeOutputCodec(JsonRpcRequest request)
+    {
+        if (request.GetStringParam(CompressedOutput.Param) is { } codec) _wantsCompressedOutput = codec == CompressedOutput.Brotli;
+    }
+
+    /// <summary>
+    /// Sends a terminal's output: compressed when the client asked for it and this host's user did not switch it off, else as
+    /// <paramref name="frame"/>'s notification. It is compressed when its turn to be written has come, so the lines of a stream are
+    /// written in the order they were made. The caller keeps <paramref name="output"/> until the task completes; as with
+    /// <see cref="WriteUtf8Async"/>, <see cref="IsFaulted"/> says afterwards whether it was sent.
+    /// </summary>
+    internal async Task WriteOutputAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number)
+    {
+        if (_wantsCompressedOutput && output.Length <= CompressedOutput.MaxOutputBytes && Settings.ServerSettings.Current.CompressOutput)
+        {
+            await WriteCoreAsync(null, null, default, () => (_compressor ??= new OutputCompressor())
+                .Encode(frame, frame.Method, frame.IdName, frame.Id, output.Span, number), output.Length, CancellationToken.None);
+            return;
+        }
+        int length;
+        var plain = number is { } n ? frame.Rent(output.Span, n, out length) : frame.Rent(output.Span, out length);
+        try { await WriteUtf8Async(plain.AsMemory(0, length), CancellationToken.None); }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(plain); }
+    }
 
     /// <summary>
     /// The one write path. Exactly one of <paramref name="serialize"/> (a response, serialized only
-    /// once the writer is free), <paramref name="line"/> (a string line) or
-    /// <paramref name="utf8"/> (a UTF-8 frame) is the frame.
+    /// once the writer is free), <paramref name="line"/> (a string line),
+    /// <paramref name="utf8"/> (a UTF-8 frame) or <paramref name="encode"/> (UTF-8 frames made once the writer is free,
+    /// good until the next ones are) is the frame.
     /// </summary>
-    private async Task WriteCoreAsync(Func<string>? serialize, string? line, ReadOnlyMemory<byte> utf8,
+    private async Task WriteCoreAsync(Func<string>? serialize, string? line, ReadOnlyMemory<byte> utf8, Func<ReadOnlyMemory<byte>>? encode,
         long retainedBytes, CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
@@ -3978,7 +4034,7 @@ internal sealed class ServerClient : IAsyncDisposable
             Console.Error.WriteLine($"Client {Id}: a {method ?? "frame"} of {retainedBytes} bytes is over the " +
                 $"{PendingWriteByteBudget}-byte write budget; sent {FrameTooLargeMethod} in its place");
             await WriteCoreAsync(null, JsonRpcProtocol.SerializeNotification(FrameTooLargeMethod,
-                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, 0, cancellationToken);
+                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, null, 0, cancellationToken);
             return;
         }
 
@@ -4024,7 +4080,7 @@ internal sealed class ServerClient : IAsyncDisposable
                 // Past the StreamWriter, so whatever it holds must reach the stream first. The
                 // production writer auto-flushes every line, so this is only a test writer's case.
                 if (!_writer.AutoFlush) await _writer.FlushAsync(timeout);
-                await _rawOut.WriteAsync(utf8, timeout);
+                await _rawOut.WriteAsync(encode?.Invoke() ?? utf8, timeout);
             }
             else
             {
@@ -4052,6 +4108,11 @@ internal sealed class ServerClient : IAsyncDisposable
         {
             MarkFaulted("its transport was closed during a write");
         }
+        catch (Exception ex) when (encode is not null)
+        {
+            // The compressor has taken in output the client will never get: nothing after it could be read.
+            MarkFaulted($"output could not be compressed: {ex.GetType().Name}: {ex.Message}");
+        }
         finally
         {
             Interlocked.Decrement(ref _pendingWrites);
@@ -4059,9 +4120,17 @@ internal sealed class ServerClient : IAsyncDisposable
             // Semaphore may already be disposed if DisposeAsync raced us; swallow that.
             if (lockTaken)
             {
+                if (IsFaulted) DropCompressorLocked();
                 try { _writeLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    /// <summary>Under the write lock, once nothing more is sent: its memory is not the garbage collector's.</summary>
+    private void DropCompressorLocked()
+    {
+        _compressor?.Dispose();
+        _compressor = null;
     }
 
     /// <summary>Sent in place of a frame too large to send: <c>{method, bytes, limit}</c>, bytes as held while queued.</summary>
@@ -4148,6 +4217,12 @@ internal sealed class ServerClient : IAsyncDisposable
         {
             try { _socket.Shutdown(SocketShutdown.Both); } catch { }
             try { _socket.Dispose(); } catch { }
+        }
+        // A write in progress holds the lock and drops it itself.
+        if (_writeLock.Wait(0))
+        {
+            DropCompressorLocked();
+            _writeLock.Release();
         }
         // _writeLock is dropped, NOT disposed. Disposing a SemaphoreSlim discards its queued
         // async waiters without completing them, so every write parked behind the one that was

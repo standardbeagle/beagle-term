@@ -18,8 +18,7 @@ internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyLis
 /// <param name="AtWork">The terminals whose agent works there at this moment.</param>
 /// <param name="InUse">Somebody has the folder open, at work or not: it is not taken from under them.</param>
 /// <param name="LastAt">When somebody was last at it, those who only came to settle it left out.</param>
-/// <param name="Seen">The terminal whose agent was seen on it last, and when.</param>
-internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null, BranchSighting? Seen = null)
+internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null)
 {
     public static readonly BranchWorkers None = new([], false, null);
 }
@@ -100,7 +99,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 var workers = WorkersOf(project, facts);
                 // An agent can be at it for a day without a commit: it is quiet from when that agent left.
                 var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
-                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)) { Seen = workers.Seen, InUse = workers.InUse });
+                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)));
             }
         }
         return new(project, Now, [.. branches.OrderByDescending(b => b.Standing).ThenBy(b => b.Facts.ChangedAt)], problem, dropped, unread);
@@ -118,16 +117,16 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// Which of the named branches of one repository hold work that is not on main and was not dropped; for whoever would forget the last
     /// thing that names them. <c>Problem</c>: that could not be told.
     /// </summary>
-    public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string folder, IReadOnlySet<string> names, CancellationToken ct)
+    public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string folder, Func<string, bool> named, CancellationToken ct)
     {
-        if (names.Count == 0 || !IsRepository(folder)) return ([], null);
+        if (!IsRepository(folder)) return ([], null);
         if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
         // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
-        var read = await _reader.ReadAsync(folder, ct, n => names.Contains(n) || n.IndexOf('/') is > 0 and var slash && names.Contains(n[(slash + 1)..])).ConfigureAwait(false);
+        var read = await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..])).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
         var pending = drops.Pending(common);
-        return ([.. read.Branches.Where(b => (names.Contains(b.Name) || names.Contains(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+        return ([.. read.Branches.Where(b => (named(b.Name) || named(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
     }
 
     /// <summary>
@@ -192,11 +191,11 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// The open request, a draft too, for one of these branches. <c>Unheard</c>: GitHub may answer later. A host without GitHub, or without a
     /// login for it, never will; there the commits alone say whether the work is on main.
     /// </summary>
-    public async Task<(BranchRequest? Open, bool Unheard)> OpenRequestAsync(string project, IReadOnlySet<string> names, CancellationToken ct)
+    public async Task<(BranchRequest? Open, bool Unheard)> OpenRequestAsync(string project, Func<string, bool> named, CancellationToken ct)
     {
         var work = await RequestsOf(project, ct).ConfigureAwait(false);
         if (work is null or { State: GitHubWorkStates.Error or GitHubWorkStates.RateLimited }) return (null, true);
-        if (work.PullRequests?.FirstOrDefault(p => !p.FromFork && names.Contains(p.Branch)) is { } open) return (AsOpen(open), false);
+        if (work.PullRequests?.FirstOrDefault(p => !p.FromFork && named(p.Branch)) is { } open) return (AsOpen(open), false);
         // One that is not on a list that was cut short may be open all the same.
         return (null, work.State == GitHubWorkStates.Ok && (work.Partial || work.PullRequestsTotal > (work.PullRequests?.Count ?? 0)));
     }

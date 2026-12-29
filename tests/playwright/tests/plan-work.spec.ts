@@ -4,14 +4,19 @@
  * /acp. Each opens in the project's folder, is told about the project, and shows the user that it was. The last choice is one press.
  *
  * And "Add work" with files: chosen, dropped and pasted, they are on the item, and its agent is told where they are.
+ *
+ * And what a plan asks: one question answered in the panel, one on the phone, one opened from the project's page. BEAGLE_E2E_FILM
+ * names a folder for a film of each.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Locator, Page } from '@playwright/test';
+import { devices, type Browser, type Locator, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { acpChat, acpChatHeader, acpChatMessages, chatMessages, claudeChat, closeAllSessions, readXtermContent, waitForSession } from '../fixtures';
+import { acpChat, acpChatHeader, acpChatMessages, chatMessages, claudeChat, closeAllSessions, readXtermContent, textarea, waitForSession } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
+import { clearQuestions, showQuestion } from '../fixtures/questions';
 import { countAttachments, installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
@@ -179,5 +184,121 @@ test('Add work takes files that are chosen, dropped and pasted, and the agent ge
   } finally {
     await request(page, 'backlog:resume').catch(() => {});
     if (id) await request(page, 'backlog:remove', { id }).catch(() => {});
+  }
+});
+
+const FILM = process.env.BEAGLE_E2E_FILM;
+/** In a film a person must be able to read what is there before it goes on. */
+const look = (page: Page) => (FILM ? page.waitForTimeout(1_800) : Promise.resolve());
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+const itemOf = async (page: Page, title: string) => (await request(page, 'backlog:list')).items.find((i: any) => i.project === key && i.title === title);
+const answersOf = async (page: Page, title: string) => (await itemOf(page, title))?.planning?.answers?.map((a: any) => a.answer) ?? [];
+
+/** The desktop in front. Its terminal may be, and then there is no command bar. */
+const desktop = (p: Page) => p.locator('.desktop-content:not(.hidden)');
+
+/** A page of its own, filmed when a film is asked for. */
+async function filmed(browser: Browser, baseURL: string | undefined, film: string, phone: boolean, run: (p: Page) => Promise<void>) {
+  const { defaultBrowserType: _, ...iphone } = devices['iPhone 13'];
+  const size = phone ? iphone.viewport : { width: 1280, height: 800 };
+  const context = await browser.newContext({ ...(phone ? iphone : { viewport: size }), baseURL, ...(FILM ? { recordVideo: { dir: FILM, size } } : {}) });
+  const p = await context.newPage();
+  try { await run(p); } finally {
+    const video = p.video();
+    await context.close();
+    if (FILM) await video?.saveAs(path.join(FILM, `${film}.webm`));
+  }
+}
+
+test('what a plan asks is a question like any other: answered in the panel, on the phone, and from the project’s page', async ({ page, browser, baseURL }) => {
+  // The daemon reads its settings again when the file changes (BacklogSettings).
+  const settings = path.join(process.env.BEAGLE_DATA_DIR?.trim() || path.join(os.homedir(), '.config', 'beagleterm'), 'instances', (process.env.BEAGLE_E2E_INSTANCE?.trim() || 'e2e').toLowerCase(), 'backlog.kdl');
+  const before = fs.existsSync(settings) ? fs.readFileSync(settings, 'utf8') : null;
+  const repo = path.join(home, name);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start']);
+  const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const store = { question: `Which store keeps the orders of ${name}?`, options: [{ label: 'SQLite', detail: 'one file, nothing to run' }, { label: 'Postgres' }], recommended: 'SQLite', why: 'The rest of the app uses it already' };
+  const work = [
+    { title: 'Keep the orders', file: 'orders', question: store },
+    { title: 'Send the weekly mail', file: 'mail', question: { ...store, question: `When does the mail of ${name} go out?`, options: [{ label: 'Monday morning' }, { label: 'Friday noon' }], recommended: 'Monday morning', why: 'People plan their week then' } },
+    { title: 'Name the export', file: 'export', question: `What is the export of ${name} called?` }
+  ];
+  fs.writeFileSync(settings, 'plans "on"\n');
+  await clearQuestions(page);
+  try {
+    const bc = `& ${psQuote(buildBctl())} backlog`;
+    const script = [`Set-Location ${psQuote(repo)}`, `${bc} plans --off`, ...work.flatMap((w) => {
+      const file = path.join(home, `${w.file}.json`);
+      fs.writeFileSync(file, JSON.stringify({ commit, summary: `${w.title}, in one small file.`, touches: [`src/${w.file}.ts`], testedBy: 'npm test', questions: [w.question] }));
+      return [`$id = [regex]::Match((${bc} add --title ${psQuote(w.title)} -- ${psQuote(w.title)} | Out-String), 'bl_\\w+').Value`, `${bc} set-plan $id --file ${psQuote(file)}`];
+    })].join('; ');
+    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+    await textarea(page).press('Enter');
+    for (const w of work) await expect.poll(async () => (await itemOf(page, w.title))?.planning?.asks, { timeout: 90_000 }).toBe(true);
+    const [orders, mail, exported] = work.map((w) => w.title);
+
+    await filmed(browser, baseURL, 'panel', false, async (p) => {
+      await p.goto('/');
+      const panel = p.getByTestId('notice-column');
+      await expect(desktop(p)).toBeVisible({ timeout: 60_000 });
+      await showQuestion(p, store.question);
+      const card = panel.getByTestId('post-round');
+      await expect(panel.getByTestId('post-asker')).not.toContainText('terminal');
+      await expect(panel.getByText('For the plan of')).toHaveCount(1);
+      await expect(card.getByTestId('post-round-why')).toHaveText(store.why);
+      await look(p);
+      await card.getByRole('radio', { name: /SQLite/ }).click();
+      await shot(p, 'plan-question-panel');
+      await look(p);
+      await panel.getByTestId('post-round-send').click();
+      await expect.poll(() => answersOf(page, orders), { timeout: 30_000 }).toEqual(['SQLite']);
+      await look(p);
+    });
+
+    await filmed(browser, baseURL, 'phone', true, async (p) => {
+      await p.goto('/m/?scopes=respond');
+      const row = p.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: 'When does the mail' });
+      await expect(row).toBeVisible({ timeout: 60_000 });
+      await look(p);
+      await expect(row.getByTestId('mobile-card-context')).not.toContainText('Shell');
+      const round = row.getByTestId('mobile-round');
+      await expect(round).toBeVisible();
+      await round.getByRole('radio', { name: /Friday noon/ }).tap();
+      await shot(p, 'plan-question-phone');
+      await look(p);
+      await round.getByTestId('mobile-round-send').tap();
+      await expect.poll(() => answersOf(page, mail), { timeout: 30_000 }).toEqual(['Friday noon']);
+      await look(p);
+    });
+
+    await filmed(browser, baseURL, 'project', false, async (p) => {
+      await p.goto('/');
+      await expect(desktop(p)).toBeVisible({ timeout: 60_000 });
+      // Closed is "not now": the item still asks, and its page still opens it.
+      const panel = p.getByTestId('notice-column');
+      if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click();
+      expect((await itemOf(page, exported)).planning.asks).toBe(true);
+      await openProject(p, key);
+      const row = p.getByTestId('plan-frame').locator('[data-testid="work-row"]').filter({ hasText: exported });
+      await expect(row).toContainText('Question for you', { timeout: 30_000 });
+      await look(p);
+      await row.getByTestId('work-answer').click();
+      await expect(p.getByTestId('plan-frame')).toHaveCount(0);
+      await panel.getByTestId('post-round-text').fill('Harvest table');
+      await shot(p, 'plan-question-project');
+      await look(p);
+      await panel.getByTestId('post-round-send').click();
+      await expect.poll(() => answersOf(page, exported), { timeout: 30_000 }).toEqual(['Harvest table']);
+      await look(p);
+    });
+    // Nobody is asked again.
+    for (const w of work) expect((await itemOf(page, w.title)).planning.asks).toBe(false);
+  } finally {
+    for (const w of work) {
+      const i = await itemOf(page, w.title).catch(() => null);
+      if (i) await request(page, 'backlog:remove', { id: i.id }).catch(() => {});
+    }
+    if (before === null) fs.rmSync(settings, { force: true });
+    else fs.writeFileSync(settings, before);
   }
 });

@@ -123,8 +123,11 @@ public sealed record GitWorktreeAddRequest(string Cwd, string Path, string Branc
 /// <summary>
 /// Remove the worktree at <c>Path</c>. Refused while it holds anything unsaved unless <c>Acknowledge</c>
 /// names exactly the kinds of loss the refusal listed (dirty, untracked, stashed, in-progress, unpushed).
+/// <c>WorkerProcessId</c> names the terminal that works in it: the host ends that one, and waits until it is gone,
+/// once nothing stands against the removal. The caller must be allowed to end it, as for <c>process.kill</c>.
 /// </summary>
-public sealed record GitWorktreeRemoveRequest(string Cwd, string Path, IReadOnlyList<string>? Acknowledge = null) : GitCwdRequest(Cwd);
+public sealed record GitWorktreeRemoveRequest(string Cwd, string Path, IReadOnlyList<string>? Acknowledge = null,
+    string? WorkerProcessId = null) : GitCwdRequest(Cwd);
 public sealed record GitWorktreePathRequest(string Cwd, string Path) : GitCwdRequest(Cwd);
 public sealed record GitBranchCreateRequest(string Cwd, string Name, string? Base = null) : GitCwdRequest(Cwd);
 /// <summary>Delete a branch. Unmerged work needs <c>Acknowledge: ["unmerged"]</c>.</summary>

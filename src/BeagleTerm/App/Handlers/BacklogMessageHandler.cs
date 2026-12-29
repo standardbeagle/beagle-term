@@ -52,7 +52,6 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
         register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
         register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, q => StartArgs(q) is { } args ? Window.Into(args) : null));
-        register("backlog:answerPlan", p => RelayAsync("backlog:answerPlan", "backlog.answerPlan", p, AnswerArgs));
         register("backlog:hold", p => RelayAsync("backlog:hold", "backlog.hold", p, q => FlagArgs(q, "held")));
         register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, q => FlagArgs(q, "landed")));
         register("backlog:planSettings", p => RelayAsync("backlog:planSettings", "backlog.planSettings", p, PlanSettingsArgs));
@@ -150,13 +149,6 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         return args;
     }
 
-    private Dictionary<string, object?>? AnswerArgs(JsonElement p)
-    {
-        if (StartArgs(p) is not { } args || Pairs(p, "answers", "question", "answer", MaxAnswers, MaxAnswerChars) is not { Count: > 0 } answers) return null;
-        args["answers"] = answers;
-        return Window.Into(args);
-    }
-
     private static Dictionary<string, object?>? FlagArgs(JsonElement p, string flag)
     {
         if (IdArgs(p) is not { } args || !p.TryGetProperty(flag, out var l) || l.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
@@ -174,7 +166,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         return args;
     }
 
-    private const int MaxAnswers = 20, MaxAnswerChars = 4000, MaxSharedFiles = 100, MaxMergeChars = 500;
+    private const int MaxSharedFiles = 100, MaxMergeChars = 500;
 
     /// <summary>A list of objects with two texts each; null when it is anything else, or too much.</summary>
     private static List<Dictionary<string, object?>>? Pairs(JsonElement p, string name, string first, string second, int most, int longest)

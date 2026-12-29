@@ -63,6 +63,11 @@ Nothing moves before `Settled` (a terminal may still arrive from another daemon)
 is no longer a reason to close a question or drop mail: ask `AwaitsResume` first. An answer being saved asks whose the
 question is under `SurfaceStore`'s unheard gate, the same gate the hand-over takes.
 
+**A backlog plan's questions are a round, and BeagleTerm is who asks** (`BacklogPlanQuestions`, `PostRound.BindItem`; statewalk model
+`plan-round`). It has no process, so it is answered with no terminal alive (`PostRpcHandler.AnswerItemRound`). The item is right, the round follows: never
+decide from the post whether a plan is answered, and give the project page no form or answer store of its own. `Post.Work` names the item
+also on an agent's own posts; a plan's round is the one without `from.processId`.
+
 **A post never renders among the terminals.** Mixing questions in with agent tiles confused which
 terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
 column), the Inbox and the rail. A terminal, chat or dock card shows only a marker ("Asks you

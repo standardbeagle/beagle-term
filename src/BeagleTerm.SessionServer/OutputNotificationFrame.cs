@@ -32,11 +32,16 @@ internal sealed class OutputNotificationFrame
 
     private readonly byte[] _prefix;
 
+    internal string Method { get; }
+    internal string IdName { get; }
+    internal string Id { get; }
+
     /// <param name="method">The notification method (<c>process.output</c>, <c>output</c>).</param>
     /// <param name="idName">The id's param name (<c>processId</c>, <c>sessionId</c>).</param>
     /// <param name="id">The PTY's id.</param>
     public OutputNotificationFrame(string method, string idName, string id)
     {
+        (Method, IdName, Id) = (method, idName, id);
         var buffer = new ArrayBufferWriter<byte>(128);
         using (var w = new Utf8JsonWriter(buffer))
         {

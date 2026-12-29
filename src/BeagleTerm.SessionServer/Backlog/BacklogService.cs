@@ -348,6 +348,9 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>An item was added or changed (outside the lock).</summary>
     public Action<BacklogItem>? Changed { get; set; }
 
+    /// <summary>The backlog was looked at once more: what follows it brings itself in line.</summary>
+    internal Action? Looked { get; set; }
+
     /// <summary>An item was removed (outside the lock).</summary>
     public Action<string>? Removed { get; set; }
 
@@ -434,6 +437,7 @@ internal sealed partial class BacklogService : IDisposable
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             }
             BroadcastWaits();
+            Looked?.Invoke();
             CloseFinishedSoon();
         }
         finally { _tick.Release(); }
@@ -765,7 +769,7 @@ internal sealed partial class BacklogService : IDisposable
                 return true;
             }
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
-            checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
+            checkout = FolderOf(candidate, items);
             (asked, mayPassLimit) = (candidate.StartAskedAt, candidate.MayPassLimit);
             next = candidate with
             {
@@ -1312,6 +1316,17 @@ internal sealed partial class BacklogService : IDisposable
             _cleanups.RemoveAll(t => t.IsCompleted);
             _cleanups.Add(task);
         }
+    }
+
+    /// <summary>
+    /// Where an item starts: the folder it names, else the project's checkout. An item is often added by an agent in its own
+    /// worktree, which is removed when that agent has finished: then the project's checkout too, where there is one. Not for one
+    /// that settles a branch, whose folder is the branch's own.
+    /// </summary>
+    private string? FolderOf(BacklogItem item, IReadOnlyCollection<BacklogItem> items)
+    {
+        if (item.Cwd is { } named && (item.Settles is not null || Directory.Exists(named))) return named;
+        return CheckoutOf(ProjectRoot(item.Project), items) is { } checkout && (item.Cwd is null || Directory.Exists(checkout)) ? checkout : item.Cwd;
     }
 
     /// <summary>

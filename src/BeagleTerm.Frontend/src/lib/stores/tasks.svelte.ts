@@ -6,11 +6,8 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
 /** Attachment kind for a task. Mirrors `DesktopAttachmentKinds.Task`. */
 const TASK_ATTACHMENT_KIND = 'task';
-/** How long Finish keeps retrying a worktree removal after stopping the worker (about 4s). */
-const RELEASE_RETRIES = 8;
-/** How long a stopped worker is given to exit and let go of the worktree before it is removed. */
-const WORKER_EXIT_MS = 2_000;
-const RELEASE_RETRY_MS = 500;
+/** How often Finish looks whether a worker that is still starting has its process. */
+const WORKER_START_POLL_MS = 100;
 
 /**
  * A task is one unit of parallel work in a repository: a branch checked out in its own worktree,
@@ -332,13 +329,20 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     return task ? { task } : { error: 'Could not create the worktree (see the host for details)' };
   }
 
-  let stopWorker: ((workerId: string) => void) | null = null;
-  /** The block showing a worker key's process in this page, if any (desktop store, via TaskPanel). */
-  let locateWorker: ((workerKey: string) => string | null) | null = null;
+  /** Whether a worker's block still waits for its process (desktop store, via TaskPanel). */
+  let workerStarting: ((workerId: string) => boolean) | null = null;
 
-  /** The worker's block id now: the one this page started, else wherever its process is showing. */
-  function currentWorkerId(t: Task): string | null {
-    return t.workerId ?? (t.workerKey && locateWorker ? locateWorker(t.workerKey) : null);
+  /** Tasks whose worker is on its way but has no block yet. */
+  const launching = new Set<string>();
+
+  /** Runs `start`, which ends with the task's worker set or without one; Finish waits for it. */
+  async function launchWorker<T>(taskId: string, start: () => Promise<T>): Promise<T> {
+    launching.add(taskId);
+    try {
+      return await start();
+    } finally {
+      launching.delete(taskId);
+    }
   }
 
   /** Writes a worker key, bumping the generation only when the key actually changes. */
@@ -380,15 +384,6 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
         return;
       }
     }
-  }
-
-  /** What removing the worktree would lose, in the words the daemon refuses with (`GitWorktreeOps.RemoveAsync`). */
-  function wouldLose(status: TaskStatus): string[] {
-    return [
-      ...(status.dirty > 0 ? ['dirty'] : []),
-      ...(status.untracked > 0 ? ['untracked'] : []),
-      ...(status.inProgress ? ['inProgress'] : [])
-    ];
   }
 
   /** Re-read the task's state from the host. A vanished worktree is `missing`, not an error. Null: not asked, or no answer. */
@@ -441,68 +436,42 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   }
 
   /**
-   * Finish: remove the worktree, then the branch. The caller stops the worker FIRST — removing a
-   * directory under a running process is the race this ordering exists to avoid.
+   * Finish: remove the worktree, then the branch. The host decides, ends the worker and waits until it is gone, in that
+   * order (`GitWorktreeOps.RemoveAsync`, docs/states/task-finish.md); this names the worker.
    *
    * A refusal is returned, not thrown: it is the normal answer for a task with unsaved work, and
-   * the caller shows `wouldLose` and calls again with `acknowledge` set to exactly that list.
+   * the caller shows `wouldLose` and calls again with `acknowledge` set to exactly that list. `inUse`: a program still
+   * holds the folder, and Finish can be asked for again.
    */
   async function finish(
     taskId: string,
     options: { acknowledgeLoss?: string[]; deleteBranch?: boolean; acknowledgeUnmerged?: boolean } = {}
-  ): Promise<{ done: true; branchKept?: TaskRefusal } | TaskRefusal | { done: false }> {
-    const hit = find(taskId);
+  ): Promise<{ done: true; branchKept?: TaskRefusal } | TaskRefusal | { done: false; inUse?: true }> {
     // Unbound: the only session to ask is another host's, so nothing is asked.
+    const asked = find(taskId)?.task;
+    if (!asked || !isBound(asked)) return { done: false };
+    const starting = () => {
+      const workerId = find(taskId)?.task.workerId;
+      return launching.has(taskId) || (!!workerId && !!workerStarting?.(workerId));
+    };
+    // Pressed while the worker starts: it has no process to name yet, and would open in a folder that is being removed.
+    // A start that is never answered ends by itself (INLINE_SPAWN_SILENCE_MS).
+    while (starting()) await new Promise((r) => setTimeout(r, WORKER_START_POLL_MS));
+    const hit = find(taskId);
     if (!hit || !isBound(hit.task)) return { done: false };
     const { task, desktopId } = hit;
-    const workerId = currentWorkerId(task);
 
     // Worktree removal runs from the main checkout; the daemon will not remove the one it runs in.
-    const remove = () =>
-      call(task.target, 'git:worktree:remove', { path: task.worktreePath, acknowledge: options.acknowledgeLoss });
-    // `null` is a failed attempt, not a verdict: the git client turns a reply that carries an
-    // `error` string (what a failed `git worktree remove` answers) into a failed outcome, so the
-    // directory lock arrives here as null and must reach the retry below.
-    // On Windows a worker holding the directory makes `git worktree remove` fail AFTER git has
-    // dropped the registration, so no retry can succeed ("not a working tree", directory left).
-    // The worker must be gone before the first attempt. Only when the finish is going ahead anyway
-    // (nothing to lose, or the user acknowledged exactly that): a refusal must leave the worker running.
-    // Looked at now, not taken from the card: the card's state is from the last read, and the worker
-    // has been writing since. Docs: docs/states/task-finish.md.
-    let agreed = true;
-    if (workerId && stopWorker) {
-      const now = await refresh(taskId);
-      if (!now) return { done: false };
-      const loses = wouldLose(now);
-      const acknowledged = new Set(options.acknowledgeLoss ?? []);
-      agreed = loses.length === acknowledged.size && loses.every((kind) => acknowledged.has(kind));
-      if (agreed) {
-        stopWorker(workerId);
-        await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
-      }
+    const removed = await call(task.target, 'git:worktree:remove', {
+      path: task.worktreePath,
+      acknowledge: options.acknowledgeLoss,
+      workerProcessId: workerDaemonProcessId(task.workerKey) ?? undefined
+    });
+    if (removed?.refused === true) {
+      await refresh(taskId); // the card's state is from an earlier read, and the worker has been writing since
+      return asRefusal(removed);
     }
-    let removed = await remove();
-    // A refusal leaves the worker alone: stopping an agent for a finish that did not happen would
-    // cost the user its session. A plain failure with a worker running is the Windows directory lock,
-    // so stop it and try again.
-    if (removed?.refused === true) return asRefusal(removed);
-    if (removed?.success !== true) {
-      // Failed is no verdict either way: with work nobody agreed to lose, the worker is not stopped to try again.
-      if (!agreed) return { done: false };
-      if (workerId && stopWorker) stopWorker(workerId);
-      // Stopping is a request, and a worker that was already ending is not ours to stop: either way
-      // the process lets go of the directory a moment later, so one immediate retry loses that race
-      // (seen as "Could not finish the task" when Finish is clicked while a short worker exits).
-      for (let attempt = 0; attempt <= RELEASE_RETRIES; attempt++) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, RELEASE_RETRY_MS));
-        removed = await remove();
-        if (removed?.refused === true) return asRefusal(removed);
-        if (removed?.success === true) break;
-      }
-    }
-    if (removed?.success !== true) return { done: false };
-    // Where removal succeeded under a live worker (POSIX), it is now running in a deleted directory.
-    if (workerId) stopWorker?.(workerId);
+    if (removed?.success !== true) return removed?.reason === 'in-use' ? { done: false, inUse: true } : { done: false };
 
     let branchKept: TaskRefusal | undefined;
     if (options.deleteBranch !== false) {
@@ -661,14 +630,13 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   return {
     /** Every desktop's tasks, replaced whole on each write. The rail's tasks splitter reads it (§2.5). */
     get byDesktop(): Readonly<Record<string, readonly Task[]>> { return byDesktop; },
-    tasksFor, start, startFromCwd, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
+    tasksFor, start, startFromCwd, launchWorker, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
     reset, forgetDesktop,
     isBound,
     setGitCall: (g: GitCall) => (call = g),
     /** Test seam: how a session manager's host is read (default: the session-manager store). */
     setHostOf: (h: HostOf | null) => (hostOf = h ?? defaultHostOf),
-    setWorkerStopper: (f: ((workerId: string) => void) | null) => (stopWorker = f),
-    setWorkerLocator: (f: ((workerKey: string) => string | null) | null) => (locateWorker = f)
+    setWorkerStarting: (f: ((workerId: string) => boolean) | null) => (workerStarting = f)
   };
 }
 

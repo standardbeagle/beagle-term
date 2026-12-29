@@ -82,7 +82,7 @@ internal sealed partial class PostRpcHandler
         if (AnswerFiles.Parse(request.GetParam("files")) is not { } files) { await BadAsync(client, request, AnswerFiles.BadMessage, ct); return; }
         var given = request.GetStringParam("answerId");
         var answer = new UserAnswer(post.Id, request.GetStringParam("actionId"), request.GetParam("values"), choices, request.GetStringParam("text"), SeenOf(request),
-            Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: (p, attached) => AnswerRound?.Invoke(p, request, attached),
+            Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: (p, attached) => AnswerRoundOf(p, request, attached),
             Id: DeliveryStore.IsItemId(given) ? given : null) { Files = files };
         await AnswerAsync(client, request, answer, post, ct);
     }
@@ -219,6 +219,9 @@ internal sealed partial class PostRpcHandler
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
         if (a.HeldRound is { } heldRound && !post.StillAsks(heldRound)) return (No(Superseded, SupersededMessage), false);
+        if (PostStore.IsOfItem(post))
+            // Until the backlog is this daemon's, the item the answer is for may be another's to change.
+            return (a.Starting || !Store.Settled() ? No(StillStarting, "This host's session server is still taking over its backlog") : AnswerARound(a, post, files, () => { }), false);
         AnswerResult PosterGone() => NobodyHears(post, a.Starting);
         if (!a.Starting) KeepIfEnded(post);
         // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
@@ -372,7 +375,7 @@ internal sealed partial class PostRpcHandler
         if (post.Answer is not null)
             return Because("answered", $"Already answered {ClientKinds.Where(on)}", on);
         if (post.State == Post.Withdrawn)
-            return Because("withdrawn", "The agent took this question back");
+            return Because("withdrawn", PostStore.IsOfItem(post) ? Backlog.BacklogPlanQuestions.StaleMessage : "The agent took this question back");
         if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
             return Because("dismissed", $"Already dismissed {ClientKinds.Where(on)}", on);
         if (post.Resolved is { } r && (post.Asks || InboxRule.IsToAnswer(post) || r.Reason == InboxRule.PosterGoneReason))
