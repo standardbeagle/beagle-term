@@ -208,6 +208,15 @@ describe('labels', () => {
     expect(running(undefined).slot).toBeNull();
   });
 
+  it('says what keeps a finished one open, and what became of one that closed, in the words of the daemon', () => {
+    const wire = { id: 'a', project: 'p', state: 'running', activity: 'ready', slot: { held: false, idleSince: '2026-12-21T14:05:00Z', text: 'finished, waiting for you' } };
+    const open = parseBacklogItem({ ...wire, close: { step: 'keptOpen', reason: 'request', text: 'finished, stays open: pull request #7 is a draft' } })!;
+    expect(backlogDetail(open)).toMatch(/^finished, stays open: pull request #7 is a draft \(idle since .*21/);
+    const closed = parseBacklogItem({ ...wire, state: 'finished', slot: undefined, close: { step: 'closed', text: 'closed by itself' }, lastMessage: 'Merged.' })!;
+    expect([backlogDetail(closed), closed.lastMessage]).toEqual(['closed by itself', 'Merged.']);
+    expect(parseBacklogItem({ ...wire, close: { step: 'later', text: 'x' } })!.close).toBeNull();
+  });
+
   it('says the question before the slot, and the slot where the question is not known', () => {
     const asking = (why: unknown) => parseBacklogItem({
       id: 'a', project: 'p', state: 'running', activity: 'needs-input', why,

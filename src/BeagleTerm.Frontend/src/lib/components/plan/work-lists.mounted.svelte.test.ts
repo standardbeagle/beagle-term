@@ -363,6 +363,14 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-unsolved'))).toBe('It ends without solving its task, as was said.');
   });
 
+  it('keeps what its agent said last readable once its terminal has closed itself', async () => {
+    await seed([wire('shut', { state: 'finished', close: { step: 'closed', text: 'closed by itself' }, lastMessage: 'Merged as #7.', planning: { revision: 1, plan: PLAN, landing: 'waiting' } })]);
+    await render();
+    await click(one('work-show-finished'));
+    await click(titleOf('shut'));
+    expect(words(one('work-last-message'))).toBe('Merged as #7.');
+  });
+
   it('lets the user say that a running item ends without solving its task, once', async () => {
     const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
     await seed([works(false)]);
