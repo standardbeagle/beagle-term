@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -406,7 +407,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		tools[tool.Name] = tool
 	}
 	required := map[string][]string{
-		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
+		"backlog_add": {"prompt"}, "backlog_assign": {"id"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
 		"backlog_limit": {"most"}, "backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
 		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_update": {"id"}, "backlog_source_remove": {"id"},
 	}
@@ -432,6 +433,47 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 	}
 	if tools["backlog_list"].Annotations["readOnlyHint"] != true || tools["backlog_remove"].Annotations["destructiveHint"] != true {
 		t.Error("annotations")
+	}
+}
+
+func TestBacklogAssign(t *testing.T) {
+	const left = `{"item":{"id":"bl_1","state":"entered","priority":"normal"}}`
+	for _, tc := range []struct {
+		args         []string
+		update, take bool
+		want         map[string]any
+	}{
+		{[]string{"assign", "bl_1", "--agent", "agy", "--model", "gemini-helium-high"}, true, false, map[string]any{"id": "bl_1", "agent": "agy", "model": "gemini-helium-high"}},
+		{[]string{"assign", "bl_1", "--agent", "any"}, true, false, map[string]any{"id": "bl_1", "agent": nil}},
+		{[]string{"assign", "bl_1", "--effort", "default", "--here"}, true, true, map[string]any{"id": "bl_1", "effort": nil}},
+		{[]string{"assign", "bl_1", "--here"}, false, true, nil},
+	} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.update": {left}, "backlog.takeHere": {left}}}
+		code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), tc.args...)
+		if code != 0 || out != "bl_1\n" {
+			t.Fatalf("%v: exit %d out %q err %q", tc.args, code, out, errOut)
+		}
+		if got := c.last("backlog.update"); (got != nil) != tc.update || tc.update && fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%v: update %v, want %v", tc.args, got, tc.want)
+		}
+		if got := c.last("backlog.takeHere"); (got != nil) != tc.take {
+			t.Errorf("%v: takeHere %v", tc.args, got)
+		}
+	}
+	for _, args := range [][]string{{"assign", "bl_1"}, {"assign", "--here"}, {"assign", "bl_1", "--agent", "gpt"}} {
+		c := &fakeCaller{}
+		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 {
+			t.Errorf("%v was taken", args)
+		}
+	}
+}
+
+func TestBacklogListSaysWhichItemsHaveNoAgent(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[{"id":"bl_1","project":"k","title":"T","state":"entered","agent":null,"unassignedHost":true,
+ "priority":"normal","planning":{"why":{"code":"no-host","text":"Waits for a host"}}}],"paused":{},"maxRunning":2}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if !strings.Contains(out, "any agent") || !strings.Contains(out, "Waits for a host") {
+		t.Fatalf("%q", out)
 	}
 }
 

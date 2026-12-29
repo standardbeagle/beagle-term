@@ -29,7 +29,7 @@ func backlogMCPTools() []mcpTool {
 				"prompt":   str("The agent's task, up to 16000 characters."),
 				"project":  project,
 				"cwd":      str("Directory to start it in (absolute on the host). Default: the project's root."),
-				"agent":    {"type": "string", "enum": backlogAgents, "description": "claude (default) | agy."},
+				"agent":    {"type": "string", "enum": backlogAgents, "description": "claude | agy. Default: the host picks when it starts: claude, or agy while claude is missing or its account is short. Name one to give a model or an effort."},
 				"model":    model,
 				"effort":   effort,
 				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
@@ -76,6 +76,46 @@ func backlogMCPTools() []mcpTool {
 					return "", err
 				}
 				return backlogCall(s, a, "backlog.add", params)
+			},
+		},
+		{
+			Name: "backlog_assign",
+			Description: "Change who does an item that has not started: its agent, model and effort, and with here that this host takes an item " +
+				"no host was chosen for. Without here such an item goes by itself to a connected host that has the project and room.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":     id,
+				"agent":  {"type": "string", "enum": append(append([]string{}, backlogAgents...), "any"), "description": "claude | agy | any (the host picks when it starts). Another agent forgets the model and effort."},
+				"model":  str("One of the agent's models from backlog_source_list; \"default\" leaves it to its CLI."),
+				"effort": str("One of its efforts; \"default\" leaves it to its CLI."),
+				"here":   flag("This host takes it."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				itemID, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				var given []string
+				for _, name := range []string{"agent", "model", "effort"} {
+					if v := strArg(a, name); v != "" {
+						given = append(given, "--"+name, v)
+					}
+				}
+				params, _, err := takeAssignment(given)
+				if err != nil {
+					return "", err
+				}
+				here := boolArg(a, "here")
+				if len(params) == 0 && !here {
+					return "", errors.New("name an agent, a model, an effort, or here")
+				}
+				var r string
+				if len(params) > 0 {
+					params["id"] = itemID
+					if r, err = backlogCall(s, a, "backlog.update", params); err != nil || !here {
+						return r, err
+					}
+				}
+				return backlogCall(s, a, "backlog.takeHere", map[string]any{"id": itemID})
 			},
 		},
 		{
