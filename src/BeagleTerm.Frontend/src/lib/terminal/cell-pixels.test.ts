@@ -1,16 +1,18 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { noteCellSize, cellPixelFields, resetCellSizeForTests } from './cell-pixels';
+import { cellSizeKnown, noteCellSize, cellPixelFields, resetCellSizeForTests } from './cell-pixels';
 
 describe('cell-pixels', () => {
   beforeEach(() => resetCellSizeForTests());
 
   it('adds nothing until a size is measured', () => {
     expect(cellPixelFields()).toEqual({});
+    expect(cellSizeKnown()).toBe(false);
   });
 
   it('keeps the measured size unrounded', () => {
     noteCellSize(8.4296875, 17);
     expect(cellPixelFields()).toEqual({ cellWidth: 8.4296875, cellHeight: 17 });
+    expect(cellSizeKnown()).toBe(true);
   });
 
   it.each([
