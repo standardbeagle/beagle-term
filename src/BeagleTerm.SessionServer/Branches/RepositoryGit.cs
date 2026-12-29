@@ -78,6 +78,15 @@ internal static class RepositoryGit
         return r.ExitCode == 0 && r.Stdout.Trim() is { Length: > 0 } sha ? sha : null;
     }
 
+    /// <summary>Whether two commits have no history in common; null when git gave no answer to that.</summary>
+    public static async Task<bool?> UnrelatedAsync(string folder, string one, string other, CancellationToken ct) =>
+        await ReadAsync(folder, ["merge-base", one, other], ct).ConfigureAwait(false) switch
+        {
+            { TimedOut: false, ExitCode: 0 } => false,
+            { TimedOut: false, ExitCode: 1 } => true,
+            _ => null,
+        };
+
     /// <summary>
     /// The checkouts of the repository, the main one first, without those that have no commit. One whose folder was removed is
     /// still named until git prunes it. Null when git gave no answer.

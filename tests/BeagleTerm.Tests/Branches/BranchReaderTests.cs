@@ -135,6 +135,49 @@ public sealed class BranchReaderTests : IDisposable
         Assert.DoesNotContain(now.Keys, k => k.Contains("theirs", StringComparison.Ordinal));
     }
 
+    /// <summary>A branch in a worktree of its own that shares no commit with main, with one commit for each file.</summary>
+    private async Task<string> Orphan(string name, params string[] files)
+    {
+        var folder = Path.Combine(_temp.Path, name.Replace('/', '-'));
+        await Git(Checkout, "worktree", "add", "-q", "--detach", folder);
+        await Git(folder, "checkout", "-q", "--orphan", name);
+        await Git(folder, "rm", "-q", "-r", "-f", ".");
+        foreach (var file in files) await Save(folder, file, file + "\n");
+        return folder;
+    }
+
+    [Fact]
+    public async Task A_branch_that_only_keeps_pictures_is_not_listed_and_one_that_holds_anything_else_is()
+    {
+        await NewRepos();
+        // As the pictures of a pull request are kept: pushed, with no branch or worktree here any more.
+        await Git(await Orphan("pictures/pushed", "naïve before.png", "after.PNG"), "push", "-q", "origin", "pictures/pushed");
+        await Git(Checkout, "worktree", "remove", Path.Combine(_temp.Path, "pictures-pushed"));
+        await Git(Checkout, "branch", "-q", "-D", "pictures/pushed");
+        var here = await Orphan("pictures/here", "shot.png", "clip.webm");
+        await Orphan("with-code", "shot.png", "tool.cs");
+        // The code is gone from its last commit, and still in the one before.
+        await Git(await Orphan("had-code", "tool.cs", "shot.png"), "rm", "-q", "tool.cs");
+        await Git(Path.Combine(_temp.Path, "had-code"), "commit", "-q", "-m", "without");
+        // Of a merge git shows no files unless it is asked to.
+        var merge = await Orphan("merge-with-code", "one.png");
+        await Git(merge, "checkout", "-q", "-b", "side");
+        await Save(merge, "two.png", "2\n");
+        await Git(merge, "checkout", "-q", "merge-with-code");
+        await Git(merge, "merge", "-q", "--no-ff", "--no-commit", "side");
+        await Save(merge, "tool.cs", "code\n", "merge");
+        await Branch("icon", "icon.png");
+
+        // Whatever the user's own git shows of a first commit.
+        await Git(Checkout, "config", "log.showRoot", "false");
+        var now = await Read();
+        Assert.Equal(["had-code", "icon", "merge-with-code", "with-code"], now.Keys.Order(StringComparer.Ordinal));
+        Assert.All(now.Values, b => Assert.True(b.Commits > 0));
+
+        await File.WriteAllTextAsync(Path.Combine(here, "new.png"), "x");
+        Assert.Equal(1, (await Read())["pictures/here"].Uncommitted);
+    }
+
     [Fact]
     public async Task A_repository_without_a_remote_is_judged_by_its_own_main()
     {
