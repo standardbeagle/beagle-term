@@ -369,6 +369,26 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void AProjectThatGetsItsOldKeyBack_HasWhatWasChosenMeanwhile()
+    {
+        var store = Store();
+        var (first, second) = (store.Create("First", null).Goals[0], store.Create("Second", null).Goals[0]);
+        foreach (var piece in new[] { "branch:x", "branch:y", "branch:z" }) store.Link(first.Id, "p", piece);
+        store.MoveProject("p", "q");
+        _time.Advance(TimeSpan.FromMinutes(1));
+        store.Link(second.Id, "q", "branch:x");
+        store.Link(null, "q", "branch:y");
+
+        store.MoveProject("q", "p");
+        store.MoveProject("q", "p");
+
+        Assert.Equal(["p"], store.LinkedProjects());
+        Assert.Equal([("branch:x", second.Id), ("branch:y", null), ("branch:z", first.Id)],
+            store.Read().Links.Where(l => l.Project == "p").Select(l => (l.Piece, l.GoalId)).Order());
+        Assert.Contains(store.History("p", "branch:x").Links, l => l.GoalId == first.Id);
+    }
+
+    [Fact]
     public void OfTwoChangesOfOneVersion_TheLaterHolds_AndTheOtherIsInOneHistoryOnce()
     {
         var (here, there, goal) = Apart();
