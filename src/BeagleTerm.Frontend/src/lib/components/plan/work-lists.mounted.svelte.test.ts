@@ -299,6 +299,20 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:resume').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
   });
 
+  it('shows no number as the limit where none is set, and takes one', async () => {
+    await seed([wire('a')], { limitSet: false, maxRunning: 16 });
+    await render();
+    const field = one<HTMLInputElement>('work-limit-host')!;
+    expect([field.value, field.placeholder]).toEqual(['', 'auto']);
+    expect(words(one('work-hosts'))).toContain('1 agent running');
+    field.value = '16';
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(sent('backlog:limit').at(-1)).toMatchObject({ most: 16 });
+    await answer('backlog:limit', { maxRunning: 16 });
+    expect(words(one('work-hosts'))).toContain('1 of 16 agents running');
+  });
+
   it('sets how many agents a host runs at once, and shows what counts when it is refused', async () => {
     await seed([wire('a')], { settingsProblem: "backlog.kdl can't be used" });
     await render();
@@ -330,6 +344,18 @@ describe('the backlog on Next days', () => {
     expect(offered()).toBe(true);
     await click(titleOf('unplanned'));
     expect(offered()).toBe(true);
+  });
+
+  it('lets the user say that a running item ends without solving its task, once', async () => {
+    const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
+    await seed([works(false)]);
+    await render();
+    await click(titleOf('works'));
+    await click(one('work-end-unsolved'));
+    expect(sent('backlog:finish').at(-1)).toMatchObject({ id: 'works', landed: false });
+    await answer('backlog:finish', { item: works(true) });
+    expect(one('work-end-unsolved')).toBeNull();
+    expect(one('work-unsolved')).not.toBeNull();
   });
 
   it('removes after asking, tries a failed one again, and forgets what has ended but what its host keeps', async () => {

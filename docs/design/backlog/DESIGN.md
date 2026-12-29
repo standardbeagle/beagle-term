@@ -117,7 +117,10 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does. With neither, two may always run, and more
+   while the capacity provider can tell the machine's room and the item's own AI account lasts until it refills, never more than 16
+   (`BacklogService.Limit.cs`, open decision 2). Where nothing can tell the room it stays at two: without tman, with the
+   fleet gate off (no start is booked then), and on an agents queue without slots. Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
    "Start now" in a window lets that one ready item start although the cap is reached (`BacklogItem.MayPassLimit`; statewalk model
    `backlog-places`). It still needs the provider's room, its files free and no pause, and nothing else starts until the count is under the cap
    again. An agent's `bctl backlog start` only puts the item first.
@@ -278,11 +281,11 @@ them for a job that never ended, held both slots for hours). An idle agent that 
 | It waits for | After |
 |---|---|
 | the user: a question, a permission prompt | 15 minutes (`BacklogSlot.AnswerGrace`) |
-| a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
+| a shell, a monitor, a terminal it started or a wake-up it scheduled | 1 minute (`QuietGrace`) |
 
 An agent whose turn is over with a question it posted still open (a card) gives its slot up at once.
 
-In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
+In both cases whatever still runs behind it must have been quiet for a minute: `HostUse` reads the CPU of the process
 trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
 calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own
 terminal is measured even when nothing is known to run. What a job's command says is never the evidence. The slot is kept:
@@ -479,7 +482,7 @@ removing a source and adding it again would drop its queued items with their pla
   60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
   its start) is released by the same sweep, except where an agent may still be at work (`start-unsure`, §5).
-- **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
+- **End.** Exit 0 → `CompleteAsync`, unless its agent or the user said that it is not solved (READY.md); that, a non-zero exit, a failed start, removal, or a restart that
   interrupted it → `ReleaseAsync` with why. Both run off the admission lock and record the outcome on
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
   in the source and says so.
@@ -703,7 +706,8 @@ A plan answers with `order`, a short text that names the queued items' places. A
    nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
    waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
-2. **Default running cap with no capacity provider:** 2 per host (`max-running` in `backlog.kdl`).
+2. **Default running cap with no capacity provider:** 2 per host (`max-running` in `backlog.kdl`). With one, its room and the AI accounts decide
+   (changed 2026-12-28: a fixed number held back work the machine had room for).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
    seam.
 4. **Who may pause, remove and reorder:** any client, agents included.

@@ -351,7 +351,7 @@ function createBacklogStore() {
       const r = await act<{ maxRunning?: unknown }>(host, 'backlog:limit', { most });
       if ('refused' in r) return r.refused;
       const { maxRunning } = r.value;
-      change(host, 'list', (h) => ({ ...h, maxRunning: parseBacklogHostState({ maxRunning }, h).maxRunning }));
+      change(host, 'list', (h) => ({ ...h, maxRunning: parseBacklogHostState({ maxRunning }, h).maxRunning, limitOpen: false }));
       flushSync();
       return null;
     },

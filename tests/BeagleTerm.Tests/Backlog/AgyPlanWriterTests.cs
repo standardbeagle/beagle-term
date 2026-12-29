@@ -69,6 +69,7 @@ public sealed class AgyPlanWriterTests : IDisposable
         Assert.StartsWith("---\nname: beagle-planner\n", agent);
         Assert.Contains("\ntools: [read_file]\nexcludeDefaultComponents: true\ninheritCustomizations: false\n---\n", agent);
         Assert.Contains(_copy, agent);
+        Assert.Contains("when the task names a file anywhere else, do not open it", agent);
 
         var args = Seen("args");
         Assert.DoesNotContain("the secret plan", args);
@@ -127,5 +128,16 @@ public sealed class AgyPlanWriterTests : IDisposable
         Assert.Equal("The planning agent gave no answer", answer.Problem);
         Assert.True(answer.Begun);
         Assert.Equal(1, answer.Use!.Tries);
+    }
+
+    /// <summary>As agy 1.6.4 answers when the task names a file outside the project and it tries to read it.</summary>
+    [Fact]
+    public async Task A_refused_read_is_named_as_the_reason()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var answer = await Ask(Writer("""{"status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}]}"""));
+        Assert.Null(answer.Plan);
+        Assert.Equal("The planning agent tried to read a file outside the project", answer.Problem);
+        Assert.True(answer.Begun);
     }
 }

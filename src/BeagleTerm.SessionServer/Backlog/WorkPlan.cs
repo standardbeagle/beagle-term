@@ -21,6 +21,11 @@ internal sealed record WorkPlan
     public required int Revision { get; init; }
     public required string Summary { get; init; }
     public required IReadOnlyList<string> Touches { get; init; }
+    /// <summary>
+    /// The work leaves every file of the repository as it is, such as a report kept elsewhere: <see cref="Touches"/> is empty, and the item waits
+    /// for nobody's files. Said, never guessed from the empty list. What its agent changes all the same counts like any other's.
+    /// </summary>
+    public bool ChangesNothing { get; init; }
     /// <summary>What the plan assumes but does not change: a change there can make it wrong all the same.</summary>
     public IReadOnlyList<string> ReliesOn { get; init; } = [];
     public required string CheckedCommit { get; init; }

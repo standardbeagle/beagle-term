@@ -426,7 +426,8 @@ internal sealed partial class BacklogService
         if (string.IsNullOrWhiteSpace(plan.Summary)) return (null, "the plan says nothing; put what changes in summary");
         // It becomes an argument of git.
         if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against; give the full id of the one you read (git rev-parse HEAD) as commit");
-        if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
+        if (plan.ChangesNothing && plan.Touches.Count > 0) return (null, "the plan says it changes nothing in the repository, and names files it changes; leave one of the two out");
+        if (plan.Touches.Count == 0 && !plan.ChangesNothing) return (null, "the plan names no file it changes; name them in touches, or say \"changesNothing\": true when the work changes nothing in the repository");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
         if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items; name only those it needs first");
         plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
@@ -441,6 +442,8 @@ internal sealed partial class BacklogService
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
         static IReadOnlyList<string> Clean(IReadOnlyList<string> paths) => [.. paths.Select(p => WorkArea.Normalize(p)!).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Nothing another item changes there makes it wrong: its agent reads what is there when it starts.
+        if (plan.ChangesNothing) return (plan with { ReliesOn = [], ChangedSince = [] }, null);
         // Without git nothing tells one agent's changes from another's.
         if (plan.CheckedCommit == BacklogMain.NoGit) return (plan with { Touches = BacklogMain.Everything, ReliesOn = [], ChangedSince = [] }, null);
         return (plan with { Touches = Clean(plan.Touches), ReliesOn = Clean(plan.ReliesOn), ChangedSince = [] }, null);
@@ -464,26 +467,34 @@ internal sealed partial class BacklogService
     /// <summary>
     /// The user says that an item's work is on main, or was given up: its files are free. Also while its terminal is open, unless
     /// its agent is at work; and then until that goes on. That agent itself may say so within its turn, when nobody else will later: it is
-    /// kept, and carried out once the turn is over (<see cref="CarryOutWord"/>).
+    /// kept, and carried out once the turn is over (<see cref="CarryOutWord"/>). That it was given up may be said by anyone and at any time, and
+    /// is kept in the same way; its task is then not done either (<see cref="BacklogItem.Unsolved"/>).
     /// </summary>
     /// <param name="by">The terminal that proved to be the caller.</param>
     public Outcome SetLanding(string id, string landing, string? by = null)
     {
         if (PlansFirst) ReadSlots();
-        var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
+        var saved = true;
+        var updated = Touch(id, i => WithOutcome(i, i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
             : MaySettle(i) ? AsSaid(i, landing)
+            : landing == BacklogLanding.Landed && i.Unsolved && (i.Landing == BacklogLanding.GivenUp || !i.IsActive) ? AsSaid(i, landing)
             // Git had said so already, which counts for less (WorkIsOnMain).
             : i is { IsFreed: true, LandingSaid: null } && i.Landing == landing ? i with { LandingSaid = landing }
-            : IsOwnWord(i, by) && i.LandingSaid != landing ? i with { LandingSaid = landing } : i);
+            : IsKept(i, landing, by) && i.LandingSaid != landing ? i with { LandingSaid = landing } : i, landing),
+            // Somebody asks for it: nobody is told that a word counts which the daemon that ends the item never sees.
+            put: next => saved = _store.Commit(put: [next]));
+        if (!saved) return Outcome.NotSaved;
         if (updated is null) return Outcome.NotFound;
         Settle();
         // Soon, so that what it does from now on is told from what it had done.
         if (updated.LandingSaid is not null) LookSoon();
-        return updated.Landing == landing || IsOwnWord(updated, by) ? Outcome.Done : Outcome.NotQueued;
+        return updated.Landing == landing || IsKept(updated, landing, by) || landing == BacklogLanding.GivenUp && updated.Unsolved
+            ? Outcome.Done : Outcome.NotQueued;
     }
 
-    private bool IsOwnWord(BacklogItem i, string? by) =>
-        PlansFirst && !_displaced && by is not null && i is { State: BacklogStates.Running, Landing: null } && i.ProcessId == by;
+    private bool IsKept(BacklogItem i, string landing, string? by) =>
+        PlansFirst && !_displaced && i is { State: BacklogStates.Running, Landing: null }
+        && (landing == BacklogLanding.GivenUp || by is not null && i.ProcessId == by);
 
     // ---- main and the agents' work, looked at while something depends on it ------------------------------------------
 
@@ -658,7 +669,8 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>Records something that is so already, whether or not it can be saved now. The item as it is after it; null when it is gone.</summary>
-    private BacklogItem? Touch(string id, Func<BacklogItem, BacklogItem> change)
+    /// <param name="put">Records it; false: it was not, and nobody is told of it. Null: <see cref="BacklogStore.Put"/>.</param>
+    private BacklogItem? Touch(string id, Func<BacklogItem, BacklogItem> change, Func<BacklogItem, bool>? put = null)
     {
         BacklogItem updated;
         lock (_gate)
@@ -666,7 +678,8 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return null;
             updated = change(item);
             if (ReferenceEquals(updated, item)) return item;
-            _store.Put(updated);
+            if (put is null) _store.Put(updated);
+            else if (!put(updated)) return item;
         }
         Changed?.Invoke(updated);
         return updated;

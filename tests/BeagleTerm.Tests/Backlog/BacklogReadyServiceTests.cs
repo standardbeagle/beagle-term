@@ -40,7 +40,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("removed");
     }
 
-    private BacklogService NewService(BacklogStore? store = null, bool plansFirst = true, int maxRunning = 5) => new(store ?? new BacklogStore(null), _time, maxRunning, plansFirst)
+    private BacklogService NewService(BacklogStore? store = null, bool plansFirst = true, int? maxRunning = 5) => new(store ?? new BacklogStore(null), _time, maxRunning, plansFirst)
     {
         NudgeOnChange = false,
         InstanceId = "daemon-1",
@@ -137,6 +137,67 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.OnExited("p-" + busy, 0);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([busy, wanted], _started);
+    }
+
+    private BacklogService WithoutALimit(IBacklogCapacity? room, Func<string, bool>? isShort = null)
+    {
+        var s = NewService(maxRunning: null);
+        s.Capacity = room;
+        if (isShort is not null) s.IsAgentShort = (agent, _) => Task.FromResult(isShort(agent));
+        return s;
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_the_machine_decides_up_to_a_ceiling()
+    {
+        var room = new NoRoomAtFirst { HasRoom = true };
+        var s = WithoutALimit(room);
+        Assert.Equal((false, BacklogService.SafetyCeiling), (s.IsLimitSet, s.MaxRunning));
+        for (var n = 0; n < BacklogService.SafetyCeiling + 2; n++) Give(s, Add(s), Plan($"src/f{n}"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.SafetyCeiling, _started.Count);
+
+        // A number set while they run counts at once, and ends none.
+        s.Configure(new BacklogSettings(true, 3));
+        Assert.Equal((true, 3, BacklogService.SafetyCeiling), (s.IsLimitSet, s.MaxRunning, s.RunningCount));
+        s.OnExited("p-" + _started[0], 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.SafetyCeiling, _started.Count);
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_two_run_where_nothing_tells_the_machines_room()
+    {
+        var s = WithoutALimit(null);
+        for (var n = 0; n < 4; n++) Give(s, Add(s), Plan($"src/f{n}"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_an_agent_whose_account_runs_out_gets_two_places_and_the_users_word_one_more()
+    {
+        var isShort = true;
+        var s = WithoutALimit(new NoRoomAtFirst { HasRoom = true }, agent => isShort && agent == BacklogAgents.Claude);
+        var ids = Enumerable.Range(0, 5).Select(n =>
+        {
+            var id = Add(s);
+            Give(s, id, Plan($"src/f{n}"));
+            return id;
+        }).ToList();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+        Assert.Contains("claude would run out", s.CapacityNow().Text);
+
+        var wanted = ids.Except(_started).Last();
+        s.StartNext(wanted, 1, byUser: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((3, wanted), (_started.Count, _started[^1]));
+
+        isShort = false;
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(5, _started.Count);
     }
 
     private sealed class NoRoomAtFirst : IBacklogCapacity
@@ -501,9 +562,44 @@ public sealed class BacklogReadyServiceTests : IDisposable
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([open, next], _started);
         Assert.False(s.MaySettle(s.Store.Get(open)!));
-        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
+        // Its files are free already; that its task is not solved may still be said.
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.GivenUp));
+        Assert.Equal((BacklogLanding.Landed, true), (s.Store.Get(open)!.Landing, s.Store.Get(open)!.Unsolved));
         s.OnExited("p-" + open, 0);
         Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
+    }
+
+    [Fact]
+    public async Task An_item_called_not_solved_while_its_agent_works_holds_its_files_until_that_rests_and_its_terminal_goes_on()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.GivenUp));
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        var now = s.Store.Get(open)!;
+        Assert.Equal((BacklogStates.Running, true, true, BacklogStates.Entered), (now.State, now.Unsolved, now.HoldsFiles, State(s, next)));
+
+        facts["p-" + open] = Rests();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        now = s.Store.Get(open)!;
+        Assert.Equal((BacklogStates.Running, true, false), (now.State, now.Unsolved, now.HoldsFiles));
+        Assert.NotEqual(BacklogStates.Entered, State(s, next));
+
+        // It was solved after all.
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed));
+        s.OnExited("p-" + open, 0);
+        Assert.True(s.Store.Get(open)!.Succeeded);
     }
 
     [Theory]
@@ -707,6 +803,21 @@ public sealed class BacklogReadyServiceTests : IDisposable
             Assert.Equal(BacklogService.Outcome.Refused, outcome);
             Assert.False(string.IsNullOrEmpty(problem));
         }
+    }
+
+    [Fact]
+    public async Task A_plan_may_say_that_it_changes_nothing_and_an_empty_one_is_told_how()
+    {
+        var s = NewService();
+        var (busy, report) = (Add(s), Add(s));
+        Give(s, busy, Plan("."));
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Contains("changesNothing", s.SetPlan(report, Plan(), 0).Problem);
+        Assert.Contains("leave one of the two out", s.SetPlan(report, Plan("src") with { ChangesNothing = true }, 0).Problem);
+        Give(s, report, Plan() with { ChangesNothing = true, ReliesOn = ["src"] });
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy, report], _started);
     }
 
     [Fact]

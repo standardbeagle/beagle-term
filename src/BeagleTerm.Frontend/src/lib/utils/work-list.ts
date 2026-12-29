@@ -97,7 +97,8 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
       const ask = backlogAsk(item);
       if (ask) return { text: `Asks you: ${ask}`, tone: 'need' };
       const idle = item.slot ? slotText(item.slot, now) : null;
-      return quiet(idle ? `${agent}, ${idle}` : agent);
+      const words = idle ? `${agent}, ${idle}` : agent;
+      return quiet(item.unsolved ? `${words}. Not solved, as was said` : words);
     }
     case 'ready': {
       const plan = p?.plan;
@@ -108,7 +109,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
     case 'entered': return enteredNote(item, now, plans);
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
-    case 'finished': return quiet(p?.landing === 'waiting' ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
+    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
   }
 }
 
@@ -156,7 +157,7 @@ export function usageWords(u: PlanUsage, number: (n: number) => string, money: (
 
 /** "2 of 3 agents running", and what keeps others from starting. */
 export function hostWords(h: WorkHost): string {
-  const running = h.maxRunning > 0 ? `${h.running} of ${plural(h.maxRunning, 'agent', 'agents')} running` : `${plural(h.running, 'agent', 'agents')} running`;
+  const running = h.maxRunning > 0 && !h.limitOpen ? `${h.running} of ${plural(h.maxRunning, 'agent', 'agents')} running` : `${plural(h.running, 'agent', 'agents')} running`;
   return [
     running, h.threads ? `${h.threads} of them in chat threads` : null, h.finishedWaiting ? `${h.finishedWaiting} done and waiting for you` : null,
     h.paused.global ? 'paused, so nothing new starts' : null, h.capacity?.text ?? null

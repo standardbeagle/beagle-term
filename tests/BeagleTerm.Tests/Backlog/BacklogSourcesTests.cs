@@ -221,7 +221,7 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal($"beagleterm@box/{item.Id}", _fake.Leases["T-1"]);
         Assert.Equal(BacklogLease.Held, item.Lease!.State);
         Assert.Equal($"beagleterm@box/{item.Id}", item.Lease.Holder);
-        Assert.EndsWith("[fake T-1 held as grant-T-1]", _startedWith[item.Id]);
+        Assert.Contains("[fake T-1 held as grant-T-1]", _startedWith[item.Id]);
         // The note goes to the terminal only; the stored prompt is the user's.
         Assert.DoesNotContain("grant-", item.Prompt);
     }
@@ -346,6 +346,82 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.EndingsSettled();
         Assert.Equal(BacklogLease.Released, Only(service, "T-1").Lease!.State);
         Assert.Contains("could not be given back", Only(service, "T-1").Lease!.Note);
+    }
+
+    [Theory]
+    [InlineData("while it runs")]
+    [InlineData("before the source is told")]
+    public async Task WorkCalledNotSolved_IsGivenBack_ThoughItsAgentExitsWith0(string when)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        Assert.Contains($"bctl backlog done {item.Id} --given-up", _startedWith[item.Id]);
+        if (when == "while it runs") Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+        Assert.Equal(BacklogStates.Running, Only(service, "T-1").State);
+        _fake.Reachable = when == "while it runs";
+        service.OnExited(item.ProcessId!, 0);
+        await sources.EndingsSettled();
+        if (when != "while it runs")
+        {
+            Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+            _fake.Reachable = true;
+            _time.Advance(TimeSpan.FromHours(1));
+            await sources.RenewAsync(CancellationToken.None);
+            await sources.EndingsSettled();
+        }
+
+        Assert.Empty(_fake.Completed);
+        Assert.Equal([("T-1", BacklogService.EndedUnsolved)], _fake.Released);
+        Assert.Equal((BacklogStates.Finished, true, BacklogLease.Released), (Only(service, "T-1").State, Only(service, "T-1").Unsolved, Only(service, "T-1").Lease!.State));
+        Assert.False(service.Retry(item.Id).Item!.Unsolved);
+    }
+
+    [Fact]
+    public async Task WorkItsSourceCountsAsDone_IsNotCalledUnsolvedAfterwards_AndOneSolvedAfterAllIsCompleted()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        _fake.Reachable = false;
+        service.SetLanding(item.Id, BacklogLanding.GivenUp);
+        service.OnExited(item.ProcessId!, 0);
+        await sources.EndingsSettled();
+        Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.Landed));
+        _fake.Reachable = true;
+        _time.Advance(TimeSpan.FromHours(1));
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal(new[] { "T-1" }, _fake.Completed);
+
+        service.SetLanding(item.Id, BacklogLanding.GivenUp);
+        Assert.False(Only(service, "T-1").Unsolved);
+    }
+
+    /// <summary>The decision to close the task and the word that it is not solved are one step each.</summary>
+    [Fact]
+    public async Task OnceTheSourceIsBeingToldThatItIsDone_TheOppositeIsRefused()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        _fake.Reachable = false;
+        service.OnExited(item.ProcessId!, 0);
+        await sources.EndingsSettled();
+        Assert.True(service.BeginCompleting(item.Id));
+        Assert.Equal(BacklogService.Outcome.NotQueued, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+        service.CompletingOver(item.Id);
+        Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+        Assert.False(service.BeginCompleting(item.Id));
     }
 
     [Fact]
@@ -510,6 +586,35 @@ public sealed class BacklogSourcesTests : IDisposable
         await renewal;
         await sources.EndingsSettled();
 
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>Its agent exited with 0, and before the tracker can be told, the item is called not solved and leaves or is tried again.</summary>
+    [Theory]
+    [InlineData("said")]
+    [InlineData("removed")]
+    [InlineData("tried again")]
+    public async Task NotSolved_SaidWhileItsEndWaitsForARenewal_IsKept(string then)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.RenewalDone = renewed.Task;
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+        var renewal = sources.RenewAsync(CancellationToken.None);
+        service.OnExited(item.ProcessId!, 0);
+        Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+        if (then == "removed") Assert.Equal(BacklogService.Outcome.Done, service.Remove(item.Id));
+        if (then == "tried again") Assert.Equal(BacklogService.Outcome.Done, service.Retry(item.Id).Outcome);
+        renewed.SetResult();
+        await renewal;
+        await sources.EndingsSettled();
+
+        Assert.Empty(_fake.Completed);
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
     }
 

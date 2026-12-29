@@ -39,7 +39,7 @@ internal sealed partial class BacklogRpcHandler
         var (running, most) = (Service.RunningCount, Service.MaxRunning);
         var hasPlace = running < most && Service.NoRoom is null;
         var use = await UseAsync(ct).ConfigureAwait(false);
-        var agents = $"{running} of {most} agents running";
+        var agents = Service.IsLimitSet ? $"{running} of {most} agents running" : $"{running} agent{(running == 1 ? "" : "s")} running";
         return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}");
     }
 

@@ -88,6 +88,20 @@ public class BacklogReadinessTests
         Assert.Equal(new ReadyVerdict(NotReady.UnplannedWork, "b"), Weigh(Item("a", Plan(["src"])), Item("b", null, holds: true)));
 
     [Fact]
+    public void WorkThatChangesNothing_WaitsForNobodysFiles_AndNobodyForIt_UntilItChangesOne()
+    {
+        var report = Item("a", Plan([]) with { ChangesNothing = true });
+        Assert.True(Weigh(report, Item("b", Plan([""]), holds: true), Item("c", null, holds: true)).IsReady);
+        Assert.True(Weigh(Item("b", Plan([""])), report with { Holds = true }).IsReady);
+
+        var wrote = report with { Holds = true, Changed = ["src/a.cs"] };
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "a", "src/a.cs"), Weigh(Item("b", Plan(["src"])), wrote));
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", "src/a.cs"), Weigh(wrote, Item("b", Plan(["src"]), holds: true)));
+        // What it says it needs first, it waits for.
+        Assert.Equal(new ReadyVerdict(NotReady.WaitsFor, "b"), Weigh(report with { Plan = report.Plan! with { DependsOn = ["b"] } }, Item("b", Plan(["lib"]))));
+    }
+
+    [Fact]
     public void ANeededItem_MustHaveLanded_AndMustBeKnown()
     {
         var a = Item("a", Plan(["src"], dependsOn: ["b"]));

@@ -202,6 +202,37 @@ public sealed class BacklogMainTests : IDisposable
         Assert.Equal(BacklogLanding.Landed, s.Store.Get(id)!.Landing);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_item_that_changes_nothing_is_over_when_its_agent_is_unless_it_changed_something(bool wrote)
+    {
+        var first = await NewRepos();
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout,
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "report", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = [], ChangesNothing = true, CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        if (wrote) await Save(folder, "src/one/a.cs", "changed");
+
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        var ended = s.Store.Get(id)!;
+        Assert.Equal((wrote ? BacklogLanding.Waiting : BacklogLanding.Landed, wrote), (ended.Landing, ended.HoldsFiles));
+        Assert.Equal(wrote ? ["src/one/a.cs"] : [], ended.ChangedPaths);
+    }
+
     [Fact]
     public async Task What_git_does_not_answer_is_never_taken_for_landed_or_gone()
     {

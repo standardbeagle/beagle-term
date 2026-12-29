@@ -46,9 +46,11 @@ room. If you know the code, send the plan along and save that run:
 
     bctl backlog set-plan bl_3f9a0c1d2e --file plan.json     # {commit, summary, touches: [...], testedBy, questions: []}
     bctl backlog show bl_3f9a0c1d2e                          # the plan, why it is not ready, what planning used
-    bctl backlog done bl_3f9a0c1d2e                          # its work is on main; --given-up when it never will be; your own item: say it before your turn ends
+    bctl backlog done bl_3f9a0c1d2e                          # its work is on main; your own item: say it before your turn ends
+    bctl backlog done bl_3f9a0c1d2e --given-up               # it ends without solving its task: at any time, also your own item while you work
 
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
+Work that changes nothing in the repository, such as a report kept elsewhere, says `"changesNothing": true` in place of `touches` and runs beside any item.
 Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
 `backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
 the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
