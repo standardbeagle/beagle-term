@@ -223,3 +223,23 @@ export function placeBeside(onHost: BacklogItem[], { item, planned }: Pick<WorkR
   if (planned?.place != null || (item.state !== 'entered' && !planned && item.planning)) return null;
   return moveTarget(onHost.filter((i) => i.project === item.project && i.priority === item.priority), item.id, direction);
 }
+
+/**
+ * Where a row dropped among the others of its list goes. `list`: the whole list, `order`: the keys of the rows on screen as they
+ * are after the drop. Between two priorities it keeps its own when it has one of them, else it takes that of the row it was
+ * carried past last. Null: nothing changed on its host, or it is ready and its host's line, which says what a move does, is not here.
+ */
+export function dropTarget(list: WorkRow[], key: string, order: readonly string[]): ReorderTarget | null {
+  const row = list.find((r) => r.key === key);
+  if (!row || row.item.state === 'ready' && !row.planned) return null;
+  const mine = list.filter((r) => r.hostKey === row.hostKey);
+  const at = (k: string) => { const i = order.indexOf(k); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
+  const now = [...mine].sort((a, b) => at(a.key) - at(b.key));
+  const [from, to] = [mine.indexOf(row), now.indexOf(row)];
+  if (from === to) return null;
+  const [before, after] = [now[to - 1]?.item, now[to + 1]?.item];
+  const own = row.item.priority;
+  const takes = own === before?.priority || own === after?.priority ? own : (to > from ? before : after)!.priority;
+  if (after?.priority === takes) return { beforeId: after.id };
+  return takes === own ? { position: 'bottom' } : { position: 'bottom', priority: takes };
+}

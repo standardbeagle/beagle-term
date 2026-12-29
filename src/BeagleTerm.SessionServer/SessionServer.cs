@@ -1794,6 +1794,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,
             Questions = questions,
+            PlanNotices = new Backlog.BacklogPlanNotices(service, _noticeHandler.Store),
             Uploads = _capabilities.Paste,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),

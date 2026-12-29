@@ -62,6 +62,8 @@ function createWorkActs() {
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
+    /** What was changed of its title and its prompt. Another prompt has it planned again. */
+    edit: (r: WorkRow, to: { title?: string; prompt?: string }) => run(r, 'change', () => backlogStore.update(r.hostKey, r.item.id, to)),
     /** Null for the agent: its host picks one. */
     setStart: (r: WorkRow, to: BacklogStart) => run(r, 'change the agent of', () => backlogStore.update(r.hostKey, r.item.id, { agent: to.agent, model: to.model, effort: to.effort })),
     /** Gives it to another host, which plans it again; one that has no host yet also to the host it waits on. True once that host has it. */

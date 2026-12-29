@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parseBacklogHostState, parseBacklogItem, type BacklogItem } from './backlog';
 import { resolveFormats, useFormats } from './formats.svelte';
-import { countWords, hostWords, partOf, rowActs, rowNote, rowWhen, usageWords, workParts, type WorkHost, type WorkRow } from './work-list';
+import { countWords, dropTarget, hostWords, partOf, rowActs, rowNote, rowWhen, usageWords, workParts, type WorkHost, type WorkRow } from './work-list';
 import type { PlanLine } from './project-plan';
 import type { PlannedItem } from '$lib/types/project-plan';
 
@@ -127,5 +127,36 @@ describe('what a row offers', () => {
     expect(partOf(f)).toBe('failed');
     expect(acts(f)).toEqual(['retry']);
     expect(acts(f, { start: true, manage: false })).toEqual([]);
+  });
+});
+
+describe('a row dropped among the others', () => {
+  const at = (id: string, priority: string, hostKey = 'local', over: object = {}) =>
+    ({ key: `${hostKey} ${id}`, hostKey, hostLabel: hostKey, planned: null, item: { id, priority, state: 'entered', planning: {} }, ...over }) as unknown as WorkRow;
+  const list = [at('h', 'high'), at('n1', 'normal'), at('n2', 'normal'), at('l', 'low')];
+  const drop = (id: string, order: string, rows = list) => dropTarget(rows, `local ${id}`, order.split(' ').map((x) => (x.includes('/') ? x.replace('/', ' ') : `local ${x}`)));
+
+  it.each([
+    ['n2', 'h n2 n1 l', { beforeId: 'n1' }],
+    ['n1', 'h n2 n1 l', { position: 'bottom' }],
+    ['h', 'n1 n2 h l', { position: 'bottom', priority: 'normal' }],
+    ['h', 'n1 h n2 l', { beforeId: 'n2' }],
+    ['h', 'n1 n2 l h', { position: 'bottom', priority: 'low' }],
+    ['l', 'h l n1 n2', { beforeId: 'n1' }],
+    ['l', 'l h n1 n2', { beforeId: 'h' }],
+    ['n1', 'n1 h n2 l', { beforeId: 'h' }]
+  ])('%s to %s', (id, order, to) => { expect(drop(id, order)).toEqual(to); });
+
+  it('counts the rows that are not shown yet', () => {
+    expect(drop('h', 'n1 h')).toEqual({ beforeId: 'n2' });
+  });
+  it('goes by the rows of its own host', () => {
+    const two = [at('a', 'normal'), at('x', 'normal', 'far'), at('b', 'normal')];
+    expect(drop('a', 'far/x a b', two)).toBeNull();
+    expect(drop('a', 'far/x b a', two)).toEqual({ position: 'bottom' });
+  });
+  it('does not move one whose line is not read: the move has an effect to show', () => {
+    const ready = (id: string) => at(id, 'normal', 'local', { item: { id, priority: 'normal', state: 'ready', planning: {} } });
+    expect(drop('a', 'b a', [ready('a'), ready('b')])).toBeNull();
   });
 });
