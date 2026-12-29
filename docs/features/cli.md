@@ -261,7 +261,7 @@ The states are in [console-clear](../states/console-clear.md).
 `ConsoleIcon.svelte` draws the console wherever it is listed or headed: the sidebar (every lens and the filter), the dock's
 cards and icons, the pane's header and tab, Go to, the desktop overview, the process picker and the phone. It is a prompt sign
 on a tile of its own. Only the row with role `cli` wears it: an extra shell, a machine shell and any terminal show a boxed
-prompt or their own letters. Its state is a small still badge on that icon (`consoleBadge` in `console-face.ts`) and never
+prompt or their own letters. Its state, or that its machine is connecting or not connected, is a small still badge on that icon (`consoleBadge` in `console-face.ts`) and never
 takes the sign's place: needs you, disconnected, failed or ended first, then connecting, then working; at rest there is none.
 
 It is called `Console` everywhere, with the machine its next command runs on (`console-identity.ts`), also for a screen

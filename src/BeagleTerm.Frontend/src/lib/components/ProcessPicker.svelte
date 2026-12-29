@@ -1,7 +1,7 @@
 <script lang="ts">
   import { processTitle } from '$lib/stores/process-title';
   import type { Desktop, DesktopProcess, ProcessState } from '$lib/types/desktop';
-  import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+  import { consoleLink, consoleMachine, isConsole } from '$lib/stores/console-identity';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processRingState } from '$lib/stores/process-identity';
   import { paneTileState } from '$lib/utils/tile-header';
@@ -154,7 +154,7 @@
           <span class="picker-indicator">
             {process.id === desktop.foregroundProcessId ? '>' : ' '}
           </span>
-          {#if isConsole(process)}<ConsoleIcon state={consoleOrb(process)} connecting={consoleConnecting(process)} size="14px" />{:else}<span class="picker-state">{stateIcon(process.state)}</span>{/if}
+          {#if isConsole(process)}<ConsoleIcon state={consoleOrb(process)} link={consoleLink(process)} size="14px" />{:else}<span class="picker-state">{stateIcon(process.state)}</span>{/if}
           <span class="picker-name" title={processTitle(process)}>{processTitle(process)}</span>
           {#if isConsole(process)}
             <span class="picker-source">{consoleMachine(process)?.label}</span>

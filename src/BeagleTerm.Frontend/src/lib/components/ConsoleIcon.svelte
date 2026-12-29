@@ -5,19 +5,20 @@
    * doing is a small badge on the corner that never takes the sign's place, and nothing here moves.
    */
   import StateOrb, { type OrbState } from './rail/StateOrb.svelte';
+  import type { ShellStatus } from '$lib/stores/console.svelte';
   import { consoleBadge } from '$lib/utils/console-face';
 
   interface Props {
     /** What it is doing, as the surface around it reads it. At rest there is no badge. */
     state?: OrbState | null;
-    /** Its machine is still being connected. */
-    connecting?: boolean;
+    /** Whether the machine it points at is connected. */
+    link?: ShellStatus;
     /** The tile's side: a CSS length. */
     size?: string;
   }
 
-  let { state = null, connecting = false, size = '16px' }: Props = $props();
-  const badge = $derived(consoleBadge(state, connecting));
+  let { state = null, link = 'ready', size = '16px' }: Props = $props();
+  const badge = $derived(consoleBadge(state, link));
 </script>
 
 <span class="console-icon" data-testid="console-icon" data-badge={badge} style:--side={size} aria-hidden="true">

@@ -97,6 +97,7 @@ beforeEach(() => {
   consoleStore.applyRow('p1', { hosts: [{ hostKey: HOST_KEY, number: 2, processId: 'm1', closed: false }], target: HOST_KEY, shell: null } as never);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const m of mounted) await unmount(m);
   mounted = [];
   host.remove();
@@ -128,7 +129,7 @@ describe('a state keeps the icon', () => {
     const states = [['needs-input', 'needs'], ['working', 'working'], ['disconnected', 'off'], ['ready', null]] as const;
     for (const [state, want] of states) {
       for (const draw of [
-        () => show(TileHeader, { title: f.title, headerState: paneTileState(state, 'shell'), console: { connecting: false } }),
+        () => show(TileHeader, { title: f.title, headerState: paneTileState(state, 'shell'), console: { link: 'ready' } }),
         () => show(CardHeader, { identity: phoneIdentity(cli()), consoleState: paneTileState(state, 'shell').orb })
       ]) {
         draw();
@@ -139,17 +140,19 @@ describe('a state keeps the icon', () => {
     }
   });
 
-  it.each(places.filter(([n]) => !/hover|phone/.test(n)))('%s: connecting is a badge, not another icon', async (_name, draw) => {
-    // Its machine's shell has not answered yet.
+  it.each(places.filter(([n]) => !/hover|phone/.test(n)).flatMap(([n, draw]) => [
+    [n, 'connecting', 'pending', draw] as const, [n, 'failed', 'off', draw] as const
+  ]))('%s: a machine that is %s is a badge, not another icon', async (_name, link, mark, draw) => {
+    vi.spyOn(consoleStore, 'statusOf').mockReturnValue(link);
     draw(cli());
     await settle();
-    expect(badge()).toBe('pending');
+    expect(badge()).toBe(mark);
     // One state at most: the icon's own.
     expect(icon()!.querySelectorAll('svg.orb')).toHaveLength(1);
   });
 
   it('working is drawn still', async () => {
-    show(TileHeader, { title: paneHeaderFacts({ process: cli(), homeHost: null }).title, headerState: paneTileState('working', 'shell'), console: { connecting: false } });
+    show(TileHeader, { title: paneHeaderFacts({ process: cli(), homeHost: null }).title, headerState: paneTileState('working', 'shell'), console: { link: 'ready' } });
     await settle();
     expect(icon()!.querySelector('.flow')).toBeNull();
   });

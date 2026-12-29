@@ -29,7 +29,7 @@
     type MarkedText
   } from '$lib/utils/rail-filter';
   import ConsoleIcon from '../ConsoleIcon.svelte';
-  import { consoleConnecting, consoleMachine } from '$lib/stores/console-identity';
+  import { consoleLink, consoleMachine } from '$lib/stores/console-identity';
   import type { DesktopProcess } from '$lib/types/desktop';
   import StateOrb from './StateOrb.svelte';
   import { ORB_OF } from './NodeRow.svelte';
@@ -280,7 +280,7 @@
         >
           <span class="lead">
             {#if cli}
-              <ConsoleIcon state={orb} connecting={consoleConnecting(cli)} />
+              <ConsoleIcon state={orb} link={consoleLink(cli)} />
             {:else if orb}
               <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
             {:else}

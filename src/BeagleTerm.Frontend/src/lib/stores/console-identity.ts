@@ -1,10 +1,10 @@
 /**
  * What the lists and headers say of a desktop's console beside its name: the machine its next command runs on, and
- * whether that machine is still being connected. Only the daemon's `cli` row is one (`cliRole`): an extra shell, or a
+ * whether that machine is connected. Only the daemon's `cli` row is one (`cliRole`): an extra shell, or a
  * machine added to the console, is not.
  */
 import type { DesktopProcess } from '$lib/types/desktop';
-import { consoleStore } from './console.svelte';
+import { consoleStore, type ShellStatus } from './console.svelte';
 
 export function isConsole(process: DesktopProcess | undefined | null): boolean {
   return process?.cliRole === 'cli';
@@ -15,6 +15,13 @@ export function consoleMachine(process: DesktopProcess): { hostKey: string; labe
   return consoleStore.targetOf(process);
 }
 
-export function consoleConnecting(process: DesktopProcess): boolean {
-  return process.state !== 'exited' && consoleStore.statusOf(consoleStore.targetOf(process), process) === 'connecting';
+/** Whether that machine is connected. An ended console says only that it ended. */
+export function consoleLink(process: DesktopProcess): ShellStatus {
+  return process.state === 'exited' ? 'ready' : consoleStore.statusOf(consoleStore.targetOf(process), process);
+}
+
+/** The same in the words of a list's state line; null when it is connected. */
+export function consoleLinkWord(process: DesktopProcess): string | null {
+  const link = consoleLink(process);
+  return link === 'ready' ? null : link === 'connecting' ? 'connecting' : 'not connected';
 }

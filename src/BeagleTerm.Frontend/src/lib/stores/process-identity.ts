@@ -42,7 +42,7 @@ import { chatPlaces } from '$lib/stores/chat-places.svelte';
 import { terminalPlaces, type CwdSource } from '$lib/stores/terminal-places.svelte';
 import { knownComputers } from '$lib/stores/host-identity.svelte';
 import { placeRepoIdentity } from '$lib/utils/chat-place';
-import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+import { consoleLinkWord, consoleMachine, isConsole } from '$lib/stores/console-identity';
 import { CONSOLE_NAME } from '$lib/utils/console-face';
 
 /** The id the daemon reports this process's activity and screen under. */
@@ -357,7 +357,8 @@ export function rowFolder(activityId: string, process?: DesktopProcess): string 
 
 /** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */
 export function processStateLine(process: DesktopProcess, state: ActivityState, now: number): StateLine {
-  if (isConsole(process) && state === 'ready' && consoleConnecting(process)) return { word: 'connecting', tone: 'quiet' };
+  const link = isConsole(process) && state === 'ready' ? consoleLinkWord(process) : null;
+  if (link) return { word: link, tone: 'quiet' };
   const id = activityIdOf(process);
   const daemon = processActivity.get(id);
   const interrupted = interruptions.forOwner(process.id);

@@ -86,7 +86,7 @@
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
   import ConsoleIcon from '../ConsoleIcon.svelte';
-  import { consoleConnecting, consoleMachine } from '$lib/stores/console-identity';
+  import { consoleLink, consoleMachine } from '$lib/stores/console-identity';
   import type { DesktopProcess } from '$lib/types/desktop';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
@@ -777,7 +777,7 @@
   {@const cli = consoleOf(entry)}
   <span class="lead" data-s={orbOf(entry)}>
     {#if cli}
-      <ConsoleIcon state={orbOf(entry)} connecting={consoleConnecting(cli)} />
+      <ConsoleIcon state={orbOf(entry)} link={consoleLink(cli)} />
     {:else}
       <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
       <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>

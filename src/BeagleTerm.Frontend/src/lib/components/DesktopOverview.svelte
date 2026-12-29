@@ -164,7 +164,7 @@
                 tabindex="-1"
               >
                 <span class="card-process-fg">{row.isForeground ? '*' : ' '}</span>
-                {#if row.console}<span class="card-console" title={GOTO_STATE_LABEL[row.state]}><ConsoleIcon state={GOTO_ORB[row.state]} connecting={row.console.connecting} size="14px" /></span>{:else}<span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>{/if}
+                {#if row.console}<span class="card-console" title={GOTO_STATE_LABEL[row.state]}><ConsoleIcon state={GOTO_ORB[row.state]} link={row.console.link} size="14px" /></span>{:else}<span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>{/if}
                 <span class="card-process-text">
                   <span class="card-process-name" title={row.name}>{row.name}</span>
                   {#if where}<span class="card-process-source" title={where}>{where}</span>{/if}

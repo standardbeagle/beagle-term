@@ -44,7 +44,7 @@
   import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
   import ConsoleIcon from './ConsoleIcon.svelte';
-  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
+  import { consoleLink, isConsole } from '$lib/stores/console-identity';
   import DockOpen from './DockOpen.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -195,7 +195,7 @@
   <DockOpen label={accessibleName} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
-    {#if isConsole(process)}<span class="icon-console"><ConsoleIcon state={orb} connecting={consoleConnecting(process)} size="28px" /></span>{:else}
+    {#if isConsole(process)}<span class="icon-console"><ConsoleIcon state={orb} link={consoleLink(process)} size="28px" /></span>{:else}
     <span class="icon-mark" class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">{#if kind && !face}<WorkGlyph {kind} />{/if}</span>
     <span class="icon-agent" class:only={!face} class:drawn={kind} data-testid="dock-mark" data-agent={identity.agent} data-mark={identity.mark} aria-hidden="true">{#if kind && face}<WorkGlyph {kind} />{/if}</span>
     {/if}

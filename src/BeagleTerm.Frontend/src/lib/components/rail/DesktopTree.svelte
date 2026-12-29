@@ -72,7 +72,7 @@
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
-  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
+  import { consoleLinkWord, isConsole } from '$lib/stores/console-identity';
   import { buildProcessMenu } from '$lib/utils/process-menu';
   import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
   import { actionContextItems, actionRoute } from '$lib/stores/ui-actions-wiring';
@@ -152,7 +152,8 @@
     }
     const state: ActivityState = node.status === 'needs' ? 'needs-input' : node.status === 'working' ? 'working' : node.status === 'disconnected' ? 'disconnected' : 'ready';
     const proc = desktop.processes.find((p) => p.id === nodeProcessId(node));
-    if (isConsole(proc) && state === 'ready' && consoleConnecting(proc!)) return { word: 'connecting', tone: 'quiet' };
+    const link = isConsole(proc) && state === 'ready' ? consoleLinkWord(proc!) : null;
+    if (link) return { word: link, tone: 'quiet' };
     if (proc?.type === 'powershell') return state === 'ready' ? null : { word: state === 'needs-input' ? 'needs you' : state, tone: state === 'needs-input' ? 'needs' : 'quiet' };
     if (proc) return processStateLine(proc, state, now);
     const id = 'activityId' in node ? node.activityId ?? undefined : undefined;

@@ -13,7 +13,7 @@ import type { Desktop } from '$lib/types/desktop';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
-import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+import { consoleLink, consoleMachine, isConsole } from '$lib/stores/console-identity';
 import { railGraph } from '$lib/stores/rail.svelte';
 
 function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
@@ -32,7 +32,7 @@ function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
     ?? (node.kind === 'process' ? branchForCwd(taskStore.tasksFor(desktop.id), owner?.startCwd ?? owner?.source?.cwd) : undefined);
   const target = node.kind === 'process' && isConsole(owner) ? consoleMachine(owner!) : undefined;
   return {
-    ...(target ? { console: { connecting: consoleConnecting(owner!) } } : {}),
+    ...(target ? { console: { link: consoleLink(owner!) } } : {}),
     agent: name ? agentFace(name).label : undefined,
     project: place?.name ?? activity?.project?.name ?? (repo ? projectNameOf(repo) : undefined),
     host: target ? target.label : node.hostKey ? hostLabelOf(node.hostKey, node.hostLabel) : undefined,

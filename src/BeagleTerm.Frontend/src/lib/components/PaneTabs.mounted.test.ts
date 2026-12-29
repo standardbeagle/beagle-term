@@ -30,7 +30,7 @@ vi.mock('$lib/stores/pane-header', () => ({
   processHeaderName: (p: { name?: string; cliRole?: string }) => (p.cliRole === 'cli' ? 'Console' : p.name ?? 'Terminal')
 }));
 vi.mock('$lib/stores/console-identity', () => ({
-  isConsole: (p?: { cliRole?: string }) => p?.cliRole === 'cli', consoleConnecting: () => false
+  isConsole: (p?: { cliRole?: string }) => p?.cliRole === 'cli', consoleLink: () => 'ready'
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: h.toast } }));
 vi.mock('$lib/stores/desktop.svelte', () => ({

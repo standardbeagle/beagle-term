@@ -34,7 +34,7 @@
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { CLI_TAB } from '$lib/utils/pane-tabs';
   import { processHeaderName } from '$lib/stores/pane-header';
-  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
+  import { consoleLink, isConsole } from '$lib/stores/console-identity';
   import { portal } from '$lib/actions/portal';
   import ConsoleIcon from './ConsoleIcon.svelte';
   import RailIcon from './rail/rail-icons.svelte';
@@ -269,7 +269,7 @@
           onkeydown={(e) => onTabKey(e, key)}
           oncontextmenu={(e) => { e.preventDefault(); menu = { key, x: e.clientX, y: e.clientY }; }}
           onpointerdown={(e) => pressTab(e, view)}>
-          <span class="glyph own" aria-hidden="true">{#if view}{glyphOf(view)}{:else if isConsole(host)}<ConsoleIcon connecting={!!host && consoleConnecting(host)} />{:else}<RailIcon name="tty" />{/if}</span>
+          <span class="glyph own" aria-hidden="true">{#if view}{glyphOf(view)}{:else if isConsole(host)}<ConsoleIcon link={consoleLink(host!)} />{:else}<RailIcon name="tty" />{/if}</span>
           {#if !view && cliLeaves && host?.type === 'pty'}
             <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯. Its × stands aside for
                  the tab's, so every tab reads Move then ×. -->

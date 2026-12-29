@@ -14,6 +14,7 @@
    */
   import type { Snippet } from 'svelte';
   import StateOrb from './rail/StateOrb.svelte';
+  import type { ShellStatus } from '$lib/stores/console.svelte';
   import ConsoleIcon from './ConsoleIcon.svelte';
   import PlaceCwd from './PlaceCwd.svelte';
   import type { PlaceView } from '$lib/stores/process-identity';
@@ -29,7 +30,7 @@
     /** The view's kind glyph in place of the orb (a folder, a file, a page): no state. */
     glyph?: string;
     /** The desktop's console: its own icon, the state a badge on it. */
-    console?: { connecting: boolean } | null;
+    console?: { link: ShellStatus } | null;
     place?: PlaceView | null;
     /** The machine, for the place card's machine line. */
     machine?: MachineLabel | null;
@@ -114,7 +115,7 @@
 <!-- The host draws the row itself (`.tile-row`, global.css): its focus, drag and keyboard handling are its own. -->
 <div class="th-left">
   <span class="orb-slot" title={headerState.word ?? headerState.label} aria-hidden="true">
-    {#if console}<ConsoleIcon state={headerState.orb} connecting={console.connecting} />{:else if glyph}<span class="glyph">{glyph}</span>{:else}<StateOrb state={headerState.orb} flow={headerState.orb === 'working' && (flow ?? true)} size={14} />{/if}
+    {#if console}<ConsoleIcon state={headerState.orb} link={console.link} />{:else if glyph}<span class="glyph">{glyph}</span>{:else}<StateOrb state={headerState.orb} flow={headerState.orb === 'working' && (flow ?? true)} size={14} />{/if}
   </span>
   <span class="th-title" data-testid="tile-title" title={nameTitle}>
     <span class="th-lead">

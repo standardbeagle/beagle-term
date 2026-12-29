@@ -9,6 +9,7 @@
  * Pure on purpose. The caller supplies what the stores know through small lookups, so this is
  * testable without a component tree.
  */
+import type { ShellStatus } from '$lib/stores/console.svelte';
 import type { Desktop } from '$lib/types/desktop';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 import { CONSOLE_NAME } from './console-face';
@@ -64,7 +65,7 @@ export interface GotoEntry {
   /** Where opening it goes, down to the one terminal of a console that holds several. */
   activate: ActivateRef;
   /** The desktop's console: listed first, with its own icon. */
-  console?: { connecting: boolean };
+  console?: { link: ShellStatus };
   isForeground: boolean;
   isActiveDesktop: boolean;
 }
@@ -76,7 +77,7 @@ export interface GotoFacts {
   host?: string;
   branch?: string;
   detail?: string;
-  console?: { connecting: boolean };
+  console?: { link: ShellStatus };
 }
 
 export interface GotoLookups {

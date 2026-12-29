@@ -25,7 +25,7 @@
   import { dockedKind } from '$lib/stores/docked-kind';
   import StateRing from './StateRing.svelte';
   import ConsoleIcon from './ConsoleIcon.svelte';
-  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
+  import { consoleLink, isConsole } from '$lib/stores/console-identity';
   import { paneTileState } from '$lib/utils/tile-header';
   import DockOpen from './DockOpen.svelte';
   import WorkGlyph from './WorkGlyph.svelte';
@@ -367,7 +367,7 @@
 
   <!-- Whose work it is: the project's letters in its colour; who does it, or what kind of work a plain terminal runs, is the tag on the corner. -->
   {#if isConsole(process)}
-    <ConsoleIcon state={paneTileState(ringState, 'shell').orb} connecting={consoleConnecting(process)} size="30px" />
+    <ConsoleIcon state={paneTileState(ringState, 'shell').orb} link={consoleLink(process)} size="30px" />
   {:else}
   <span class="dock-tile" class:project={!!face} class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
     {#if kind && !face}<WorkGlyph {kind} />{/if}

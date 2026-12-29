@@ -209,7 +209,7 @@
           tabindex="-1"
           onclick={() => go(i)}
         >
-          {#if e.console}<span class="console" title={GOTO_STATE_LABEL[e.state]}><ConsoleIcon state={GOTO_ORB[e.state]} connecting={e.console.connecting} /></span>{:else}<span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>{/if}
+          {#if e.console}<span class="console" title={GOTO_STATE_LABEL[e.state]}><ConsoleIcon state={GOTO_ORB[e.state]} link={e.console.link} /></span>{:else}<span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>{/if}
           <span class="name">{e.name}</span>
           <span class="where">{[gotoWhere(e), e.desktopName].filter(Boolean).join(' · ')}</span>
           {#if e.detail}<span class="detail" title={e.detail}>{e.detail}</span>{/if}

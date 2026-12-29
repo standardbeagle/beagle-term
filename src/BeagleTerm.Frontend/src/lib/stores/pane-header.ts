@@ -9,6 +9,7 @@
  * directory and machine. (The pane header used to show the running program's place while the block left its own out,
  * which put the program's identity on the shell's row.)
  */
+import type { ShellStatus } from './console.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { AgentChatSlot } from './desktop-overlay.svelte';
@@ -20,7 +21,7 @@ import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
 import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
-import { consoleConnecting, consoleMachine, isConsole } from './console-identity';
+import { consoleLink, consoleMachine, isConsole } from './console-identity';
 import { CONSOLE_NAME } from '$lib/utils/console-face';
 import type { ActivityState } from '$lib/utils/activity-state';
 
@@ -29,7 +30,7 @@ export interface PaneHeaderFacts {
   state: TileState;
   glyph?: string;
   /** The desktop's console, which wears its own icon. */
-  console?: { connecting: boolean };
+  console?: { link: ShellStatus };
   /** The place, when the title shows a piece of it (the place card hangs on that piece). */
   place: PlaceView | null;
   machine: MachineLabel | null;
@@ -82,7 +83,7 @@ export function paneHeaderFacts(f: {
     name, ...said, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
   });
   const label = tileTitleLabel(title, { name, state: state.label, cwd: shell ? null : known?.cwd });
-  return { name, state, ...(isConsole(p) ? { console: { connecting: consoleConnecting(p) } } : {}), place: title.placeKey ? known : null, machine, title, label };
+  return { name, state, ...(isConsole(p) ? { console: { link: consoleLink(p) } } : {}), place: title.placeKey ? known : null, machine, title, label };
 }
 
 /**

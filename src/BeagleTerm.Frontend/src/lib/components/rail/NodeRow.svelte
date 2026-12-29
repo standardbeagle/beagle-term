@@ -37,7 +37,7 @@
   import { inBackgroundOf, quietOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import ConsoleIcon from '../ConsoleIcon.svelte';
-  import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+  import { consoleLink, consoleMachine, isConsole } from '$lib/stores/console-identity';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
@@ -404,7 +404,7 @@
 >
   <span class="lead" class:marked={!!who || !!line || !!consoleRow} title={line ? wholeState || undefined : undefined}>
     {#if consoleRow}
-      <ConsoleIcon state={orb} connecting={consoleConnecting(consoleRow)} size={line ? 'calc(22 * var(--px))' : 'calc(16 * var(--px))'} />
+      <ConsoleIcon state={orb} link={consoleLink(consoleRow)} size={line ? 'calc(22 * var(--px))' : 'calc(16 * var(--px))'} />
     {:else if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
       <span class="mark tile" class:plain={!face} class:wide={hasWide(face?.mark ?? '')} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? 'Sh'} aria-hidden="true"></span>
