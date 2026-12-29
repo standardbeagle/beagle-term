@@ -194,7 +194,8 @@ public sealed partial class ConversationFollowTests
         var post = await AskAsync(rig, "one", "Which way?");
         await EndWorkAsync(rig, backlog, "one");
         backlog.Start = (i, _, _, _) => { _launched.Add(i); return Task.FromResult(BacklogStartResult.Started(P("again" + _launched.Count))); };
-        rig.Run(P("again2"), "again2", "claude");
+        var its = Guid.NewGuid().ToString();
+        await StartAsync(rig, "again2", "--session-id", its);
         backlog.Retry(item);
         await backlog.TickAsync(CancellationToken.None);
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -204,7 +205,7 @@ public sealed partial class ConversationFollowTests
         Assert.True((await ShownAsync(rig, post)).GetProperty("untaken").GetBoolean());
 
         _time.Advance(TimeSpan.FromSeconds(1));
-        await rig.EndAsync(P("again2"));
+        await rig.EndAsync(P("again2")); // a pass before the item knows that its agent ended
         backlog.OnExited(P("again2"), 0);
         await rig.PassAsync();
         var again = Assert.Single(backlog.List());
@@ -213,6 +214,10 @@ public sealed partial class ConversationFollowTests
         Assert.NotNull(rig.Posts.Store.Get(post)!.Handed);
         await backlog.TickAsync(CancellationToken.None);
         Assert.Contains("Which way?", _launched[^1].Prompt);
+
+        // Whoever resumes that agent is not told as well.
+        await StartAsync(rig, "late", "--resume", its);
+        Assert.DoesNotContain(await ReadAllAsync(rig, "late"), t => t.Contains("Which way?"));
     }
 
     /// <summary>No conversation is known (Codex, a claude typed into a shell): nobody can resume it, and what it was answered goes on too.</summary>

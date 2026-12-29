@@ -125,7 +125,7 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
 
     /// <summary>
     /// The item has these acts. An agent of it that began without them has to have read them first; one that ended without puts them in
-    /// <paramref name="unread"/>, and nobody else finds them in its mailbox.
+    /// <paramref name="unread"/>. Its mail is taken back only once the item has them for its next agent: taken back is read.
     /// </summary>
     private Result Finish(string asker, IReadOnlyList<SurfaceEvent> acts, AnswerCarrier carrier, List<SurfaceEvent> unread)
     {
@@ -144,11 +144,7 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
                 Tell(agent, message, NoteOf([Carried(asker, post, act)], carrier.To.ItemId));
                 result = Result.NotNow;
             }
-            else
-            {
-                mail.Withdraw(message);
-                unread.Add(act);
-            }
+            else unread.Add(act);
         }
         if (over.Count == 0) return result;
         // One that was asked again since is another question, which still waits.
