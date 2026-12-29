@@ -52,11 +52,11 @@ export class Terminal {
   /**
    * Runs `script` (bash) in a new terminal, in the program's folder. The environment is what BeagleTerm gives every
    * terminal, with two changes: the installed programs come first on PATH, and HOME is empty, so nobody's settings
-   * decide a result. It starts once the window answers, as it would from a shell's prompt: started with the terminal
-   * itself, a program can look before the terminal knows its size in pixels (README.md, "Found by this suite"). When it
-   * ends it prints `ended-<exit status>` and the terminal stays open.
+   * decide a result. It starts once the window answers, as it would from a shell's prompt; with `atOnce` it starts with
+   * the terminal itself, as the terminal's own command does. When it ends it prints `ended-<exit status>` and the
+   * terminal stays open.
    */
-  async run(script: string): Promise<void> {
+  async run(script: string, { atOnce = false } = {}): Promise<void> {
     mkdirSync(this.dir.file('home', '.config'), { recursive: true });
     mkdirSync(this.dir.file('work'), { recursive: true });
     const launcher = this.dir.file('program');
@@ -65,7 +65,7 @@ export class Terminal {
       `export PATH='${join(PROGRAMS_DIR, 'bin')}':"$PATH" HOME='${this.dir.file('home')}' LANG=C.UTF-8 LC_ALL=C.UTF-8`,
       'unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME EDITOR VISUAL PAGER FZF_DEFAULT_OPTS NO_COLOR',
       `cd '${this.dir.file('work')}' || exit 1`,
-      `printf '\\033[5n'; read -rs -d n -t 20 || { echo 'the window never answered'; exit 1; }`,
+      ...(atOnce ? [] : [`printf '\\033[5n'; read -rs -d n -t 20 || { echo 'the window never answered'; exit 1; }`]),
       '(', script, ')',
       `printf '\\nended-%s\\n' "$?"`,
       'while :; do sleep 60; done',

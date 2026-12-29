@@ -61,7 +61,11 @@ reattach, and never the image. The window now sends its cell size in CSS pixels 
 screen, which sizes the image without decoding it, advances the cursor exactly as the addon does,
 records tiles on the cells, and re-emits the raw sequence in a snapshot (`XTerm.Images`). No cell
 size → an image moves nothing, as before. Bounds, and what is not restored (scrolled-off,
-reflowed, other cell size), are in `EMULATOR-GAPS.md`.
+reflowed, other cell size), are in `EMULATOR-GAPS.md`. The addon refuses an iTerm2 image without its exact
+`size`, and a TIFF; the window puts both right first (`iterm-image.ts`: chafa, ranger). `InlineImageDecoder`
+decides by the same rule: change both, or the text after a picture moves on reattach. A program looks up its
+pixel size once, at once (timg), so on Linux it is set before the program runs (`PtyWinsize.SpawnAsync`, while
+Porta.Pty holds the child), also in the PTY host.
 
 **Nested alternate screens come back intact.** xterm has one alternate screen, so a full-screen
 program started from another (vim from less, an agent opening `$EDITOR`, a pager inside a TUI)
