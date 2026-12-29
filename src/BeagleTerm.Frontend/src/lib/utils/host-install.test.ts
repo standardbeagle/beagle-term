@@ -3,7 +3,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 const h = vi.hoisted(() => ({ createDesktop: vi.fn(() => 'd9'), createPtyProcess: vi.fn(), createAndConnectProcess: vi.fn() }));
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: h }));
 
-import { installOnHost, openWindowsHost } from './host-install';
+import { installOnHost, openOverSsh, openWindowsHost } from './host-install';
 
 const command = 'sudo apt-get update && sudo apt-get install -y tar';
 const terminal = ['ssh', '-t', 'devbox', command];
@@ -36,7 +36,7 @@ describe('Install it for me', () => {
 describe('a host without Mosh', () => {
   it('opens the same host over SSH', () => {
     vi.clearAllMocks();
-    openWindowsHost('ssh', 'devbox', { sshUri: 'workspace://dev@devbox', terminal: ['ssh', '-t', 'devbox'] });
+    openOverSsh('devbox', 'workspace://dev@devbox');
     expect(h.createAndConnectProcess).toHaveBeenCalledWith('d9', 'ssh', 'workspace://dev@devbox', 'devbox', { byUser: true });
     expect(h.createPtyProcess).not.toHaveBeenCalled();
   });

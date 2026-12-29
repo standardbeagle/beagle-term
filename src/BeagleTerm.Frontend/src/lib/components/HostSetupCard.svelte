@@ -4,7 +4,7 @@
    * runs, what it opens up, and the ways on. Nothing runs without a press (host-install.ts asks first).
    */
   import type { HostSetup } from '$lib/stores/connection.svelte';
-  import { installOnHost } from '$lib/utils/host-install';
+  import { installOnHost, openOverSsh } from '$lib/utils/host-install';
 
   interface Props {
     setup: HostSetup;
@@ -26,6 +26,9 @@
   {/if}
   <div class="acts">
     <button type="button" data-testid="host-setup-retry" onclick={onRetry}>Try again</button>
+    {#if setup.sshUri}
+      <button type="button" data-testid="host-setup-ssh" onclick={() => openOverSsh(host, setup.sshUri!)}>Connect over SSH</button>
+    {/if}
     {#if setup.command}
       <button type="button" onclick={() => navigator.clipboard?.writeText(setup.command!)}>Copy command</button>
     {/if}

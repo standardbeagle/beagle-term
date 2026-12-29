@@ -205,7 +205,6 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
           tone: 'err',
           acts: [
             { act: 'reconnect', label: 'Try again' },
-            ...(f.setup.sshUri ? [{ act: 'open-ssh' as const, label: 'Connect over SSH' }] : []),
             ...(command ? [{ act: 'copy-command' as const, label: 'Copy command' }] : []),
             ...(command && f.setup.terminal?.length ? [{ act: 'install' as const, label: 'Install it for me…' }] : []),
             { act: 'diagnose', label: 'Diagnose…' }

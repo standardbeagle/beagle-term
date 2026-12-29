@@ -6,7 +6,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { test, expect, type Page } from '@playwright/test';
-import { checkSshFixturePort, closeAllSessions, desktopSidebar, gotoApp, openConnectionPicker, readXtermContent, sshFixtureSkipReason, typeInXterm } from '../fixtures';
+import { checkSshFixturePort, closeAllSessions, gotoApp, openConnectionPicker, readXtermContent, sshFixtureSkipReason, typeInXterm } from '../fixtures';
 
 const CONTAINER = 'beagleterm-ssh-mosh';
 const HOST = 'mosh://testuser@beagle-test-ssh-mosh';
@@ -80,17 +80,19 @@ test('a password is not drawn ahead of its program', async ({ page }) => {
 test('without mosh-server the window says so and offers SSH', async ({ page }) => {
   onHost(`mv ${SERVER} ${SERVER}.away`);
   await connect(page);
-  const note = desktopSidebar(page).getByTestId('host-note');
-  await expect(note).toContainText('mosh-server is not installed', { timeout: 60_000 });
-  await expect(note.locator('[data-act="open-ssh"]')).toHaveText('Connect over SSH');
-  await expect(note.locator('[data-act="copy-command"]')).toBeVisible();
+  const card = page.getByTestId('host-setup-card');
+  await expect(card).toContainText('mosh-server is not installed', { timeout: 60_000 });
+  await expect(card.locator('code')).toContainText('install -y mosh');
+  await expect(card.getByTestId('host-setup-ssh')).toHaveText('Connect over SSH');
 });
 
 test('where UDP does not come through the window says so and offers SSH', async ({ page }) => {
   // It names a port nothing listens on, as a firewall that drops UDP looks from here. The key is made up.
   onHost(`mv ${SERVER} ${SERVER}.away && printf '#!/bin/sh\\necho; echo "MOSH CONNECT 60010 4NeCCgvZFe2RnPgrcU1PQw"\\n' > ${SERVER} && chmod 755 ${SERVER}`);
   await connect(page);
-  const note = desktopSidebar(page).getByTestId('host-note');
-  await expect(note).toContainText('UDP port 60010', { timeout: 60_000 });
-  await expect(note.locator('[data-act="open-ssh"]')).toBeVisible();
+  const card = page.getByTestId('host-setup-card');
+  await expect(card).toContainText('UDP port 60010', { timeout: 60_000 });
+  // The same host over SSH, on a desktop of its own.
+  await card.getByTestId('host-setup-ssh').click();
+  await expect(card).toHaveCount(0);
 });

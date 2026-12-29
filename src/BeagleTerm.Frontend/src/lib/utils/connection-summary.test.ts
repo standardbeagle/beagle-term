@@ -143,15 +143,6 @@ describe('a host that answers and cannot run the server', () => {
     expect(n.acts.map((a) => a.act)).toEqual(['send-helper', 'plain-ssh']);
   });
 
-  it('offers SSH, and the install where there is one, when Mosh cannot be had', () => {
-    const missing = { kind: 'moshservermissing', reason: 'mosh is not installed there', command: 'sudo apt-get install -y mosh',
-      advice: null, terminal: ['ssh', '-t', 'devbox'], sshUri: 'workspace://devbox' };
-    expect(hostNote('devbox', { ...down, setup: missing })!.acts.map((a) => a.act))
-      .toEqual(['reconnect', 'open-ssh', 'copy-command', 'install', 'diagnose']);
-    const blocked = { ...missing, kind: 'moshudpblocked', command: null, advice: 'Open UDP.' };
-    expect(hostNote('devbox', { ...down, setup: blocked })!.acts.map((a) => a.act)).toEqual(['reconnect', 'open-ssh', 'diagnose']);
-  });
-
   it('offers what works on a Windows computer, and no Try again', () => {
     const windows = { kind: 'windowshost', reason: 'it is a Windows computer', command: null, advice: 'Open a plain SSH terminal.',
       terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://winbox' };
