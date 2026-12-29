@@ -6,13 +6,17 @@
 // that cannot be put on record is not made: the item waits and says why. Whoever finds the item ended cleans up what the record
 // names, whether git had got to it or not, and only then forgets it.
 //
+// The folder the item started in may be a linked worktree of the repository, which somebody can remove at any time. So the item's
+// worktree is made from the repository's main folder, and cleaned up through the repository, which the worktree itself names.
+//
 // One worktree is modelled. An item that starts again while an earlier worktree of it stands gets a new one under another name,
 // and keeps the earlier one in its list of kept ones; so does a worktree with work in it, which is never removed.
 //
 // Safety: a worktree left behind is on record (`what-is-left-is-on-record`), and an agent's worktree stands while it works
-// (`an-agents-worktree-stands`).
+// (`an-agents-worktree-stands`), and only one with work in it is kept (`only-work-is-kept`).
 // The unprotected variant records the worktree after it was made: a kill in between leaves one
-// that nobody knows of.
+// that nobody knows of. The through-the-checkout variant removes the worktree through the folder the item started in: once that
+// is gone, a worktree with nothing in it is kept for good.
 //
 // Check and TLC only: BacklogServiceTests and GitBacklogWorktreesTests drive the cases on a real file and a real repository.
 model "backlog-worktree"
@@ -37,9 +41,21 @@ machine "File" {
     }
 }
 
+machine "Origin" {
+    state "Stands" initial=#true terminal=#true observe="the folder the item started in is there"
+    state "Gone" terminal=#true observe="that folder, a linked worktree, was removed; the repository is there"
+    instance "o"
+
+    action "origin-removed" environment=#true description="somebody removes the linked worktree the item started in" {
+        move from="Stands" to="Gone"
+        roles "host"
+    }
+}
+
 machine "Record" {
     state "Empty" initial=#true terminal=#true observe="the item has no worktree to clean up"
     state "Names" observe="the item names its worktree"
+    state "Kept" terminal=#true observe="the item names its worktree and says that it is kept, and why"
     instance "n"
 
     action "forget" description="the item's worktree is gone, and the file takes that" {
@@ -47,14 +63,25 @@ machine "Record" {
         roles "daemon"
         requires "r is Ended and g is None and f is Saves" bound=#true
     }
+    action "keep" description="the item says that its worktree is kept, for the work in it" {
+        move from="Names" to="Kept"
+        roles "daemon"
+        requires "r is Ended and g is Worked and f is Saves" bound=#true
+    }
 }
 
 machine "Worktree" {
     state "None" initial=#true terminal=#true observe="there is no such folder or branch"
-    state "Made" observe="its folder or its branch is there"
+    state "Made" observe="its folder or its branch is there, with nothing in it that would be lost"
+    state "Worked" terminal=#true observe="it holds changes or commits that are not on main"
     instance "g"
 
-    action "clean-up" description="git removes what the item's record names" {
+    action "work" description="the agent changes something in it" {
+        move from="Made" to="Worked"
+        roles "agent"
+        requires "r is AtWork" bound=#true
+    }
+    action "clean-up" description="git removes, through the repository, what the item's record names" {
         move from="Made" to="None"
         roles "daemon"
         requires "r is Ended and n is Names" bound=#true
@@ -67,7 +94,7 @@ machine "Run" {
     state "Making" observe="git makes it"
     state "Ready" observe="it is made, and no agent is in it yet"
     state "AtWork" observe="its agent works in it"
-    state "Ended" observe="the run ended, or never came to be"
+    state "Ended" terminal=#true observe="the run ended, or never came to be"
     instance "r"
 
     action "take" description="the item is taken from the queue" {
@@ -114,8 +141,9 @@ machine "Run" {
     }
 }
 
-invariant "what-is-left-is-on-record" "(g is Made and (r is Ended or r is Queued)) => n is Names"
-invariant "an-agents-worktree-stands" "r is AtWork => g is Made"
+invariant "what-is-left-is-on-record" "((g is Made or g is Worked) and (r is Ended or r is Queued)) => (n is Names or n is Kept)"
+invariant "an-agents-worktree-stands" "r is AtWork => (g is Made or g is Worked)"
+invariant "only-work-is-kept" "n is Kept => g is Worked"
 
 variant "unprotected" expect="what-is-left-is-on-record" description="the worktree is put on record after git has made it" {
     add "Record" {
@@ -132,5 +160,18 @@ variant "unprotected" expect="what-is-left-is-on-record" description="the worktr
     remove "Run.plan" "effect" instance="n" from="Empty"
     add "Run.open" {
         requires "n is Names" bound=#true
+    }
+}
+
+variant "through-the-checkout" expect="only-work-is-kept" description="the worktree is removed through the folder the item started in" {
+    add "Worktree.clean-up" {
+        requires "o is Stands" bound=#true
+    }
+    add "Record" {
+        action "not-reached" description="git cannot go to that folder, and the item says that its worktree is kept" {
+            move from="Names" to="Kept"
+            roles "daemon"
+            requires "r is Ended and g is Made and o is Gone and f is Saves" bound=#true
+        }
     }
 }
