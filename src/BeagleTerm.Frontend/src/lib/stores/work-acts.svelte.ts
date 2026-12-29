@@ -3,7 +3,7 @@
  * asks where work would be lost, holds an item's buttons while its host answers, and says what was refused.
  */
 import { hostInText, hostLabelOf } from '$lib/utils/host-name';
-import type { BacklogItem, BacklogPriority, ReorderTarget } from '$lib/utils/backlog';
+import type { BacklogItem, BacklogPriority, BacklogStart, ReorderTarget } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
 import { planShell } from './plan-shell';
@@ -84,7 +84,9 @@ function createWorkActs() {
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
-    /** Gives it to another host, which plans it again. True once that host has it. */
+    /** Null for the agent: its host picks one. */
+    setStart: (r: WorkRow, to: BacklogStart) => run(r, 'change the agent of', () => backlogStore.update(r.hostKey, r.item.id, { agent: to.agent, model: to.model, effort: to.effort })),
+    /** Gives it to another host, which plans it again; one that has no host yet also to the host it waits on. True once that host has it. */
     async rehost(r: WorkRow, to: string): Promise<boolean> {
       let heldAs: string | null = null;
       const moved = await run(r, 'move', async () => {

@@ -24,7 +24,8 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 
 /** What an agent is started on. Null: what its CLI is set to. */
 export interface BacklogStart {
-  agent: BacklogAgent | string;
+  /** Null: none was chosen, and its host picks one at the start. */
+  agent: BacklogAgent | string | null;
   model: string | null;
   effort: string | null;
 }
@@ -69,7 +70,10 @@ export interface BacklogItem {
   /** The daemon's project key (`origin:…`, `repo:…`, `folder:…`). */
   project: string;
   projectName: string;
-  agent: BacklogAgent | string;
+  /** Null: none was chosen; its host picks one when it starts. */
+  agent: BacklogAgent | string | null;
+  /** No host was chosen: it waits here until a connected host takes it. */
+  unassignedHost: boolean;
   model: string | null;
   effort: string | null;
   /** The daemon's words on an agent that is to run without permission questions. Null: it asks as ever. */
@@ -186,7 +190,8 @@ export interface BacklogCapacity {
 export interface BacklogChoice {
   /** The daemon's project key. */
   project: string;
-  agent: BacklogAgent;
+  /** Null: they left it to the host. */
+  agent: BacklogAgent | null;
   priority: BacklogPriority;
   /** Epoch ms. */
   at: number;
@@ -217,6 +222,8 @@ export interface BacklogHostState {
   capacity: BacklogCapacity | null;
   /** What each agent can be started with. Absent: a daemon that takes no model. */
   agents?: BacklogAgentTakes[];
+  /** It keeps items that no agent or no host was chosen for. Absent: an older daemon, which would start those on Claude, there. */
+  takesUnassigned?: boolean;
   /** What the host does about plans. Absent: it starts items without one. */
   plans?: BacklogPlans;
   /** The projects with work that is not on main. Absent: a daemon that does not follow branches. */
@@ -268,6 +275,9 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     project,
     projectName: str(r.projectName) ?? project,
     ...parseStart(r),
+    // Every daemon that cannot leave it open names one.
+    agent: str(r.agent),
+    unassignedHost: r.unassignedHost === true,
     permissionsText: str((r.permissions as { text?: unknown } | null | undefined)?.text),
     prompt,
     title: str(r.title) ?? (prompt.split('\n')[0].slice(0, 60) || id),
@@ -448,14 +458,17 @@ export function parseBacklogChoices(raw: unknown): BacklogChoices | null {
   const projects = (Array.isArray(r.projects) ? r.projects : []).flatMap((x): BacklogChoice[] => {
     const c = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     const project = str(c.project);
-    const agent = BACKLOG_AGENTS.find((a) => a === c.agent);
+    const agent = str(c.agent) === null ? null : BACKLOG_AGENTS.find((a) => a === c.agent);
     const priority = BACKLOG_PRIORITIES.find((p) => p === c.priority);
-    return project && agent && priority ? [{ project, agent, priority, at: time(c.at) }] : [];
+    return project && agent !== undefined && priority ? [{ project, agent, priority, at: time(c.at) }] : [];
   }).sort((a, b) => b.at - a.at);
   const h = (r.host && typeof r.host === 'object' ? r.host : {}) as Record<string, unknown>;
   const host = str(h.host);
   return { projects, host: host ? { host, at: time(h.at) } : null };
 }
+
+/** Stands where a host's key does while no host is chosen. */
+export const ANY_HOST = '';
 
 /** What an Add form opens with; empty `project` when nothing was ever chosen on the host. */
 export interface LastChosen {
@@ -469,13 +482,19 @@ export interface LastChosen {
  * The host, project, agent and priority the user last chose. The host is the one this computer's daemon says was last
  * added to, also when it is away now; without that, the host with the latest choice, else the first. `at` pins the host,
  * or host and project, of a form that already knows them. A project `gone` says its host no longer offers (its folder was
- * deleted) is passed over for the one chosen before it.
+ * deleted) is passed over for the one chosen before it. `ANY_HOST`: the project last chosen on any of them.
  */
 export function lastChosen(
   hosts: ReadonlyArray<{ hostKey: string; choices?: BacklogChoices }>,
   at: { hostKey?: string; project?: string } = {},
   gone: (hostKey: string, project: string) => boolean = () => false
 ): LastChosen {
+  if (at.hostKey === ANY_HOST) {
+    const all = hosts.flatMap((h) => (h.choices?.projects ?? []).map((c) => ({ ...c, hostKey: h.hostKey }))).sort((a, b) => b.at - a.at);
+    const project = at.project ?? all.find((c) => !gone(c.hostKey, c.project))?.project ?? '';
+    const last = all.find((c) => c.project === project) ?? all[0];
+    return { hostKey: ANY_HOST, project, agent: last?.agent ?? 'claude', priority: last?.priority ?? 'normal' };
+  }
   const newest = (h: { choices?: BacklogChoices }) => h.choices?.projects[0]?.at ?? 0;
   const hostKey = at.hostKey
     ?? hosts.find((h) => h.hostKey === 'local')?.choices?.host?.host
@@ -494,6 +513,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const threads = num(r.threads, prior?.threads ?? 0);
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   const agents = parseAgents(r.agents) ?? prior?.agents;
+  const takesUnassigned = r.takesUnassigned === true || prior?.takesUnassigned;
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
   const limitOpen = typeof r.limitSet === 'boolean' ? !r.limitSet : prior?.limitOpen;
   const branches = parseBranchCounts(r.branches) ?? prior?.branches;
@@ -510,6 +530,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     ...(threads > 0 ? { threads } : {}),
     ...(choices ? { choices } : {}),
     ...(agents ? { agents } : {}),
+    ...(takesUnassigned ? { takesUnassigned } : {}),
     ...(plans ? { plans } : {}),
     ...(branches ? { branches } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))

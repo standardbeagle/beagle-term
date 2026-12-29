@@ -67,7 +67,7 @@ export const allRows = (p: WorkParts): WorkRow[] => [...p.running, ...p.ready, .
 // ---- words ------------------------------------------------------------------------------------------------------------------
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude', agy: 'Antigravity' };
-export const agentName = (agent: string): string => AGENT_NAMES[agent] ?? capitalized(agent);
+export const agentName = (agent: string | null): string => (agent === null ? 'Agent unassigned' : AGENT_NAMES[agent] ?? capitalized(agent));
 /** "Antigravity, gemini-helium-high", "Claude, opus, high effort". */
 export const runsWith = (s: BacklogStart): string => [agentName(s.agent), s.model, s.effort ? `${s.effort} effort` : null].filter(Boolean).join(', ');
 const onHost = (label: string) => `on ${hostInText(label)}`;
@@ -89,7 +89,7 @@ const quiet = (text: string): RowNote => ({ text, tone: 'quiet' });
 
 /** The second line of a row. `plans`: what its host does about plans as a whole, for an item that has none. */
 export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: boolean, plans?: BacklogHostState['plans']): RowNote {
-  const agent = `${runsWith(item)}${manyHosts ? ` ${onHost(hostLabel)}` : ''}`;
+  const agent = `${runsWith(item)}${item.unassignedHost ? '' : manyHosts ? ` ${onHost(hostLabel)}` : ''}`;
   const p = item.planning;
   switch (partOf(item)) {
     case 'running': {
@@ -189,7 +189,8 @@ export function rowActs({ item }: WorkRow, may: { start: boolean; manage: boolea
     case 'ready': return may.start && p && !p.startAsked ? ['start'] : [];
     case 'queued': return [];
     case 'entered': {
-      if (!p || p.now) return [];
+      if (!p) return may.start && item.waitingFor === 'held' ? ['go-on'] : [];
+      if (p.now) return [];
       const see: WorkAct[] = p.plan ? ['see-plan'] : [];
       if (!may.start) return see;
       const plan: WorkAct[] = p.asked || plans?.writer === false ? [] : ['plan'];

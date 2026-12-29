@@ -5,6 +5,7 @@
  * Which projects are worth offering is the host's daemon's decision (`offered` on `project.list`, ProjectOffer.cs). One
  * it does not offer is still found by typing part of its name, after everything offered.
  */
+import { ANY_HOST } from './backlog';
 import { compareNames } from './formats.svelte';
 
 export interface PickerHost {
@@ -97,6 +98,22 @@ export function pickerRows(
     // Two of one name, one found by its path, or one the daemon would not offer: the folder says which it is.
     showPath: item.path !== null && ((names.get(nameOn(item)) ?? 0) > 1 || rank === 3 || !item.offered)
   }));
+}
+
+/**
+ * The projects of all hosts as one list, for a choice without a host: one that several hosts have is there once, under `ANY_HOST`. Its
+ * folder is said only where a single host has it.
+ */
+export function onAnyHost(projects: readonly PickerProject[]): PickerProject[] {
+  const byKey = new Map<string, PickerProject>();
+  for (const p of projects) {
+    const one = byKey.get(p.project);
+    byKey.set(p.project, !one ? { ...p, hostKey: ANY_HOST } : {
+      ...one, path: null, pinned: one.pinned || p.pinned, offered: one.offered || p.offered,
+      usedAt: Math.max(one.usedAt, p.usedAt), lastActive: Math.max(one.lastActive, p.lastActive)
+    });
+  }
+  return [...byKey.values()];
 }
 
 /** The chosen host after a change of host: the same project when that host has it, else none, for the user to choose. */

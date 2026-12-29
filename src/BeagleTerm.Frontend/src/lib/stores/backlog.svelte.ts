@@ -29,6 +29,7 @@ import {
   type BacklogHostState,
   type BacklogItem,
   type BacklogPriority,
+  type BacklogStart,
   type ReorderTarget
 } from '$lib/utils/backlog';
 import { parseSharedFiles, type SharedFile } from '$lib/utils/backlog-planning';
@@ -57,9 +58,14 @@ export interface BacklogAddRequest {
   /** The daemon's project key (or a name / a path inside a checkout: the daemon resolves it). */
   project?: string;
   cwd?: string;
-  agent?: BacklogAgent;
+  /** Null or absent: its host picks one at the start. */
+  agent?: BacklogAgent | null;
   model?: string | null;
   effort?: string | null;
+  /** No host is chosen: `hostKey` only keeps it until one takes it. */
+  unassignedHost?: boolean;
+  /** For a project that the host which keeps it does not have. */
+  projectName?: string;
   prompt: string;
   title?: string;
   priority?: BacklogPriority;
@@ -277,7 +283,7 @@ function createBacklogStore() {
       const refused = await itemAct(hostOf(hostKey), 'backlog:add', clean);
       // This computer's daemon keeps which host was added to; the item's own daemon keeps the rest. A daemon from before
       // this has no such method, and the add stands either way. Another device's choice is not this window's.
-      if (!refused && planAccess.mayManage) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
+      if (!refused && planAccess.mayManage && !req.unassignedHost) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
       return refused;
     },
     async remove(hostKey: string, id: string): Promise<string | null> {
@@ -293,7 +299,7 @@ function createBacklogStore() {
     setPriority(hostKey: string, id: string, priority: BacklogPriority): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:update', { id, priority });
     },
-    update(hostKey: string, id: string, fields: { priority?: BacklogPriority; title?: string; prompt?: string }): Promise<string | null> {
+    update(hostKey: string, id: string, fields: { priority?: BacklogPriority; title?: string; prompt?: string } & Partial<BacklogStart>): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:update', { id, ...fields });
     },
     retry(hostKey: string, id: string): Promise<string | null> {

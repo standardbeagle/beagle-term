@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { lastChosen, parseBacklogChoices, parseBacklogHostState } from './backlog';
+import { ANY_HOST, lastChosen, parseBacklogChoices, parseBacklogHostState } from './backlog';
 
 const T = (h: number) => `2026-12-08T${String(h).padStart(2, '0')}:00:00Z`;
 const choices = (projects: Array<[string, string, string, number]>, host?: string) =>
@@ -31,6 +31,21 @@ describe('what an Add form opens with', () => {
     expect(lastChosen([{ hostKey: 'local' }, { hostKey: 'far', choices: choices([['b', 'agy', 'urgent', 1]]) }]).hostKey).toBe('far');
     expect(lastChosen([{ hostKey: 'far' }])).toEqual({ hostKey: 'far', project: '', agent: 'claude', priority: 'normal' });
     expect(lastChosen([]).hostKey).toBe('local');
+  });
+
+  it('without a host takes the project last chosen on any of them, and that project\'s own priority', () => {
+    const hosts = [
+      { hostKey: 'local', choices: choices([['a', 'claude', 'low', 9]], 'far') },
+      { hostKey: 'far', choices: choices([['a', 'agy', 'high', 2], ['b', 'claude', 'urgent', 10]]) }
+    ];
+    expect(lastChosen(hosts, { hostKey: ANY_HOST })).toMatchObject({ hostKey: ANY_HOST, project: 'b', priority: 'urgent' });
+    expect(lastChosen(hosts, { hostKey: ANY_HOST, project: 'a' })).toMatchObject({ project: 'a', priority: 'low' });
+    expect(lastChosen(hosts, { hostKey: ANY_HOST }, (h, p) => h === 'far' && p === 'b')).toMatchObject({ project: 'a' });
+  });
+
+  it('keeps a choice that left the agent open', () => {
+    expect(parseBacklogChoices({ projects: [{ project: 'a', agent: null, priority: 'low', at: T(1) }, { project: 'b', priority: 'high', at: T(2) }] })!.projects)
+      .toMatchObject([{ project: 'b', agent: null }, { project: 'a', agent: null }]);
   });
 
   it('leaves out a choice it does not understand, and keeps the last state when a push has none', () => {

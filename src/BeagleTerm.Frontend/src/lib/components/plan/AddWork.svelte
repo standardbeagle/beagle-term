@@ -3,7 +3,7 @@
   import './plan-parts.css';
   import { onMount, untrack } from 'svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
+  import { ANY_HOST, BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { capitalized } from '$lib/utils/plan-words';
   import { addWork } from '$lib/stores/add-work.svelte';
@@ -22,8 +22,10 @@
   const hosts = $derived.by(() => {
     const keys = backlogStore.hosts.map((h) => h.hostKey);
     const chosen = addWork.place.hostKey;
-    return (keys.includes(chosen) ? keys : [...keys, chosen]).map((key) => ({ key, label: hostLabelOf(key), reachable: keys.includes(key) }));
+    const named = (chosen === ANY_HOST || keys.includes(chosen) ? keys : [...keys, chosen]).map((key) => ({ key, label: hostLabelOf(key), reachable: keys.includes(key) }));
+    return addWork.canBeAnywhere || chosen === ANY_HOST ? [{ key: ANY_HOST, label: 'Unassigned', reachable: true }, ...named] : named;
   });
+  const isAnywhere = $derived(addWork.place.hostKey === ANY_HOST);
   const planned = $derived(!!backlogStore.host(addWork.place.hostKey)?.plans);
 
   const fit = createHostFit();
@@ -31,8 +33,8 @@
   const connected = $derived(backlogStore.hosts.map((h) => h.hostKey).join('\n'));
   $effect(() => {
     void connected;
-    const q = { project: addWork.place.project, agent: addWork.agent, hostKey: addWork.place.hostKey };
-    untrack(() => (q.project && backlogStore.hosts.length > 1 ? void fit.ask(q) : fit.forget()));
+    const q = { project: addWork.place.project, agent: addWork.agent ?? undefined, hostKey: addWork.place.hostKey };
+    untrack(() => (q.project && q.hostKey !== ANY_HOST && backlogStore.hosts.length > 1 ? void fit.ask(q) : fit.forget()));
   });
   const chosen = $derived(fit.hosts.find((h) => h.hostKey === addWork.place.hostKey));
   const better = $derived(fit.suggested === addWork.place.hostKey ? undefined : fit.hosts.find((h) => h.hostKey === fit.suggested));
@@ -75,12 +77,15 @@
         </div>
       {/if}
       <div class="pair">
-        <StartsOn value={addWork.start} takes={addWork.takes} onchange={(v) => addWork.setStart(v)} testId="add-work" />
+        <!-- In a row of its own above what grows, so that it stays where it is. -->
         <label><span>Priority</span>
-          <select value={addWork.priority} data-testid="add-work-priority" onchange={(e) => addWork.setPriority(e.currentTarget.value)}>{#each BACKLOG_PRIORITIES as p (p)}<option value={p}>{capitalized(p)}</option>{/each}</select>
+          <select class="plan-btn" value={addWork.priority} data-testid="add-work-priority" onchange={(e) => addWork.setPriority(e.currentTarget.value)}>{#each BACKLOG_PRIORITIES as p (p)}<option value={p}>{capitalized(p)}</option>{/each}</select>
         </label>
       </div>
-      <p class="note">{planned ? 'It is listed as Entered. An agent plans it, and it can start once the plan fits the code and everything else that is ready.' : 'It starts when it is first in line and there is a place for another agent.'}</p>
+      <div class="pair">
+        <StartsOn value={addWork.start} takes={addWork.takes} canBeOpen={addWork.canPick} onchange={(v) => addWork.setStart(v)} testId="add-work" />
+      </div>
+      <p class="note" data-testid="add-work-note">{isAnywhere ? 'It waits until a connected host that has the project has room. That host takes it.' : planned ? 'It is listed as Entered. An agent plans it, and it can start once the plan fits the code and everything else that is ready.' : 'It starts when it is first in line and there is a place for another agent.'}</p>
       <div role="status">{#if addWork.told}<p class="told" data-testid="add-work-told">{addWork.told}</p>{/if}</div>
       {#if addWork.error}<p class="error" role="alert" data-testid="add-work-error">{addWork.error}</p>{/if}
       <footer>
