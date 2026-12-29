@@ -18,8 +18,8 @@ The migration is complete; there is no "blocked on LocalSessionBridge" work left
 `App/Handlers/TerminalExecutionHandler.cs` · `WorkspaceMessageHandler.cs` · `SmHandler.cs`
 
 **Server** — `SessionServer.cs` (RPC daemon, ~1250 lines) · `SessionManagerInstance.cs`
-(per-session PS host, CWD, env) · `PsRpcHandler.cs` · `SmRpcHandler.cs` · `AiRpcHandler.cs` ·
-`FileRpcHandler.cs` · `AiSessionManager.cs` · `AcpRpcHandler.cs` · `LegacyCopilotTranscripts.cs` (read-only)
+(per-session PS host, CWD, env) · `PsRpcHandler.cs` · `SmRpcHandler.cs` ·
+`FileRpcHandler.cs` · `AcpRpcHandler.cs` · `LegacyCopilotTranscripts.cs` (read-only)
 
 **Connections** — `LocalSessionBridgeManager.cs` · `WorkspaceConnectionManager.cs` (SSH) ·
 `WslConnectionManager.cs`. Both remote managers share `RemoteConnectionManagerBase`:

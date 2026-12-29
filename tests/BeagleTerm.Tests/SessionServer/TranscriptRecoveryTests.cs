@@ -605,7 +605,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         var entry = journal.Attach("unreadable", "client");
         Assert.NotNull(entry);
         long cursor = 0;
-        Assert.Equal(new[] { "second" }, entry.TakeReplayBatch("client", ref cursor));
+        Assert.Equal(new[] { "second" }, entry.TakeReplayBatch(entry.LastAttach, ref cursor)!);
         Assert.Equal(original, await File.ReadAllBytesAsync(path));
     }
 
@@ -645,7 +645,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         var entry = after.Attach("s1", "client-b");
         Assert.NotNull(entry);
         long cursor = 0;
-        var batch = entry!.TakeReplayBatch("client-b", ref cursor);
+        var batch = entry!.TakeReplayBatch(entry.LastAttach, ref cursor)!;
         Assert.Equal(new[] { "first", "second" }, batch);
     }
 
@@ -729,7 +729,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.NotNull(entry);
         Assert.True(entry!.Recovered);
         long cursor = 0;
-        Assert.Equal(new[] { "first", "second" }, entry.TakeReplayBatch("client-b", ref cursor));
+        Assert.Equal(new[] { "first", "second" }, entry.TakeReplayBatch(entry.LastAttach, ref cursor)!);
 
         // The user's close is still the one delete.
         Assert.True(await journal.ForgetAsync("s1"));

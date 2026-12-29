@@ -58,12 +58,11 @@ internal readonly record struct AgentSessionSummary(
     bool TranscriptKept = false);
 
 /// <summary>
-/// Detach/attach bookkeeping and transcript buffering for agent chat sessions — ACP, Claude
-/// (<c>ai.*</c>) alike.
+/// Detach/attach bookkeeping and transcript buffering for agent chat sessions (ACP).
 ///
 /// <para>
-/// It exists because those three surfaces had the opposite of the tmux contract
-/// (<c>.claude/rules/tmux-architecture.md</c>): each one's <c>CleanupClient</c> KILLED every
+/// It exists because agent chats had the opposite of the tmux contract
+/// (<c>.claude/rules/tmux-architecture.md</c>): <c>CleanupClient</c> KILLED every
 /// session the disconnecting client owned. A VPN blip or a GUI reload therefore destroyed a
 /// running agent — the single most expensive thing in the app to lose — while PTY sessions and
 /// PTY processes beside them survived by design. The asymmetry was invisible because ownership
@@ -78,14 +77,10 @@ internal readonly record struct AgentSessionSummary(
 /// bug this removes, and the daemon's idle self-shutdown is the backstop against true orphans.
 /// </para>
 /// <para>
-/// <b>How far each surface is actually wired.</b> All three get the survival half: a disconnect
-/// detaches rather than kills, and that is covered by <c>AgentSessionJournalTests</c> and, for
-/// ACP, end to end by <c>AcpReconnectSurvivalTests</c>. ACP gets the RESTORE half —
-/// the GUI records the desktop linkage on created and sends <c>acp:list</c> / <c>acp:attach</c>
-/// on desktop restore. <c>ai.*</c> has no production caller, so nothing
-/// restores it — and nothing calls any <c>*.detach</c> from outside this project: a client
-/// disconnect is what detaches. Do not read "the journal handles all three" as "all three
-/// reconnect".
+/// The survival half — a disconnect detaches rather than kills — is covered by
+/// <c>AgentSessionJournalTests</c> and end to end by <c>AcpReconnectSurvivalTests</c>. The RESTORE
+/// half is the GUI's: it records the desktop linkage on created and sends <c>acp:list</c> /
+/// <c>acp:attach</c> on desktop restore.
 /// </para>
 /// <para>
 /// Thread-safety: each entry serializes its own transcript and owner under an internal lock. No
@@ -1152,46 +1147,6 @@ internal sealed class AgentSessionEntry
     }
 
     /// <summary>
-    /// Takes the next batch of buffered notifications for the replay opened by
-    /// <see cref="Attach"/>, advancing <paramref name="cursor"/>. Returns an empty batch and
-    /// closes the replay window when the backlog is exhausted, so the caller's drain loop ends
-    /// and live sends resume.
-    /// </summary>
-    public IReadOnlyList<string> TakeReplayBatch(string clientId, ref long cursor, int max = 256)
-    {
-        lock (_lock)
-        {
-            // A second client attached while we were sending: that replay owns the session now.
-            if (_replayingFor != clientId) return [];
-
-            List<string>? batch = null;
-            foreach (var (seq, json, _) in _transcript)
-            {
-                if (seq < cursor) continue;
-                (batch ??= []).Add(json);
-                cursor = seq + 1;
-                if (batch.Count >= max) break;
-            }
-
-            if (batch is null)
-            {
-                _replayingFor = null;
-                return [];
-            }
-            return batch;
-        }
-    }
-
-    /// <summary>Abandons an in-flight replay (the attaching client's transport died).</summary>
-    public void CancelReplay(string clientId)
-    {
-        lock (_lock)
-        {
-            if (_replayingFor == clientId) _replayingFor = null;
-        }
-    }
-
-    /// <summary>
     /// Releases ownership iff <paramref name="clientId"/> still holds it. Id-checked, because a
     /// plain owner-equals-then-clear races a concurrent <see cref="Attach"/> and would strip a
     /// freshly attached client — the same hazard <c>ManagedSession.DetachIf</c> guards.
@@ -1226,16 +1181,15 @@ internal sealed class AgentSessionEntry
 }
 
 /// <summary>
-/// The attach half of the tmux contract for agent chats, shared by every agent RPC surface so
-/// <c>acp.attach</c> and <c>ai.attach</c> cannot drift in ordering or in
-/// how they treat a client that dies mid-replay.
+/// The claim and release half of the tmux contract for agent chats: who holds a session, and who is
+/// told when it is taken over. The replay is <see cref="AgentSurface.AttachAsync"/>'s.
 /// </summary>
 internal static class AgentSessionAttach
 {
     /// <summary>
-    /// <c>*.detach</c> for every surface: gives up ownership without closing the agent. Goes through
+    /// <c>acp.detach</c>: gives up ownership without closing the agent. Goes through
     /// <see cref="AgentSessionJournal.Detach"/>, which also releases a create still reserved under
-    /// the id. The per-surface copies detached the entry alone, outside the journal's lock.
+    /// the id.
     /// </summary>
     public static Task DetachAsync(AgentSessionJournal journal, ServerClient client,
         BeagleTerm.Terminal.JsonRpcRequest request, CancellationToken ct)
@@ -1278,40 +1232,5 @@ internal static class AgentSessionAttach
                 $"{surface}.displaced", new { sessionId, byClientId = client.Id }), CancellationToken.None);
         }
         return result;
-    }
-
-    /// <summary>
-    /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
-    /// replay window so live events resume. The client-id form, for <c>ai.attach</c> (no production
-    /// caller, left as it was); <c>acp.attach</c> replays through
-    /// <see cref="AgentSurface.AttachAsync"/>, which keeps the window open for its closing statement.
-    /// </summary>
-    public static async Task ReplayAsync(
-        AgentSessionEntry entry, ServerClient client, CancellationToken ct)
-    {
-        long cursor = 0;
-        try
-        {
-            while (true)
-            {
-                var batch = entry.TakeReplayBatch(client.Id, ref cursor);
-                if (batch.Count == 0) return;
-
-                foreach (var json in batch)
-                {
-                    await client.WriteLineAsync(json, ct).ConfigureAwait(false);
-                    if (client.IsFaulted)
-                    {
-                        entry.CancelReplay(client.Id);
-                        return;
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            entry.CancelReplay(client.Id);
-            ServerLog.Log($"Agent transcript replay for {entry.SessionId} failed: {ex.GetType().Name}: {ex.Message}");
-        }
     }
 }

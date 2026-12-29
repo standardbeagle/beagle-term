@@ -104,7 +104,7 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
   of methods or families, and a handler that later moves to a plugin declares its own); `DrainPolicyTests` pins the
   methods that create work and fails a registration named like it spawns, creates or starts something that is declared
   plumbing without a stated reason. New work today is `process.spawn`, `process.run`, `session.create`,
-  `pane.split|newWindow|respawn`, `acp|ai.create`, and an `sm.connect` that would make a new manager
+  `pane.split|newWindow|respawn`, `acp.create`, and an `sm.connect` that would make a new manager
   (`RpcWork.NewSessionManager`; a reattach to an indexed one is plumbing). The refusal is JSON-RPC error
   `-32050` with `data {reason:"draining", planId, action, working, needsInput, daemonInstanceId}`; its message tells an
   in-terminal caller (tmux, bctl, MCP) to retry after the update — those are refused, never held, because holding

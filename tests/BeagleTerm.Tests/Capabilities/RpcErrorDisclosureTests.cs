@@ -161,29 +161,6 @@ public sealed class RpcErrorDisclosureTests
             PsRpcHandler.DescribeExecFault("sm.exec", new RunspaceBusyException()));
     }
 
-    // --- ai.* ---------------------------------------------------------------
-
-    [Fact]
-    public async Task AiCreate_DoesNotDiscloseExceptionDetail()
-    {
-        const string secret = "/home/__AI_CREATE_SENTINEL__/spawn-fail";
-        using var aiManager = new AiSessionManager();
-        var handler = new AiRpcHandler(aiManager, new ConcurrentDictionary<string, ServerClient>())
-        {
-            // Force the generic-catch path (the ingress that leaked raw host/process detail) with a
-            // marker embedded in the fault — the shape a Win32/process-start failure would take.
-            CreateFaultHookForTest = () => throw new InvalidOperationException($"boom {secret}"),
-        };
-
-        var response = await DispatchAsync(handler, "ai.create",
-            """{"sessionId":"s1","command":"claude"}""");
-
-        var error = response.GetProperty("error");
-        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
-        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
-        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
-    }
-
     // --- net.* --------------------------------------------------------------
 
     [Fact]

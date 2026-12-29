@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <para>
 /// This is not hypothetical and not every handler. <c>sm.exec</c> answers immediately and streams
 /// its output, so a long COMMAND never blocked anything — but <c>acp.input</c>
-/// and <c>ai.input</c> await the agent's whole turn inside dispatch. With the read loop awaiting
+/// awaits the agent's whole turn inside dispatch. With the read loop awaiting
 /// each dispatch in turn, an agent wedged on a rate-limited API therefore held the connection:
 /// the user's next WSL tab sent <c>sm.connect</c>, the daemon never reached it, and it died on a
 /// client deadline while the agent it was queued behind was visibly fine.
