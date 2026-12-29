@@ -150,9 +150,9 @@ internal sealed class ProjectRegistry
             // Until the first review has looked at the disk, the paths decide.
             if (offer is not null)
             {
-                var old = ProjectOffer.Superseded([.. _entries.Values]);
+                var old = offer.Superseded([.. _entries.Values]);
                 foreach (var e in _entries.Values)
-                    if (!ProjectOffer.Judge(e, offer.Places.ByPath, superseded: old.Contains(e.Key)).Offered) _notOffered.Add(e.Key);
+                    if (!ProjectOffer.Judge(e, offer.Places.ByPath, superseded: old.ContainsKey(e.Key)).Offered) _notOffered.Add(e.Key);
             }
             _persistent = true;
         }
@@ -401,15 +401,25 @@ internal sealed class ProjectRegistry
             var entries = List();
             foreach (var root in entries.SelectMany(ProjectOffer.RootsOf)) look.Of(root);
             var now = _time.GetUtcNow().UtcDateTime;
-            var held = Offer.HeldNow(entries);
+            var held = Offer.HeldNow(entries, look.Of);
             var mayRemove = held.Complete && now - _startedAt >= SettleTime;
             // A store that can't be read may keep something under the old key: then it stays listed.
-            var old = held.Complete ? ProjectOffer.Superseded(entries) : new HashSet<string>();
+            IReadOnlyDictionary<string, string> old = held.Complete ? Offer.Superseded(entries, look.Of) : new Dictionary<string, string>();
+            var moves = old.Where(m => entries.First(e => e.Key == m.Key) is var e && Offer.MayMove(e, look.Of, now)).ToList();
+            if (moves.Count > 0)
+            {
+                foreach (var (from, to) in moves) MoveTo(from, to);
+                entries = List();
+                held = Offer.HeldNow(entries, look.Of);
+                if (!held.Complete) (old, mayRemove) = (new Dictionary<string, string>(), false);
+            }
+            var gone = entries.SelectMany(ProjectOffer.RootsOf).Where(r => look.Of(r) == FolderPlace.Missing).ToHashSet(StringComparer.Ordinal);
+            lock (_lock) _gone = gone;
             List<ProjectEntry> changed = [];
             List<string> retired = [];
             foreach (var e in entries)
             {
-                var standing = ProjectOffer.Judge(e, look.Of, held.Filed.Contains(e.Key), held.Running.Contains(e.Key), old.Contains(e.Key));
+                var standing = ProjectOffer.Judge(e, look.Of, held.Filed.Contains(e.Key), held.Running.Contains(e.Key), old.ContainsKey(e.Key));
                 var due = mayRemove && standing.RetireAfter is { } after && now - e.LastActive >= after && Keep?.Invoke(e.Key) != true;
                 lock (_lock)
                 {
@@ -441,6 +451,19 @@ internal sealed class ProjectRegistry
         }
     }
 
+    /// <summary>A project has another key now: what is filed under the old one, and its pin, go to the new one. Its old entry stays.</summary>
+    private void MoveTo(string from, string to)
+    {
+        if (Get(to) is not { } now) return;
+        Offer!.Move(new ProjectMove(from, to, now.Name));
+        if (Get(from) is not { Pinned: true }) return;
+        SetPinned(to, true);
+        SetPinned(from, false);
+        ServerLog.Log($"project registry: the pin of {from} moved to {to}");
+    }
+
+    /// <summary>The folders that were gone at the last review.</summary>
+    private IReadOnlySet<string> _gone = new HashSet<string>();
     private readonly object _reviewing = new();
     private long _reviewedAt;
     private Task _review = Task.CompletedTask;
@@ -556,33 +579,42 @@ internal sealed class ProjectRegistry
 
     /// <summary>
     /// The entry a typed reference names: an exact key, else a case-insensitive name (ambiguous when
-    /// two entries share it), else a checkout root or folder that contains the path. A superseded entry
-    /// (<see cref="ProjectOffer.Superseded"/>) that lists leave out is not meant by its name while another
-    /// matches, and a path goes to the entry that took its place. Null when none.
+    /// two entries share it), else a checkout root or folder that contains the path. For a superseded entry
+    /// (<see cref="ProjectOffer.Superseded"/>) a path, and its name once lists leave it out, mean the entry that took its
+    /// place. Null when none. What a folder is by its remote now, <see cref="FindNow"/> says.
     /// </summary>
     public (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) Find(string reference)
     {
         lock (_lock)
         {
             if (_entries.TryGetValue(reference, out var exact)) return (exact, []);
-            var old = ProjectOffer.Superseded([.. _entries.Values]);
-            var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase)).ToList();
+            var old = Offer is { } offer ? offer.Superseded([.. _entries.Values], f => _gone.Contains(f) ? FolderPlace.Missing : offer.Places.ByPath(f)) : null;
+            ProjectEntry Now(ProjectEntry e) => old is not null && old.TryGetValue(e.Key, out var to) ? _entries[to] : e;
             // One that is still listed, for what is filed under it, is as much meant by the name as its successor.
-            bool LeftOut(ProjectEntry e) => old.Contains(e.Key) && _notOffered.Contains(e.Key);
-            if (!named.TrueForAll(LeftOut)) named.RemoveAll(LeftOut);
+            var named = _entries.Values.Where(e => string.Equals(e.Name, reference, StringComparison.OrdinalIgnoreCase))
+                .Select(e => _notOffered.Contains(e.Key) ? Now(e) : e).DistinctBy(e => e.Key).ToList();
             if (named.Count == 1) return (named[0], []);
             if (named.Count > 1) return (null, named);
-            if (NormalizeFolder(reference) is { } p)
-            {
-                ProjectEntry? best = null;
-                var bestLen = -1;
-                foreach (var e in _entries.Values.OrderBy(e => old.Contains(e.Key)))
-                foreach (var c in e.Checkouts)
-                    if (Within(p, c.Root) && c.Root.Length > bestLen) { best = e; bestLen = c.Root.Length; }
-                if (best is not null) return (best, []);
-            }
+            if (NormalizeFolder(reference) is { } p && ProjectOffer.Deepest(_entries.Values, p, Within) is { } around) return (Now(around), []);
             return (null, []);
         }
+    }
+
+    /// <summary>
+    /// <see cref="Find"/>, but a folder that is there means the project its repository is now, whatever it was recorded under before.
+    /// One not recorded yet is recorded by <paramref name="open"/>; without that nothing is, and the registry answers.
+    /// </summary>
+    /// <param name="identify">Reads the disk.</param>
+    public (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) FindNow(string reference, Func<string, RepoIdentity> identify,
+        Action<string, RepoIdentity>? open = null)
+    {
+        if (Get(reference) is null && Path.IsPathFullyQualified(reference) && Directory.Exists(reference)
+            && identify(reference) is { State: RepoIdentityStates.Repo } repo && KeyOf(repo, reference) is { } key)
+        {
+            if (Get(key) is null || Find(reference).Entry?.Key != key) open?.Invoke(reference, repo);
+            if (Get(key) is { } entry) return (entry, []);
+        }
+        return Find(reference);
     }
 
     internal static bool Within(string path, string root)

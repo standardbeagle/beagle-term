@@ -53,6 +53,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     private readonly HostWork _host;
     private readonly ProjectOverviewRpcHandler _handler;
     private IReadOnlyList<ProjectEntry> _projects = [Entry("web")];
+    private Func<Task> _review = () => Task.CompletedTask;
     /// <summary>The projects an agent works in.</summary>
     private string[] _busy = [];
     private bool _hangs;
@@ -65,6 +66,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         _host = new HostWork(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Projects = () => _projects,
+            Review = () => _review(),
             Starts = new BranchStarts(_time) { Read = (_, _) => _start },
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
                 [.. _busy.Select((name, i) => (new LiveTerminal("%" + i, "claude", "claude", "working", default, null, "/w"),
@@ -343,6 +345,18 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         _gh.Go();
         using var hang = TestTimeouts.HangToken();
         while ((await Ask()).Projects[0].GitHub.State != "ok") await Task.Delay(5, hang.Token);
+    }
+
+    [Fact]
+    public async Task WhatIsNoLongerWorthListing_IsGoneFromTheFirstAnswer()
+    {
+        _projects = [Entry("web"), Entry("shell")];
+        _review = () =>
+        {
+            _projects = [Entry("web")];
+            return Task.CompletedTask;
+        };
+        Assert.Equal(["web"], (await Ask()).Projects.Select(p => p.Name));
     }
 
     [Fact]

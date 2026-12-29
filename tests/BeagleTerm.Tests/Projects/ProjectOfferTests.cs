@@ -27,13 +27,16 @@ public sealed class ProjectOfferTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>When the repositories in the folders were made; null: that can't be told.</summary>
+    private DateTime? _repositoryMade = DateTime.UnixEpoch;
+
     private ProjectRegistry NewRegistry(string? db = null, params OfferReason[] reasons) => NewRegistry(db, ProjectRegistry.MaxProjects, reasons);
 
     private ProjectRegistry NewRegistry(int max, params OfferReason[] reasons) => NewRegistry(null, max, reasons);
 
     private ProjectRegistry NewRegistry(string? db, int max, OfferReason[] reasons)
     {
-        var offer = new ProjectOffer(new FolderPlaces([_tmp], _home, () => _mounts, () => _fstab));
+        var offer = new ProjectOffer(new FolderPlaces([_tmp], _home, () => _mounts, () => _fstab), _ => _repositoryMade);
         offer.Reasons.AddRange(reasons);
         return new ProjectRegistry(db, _time, max, _home, offer);
     }
@@ -260,8 +263,182 @@ public sealed class ProjectOfferTests : IDisposable
 
     private const string AppOrigin = "github.com/acme/app";
 
-    private static string OpenCloned(ProjectRegistry reg, string folder) =>
-        reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, folder, "main", false, AppOrigin), opened: true)!;
+    private static string OpenCloned(ProjectRegistry reg, string folder, string origin = AppOrigin, string? main = null) =>
+        reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, main ?? folder, "main", main is not null, origin), opened: true)!;
+
+    [Fact]
+    public void What_is_filed_under_an_old_key_moves_to_the_new_one_and_a_failed_move_is_tried_again()
+    {
+        HashSet<string> filed = [];
+        List<ProjectMove> moves = [];
+        var (broken, unreadable) = (true, true);
+        var reg = NewRegistry(null,
+            new OfferReason("notices", Keys: () => unreadable ? null : []),
+            new OfferReason("backlog", Keys: () => filed, Move: m =>
+            {
+                if (broken) throw new IOException("disk full");
+                moves.Add(m);
+                if (filed.Remove(m.From)) filed.Add(m.To);
+            }));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        _time.Advance(ProjectOffer.MoveAfter);
+
+        // What can't all be read is not moved at all; what can't be moved stays listed where it is.
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+        (broken, unreadable) = (false, true);
+        reg.Review();
+        Assert.Empty(moves);
+        (broken, unreadable) = (true, false);
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+
+        broken = false;
+        reg.Review();
+        Assert.Equal([new ProjectMove(old, renamed, "app-public")], moves);
+        Assert.Equal([renamed], filed);
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+    }
+
+    [Fact]
+    public void A_remote_that_is_switched_for_a_moment_moves_nothing()
+    {
+        List<ProjectMove> moves = [];
+        HashSet<string> filed = [];
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => filed, Move: moves.Add));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        OpenCloned(reg, folder, RenamedOrigin);
+        After(ProjectOffer.MoveAfter - ProjectRegistry.TouchInterval * 2, reg);
+        Assert.Empty(moves);
+        Assert.True(reg.IsOffered(old));
+
+        OpenCloned(reg, folder);
+        After(ProjectOffer.MoveAfter * 2, reg);
+        Assert.DoesNotContain(moves, m => m.From == old);
+    }
+
+    [Fact]
+    public void Another_repository_in_the_folder_of_an_old_one_takes_nothing_of_it()
+    {
+        List<ProjectMove> moves = [];
+        HashSet<string> filed = [];
+        var reg = NewRegistry(null, new OfferReason("backlog", Keys: () => filed, Move: moves.Add));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        _repositoryMade = _time.GetUtcNow().UtcDateTime;
+        var other = OpenCloned(reg, folder, RenamedOrigin);
+
+        After(ProjectOffer.MoveAfter, reg);
+        Assert.Empty(moves);
+        Assert.Equal(new[] { old, other }.Order(), reg.ListOffered().Select(e => e.Key).Order());
+
+        _repositoryMade = null;
+        reg.Review();
+        Assert.Empty(moves);
+        _repositoryMade = DateTime.UnixEpoch;
+        reg.Review();
+        Assert.Equal([new ProjectMove(old, other, "app-public")], moves);
+    }
+
+    [Theory]
+    [InlineData(".git")]
+    [InlineData("")] // a bare repository that has working trees
+    public void A_repository_is_as_old_as_the_oldest_thing_in_it_whatever_was_written_since(string at)
+    {
+        var tree = Folder(_home, "work/app");
+        Assert.Null(ProjectOffer.RepositoryMade(tree));
+        var git = Path.Combine(tree, at);
+        Directory.CreateDirectory(Path.Combine(git, "objects"));
+        var made = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc);
+        foreach (var file in new[] { "HEAD", "description", "config" }) File.WriteAllText(Path.Combine(git, file), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(git, "description"), made);
+
+        Assert.Equal(made, ProjectOffer.RepositoryMade(tree));
+    }
+
+    [Fact]
+    public void A_folder_that_is_gone_does_not_keep_the_old_key_of_the_one_that_is_there()
+    {
+        var reg = NewRegistry();
+        var (gone, folder) = (Folder(_home, "old/app"), Folder(_home, "work/app"));
+        OpenCloned(reg, gone);
+        OpenCloned(reg, folder);
+        Directory.Delete(gone);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal(renamed, reg.Find("app").Entry?.Key);
+    }
+
+    private const string RenamedOrigin = "github.com/acme/app-public";
+
+    [Fact]
+    public void A_repository_whose_origin_changes_is_offered_once_under_what_its_remote_says_now()
+    {
+        var reg = NewRegistry();
+        var folder = Folder(_home, "work/app");
+        var worktree = Folder(_home, "work/app-topic");
+        var old = OpenCloned(reg, folder);
+        OpenCloned(reg, worktree, main: folder);
+        // An agent's throwaway clone under the old origin says nothing about the project.
+        OpenCloned(reg, Folder(_home, ".cache/agent-work/app"));
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal(renamed, reg.Find(folder).Entry?.Key);
+        Assert.Equal(renamed, reg.Find(worktree).Entry?.Key);
+        Assert.Equal(renamed, reg.Find("app").Entry?.Key);
+        Assert.Equal(renamed, reg.Find("app-public").Entry?.Key);
+
+        // The remote goes back: so does the project.
+        _time.Advance(ProjectRegistry.TouchInterval);
+        OpenCloned(reg, folder);
+        reg.Review();
+        Assert.Equal([old], reg.ListOffered().Select(e => e.Key));
+    }
+
+    [Fact]
+    public void An_origin_with_another_folder_of_its_own_stays_a_project_beside_the_one_that_took_the_first()
+    {
+        var reg = NewRegistry();
+        var (first, second) = (Folder(_home, "work/app"), Folder(_home, "work/app-2"));
+        var old = OpenCloned(reg, first);
+        OpenCloned(reg, second);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, first, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal(new[] { old, renamed }.Order(), reg.ListOffered().Select(e => e.Key).Order());
+        Assert.Equal(renamed, reg.Find(first).Entry?.Key);
+        Assert.Equal(old, reg.Find(second).Entry?.Key);
+    }
+
+    [Fact]
+    public void A_folder_an_agent_program_makes_beside_its_own_is_its_work_and_one_that_only_looks_like_it_is_not()
+    {
+        var places = new FolderPlaces([_tmp], _home);
+        Assert.All(new[] { ".claude-empty-VyTdYR/shell", ".claude-empty-VyTdYR", ".codex-work/app" },
+            f => Assert.Equal(FolderPlace.AgentWork, places.ByPath(Path.Combine(_home, f))));
+        Assert.All(new[] { "claude-empty-app/shell", ".claudette/shell", "work/.claude-empty-app/shell", ".dotfiles-mine", ".local-app/x" },
+            f => Assert.Equal(FolderPlace.Real, places.ByPath(Path.Combine(_home, f))));
+    }
 
     [Fact]
     public void A_repository_that_gains_an_origin_is_offered_once_and_what_is_filed_under_the_old_key_stays_listed()
@@ -292,11 +469,14 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal(2, reg.Find("app").Ambiguous.Count);
         Assert.Equal(cloned, reg.Find(folder).Entry?.Key);
         filed.Clear();
+        // The user pinned the project, not its key.
         reg.SetPinned(old, true);
         reg.Review();
         Assert.True(reg.IsOffered(old));
+        After(ProjectOffer.MoveAfter, reg);
+        Assert.False(reg.IsOffered(old));
+        Assert.Equal((false, true), (reg.Get(old)!.Pinned, reg.Get(cloned)!.Pinned));
 
-        reg.SetPinned(old, false);
         After(TimeSpan.FromDays(400), reg);
         Assert.False(reg.IsOffered(old));
         Assert.NotNull(reg.Get(old));

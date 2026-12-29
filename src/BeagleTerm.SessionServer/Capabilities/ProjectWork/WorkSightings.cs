@@ -171,6 +171,27 @@ internal sealed class WorkSightings
         }
     }
 
+    /// <summary>A project has another key now: what was seen on its branches, and when they were merged, go along.</summary>
+    public void MoveProject(string from, string to)
+    {
+        lock (_lock)
+        {
+            foreach (var (key, seen) in _seen.Where(s => s.Key.Project == from).ToList())
+            {
+                _seen.Remove(key);
+                TakeIn(seen with { Project = to });
+                _unsaved.UnionWith([key, key with { Project = to }]);
+            }
+            foreach (var (key, at) in _merges.Where(m => m.Key.Project == from).ToList())
+            {
+                _merges.Remove(key);
+                TakeInMerge((to, key.Branch), at);
+                _unsavedMerges.UnionWith([key, (to, key.Branch)]);
+            }
+            SaveSoon();
+        }
+    }
+
     /// <summary>Under the lock. Whether this is later than what was known.</summary>
     private bool TakeInMerge((string, string) key, long at)
     {

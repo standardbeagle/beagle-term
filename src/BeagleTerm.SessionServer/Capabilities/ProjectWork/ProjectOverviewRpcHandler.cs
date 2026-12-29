@@ -28,6 +28,9 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
         try
         {
             var refresh = request.GetParam("refresh") is { ValueKind: System.Text.Json.JsonValueKind.True };
+            // As project.list does: a view that only asks for this would else show a project whose folder is long gone.
+            try { await _host.Review().WaitAsync(Projects.ProjectRpcHandler.ReviewWait, ct).ConfigureAwait(false); }
+            catch (TimeoutException) { }
             var moment = await _host.NowAsync(_host.Projects(), ct).ConfigureAwait(false);
             var projects = ProjectOverviews.Of(moment);
             var shown = moment.Projects.ToDictionary(p => p.Entry.Key, StringComparer.Ordinal);

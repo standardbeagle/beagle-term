@@ -24,7 +24,10 @@ internal enum FolderPlace
 /// </summary>
 internal sealed class FolderPlaces
 {
-    /// <summary>Folders under the home directory that agents and tools fill with their own checkouts.</summary>
+    /// <summary>
+    /// Folders under the home directory that agents and tools fill with their own checkouts. One right under it also stands for its
+    /// siblings named after it: Claude Code makes <c>~/.claude-empty-XXXXXX</c> where a session's folder has gone.
+    /// </summary>
     private static readonly string[] AgentHomes =
     [
         ".cache", ".local/state", ".local/share", ".claude", ".codex", ".gemini", ".copilot", ".cursor", ".agents", ".opencode",
@@ -96,7 +99,8 @@ internal sealed class FolderPlaces
         if (_tempRoots.Any(t => Within(folder, t))) return FolderPlace.Temporary;
         if (_home is null || !Within(folder, _home)) return FolderPlace.Real;
         var under = folder[_home.Length..].Replace('\\', '/').Trim('/');
-        return AgentHomes.Any(a => under == a || under.StartsWith(a + "/", StringComparison.Ordinal)) || under.Split('/').Contains(Scratch)
+        return AgentHomes.Any(a => under == a || under.StartsWith(a + "/", StringComparison.Ordinal)
+                || (!a.Contains('/') && under.StartsWith(a + "-", StringComparison.Ordinal))) || under.Split('/').Contains(Scratch)
             ? FolderPlace.AgentWork : FolderPlace.Real;
     }
 

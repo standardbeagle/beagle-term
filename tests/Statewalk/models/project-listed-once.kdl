@@ -1,15 +1,16 @@
-// One repository is listed once (ProjectOffer.Superseded, ProjectRegistry.Review; docs/features/project-view.md). A project
-// is keyed by its origin, or by its main working tree while it has none. A repository that gains an origin is recorded anew,
-// and both entries name the same folder.
+// One folder is one project (ProjectOffer.Superseded, ProjectRegistry.Review; docs/features/project-view.md). A project is
+// keyed by its origin, or by its main working tree while it has none. A repository whose origin changes, or that gains one,
+// is recorded anew, and both entries name the same folder.
 //
-// The entry under the old key, fixture: a-repository-that-gains-an-origin. Its folder is real. The user files a backlog item
-// in it or clears it, the repository gains an origin, and the daemon looks again whenever it likes.
+// The entry under the old key, fixture: a-repository-whose-origin-changes. Its folder is real. The user files a backlog item
+// in it or clears it, the origin changes, the backlog can't be saved for a while, and the daemon looks again whenever it likes.
 //
-// Safety: what is filed under the old key stays listed (`what-is-filed-stays-listed`). Nothing is moved to the new key, and
-// the old entry is never removed. The unprotected variant leaves the old entry out whatever is filed in it: statewalk
-// check finds files, gainsOrigin, reviewOutgrown.
+// A look moves what is filed under the old key to the new one, and then lists the old one no more. The old entry is never
+// removed. Safety: what is still filed under the old key stays listed there (`what-is-filed-stays-listed`), also while it can't
+// be moved. The unprotected variant leaves the old entry out although the move failed: statewalk check
+// finds files, originChanges, fails, reviewStuck.
 model "project-listed-once"
-fixture "a-repository-that-gains-an-origin"
+fixture "a-repository-whose-origin-changes"
 
 actor "user" role="user"
 
@@ -18,54 +19,81 @@ machine "Entry" {
     state "Unlisted" observe="the old key's entry is in the registry, and lists leave it out"
     instance "entry"
 
-    action "reviewOwn" environment=#true description="the daemon looks again; the repository has no origin" {
+    action "reviewOwn" environment=#true description="the daemon looks again; the origin is the one it was" {
         move from="Listed" to="Listed"
         roles "user"
-        requires "origin is None" bound=#true
+        requires "origin is First" bound=#true
     }
-    action "reviewKept" environment=#true description="the daemon looks again; the old key is outgrown, and something is filed under it" {
-        move from="Listed" to="Listed"
-        move from="Unlisted" to="Listed"
+    action "reviewMoves" environment=#true description="the daemon looks again; the old key is outgrown, and what is filed under it can be moved" {
+        move from="Listed" to="Unlisted"
+        effect instance="filed" from="Old" to="New"
         roles "user"
-        requires "origin is Gained and filed is Item" bound=#true
+        requires "origin is Another and filed is Old and backlog is Works" bound=#true
+    }
+    action "reviewStuck" environment=#true description="the daemon looks again; the old key is outgrown, and what is filed under it can't be moved now" {
+        move from="Listed" to="Listed"
+        roles "user"
+        requires "origin is Another and filed is Old and backlog is Fails" bound=#true
     }
     action "reviewOutgrown" environment=#true description="the daemon looks again; the old key is outgrown, and nothing is filed under it" {
         move from="Listed" to="Unlisted"
         move from="Unlisted" to="Unlisted"
         roles "user"
-        requires "origin is Gained and filed is Nothing" bound=#true
+        requires "origin is Another and (filed is Nothing or filed is New)" bound=#true
     }
 }
 
 machine "Origin" {
-    state "None" initial=#true observe="only the old key's entry names the folder"
-    state "Gained" observe="an entry under the origin names it too, and lists show that one"
+    state "First" initial=#true observe="only the old key's entry names the folder"
+    state "Another" observe="an entry under another origin names it too, and lists show that one"
     instance "origin"
 
-    action "gainsOrigin" environment=#true description="the repository gains an origin, and a shell there reports it" {
-        move from="None" to="Gained"
+    action "originChanges" environment=#true description="the repository gets another origin, and a shell there reports it" {
+        move from="First" to="Another"
         roles "user"
     }
 }
 
 machine "Filed" {
-    state "Nothing" initial=#true observe="no backlog item is filed under the old key"
-    state "Item" observe="a backlog item is"
+    state "Nothing" initial=#true observe="no backlog item is filed in the project"
+    state "Old" observe="a backlog item is filed under the old key"
+    state "New" observe="a backlog item is filed under the new key"
     instance "filed"
 
-    action "files" environment=#true description="the user files a backlog item in the listed project" {
-        move from="Nothing" to="Item"
+    action "files" environment=#true description="the user files a backlog item in the listed old project" {
+        move from="Nothing" to="Old"
         roles "user"
         requires "entry is Listed" bound=#true
     }
+    action "filesFromFolder" environment=#true description="the user files a backlog item from the folder, whose origin has changed" {
+        move from="Nothing" to="New"
+        roles "user"
+        requires "origin is Another" bound=#true
+    }
     action "clears" environment=#true description="the item is removed" {
-        move from="Item" to="Nothing"
+        move from="Old" to="Nothing"
+        move from="New" to="Nothing"
         roles "user"
     }
 }
 
-invariant "what-is-filed-stays-listed" "entry is Unlisted => filed is Nothing"
+machine "Backlog" {
+    state "Works" initial=#true observe="the backlog takes a change"
+    state "Fails" observe="the backlog can't move its items now"
+    instance "backlog"
 
-variant "unprotected" expect="what-is-filed-stays-listed" description="the old entry is left out whatever is filed under it" {
-    change "Entry.reviewOutgrown" "requires" from="origin is Gained and filed is Nothing" to="origin is Gained"
+    action "fails" environment=#true description="the backlog's items can't be moved" {
+        move from="Works" to="Fails"
+        roles "user"
+    }
+    action "worksAgain" environment=#true description="they can be moved again" {
+        move from="Fails" to="Works"
+        roles "user"
+    }
+}
+
+invariant "what-is-filed-stays-listed" "entry is Unlisted => (filed is Nothing or filed is New)"
+
+variant "unprotected" expect="what-is-filed-stays-listed" description="the old entry is left out although what is filed under it could not be moved" {
+    change "Entry.reviewStuck" "move" from="Listed" to="Unlisted"
 }

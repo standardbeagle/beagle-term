@@ -405,18 +405,20 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>A key, a name, or a path in a checkout; a path this host has not recorded yet is recorded (it is being opened).</summary>
     private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
     {
-        var (entry, ambiguous) = _projects.Find(reference);
+        var (entry, ambiguous) = _projects.FindNow(reference, ResolveRepo, Open);
         if (entry is not null) entry = _projects.Use(entry.Key);
         if (entry is not null || ambiguous.Count > 0 || !Path.IsPathRooted(reference) || !Directory.Exists(reference))
             return (entry, ambiguous);
         var identity = ResolveRepo(reference);
         if (ProjectRegistry.KeyOf(identity, reference) is not { } key) return (null, []);
-        if (_projects.Get(key) is null)
-        {
-            if (Opened is { } opened) opened(reference, identity);
-            else _projects.Record(reference, identity, opened: true);
-        }
+        if (_projects.Get(key) is null) Open(reference, identity);
         return (_projects.Use(key), []);
+
+        void Open(string folder, RepoIdentity repo)
+        {
+            if (Opened is { } opened) opened(folder, repo);
+            else _projects.Record(folder, repo, opened: true);
+        }
     }
 
     private static bool TryReadEstimate(JsonRpcRequest request, out BacklogEstimate? estimate)
@@ -475,7 +477,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         IEnumerable<BacklogItem> items = Service.List();
         if (project is not null)
         {
-            var key = _projects.Find(project).Entry?.Key ?? project;
+            var key = _projects.FindNow(project, ResolveRepo).Entry?.Key ?? project;
             items = items.Where(i => i.Project == key);
         }
         var list = BacklogOrder.WithinProject(items).ToList();
@@ -960,7 +962,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "A project reference is too long", "bad-request", ct);
             return (false, null);
         }
-        var (entry, ambiguous) = _projects.Find(reference);
+        var (entry, ambiguous) = _projects.FindNow(reference, ResolveRepo);
         // A key the registry no longer lists may still own items (or be forgotten later): accept a key that items carry.
         var key = entry?.Key ?? (Service.List().Any(i => i.Project == reference) ? reference : null);
         if (key is null)
