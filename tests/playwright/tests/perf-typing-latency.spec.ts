@@ -8,7 +8,8 @@
  *   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-typing-latency.spec.ts
  *
  * Each letter counts from its key until it is in its place on the screen, drawn ahead of the echo or by it. `product` is the window's own
- * measure of the same (input-latency.ts). They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
+ * measure of the same (input-latency.ts). `blinks`: frames in which a letter was gone
+ * again. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,34 +46,41 @@ async function typedIn(page: Page): Promise<Locator> {
  */
 async function watchLetters(page: Page): Promise<void> {
   await (await typedIn(page)).evaluate((el) => {
-    const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; buffer: { active: { baseY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
-    const letters = { took: [] as number[], lost: 0, next };
+    const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
+    const letters = { took: [] as number[], lost: 0, blinks: 0, next };
     let [typed, line] = ['', 0];
     let waiting: { typed: string; at: number }[] = [];
+    /** All that has been on the screen of this line: it stays there. */
+    let seen = '';
     function next() {
       letters.lost += waiting.length;
-      [typed, waiting] = ['', []];
+      [typed, waiting, seen] = ['', [], ''];
       line++;
     }
-    el.addEventListener('keydown', (e) => {
+    (el as HTMLElement).addEventListener('keydown', (e) => {
       if (e.key.length !== 1 || e.ctrlKey) return;
       typed += e.key;
       if (e.key !== ' ') waiting.push({ typed, at: performance.now() });
     }, true);
     function look() {
       requestAnimationFrame(look);
-      if (!waiting.length) return;
+      if (!waiting.length && !seen) return;
       const buffer = terminal.buffer.active;
       let row = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false) ?? '';
       const ahead = el.closest('.pty-container')?.parentElement?.querySelector('[data-testid="typing-at-cursor"] .line');
       if (ahead) {
         const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
-        const col = Math.round((ahead.getBoundingClientRect().left - screen.left) / (screen.width / terminal.cols));
-        row = row.slice(0, col) + [...ahead.querySelectorAll('i')].map((i) => i.textContent).join('');
+        const [box, height] = [ahead.getBoundingClientRect(), screen.height / terminal.rows];
+        const col = Math.round((box.left - screen.left) / (screen.width / terminal.cols));
+        // On another row it covers nothing of this one, and counts for nothing.
+        if (Math.round((box.top - screen.top) / height) === buffer.cursorY)
+          row = row.slice(0, col) + [...ahead.querySelectorAll('i')].map((i) => i.textContent).join('');
       }
+      if (seen && !row.includes(seen)) letters.blinks++;
       const now = performance.now();
       waiting = waiting.filter((w) => {
         if (!row.includes(w.typed)) return true;
+        seen = w.typed;
         if (line > 0) letters.took.push(now - w.at);
         return false;
       });
@@ -143,16 +151,16 @@ test.describe('typing on a slow link', () => {
           await page.keyboard.type(text, { delay: KEY_EVERY_MS });
           const shows = async () => (await readXtermContentIn((await typedIn(page)).locator('..'))).includes(text);
           await expect.poll(shows, { timeout: 30_000, message: 'the program shows the whole line, letter for letter' }).toBe(true);
+          await page.evaluate(() => (window as unknown as { __letters: { next(): void } }).__letters.next());
           await page.keyboard.press('Control+u');
           await expect.poll(shows, { timeout: 30_000 }).toBe(false);
-          await page.evaluate(() => (window as unknown as { __letters: { next(): void } }).__letters.next());
         }
-        const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number } }).__letters);
+        const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number; blinks: number } }).__letters);
         expect(seen.lost, 'letters that were never seen').toBe(0);
         const took = seen.took.sort((a, b) => a - b);
         expect(took.length).toBeGreaterThan(90);
         const of = (share: number) => Math.round(took[Math.ceil(took.length * share) - 1]);
-        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), product: await measured(page) };
+        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), blinks: seen.blinks, product: await measured(page) };
         const line = JSON.stringify({ label: process.env.BEAGLE_PERF_LABEL ?? '', roundTrip, lossPercent: percent, ...typing });
         console.log(`[typing-latency] ${line}`);
         fs.mkdirSync(path.dirname(REPORT), { recursive: true });

@@ -157,26 +157,54 @@ describe('typing queue', () => {
       const at = (col: number, before = '$ ') => ({ row: 0, col, left: 0, cols: 80, rows: 24, before, box: false });
       const answer = (through = last.seq, shows: TypedAnswer['shows'] = 'shown') =>
         queue.answered({ run: last.run, through, shows, place: 'shell' });
-      const show = (through: number, col: number, shows: TypedAnswer['shows'] = 'shown') =>
-        queue.shown({ run: last.run, through, shows, place: 'shell', at: shows === 'shown' ? at(col) : null });
+      let newest = 2;
+      const show = (through: number, col: number | null, shows: TypedAnswer['shows'] = 'shown') => {
+        newest = col ?? newest;
+        queue.shown({ run: last.run, through, shows, place: 'shell', at: shows === 'shown' && col !== null ? at(col) : null });
+      };
       queue.standsAt({ shows: 'shown', place: 'shell', at: at(2) });
       queue.type('a');
       now += ms;
       answer();
       show(1, 3);
-      const ahead = () => queue.ahead()?.text ?? null;
-      return { queue, at, answer, show, ahead, type: (keys: string) => { for (const k of keys) queue.type(k); }, seq: () => last.seq };
+      /** From the newest place on. */
+      const ahead = () => queue.ahead()?.from.find((f) => f.at.col === newest)?.text ?? null;
+      const later = (by: number) => { now += by; };
+      return { queue, at, answer, show, ahead, later, type: (keys: string) => { for (const k of keys) queue.type(k); }, seq: () => last.seq };
     }
 
     it('draws them at once, and lets go of each as the program shows it', () => {
       const t = far();
-      expect(t.queue.ahead()).toEqual({ text: '', all: true, at: t.at(3) });
+      t.later(1_000);
+      expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(3), text: '' }], all: true, passing: false });
       t.type('bcd');
-      expect(t.queue.ahead()).toEqual({ text: 'bcd', all: true, at: t.at(3) });
+      expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(3), text: 'bcd' }], all: true, passing: false });
       t.answer(2);
       expect(t.ahead()).toBe('bcd');
       t.show(2, 4);
-      expect(t.queue.ahead()).toEqual({ text: 'cd', all: true, at: t.at(4) });
+      // The window's screen may be behind that word, for a moment.
+      expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(4), text: 'cd' }, { at: t.at(3), text: 'bcd' }], all: true, passing: true });
+      t.later(1_000);
+      expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(4), text: 'cd' }], all: true, passing: false });
+    });
+
+    it('goes on from the last place while a suggestion stands behind the cursor', () => {
+      const t = far();
+      t.type('gi');
+      t.show(2, null);
+      t.later(5_000);
+      t.type('t');
+      expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(3), text: 'git' }], all: true, passing: false });
+    });
+
+    it('starts anew behind an Enter that was shown, and after a word on somebody else\'s key', () => {
+      const t = far();
+      t.type('b\r');
+      t.show(3, 2);
+      expect(t.queue.ahead()!.from).toEqual([{ at: t.at(2), text: '' }]);
+      t.type('c');
+      t.queue.shown({ run: 0, through: 0, shows: 'shown', place: 'shell', at: t.at(6, '$ xyz') });
+      expect(t.queue.ahead()!.from).toEqual([{ at: t.at(6, '$ xyz'), text: 'c' }]);
     });
 
     it('draws nothing on a quick link, and does not come and go where the two meet', () => {

@@ -112,7 +112,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       else aheads.delete(entry.processId);
     }
     const view = entry.queue.view();
-    if ((view.visible || view.state !== 'idle') && !timer) timer = setInterval(tick, TICK_MS);
+    if ((view.visible || view.state !== 'idle' || ahead?.passing) && !timer) timer = setInterval(tick, TICK_MS);
     if (!view.visible) {
       entry.said = '';
       if (views.has(entry.processId)) views.delete(entry.processId);
@@ -139,7 +139,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       const unshown = view.since !== null && deps.now() - view.since >= ASK_MS;
       if (deps.connected() && ((entry.away && view.state !== 'idle') || unshown) && deps.now() - entry.askedAt >= ASK_MS) void ask(entry);
       publish(entry);
-      if (view.visible || view.state !== 'idle') busy = true;
+      if (view.visible || view.state !== 'idle' || aheads.get(entry.processId)?.passing) busy = true;
       else if (!entry.block) forget(entry);
     }
     if (busy || !timer) return;

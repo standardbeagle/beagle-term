@@ -2,7 +2,7 @@
  * Where typed letters that their program has not shown yet are drawn over its screen, or nowhere when that is not certain
  * (TypingAtCursor.svelte). Pure.
  */
-import { lettersOf, type TypingPoint, type TypingQueueView } from './typing-queue';
+import { lettersOf, type TypingAhead, type TypingPoint, type TypingQueueView } from './typing-queue';
 
 export interface SpotLine { row: number; col: number; text: string }
 
@@ -32,6 +32,37 @@ export function rowOf(at: TypingPoint, rows: number, cols: number, rowText: (row
     found = row;
   }
   return found;
+}
+
+/** The window's own copy of the screen. */
+export interface ScreenNow { rows: number; cols: number; cursorRow: number; cursorCol: number; text(row: number, from: number, to: number): string }
+
+/**
+ * The letters typed ahead that the window's screen lacks, from the newest place it has reached; null when it has reached none of them.
+ * `all`: it lacks nothing else that was typed. They end where the row does: how a program goes on from there, only it knows.
+ */
+export function aheadSpot(ahead: TypingAhead, screen: ScreenNow): { line: SpotLine | null; all: boolean } | null {
+  for (const { at, text } of ahead.from) {
+    const fits = text.slice(0, Math.max(0, at.cols - at.col - (at.box ? at.left : 0)));
+    let row: number | null;
+    let there = 0;
+    if (at.box) {
+      row = rowOf(at, screen.rows, screen.cols, (r, col) => screen.text(r, 0, col));
+      if (row === null) continue;
+      const shown = screen.text(row, at.col, at.col + fits.length);
+      while (there < fits.length && shown[there] === fits[there]) there++;
+    } else {
+      // The shell writes at the terminal's own cursor. Whatever else moved it, these letters do not belong there.
+      row = screen.cursorRow;
+      there = screen.cursorCol - at.col;
+      if (at.rows !== screen.rows || at.cols !== screen.cols || there < 0 || there > fits.length) continue;
+      if (screen.text(row, 0, at.col).trimEnd() !== at.before.trimEnd()) continue;
+      if (screen.text(row, at.col, at.col + there) !== fits.slice(0, there)) continue;
+    }
+    const rest = fits.slice(there);
+    return { line: rest ? { row, col: at.col + there, text: rest } : null, all: ahead.all && fits === text };
+  }
+  return null;
 }
 
 /** The letters as the rows they take. More than fits below: the last of it, since that is what is being typed. */

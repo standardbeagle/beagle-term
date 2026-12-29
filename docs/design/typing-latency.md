@@ -121,6 +121,12 @@ On a link whose answers usually take 40 ms or more, the window draws each letter
 where the next letter goes (`process.typed`: `shows`, `at`), and it already drew letters that were late. After an Enter, a Tab or an arrow
 only a word said since then counts, so nothing typed behind it is drawn until then. Letters in front of such a key stay.
 
+The word that a letter was shown comes just before the output with the letter, or a round trip before it when that was lost on the way. So
+the queue keeps the last places the next letter went to and what was typed since each, and the window draws from the newest one its own
+screen has reached (`typing-spot.ts`, `aheadSpot`). In a shell that is where the terminal's cursor stands; anything else that moved it ends
+the drawing. Letters end at the edge of the row, since only the program knows how it goes on from there: the first letters of a new row
+wait for it. So does all typing while a prompt on the right stands in the row before the first letter.
+
 Nothing is drawn where the session server cannot say that typing is shown: while a program hides it, in full-screen programs, in a second
 `ssh` or a `tmux` inside the terminal, and with an older session server. An agent's message box counts as shown once it has shown a letter.
 The rule is the model `echo-prediction`.

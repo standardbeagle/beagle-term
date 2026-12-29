@@ -38,7 +38,7 @@ function terminalOf() {
   return {
     terminal: {
       element, rows: 24, cols: 80, options: { fontFamily: 'mono', fontSize: 12 },
-      buffer: { active: { baseY: 0, viewportY: 0, getLine: (row: number) => ({ translateToString: (_: boolean, from = 0, to = 80) => (row ? '' : line).padEnd(80).slice(from, to) }) } },
+      buffer: { active: { baseY: 0, viewportY: 0, cursorY: 0, get cursorX() { return line.length; }, getLine: (row: number) => ({ translateToString: (_: boolean, from = 0, to = 80) => (row ? '' : line).padEnd(80).slice(from, to) }) } },
       onRender: (f: () => void) => { listeners.add(f); return { dispose: () => listeners.delete(f) }; },
       onScroll: () => ({ dispose() {} })
     } as unknown as Terminal,
@@ -56,13 +56,12 @@ describe('letters drawn ahead of their program', () => {
   const allDrawn = vi.fn();
   const drawn = () => document.querySelector('[data-testid="typing-at-cursor"]')?.textContent?.trim() ?? null;
   const at = (col: number, before: string) => ({ row: 0, col, left: 0, cols: 80, rows: 24, before, box: false });
-  const ahead = (text: string, col: number, before: string, all = true) => {
-    say.take({ text, all, at: at(col, before) });
+  const ahead = (from: [text: string, before: string][], all = true) => {
+    say.take({ from: from.map(([text, before]) => ({ text, at: at(before.length, before) })), all, passing: from.length > 1 });
     flushSync();
   };
 
   beforeEach(() => {
-    vi.useFakeTimers();
     allDrawn.mockClear();
     say.take(null);
     t = terminalOf();
@@ -71,41 +70,38 @@ describe('letters drawn ahead of their program', () => {
   });
   afterEach(async () => {
     await unmount(mounted);
-    vi.useRealTimers();
   });
 
   it('are there at once, and stay until the terminal has them', () => {
-    ahead('ab', 2, '$ ');
+    ahead([['ab', '$ ']]);
     expect(drawn()).toBe('ab');
     expect(allDrawn).toHaveBeenCalled();
     // The word that `a` was shown comes before the output with it.
-    ahead('b', 3, '$ a');
+    ahead([['b', '$ a'], ['ab', '$ ']]);
     expect(drawn()).toBe('ab');
     t.draws('$ a');
     expect(drawn()).toBe('b');
-    ahead('', 4, '$ ab');
+    ahead([['', '$ ab'], ['b', '$ a']]);
     expect(drawn()).toBe('b');
     t.draws('$ ab');
     expect(drawn()).toBeNull();
   });
 
-  it('go at once when they may not be drawn, and soon where their place is not found again', () => {
-    ahead('ab', 2, '$ ');
+  it('go at once when they may not be drawn, are taken back, or have lost their place', () => {
+    ahead([['ab', '$ ']]);
     say.take(null);
     flushSync();
     expect(drawn()).toBeNull();
-
-    ahead('ab', 2, '$ ');
-    ahead('b', 3, '$ a');
+    ahead([['a', '$ ']]);
+    ahead([['', '$ ']]); // Backspace
+    expect(drawn()).toBeNull();
+    ahead([['ab', '$ ']]);
     t.draws('something else');
-    expect(drawn()).toBe('ab');
-    vi.advanceTimersByTime(100);
-    flushSync();
     expect(drawn()).toBeNull();
   });
 
   it('are not all that was typed while a key that acts is on its way', () => {
-    ahead('ab', 2, '$ ', false);
+    ahead([['ab', '$ ']], false);
     expect(drawn()).toBe('ab');
     expect(allDrawn).not.toHaveBeenCalled();
   });

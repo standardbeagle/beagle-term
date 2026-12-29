@@ -89,6 +89,9 @@ const SAID = /^(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[?>]?[\d;]
 const NOT_AHEAD = /[^\x08\x20-\x7f\u00a1-\u00ac\u00ae-\u02ff\u0370-\u0482\u048a-\u052f]/;
 /** More than this is no typing. */
 const MAX_AHEAD = 256;
+/** The screen follows the word on it at once, or a round trip later when it was lost on the way. */
+const PASSING_MS = 1_000;
+const FROMS_KEPT = 8;
 
 /** Nobody typed this: it is never counted, kept or sent again. */
 export const saidByTerminal = (data: string) => SAID.test(data);
@@ -151,8 +154,12 @@ export interface TypingQueueDeps {
   untilTaken?: boolean;
 }
 
-/** Letters to draw before their program shows them. `all`: nothing else is on its way. */
-export interface TypingAhead { text: string; all: boolean; at: TypingPoint | null }
+/**
+ * Letters to draw before their program shows them: `text` is all that was typed since the next letter went to `at`. The newest place comes
+ * first; an earlier one holds while the window's screen is behind the word on it. `all`: nothing else is on its way. `passing`: some of
+ * it ends with time.
+ */
+export interface TypingAhead { from: { at: TypingPoint; text: string }[]; all: boolean; passing: boolean }
 
 /** What was kept for a program that is over. `withheld`: some of it may have been hidden input and is not in `text`. */
 export interface LeftOver { text: string; withheld: boolean }
@@ -240,6 +247,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   const lateAfter = () => (took.length ? Math.min(MAX_SHOW_MS, Math.max(SHOW_MS, 2 * Math.min(...took))) : SHOW_MS);
   /** The usual answer takes long enough to be seen. */
   let slow = false;
+  /** Places the next letter went to, the newest last, and what the program has shown since each. */
+  let froms: { at: TypingPoint; typed: string; until: number }[] = [];
   let lingerUntil = 0;
 
   function put(pieces: Piece[], guard: string | null): boolean {
@@ -367,7 +376,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function stands(answer: { shows?: Shows; place?: string | null }) {
     const moved = place !== (answer.place ?? null);
     place = answer.place ?? null;
-    if (moved) ask(false);
+    if (moved) {
+      ask(false);
+      froms = [];
+    }
     if (answer.shows === 'hidden') return hides();
     const proven = answer.shows === 'shown' || answer.shows === 'box';
     // It says what the terminal shows after that key. One that acts and is not answered yet may change it.
@@ -383,6 +395,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The proof is over, by somebody else's key perhaps, and what is still on its way may have been typed after that. */
   function doubt(differs: boolean, awayToo = false) {
     shows = 'unknown';
+    froms = differs ? [] : froms.filter((f) => f.at.box);
     // An agent's box is lost for a moment whenever it is drawn in two parts.
     for (const p of [...pending(), ...asItWas, ...thrown]) if ((awayToo || !typedAway(p)) && (differs || !p.box)) p.open = false;
   }
@@ -397,6 +410,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
    * may have been lost meanwhile. What is there was typed at the old screen; what comes next needs a new proof.
    */
   function repainted(): void {
+    froms = [];
     if (shows !== 'hidden') shows = 'unknown';
   }
 
@@ -422,6 +436,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The program hides what is typed. What was typed before that was known may be its password. */
   function hides() {
     shows = 'hidden';
+    froms = [];
     refill();
     for (const p of [...pending(), ...asItWas]) [p.secret, p.open, p.asked] = [true, false, false];
     thrown = [];
@@ -438,14 +453,17 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The program has shown them so far. What stands behind it is late until the next word. */
   function shown(answer: TypedShown): void {
     // Another's key, or an old one of this page, says nothing about these. What typing shows now is so all the same.
+    let gone: Piece[] = [];
     if (answer.run === run) {
       numbered = true;
       shownThrough = Math.max(shownThrough, answer.through);
+      gone = [...taken, ...sent].filter((s) => s.seq <= shownThrough).flatMap((s) => s.pieces);
       arrived(shownThrough);
       taken = taken.filter((s) => s.seq > shownThrough);
-    }
+    } else froms = [];
     at = answer.at ?? null;
     stands(answer);
+    placed(gone);
     pump();
   }
 
@@ -512,7 +530,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   function newRun() {
-    [sent, taken] = [[], []];
+    [sent, taken, froms] = [[], [], []];
     run = ++runs;
     lastSeq = shownThrough = arrivedThrough = 0;
   }
@@ -604,7 +622,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       taken = taken.filter((s) => s.seq > shownThrough);
     }
     at = state.at ?? null;
+    froms = [];
     stands(state);
+    placed([]);
     pump();
   }
 
@@ -657,21 +677,41 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** It may be drawn: typed where the session server had said that it shows, and not taken back since. */
   const open = (p: Piece) => p.open && !p.secret && shows !== 'hidden';
 
+  /** The program has shown `gone`, and the next letter goes to `at`, as far as that is known. */
+  function placed(gone: Piece[]) {
+    if (gone.some((p) => starts(p) || !open(p))) froms = [];
+    const now = deps.now();
+    for (const f of froms) {
+      f.typed += textOf(gone);
+      // Its screen may not have come yet, though the word on it has.
+      if (at || f.at.box) f.until = Math.min(f.until, now + PASSING_MS);
+    }
+    if (at) froms.push({ at, typed: '', until: Infinity });
+    froms = froms.filter((f) => f.until > now && f.typed.length <= MAX_AHEAD).slice(-FROMS_KEPT);
+  }
+
   /**
    * What to draw before the program shows it, on a slow link ({@link SLOW_MS}): the letters up to the first key that does more than
-   * add or take back one. Empty: the program has shown them all. Null: nothing may be drawn, and what is drawn goes.
+   * add or take back one. Null: nothing may be drawn, and what is drawn goes.
    */
   function ahead(): TypingAhead | null {
     if (!slow || elsewhere || why || shows === 'hidden') return null;
     const all = pending();
-    if (!all.length) return { text: '', all: true, at };
-    if (!at || !open(all[0])) return null;
     const closed = all.findIndex((p) => !open(p));
     const typed = textOf(closed < 0 ? all : all.slice(0, closed));
-    const end = typed.search(NOT_AHEAD);
-    const { text, erased } = fold(end < 0 ? typed : typed.slice(0, end), '');
-    // A Backspace into what the program shows: only the program can take that away.
-    return erased || text.length > MAX_AHEAD ? null : { text, all: closed < 0 && end < 0, at };
+    let every = closed < 0;
+    const from: TypingAhead['from'] = [];
+    const now = deps.now();
+    froms = froms.filter((f) => f.until > now);
+    for (const f of froms.toReversed()) {
+      const keys = f.typed + typed;
+      const end = keys.search(NOT_AHEAD);
+      if (end >= 0) every = false;
+      const { text, erased } = fold(end < 0 ? keys : keys.slice(0, end), '');
+      // A Backspace into what the program shows: only the program can take that away.
+      if (!erased && text.length <= MAX_AHEAD) from.push({ at: f.at, text });
+    }
+    return from.length ? { from, all: every, passing: froms.some((f) => f.until < Infinity) } : null;
   }
 
   function view(): TypingQueueView {
