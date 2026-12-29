@@ -1,7 +1,7 @@
 # docs/
 
 Current, durable reference for BeagleTerm: architecture, API and protocol reference, feature and
-operating guides, the states of its lifecycles (`states/`, generated from the models that test them: `tman state-docs`),
+operating guides, what its words mean (`domain-dictionary.md`), the states of its lifecycles (`states/`, generated from the models that test them: `tman state-docs`),
 user-story catalogs (`stories/`), and the design records (`design/`). The
 documentation site (`site/`, Astro Starlight) renders this folder under https://dev.standardbeagle.com/beagle-term/docs/, except `design/`, `marketing/` and this README; the user guide is `site/src/content/docs/guide/`.
 

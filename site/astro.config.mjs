@@ -159,6 +159,7 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Introduction', link: '/docs/' },
+            'docs/domain-dictionary',
             { label: 'Getting started', collapsed: true, items: [{ autogenerate: { directory: '../docs/getting-started' } }] },
             { label: 'Features', collapsed: true, items: [{ autogenerate: { directory: '../docs/features' } }] },
             { label: 'States', collapsed: true, items: [{ autogenerate: { directory: '../docs/states' } }] },
