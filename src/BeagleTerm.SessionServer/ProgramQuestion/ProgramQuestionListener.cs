@@ -209,12 +209,18 @@ internal sealed class ProgramQuestionListener : IAsyncDisposable
         finally { gate.Release(); }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => CloseAsync(leaveFile: false);
+
+    /// <summary>Closes without touching the file at <see cref="Endpoint"/>: another server has the path by now.</summary>
+    internal ValueTask LeaveAsync() => CloseAsync(leaveFile: true);
+
+    private async ValueTask CloseAsync(bool leaveFile)
     {
         _cts.Cancel();
-        _socket?.Dispose();
+        if (leaveFile) SessionServer.AbandonListener(_socket);
+        else _socket?.Dispose();
         if (_accept is not null) { try { await _accept.WaitAsync(TimeSpan.FromSeconds(2)); } catch { } }
-        if (!OperatingSystem.IsWindows()) { try { File.Delete(Endpoint); } catch { } }
+        if (!leaveFile && !OperatingSystem.IsWindows()) { try { File.Delete(Endpoint); } catch { } }
         _cts.Dispose();
     }
 

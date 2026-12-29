@@ -45,7 +45,12 @@ public class CompressedOutputTests
                 while (await Client.ReadLineAsync() is { } line)
                 {
                     var request = JsonRpcProtocol.TryParseRequest(line)!;
-                    if (!olderServer) Client.TakeOutputCodec(request);
+                    if (request.Method == OutputTurns.ReceivedMethod) { Client.HeardReceived(request); continue; }
+                    if (!olderServer)
+                    {
+                        Client.TakeOutputCodec(request);
+                        await Client.OfferTurnsAsync(request);
+                    }
                     await Client.WriteResponseAsync(request.Id, new { status = "ok" });
                 }
             });
@@ -145,6 +150,28 @@ public class CompressedOutputTests
         Assert.False(plain.CompressedSent);
         Assert.True(compressed.CompressedSent);
         Assert.True(compressed.Wire.Length * 4 < plain.Wire.Length, $"{compressed.Wire.Length} of {plain.Wire.Length} bytes");
+    }
+
+    /// <summary>One byte counted by one side only would in time leave the link full for good, or never full (<see cref="OutputTurns"/>).</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task BothSidesCountTheSameBytes(bool fastPath, bool compressed)
+    {
+        await using var link = new Link(new() { Setting = () => compressed }, fastPath);
+        await link.Health();
+        var pump = Pump("p-é");
+        pump.BindInitial(link.Client);
+        for (var i = 0; i < 30; i++) await Say(pump, Redraw(i));
+        await link.Client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("test.note", new { text = "é, and no output" }), CancellationToken.None);
+        await link.Hear(31);
+        await link.Health();
+        Assert.Equal(compressed, link.CompressedSent);
+        var turns = Assert.IsType<OutputTurns>(link.Client.Turns);
+        using var hang = new CancellationTokenSource(TestTimeouts.Hang);
+        while (turns.OnItsWay != 0) await Task.Delay(5, hang.Token);
     }
 
     [Fact]

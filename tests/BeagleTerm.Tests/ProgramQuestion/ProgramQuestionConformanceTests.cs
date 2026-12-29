@@ -764,4 +764,23 @@ public sealed class ProgramQuestionListenerTests
         await closed.Task.WaitAsync(TestTimeouts.Hang);
         Assert.Equal("owner-gone", RoundState.Of(posts.Store.List(filter: p => p.Round is not null).Single()));
     }
+
+    /// <summary>A server that takes long to end closes this beside the next server, which has bound the path by then.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Closed_ItDeletesItsPath_UnlessThatIsAnotherServersByNow(bool another)
+    {
+        if (OperatingSystem.IsWindows()) return; // a pipe leaves no file
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var dir = ShortSocketDir.Create("pql");
+        var posts = new PostRpcHandler(new PostStore(null, time), new ProjectRpcHandler(new ProjectRegistry(null, time, home: dir.File("home"))));
+        using var pq = new ProgramQuestionService(posts, time);
+        var listener = new ProgramQuestionListener(pq, dir.File("pq.sock"));
+        await listener.StartAsync(CancellationToken.None);
+
+        await (another ? listener.LeaveAsync() : listener.DisposeAsync());
+
+        Assert.Equal(another, File.Exists(dir.File("pq.sock")));
+    }
 }

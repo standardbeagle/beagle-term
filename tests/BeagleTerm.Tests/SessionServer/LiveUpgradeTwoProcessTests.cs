@@ -184,6 +184,52 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
     }
 
     /// <summary>
+    /// Terminals that ignore the hangup hold the teardown for seconds each, and whoever sent the stop signal may never send
+    /// another: the daemon ends anyway (<see cref="StopSignals"/>).
+    /// </summary>
+    [SkippableFact]
+    public async Task AStopSignal_EndsTheDaemon_AlsoWhenItsTerminalsIgnoreTheHangup()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "signals are sent with kill");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var dir in new[] { "home", "tmp" }) _root.CreateSubdirectory(dir);
+        Directory.CreateDirectory(_runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var log = Path.Combine(_root.FullName, "server.log");
+        var pidFiles = Enumerable.Range(0, 3).Select(i => Path.Combine(_root.FullName, $"stubborn-{i}")).ToArray();
+
+        using var daemon = Start("--daemon");
+        try
+        {
+            await using (var client = await ConnectAsync(daemon))
+            {
+                var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                foreach (var file in pidFiles)
+                    LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+                    {
+                        sessionManagerId = smId, command = "/bin/bash", cols = 80, rows = 24,
+                        args = new[] { "-c", $"trap '' HUP; echo $$ > '{file}.new'; mv '{file}.new' '{file}'; while :; do sleep 0.2; done" },
+                    }), "process.spawn");
+                await UntilAsync(() => Task.FromResult(pidFiles.All(File.Exists) && File.ReadAllText(log).Contains(StopSignals.ReadyLine)),
+                    "the terminals to run and the daemon to handle signals");
+            }
+
+            using (var kill = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("kill"), ["-TERM", daemon.Id.ToString()]) { WorkingDirectory = AppContext.BaseDirectory })!)
+                await kill.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            await daemon.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal(0, daemon.ExitCode);
+            Assert.Contains("stop signal: the teardown is not done", await File.ReadAllTextAsync(log));
+        }
+        finally
+        {
+            Stop(daemon.Id);
+            foreach (var file in pidFiles.Where(File.Exists)) Stop(int.Parse(await File.ReadAllTextAsync(file)));
+        }
+    }
+
+    /// <summary>
     /// An idle <c>/claude</c> chat, which ends with the daemon (no PTY host here), does not stand in the way of an upgrade and is
     /// there for its window to resume, also when its init line lists more tools than one buffer holds.
     /// </summary>

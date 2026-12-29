@@ -6,7 +6,8 @@ namespace BeagleTerm.SessionServer;
 /// More on its way would only stand in a buffer in front of the echo (docs/design/typing-latency.md).
 ///
 /// <para>As in BBR: the rate is the best of the last round trips, the delay the shortest of the last seconds. It begins by doubling until the
-/// rate stops growing or a queue stands. Because the queue it allows would in time count as delay, it lets the queue run empty once in
+/// rate stops growing or a queue stands, and only a round trip in which the link was full says so. After that, a full round trip in which no
+/// queue stood shows that the link carries more, and the next may have <see cref="More"/> times as much. Because the queue it allows would in time count as delay, it lets the queue run empty once in
 /// <see cref="DelayFor"/>. Not thread-safe: its owner's lock guards it.</para>
 /// </summary>
 internal sealed class LinkWindow(TimeProvider clock)
@@ -16,6 +17,7 @@ internal sealed class LinkWindow(TimeProvider clock)
     /// <summary>Always allowed: two lines of a busy terminal.</summary>
     internal const long Least = 16 * 1024;
     private const int RateRounds = 10;
+    private const double More = 1.25;
 
     private readonly record struct Sent(long Through, long At, long ReceivedThen, long ReceivedAt, long ReceivedWasSentAt, bool LinkWasFull);
 
@@ -27,7 +29,7 @@ internal sealed class LinkWindow(TimeProvider clock)
     private long _round, _roundEndsAt;
     private double _delay = double.PositiveInfinity; // seconds
     private long _delayAt;
-    private bool _starting = true, _emptying, _wasFull;
+    private bool _starting = true, _emptying, _wasFull, _roundWasFull, _carriesMore;
     private double _grownTo;
     /// <summary>The shortest delay of this round: longer than the shortest of all, a queue stands.</summary>
     private double _roundDelay = double.PositiveInfinity;
@@ -52,7 +54,7 @@ internal sealed class LinkWindow(TimeProvider clock)
             var rate = _rates.Max();
             if (rate <= 0) return Least * 2;
             if (_emptying) return Math.Max(Least / 4, (long)(rate * _delay / 2));
-            return Math.Max(Least, (long)(rate * (_starting ? 2 * _delay : _delay) + rate * Queue.TotalSeconds));
+            return Math.Max(Least, (long)(rate * ((_starting ? 2 : _carriesMore ? More : 1) * _delay + Queue.TotalSeconds)));
         }
     }
 
@@ -62,6 +64,7 @@ internal sealed class LinkWindow(TimeProvider clock)
         if (OnItsWay == 0) _receivedAt = _receivedWasSentAt = now; // a pause is no slow link
         _sent += bytes;
         _onItsWay.Enqueue(new(_sent, now, _received, _receivedAt, _receivedWasSentAt, _wasFull));
+        _roundWasFull |= _wasFull;
         _wasFull = false;
     }
 
@@ -98,12 +101,15 @@ internal sealed class LinkWindow(TimeProvider clock)
     private void EndRound(long now)
     {
         var best = _rates.Max();
-        if (_starting)
+        // Little to send says nothing about what the link carries.
+        if (_starting && _roundWasFull)
         {
             if (!double.IsPositiveInfinity(_roundDelay) && _roundDelay > _delay + Queue.TotalSeconds) _starting = false;
             else if (best > _grownTo * 1.25) (_grownTo, _roundsWithoutGrowth) = (best, 0);
             else if (++_roundsWithoutGrowth >= 3) _starting = false;
         }
+        _carriesMore = _roundWasFull && !_emptying && _roundDelay < _delay + Queue.TotalSeconds / 2;
+        _roundWasFull = false;
         _emptying = !_emptying && clock.GetElapsedTime(_delayAt, now) > DelayFor;
         _roundEndsAt = _sent;
         _roundDelay = double.PositiveInfinity;

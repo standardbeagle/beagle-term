@@ -235,18 +235,31 @@ internal sealed partial class BacklogService
     internal static bool IsOurs(string branch) => branch.StartsWith("bl/", StringComparison.Ordinal) || GitBacklogWorktrees.IsThreadBranch(branch);
 
     /// <summary>Not one an item is being started on: its agent has done nothing yet, which is not the same as merged.</summary>
-    private bool MayGo(BranchFacts facts) => IsOurs(facts.Name) && !_store.List().Any(i => i.IsActive && i.Worktree?.Branch == facts.Name);
+    private bool MayGo(BranchFacts facts) => IsOurs(facts.Name) && !_store.List().Any(i => i.IsActive && (i.Worktree?.Branch == facts.Name || BacklogBranchName.IsFor(facts.Name, i.Id)));
 
     /// <summary>Whether it is one of these branches, or what only the remote's copy of one holds.</summary>
-    private static bool IsOneOf(IReadOnlySet<string> names, BranchFacts facts) => names.Contains(facts.Name) || names.Contains(BranchLedger.NameThere(facts));
+    private static bool IsOneOf(Func<string, bool> isOwn, BranchFacts facts) => isOwn(facts.Name) || isOwn(BranchLedger.NameThere(facts));
 
     private static IReadOnlyList<string> WithLeftovers(IReadOnlyList<string>? names, ProjectBranches now) =>
         [.. (names ?? []).Union(now.Leftovers.Select(b => b.Facts.Name), StringComparer.Ordinal)];
 
-    /// <summary>Every branch an item's agents worked on here, those of its earlier starts too.</summary>
-    private HashSet<string> OwnBranches(BacklogItem item) =>
-        BranchesOf(item).Concat(item.BranchTips?.Keys ?? []).Concat((item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch)).Append(item.Worktree?.Branch).Append(item.Settles?.Branch)
-            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+    /// <summary>
+    /// The one rule for which branches are an item's own: those BeagleTerm gave it, those its agents worked on (its earlier starts too), and those
+    /// named for it, wherever they were made. One named for another item is that one's, whoever had a look at it; one that is none of these has
+    /// no known owner, and is nobody's here.
+    /// </summary>
+    /// <param name="made">What git says was committed in its own folder, when somebody asked.</param>
+    private Func<string, bool> Owns(BacklogItem item, IEnumerable<string>? made = null)
+    {
+        var given = (item.KeptWorktrees ?? []).Select(k => k.Worktree.Branch).Append(item.Worktree?.Branch).Append(item.Settles?.Branch).OfType<string>();
+        var own = SeenOn(item).Concat(made ?? []).Where(b => MayBeOwn(item, b)).Concat(given).ToHashSet(StringComparer.Ordinal);
+        return branch => own.Contains(branch) || BacklogBranchName.IsFor(branch, item.Id);
+    }
+
+    /// <summary>Not when it is named for another item, unless this one was sent, or asked, to settle that very branch.</summary>
+    private static bool MayBeOwn(BacklogItem item, string branch) => !BacklogBranchName.IsForAnother(branch, item.Id)
+        || item.Settles?.Branch == branch || item.ToSettle?.Contains(branch) == true
+        || item.AskedToSettle?.Any(a => a.StartsWith(branch + " ", StringComparison.Ordinal)) == true;
 
     /// <summary>
     /// What became of an ended item's work, on the item: a plan has it watched already (<see cref="WatchAsync"/>), one without a plan learns it
@@ -255,10 +268,10 @@ internal sealed partial class BacklogService
     private void Record(BacklogItem item, ProjectBranches now, IReadOnlySet<string> given)
     {
         if (item.IsActive || item.Worktree is not { } worktree) return;
-        var own = OwnBranches(item);
+        var own = Owns(item);
         var left = now.NotOnMain.Any(b => IsOneOf(own, b.Facts));
         var there = Directory.Exists(worktree.Path);
-        var gaveUp = own.Overlaps(given);
+        var gaveUp = given.Any(own);
         Touch(item.Id, i =>
         {
             if (i.IsActive || i.Worktree != worktree) return i;
@@ -292,8 +305,8 @@ internal sealed partial class BacklogService
         foreach (var group in items.Select(i => (Item: i, Checkout: (i.Worktree ?? i.KeptWorktrees?.FirstOrDefault()?.Worktree)?.Checkout ?? (i.Settles is null ? null : ProjectRoot(i.Project))))
                      .Where(i => i.Checkout is not null).GroupBy(i => i.Checkout!, i => i.Item, StringComparer.Ordinal))
         {
-            var branches = group.ToDictionary(i => i.Id, OwnBranches, StringComparer.Ordinal);
-            var (found, problem) = await ledger.LeftAsync(group.Key, branches.Values.SelectMany(b => b).ToHashSet(StringComparer.Ordinal), ct).ConfigureAwait(false);
+            var branches = group.ToDictionary(i => i.Id, i => Owns(i), StringComparer.Ordinal);
+            var (found, problem) = await ledger.LeftAsync(group.Key, b => branches.Values.Any(own => own(b)), ct).ConfigureAwait(false);
             foreach (var (id, own) in branches)
                 if (problem is not null) left[id] = "Whether its work is on main can't be told: " + problem;
                 else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f);
@@ -317,7 +330,7 @@ internal sealed partial class BacklogService
             await AskToSettleAsync(item, pid, now, ask, ct).ConfigureAwait(false);
             return;
         }
-        var own = OwnBranches(item);
+        var own = Owns(item);
         var work = now.NotOnMain.FirstOrDefault(b => IsOneOf(own, b.Facts) && b.Request is not { State: "open" });
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
         // On record first: asked twice is worse than, after a crash, once by the next look at the branch.
@@ -331,7 +344,7 @@ internal sealed partial class BacklogService
     /// <summary>What it left on its own branches counts with those left over: that keeps the project from new work just the same.</summary>
     private async Task AskToSettleAsync(BacklogItem item, string pid, ProjectBranches now, Func<string, string, CancellationToken, Task<bool>> ask, CancellationToken ct)
     {
-        var own = OwnBranches(item);
+        var own = Owns(item);
         var left = now.NotOnMain.Where(b => b.Standing == BranchStanding.Leftover || IsOneOf(own, b.Facts) && b.Request is not { State: "open" }).Select(b => b.Facts).ToList();
         var asked = item.AskedToSettle ?? [];
         if (left.All(f => asked.Contains(At(f)))) return;

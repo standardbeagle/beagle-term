@@ -69,7 +69,7 @@ public class TypingLatencyProbe(ITestOutputHelper output)
                 else owed[-down.Key - 1] -= 4095;
                 toServer.Enqueue((now + roundTrip / 2, down.Bytes, -1));
             }
-            if (echoes.Count > 0 && (echo ??= turns.Take("typed")).IsCompleted)
+            if (echoes.Count > 0 && (echo ??= turns.Take("typed", EchoLine)).IsCompleted)
             {
                 Write(EchoLine, echoes.Dequeue());
                 if (echo.Result) turns.Written();
@@ -78,7 +78,7 @@ public class TypingLatencyProbe(ITestOutputHelper output)
             for (var t = 0; t < 4; t++)
             {
                 // At most a few lines in one tick: what a program can write in it.
-                for (var i = 0; i < 4 && owed[t] < 512 * 1024 && (waiting[t] ??= turns.Take($"log{t}")).IsCompleted; i++)
+                for (var i = 0; i < 4 && owed[t] < 512 * 1024 && (waiting[t] ??= turns.Take($"log{t}", 4095)).IsCompleted; i++)
                 {
                     var inTurn = waiting[t]!.Result;
                     waiting[t] = null;
@@ -124,29 +124,144 @@ public class TypingLatencyProbe(ITestOutputHelper output)
         Assert.True(turns.UsedShare > 0.8, $"only {turns.UsedShare:P0} of the link used");
     }
 
+    /// <summary>What each of <paramref name="terminals"/> brings through in each second, as a share of the link at full speed.</summary>
+    private static List<double[]> Flood(double roundTrip, string[] terminals, int seconds, double quiet = 0, Func<double, double>? speed = null,
+        string? typedIn = null, double keyEvery = double.PositiveInfinity)
+    {
+        var clock = new FakeTimeProvider();
+        var turns = new OutputTurns(clock);
+        turns.Start();
+        double now = 0, lineFreeAt = 0, small = 0, key = 0;
+        var toWindow = new Queue<(double At, int Bytes, int Terminal)>();
+        var toServer = new Queue<(double At, int Bytes)>();
+        var waiting = new Task<bool>?[terminals.Length];
+        var shares = Enumerable.Range(0, seconds).Select(_ => new double[terminals.Length]).ToList();
+        void Write(int bytes, int terminal)
+        {
+            turns.Sending(bytes);
+            lineFreeAt = Math.Max(now, lineFreeAt) + bytes / (BytesPerMs * (speed?.Invoke(now) ?? 1));
+            toWindow.Enqueue((lineFreeAt + roundTrip / 2, bytes, terminal));
+        }
+        for (; now < seconds * 1000; now += Tick, clock.Advance(TimeSpan.FromMilliseconds(Tick)))
+        {
+            while (toServer.TryPeek(out var up) && up.At <= now) turns.Received(toServer.Dequeue().Bytes);
+            while (toWindow.TryPeek(out var down) && down.At <= now)
+            {
+                toWindow.Dequeue();
+                if (down.Terminal >= 0) shares[(int)(now / 1000)][down.Terminal] += down.Bytes / (1000 * BytesPerMs);
+                toServer.Enqueue((now + roundTrip / 2, down.Bytes));
+            }
+            if (typedIn is not null && now >= key)
+            {
+                turns.TypedIn(typedIn);
+                key = now + keyEvery;
+            }
+            if (now < quiet)
+            {
+                if (now >= small) { Write(300, -1); small = now + 100; } // replies to requests
+                continue;
+            }
+            for (var t = 0; t < terminals.Length; t++)
+                for (var i = 0; i < 4 && (waiting[t] ??= turns.Take(terminals[t], 4095)).IsCompleted; i++)
+                {
+                    var inTurn = waiting[t]!.Result;
+                    waiting[t] = null;
+                    Write(Line, t);
+                    if (inTurn) turns.Written();
+                }
+        }
+        return shares;
+    }
+
+    private string Shown(List<double[]> shares) => string.Join(' ', shares.Select(s => string.Join('+', s.Select(one => $"{one:P0}"))));
+
+    [Theory]
+    [InlineData(5, double.PositiveInfinity)]
+    [InlineData(300, double.PositiveInfinity)]
+    [InlineData(5, 100)] // and somebody types in it all the while
+    [InlineData(300, 100)]
+    public void ATerminalThatIsTypedInAndNeverStopsWriting_LeavesTheOthersTheirTurns(double roundTrip, double keyEvery)
+    {
+        var shares = Flood(roundTrip, ["typed", "a", "b"], 15, typedIn: "typed", keyEvery: keyEvery);
+        output.WriteLine($"{roundTrip} ms, a key every {keyEvery} ms: {Shown(shares)}");
+        foreach (var second in shares.Skip(3))
+        {
+            Assert.True(second[1] > 0.2 && second[2] > 0.2, $"the others got {second[1]:P0} and {second[2]:P0}");
+            Assert.True(second[0] > 0.2);
+        }
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(150)]
+    [InlineData(300)]
+    public void AfterAQuietStart_AFloodHasTheLinkWithinSeconds(double roundTrip)
+    {
+        var shares = Flood(roundTrip, ["a"], 14, quiet: 6000);
+        output.WriteLine($"{roundTrip} ms: {Shown(shares)}");
+        Assert.All(shares.Skip(9), second => Assert.True(second[0] > 0.7, $"{second[0]:P0} of the link used"));
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(300)]
+    public void ALinkThatWasSlowForAWhile_IsUsedAgainWithinSeconds(double roundTrip)
+    {
+        var shares = Flood(roundTrip, ["a"], 36, speed: now => now is > 5000 and < 20_000 ? 0.1 : 1);
+        output.WriteLine($"{roundTrip} ms: {Shown(shares)}");
+        Assert.All(shares.Skip(29), second => Assert.True(second[0] > 0.7, $"{second[0]:P0} of the link used"));
+    }
+
     [Fact]
     public void AWindowThatNeverSaysWhatItReceived_IsNotWaitedFor()
     {
         var turns = new OutputTurns(new FakeTimeProvider());
         for (var i = 0; i < 1000; i++)
         {
-            Assert.True(turns.Take("log").IsCompletedSuccessfully);
+            Assert.True(turns.Take("log", 4095).IsCompletedSuccessfully);
             turns.Sending(64 * 1024);
         }
     }
 
     [Fact]
-    public async Task AWindowThatFallsSilent_IsNotWaitedForAgain()
+    public async Task AWindowThatFallsSilent_IsNotWaitedFor_UntilItSpeaksAgain()
     {
         var clock = new FakeTimeProvider();
         var turns = new OutputTurns(clock);
         turns.Start();
-        while (turns.Take("log") is var turn && turn.IsCompleted) { turns.Sending(8192); turns.Written(); }
-        var held = turns.Take("other");
+        while (turns.Take("log", 4095) is var turn && turn.IsCompleted) { turns.Sending(8192); turns.Written(); }
+        var held = turns.Take("other", 4095);
         Assert.False(held.IsCompleted);
         clock.Advance(OutputTurns.SilenceLimit);
         await held.WaitAsync(TestTimeouts.Hang);
-        Assert.True(turns.Take("log").IsCompletedSuccessfully);
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.True(turns.Take("log", 4095).IsCompletedSuccessfully);
+            turns.Sending(8192);
+        }
+
+        // It speaks again: what was written meanwhile is counted, so the link is full.
+        turns.Received(8192);
+        Assert.False(turns.Take("log", 4095).IsCompleted);
+        turns.Received(turns.OnItsWay);
+        Assert.Equal(0, turns.Waiting);
+    }
+
+    [Fact]
+    public async Task AReaderThatIsToEnd_WaitsForNoTurn()
+    {
+        var turns = new OutputTurns(new FakeTimeProvider());
+        turns.Start();
+        turns.Sending(1024 * 1024);
+        using var stop = new CancellationTokenSource();
+        var held = turns.TakeAsync("log", 4095, stop.Token);
+        var other = turns.TakeAsync("other", 4095, default);
+        Assert.False(held.IsCompleted);
+        await stop.CancelAsync();
+        Assert.False(await held.WaitAsync(TestTimeouts.Hang));
+        Assert.False(await turns.TakeAsync("log", 4095, stop.Token).WaitAsync(TestTimeouts.Hang));
+        Assert.False(other.IsCompleted);
+        Assert.Equal(1, turns.Waiting);
     }
 
     [Fact]
@@ -154,16 +269,16 @@ public class TypingLatencyProbe(ITestOutputHelper output)
     {
         var turns = new OutputTurns(new FakeTimeProvider());
         turns.Start();
-        Assert.True(turns.Take("log").IsCompleted);
+        Assert.True(turns.Take("log", 4095).IsCompleted);
         turns.Sending(33 * 1024); // more than fits before the link is known
         turns.Written();
-        var log = turns.Take("log");
-        var shell = turns.Take("shell");
+        var log = turns.Take("log", 4095);
+        var shell = turns.Take("shell", 100);
         Assert.False(log.IsCompleted);
         Assert.False(shell.IsCompleted);
         turns.TypedIn("shell");
         Assert.False(await shell.WaitAsync(TestTimeouts.Hang));
-        Assert.True(turns.Take("shell").IsCompleted);
+        Assert.True(turns.Take("shell", 100).IsCompleted);
         Assert.False(log.IsCompleted);
         turns.End();
         await log.WaitAsync(TestTimeouts.Hang);
