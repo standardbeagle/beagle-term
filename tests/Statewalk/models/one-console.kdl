@@ -1,0 +1,116 @@
+// A desktop has one console, its CLI (docs/features/cli.md). An older build could leave further command windows on
+// a desktop: shells with an entry, a history and a queue of their own. The daemon carries them into the CLI when it
+// loads its desktops: the row and its session stay, the shell becomes the CLI's on its machine, and the commands
+// waiting in it join the CLI's one order. A machine the CLI has a shell on keeps that shell; the carried one is a
+// spare, kept with its session until a window has merged it and says so by name (desktop.forgetSpareShell). A shell
+// added later, by any client, joins the CLI the same way.
+//
+// One desktop with its CLI on this computer. `same` is a second shell on this computer, `far` one on another machine,
+// and `line` a command accepted in `same`'s window by the older build. Seen through desktop.list (each row's role),
+// the CLI's own settings and desktop.consoleRead; before the daemon starts, in the file.
+//
+// Not modelled: what ends the spare's session (sm.mergeShell ends it only when nothing runs in it: MergeShellTests),
+// moves between desktops (refused for every shell of a console: CliConsoleTests), and the window's own half, which
+// asks for a machine of the CLI instead of a second tab (console-add.test.ts).
+model "one-console"
+fixture "older-desktop-with-a-console"
+
+actor "user" role="user"
+
+machine "Daemon" {
+    state "Stopped" initial=#true observe="not started yet: the file is as an older build left it"
+    state "Up" observe="desktop.list answers"
+    instance "daemon"
+
+    action "start" description="this build's daemon loads the desktops, and carries every further command window into the CLI" {
+        move from="Stopped" to="Up" {
+            effect machine="SameShell" from="Window" to="Spare"
+            effect machine="FarShell" from="Window" to="Machine"
+            effect machine="Line" from="Held" to="Queued"
+        }
+        move from="Up" to="Up"
+        roles "user"
+    }
+}
+
+machine "SameShell" {
+    state "Absent" initial=#true observe="no row with its id"
+    state "Window" observe="its row, a command window beside the CLI"
+    state "Spare" observe="its row with role machine-shell, under a closed machine of the CLI that names it"
+    state "Gone" observe="no row: forgotten by name"
+    instance "same"
+
+    action "openInOlderBuild" description="an older build adds a second shell on the CLI's own machine" {
+        move from="Absent" to="Window"
+        move from="Window" to="Window"
+        roles "user"
+        requires "daemon is Stopped" bound=#true
+    }
+    action "add" description="desktop.addProcess with a shell on the CLI's own machine; a repeat changes nothing" {
+        move from="Absent" to="Spare"
+        move from="Gone" to="Spare"
+        move from="Spare" to="Spare"
+        roles "user"
+        requires "daemon is Up" bound=#true
+    }
+    action "forget" description="desktop.forgetSpareShell: the window merged it; a repeat changes nothing" {
+        move from="Spare" to="Gone"
+        move from="Gone" to="Gone"
+        move from="Absent" to="Absent"
+        roles "user"
+        requires "daemon is Up" bound=#true
+    }
+}
+
+machine "FarShell" {
+    state "Absent" initial=#true observe="no row with its id"
+    state "Window" observe="its row, a command window beside the CLI"
+    state "Machine" observe="its row with role machine-shell, under an open machine of the CLI that names it"
+    instance "far"
+
+    action "openInOlderBuild" description="an older build adds a shell on another machine" {
+        move from="Absent" to="Window"
+        move from="Window" to="Window"
+        roles "user"
+        requires "daemon is Stopped" bound=#true
+    }
+    action "add" description="desktop.addProcess with a shell on another machine; a repeat changes nothing" {
+        move from="Absent" to="Machine"
+        move from="Machine" to="Machine"
+        roles "user"
+        requires "daemon is Up" bound=#true
+    }
+    action "forget" description="desktop.forgetSpareShell on the CLI's shell of an open machine" {
+        move from="Absent" to="Absent"
+        roles "user"
+        requires "daemon is Up" bound=#true
+        refusal "not-spare" from="Machine" reason="state" text="That shell is not a spare"
+    }
+}
+
+machine "Line" {
+    state "None" initial=#true observe="no order has it"
+    state "Held" observe="waiting in the second window's order"
+    state "Queued" observe="waiting in the CLI's order, on a machine the CLI has open"
+    instance "line"
+
+    action "acceptInOlderBuild" description="a command is accepted in the second window, and has not run when the older daemon stops" {
+        move from="None" to="Held"
+        move from="Held" to="Held"
+        roles "user"
+        requires "daemon is Stopped and same is Window" bound=#true
+    }
+}
+
+invariant "one-command-window" "daemon is Up => (not (same is Window) and not (far is Window))"
+invariant "no-command-left-behind" "daemon is Up => not (line is Held)"
+
+variant "unprotected" expect="one-command-window" description="the daemon loads the desktops as the older build left them" {
+    add "Daemon" {
+        action "startAsStored" description="the same start, without the carry-over" {
+            move from="Stopped" to="Up"
+            roles "user"
+            requires "daemon is Stopped" bound=#true
+        }
+    }
+}
