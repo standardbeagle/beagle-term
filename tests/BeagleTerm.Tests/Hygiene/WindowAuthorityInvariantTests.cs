@@ -219,6 +219,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "process.input: which of the program's questions a terminal's own reply answers; it only holds back a second reply, never a key"),
         [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =
             (Needs.Any, "process.input / process.takeUnread: gives a terminal block back what that same block typed and nothing read; a phone types too"),
+        [Ss + "ProcessRpcHandler.Unplaced.cs::if (TryGetOwnerClient(id, out var owner) && (owner.IsWindow || owner.IsReturningWindow))"] =
+            (Needs.Any, "process.unplaced: only how long a window, the phone's too, has to record its new terminal before it is listed; it allows nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
         [Ss + "Fleet/SpawnAdmission.cs::caller.IsWindow"] =
