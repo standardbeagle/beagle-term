@@ -25,15 +25,28 @@ internal sealed class BacklogWaitWatch
 
     private readonly HostUse _beside = new();
     private readonly ConcurrentDictionary<string, (string? What, IReadOnlyList<int> Commands, DateTime At)> _waited = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (IReadOnlyList<int> Commands, long Used, DateTime At, bool Works)> _uses = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<int, CommandUse>> _uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IReadOnlyList<int>> _letGo = new(StringComparer.Ordinal);
     private volatile IReadOnlyList<KnownWait> _known = BacklogWaitRule.Everywhere;
 
     /// <summary>Adds waits a component of this server knows. Called as the server starts.</summary>
     internal void Add(params IEnumerable<KnownWait> waits) => _known = [.. _known, .. waits];
 
+    /// <summary>What a command had used at a look, and whether it was more than asking takes.</summary>
+    private readonly record struct CommandUse(long Used, DateTime At, bool Works, IReadOnlyList<(int Pid, long Used)> Awaited);
+
     /// <summary>Test seam: the terminal a process was started in, from its environment; null: none, or it cannot be read.</summary>
-    internal Func<int, string?> TerminalOf { get; init; } = pid => ClaudeTerminalToChat.EnvironmentOf(pid).GetValueOrDefault(SessionManagerInstance.ProcessIdEnvVar);
+    internal Func<int, string?> TerminalOf { get; init; } = ReadTerminal;
+
+    private static string? ReadTerminal(int pid)
+    {
+        try
+        {
+            return Leftovers.LinuxLeftoverHost.ReadEnv($"/proc/{pid}/environ", [SessionManagerInstance.ProcessIdEnvVar])
+                .GetValueOrDefault(SessionManagerInstance.ProcessIdEnvVar);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     /// <summary>What the agent only waits for, or null: it works, or that is not known.</summary>
     /// <param name="terminals">Its terminal, then each terminal it started, with the process in it.</param>
@@ -58,20 +71,20 @@ internal sealed class BacklogWaitWatch
         _letGo[id] = letGo;
         List<int> beside = [.. read.SelectMany(r => r.Helpers), .. letGo];
         var idle = _beside.QuietSince(id, () => BacklogWaitRule.CpuOf(beside, table) is { } t ? Time(t) : null, now) is not null || beside.Count == 0;
+        var commands = read.SelectMany(r => r.Commands).ToList();
+        var works = WorksBetweenWaits(id, commands, now);
         if (!mayWait)
         {
             _waited.TryRemove(id, out _);
-            _uses.TryRemove(id, out _);
             return null;
         }
-        var unknown = read.SelectMany(r => r.Unknown).ToList();
-        List<int> commands = [.. read.SelectMany(r => r.Waiting).Concat(unknown).Order()];
-        if (WorksBetweenWaits(id, commands, read.Sum(r => r.Used), now) || !idle) return null;
+        if (works || !idle) return null;
+        var unknown = commands.Where(c => !c.Waits).Select(c => c.Pid).ToList();
         // Each terminal it started has to wait too: one that only sits there is the older rule's to judge.
-        var restless = read.Skip(1).Any(r => r.Waiting.Count + r.Unknown.Count == 0);
+        var restless = read.Skip(1).Any(r => r.Commands.Count == 0);
         if (unknown.Count == 0 && !restless && (read.Select(r => r.What).FirstOrDefault(w => w is not null) ?? timer) is { } what)
         {
-            _waited[id] = (what, commands, now);
+            _waited[id] = (what, [.. commands.Select(c => c.Pid)], now);
             return what;
         }
         return unknown.Count > 0 && _waited.TryGetValue(id, out var was) && now - was.At <= PollGrace && unknown.All(was.Commands.Contains) ? was.What : null;
@@ -81,23 +94,37 @@ internal sealed class BacklogWaitWatch
     {
         _beside.Forget(id);
         _waited.TryRemove(id, out _);
-        _uses.TryRemove(id, out _);
+        lock (_gate) _uses.Remove(id);
         _letGo.TryRemove(id, out _);
     }
 
-    /// <summary>Whether the same commands used more of this host than asking does; once they did, until a look later they no longer do.</summary>
-    private bool WorksBetweenWaits(string id, IReadOnlyList<int> commands, long used, DateTime now)
+    /// <summary>
+    /// Whether one of the commands used more of this host than asking does; once it did, until a look later it no longer does. Measured while
+    /// the agent works too, and for each command by itself, as others come and go beside a loop.
+    /// </summary>
+    private bool WorksBetweenWaits(string id, IReadOnlyList<BacklogWaitRule.Command> commands, DateTime now)
     {
-        if (!_uses.TryGetValue(id, out var was) || !was.Commands.SequenceEqual(commands) || used < was.Used || now < was.At)
+        lock (_gate)
         {
-            _uses[id] = (commands, used, now, false);
-            return false;
+            var before = _uses.GetValueOrDefault(id);
+            var uses = new Dictionary<int, CommandUse>();
+            foreach (var c in commands)
+                uses[c.Pid] = before is not null && before.TryGetValue(c.Pid, out var was) ? Next(was, c) : new CommandUse(c.Used, now, false, c.Awaited);
+            _uses[id] = uses;
+            return uses.Values.Any(u => u.Works);
         }
-        var gap = now - was.At;
-        var works = Time(used - was.Used) > PollUse + (gap < HostUse.LongestGap ? gap : HostUse.LongestGap) * HostUse.QuietShare;
-        if (!works && gap < HostUse.LookEvery) return was.Works;
-        _uses[id] = (commands, used, now, works);
-        return works;
+
+        CommandUse Next(CommandUse was, BacklogWaitRule.Command c)
+        {
+            // Two askers read the clock before they come here: the later one may have looked first.
+            if (now <= was.At) return was;
+            // A run that ended leaves its CPU to the shell that waited for it, and that is not the shell's work.
+            var ended = was.Awaited.Any(a => Time(a.Used) > PollUse && c.Awaited.All(b => b.Pid != a.Pid));
+            if (ended || c.Used < was.Used) return new CommandUse(c.Used, now, was.Works, c.Awaited);
+            var gap = now - was.At;
+            var works = Time(c.Used - was.Used) > PollUse + (gap < HostUse.LongestGap ? gap : HostUse.LongestGap) * HostUse.QuietShare;
+            return works || gap >= HostUse.LookEvery ? new CommandUse(c.Used, now, works, c.Awaited) : was with { Awaited = c.Awaited };
+        }
     }
 
     private readonly Lock _gate = new();
@@ -128,7 +155,7 @@ internal sealed class BacklogWaitWatch
 
     /// <summary>What the system took over when its parent ended.</summary>
     private static bool IsOrphan(ProcInfo p, IReadOnlyDictionary<int, ProcInfo> byPid) =>
-        p.ParentPid == 1 || byPid.TryGetValue(p.ParentPid, out var over) && BacklogWaitRule.Program([over.Name]) is "systemd" or "init";
+        p.ParentPid == 1 || byPid.TryGetValue(p.ParentPid, out var over) && Leftovers.LeftoverRules.Adopters.Contains(BacklogWaitRule.Program([over.Name]));
 
     private static bool IsSame(ProcInfo a, ProcInfo b) => a.Name == b.Name && a.CpuTicks <= b.CpuTicks && a.Args.SequenceEqual(b.Args);
 

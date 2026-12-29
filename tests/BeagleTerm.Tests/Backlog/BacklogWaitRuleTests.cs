@@ -82,6 +82,9 @@ public sealed class BacklogWaitRuleTests
     public void WhatReadsAWaitsOutput_AndTheShellsAroundIt_AreNoWork()
     {
         Assert.Equal("a fleet run", Waits(Table(Command(20), P(21, 20, "bash", "/x/fleet-run", "--", "./test"), P(22, 20, "tee", "out.log"), P(23, 20, "tail", "-20"), Command(24, 20))));
+        // What Claude Code's shells run for grep.
+        Assert.Equal("a tman run", Waits(Table(Command(20), P(21, 20, "tman", "gate"), P(22, 20, "ugrep", "-G", "--ignore-files", "--hidden", "-I", "--exclude-dir=.git", "-E", "FAIL"))));
+        Assert.Null(Waits(Table(Command(20), P(21, 20, "sleep", "5"), P(22, 20, "ugrep", "-G", "--hidden", "-rn", "word", "/x"))));
         Assert.Equal("a timer", Waits(Table(Command(20), P(21, 20, "timeout", "900", "bash", "-c", "x"), Command(22, 21), P(23, 22, "sleep", "30"))));
         // A script is a program of its own, whatever it runs just now: an unbooked fleet-run sleeps between its polls too.
         Assert.Null(Waits(Table(Command(20), P(21, 20, "bash", "wait.sh"), P(22, 21, "sleep", "30"))));
@@ -179,6 +182,37 @@ public sealed class BacklogWaitRuleTests
         Run(0, 0);
         Assert.Equal("a tman run", Run(30, 9000));
         Assert.Equal("a tman run", Run(60, 90000));
+    }
+
+    /// <summary>`tman gate &amp;&amp; gh pr checks 12 --watch`: the shell has the CPU of the run that ended in it, and did not work.</summary>
+    [Fact]
+    public void ARunThatEnded_IsNotTheWorkOfTheCommandThatWaitedForIt()
+    {
+        var watch = Watch();
+        string? Look(int seconds, long shellUsed, ProcInfo runs) =>
+            watch.WaitsFor([("p", Terminal)], Table(Command(20) with { CpuTicks = shellUsed }, runs), mayWait: true, null, T0.AddSeconds(seconds));
+        Look(0, 5, P(21, 20, "tman", "gate"));
+        Assert.Equal("a tman run", Look(30, 5, P(21, 20, "tman", "gate") with { CpuTicks = 9000 }));
+        Assert.Equal("a pull request's checks", Look(35, 9500, P(22, 20, "gh", "pr", "checks", "12")));
+        Assert.Equal("a pull request's checks", Look(70, 9510, P(22, 20, "gh", "pr", "checks", "12")));
+    }
+
+    /// <summary>What a loop in the background was seen to do is not forgotten because the agent runs something else, or looks come out of order.</summary>
+    [Fact]
+    public void ALoopThatWorks_IsKnownThroughOtherCommands_AndLateLooks()
+    {
+        var watch = Watch();
+        string? Look(int seconds, long shellUsed, ProcInfo[] beside, bool mayWait = true) => watch.WaitsFor([("p", Terminal)],
+            Table([Command(20) with { CpuTicks = shellUsed }, P(21, 20, "sleep", "10"), .. beside]), mayWait, null, T0.AddSeconds(seconds));
+        ProcInfo[] Sleeps(int pid) => [Command(pid), P(pid + 1, pid, "sleep", "15")];
+        Look(0, 5, []);
+        Assert.Equal("a timer", Look(30, 5, Sleeps(30)));
+        Assert.Null(Look(45, 1500, Sleeps(30)));
+        Assert.Null(Look(50, 1500, [], mayWait: false));
+        Assert.Null(Look(55, 1500, Sleeps(40)));
+        Assert.Null(Look(54, 5, Sleeps(40))); // read its clock and its table before the one above
+        Assert.Null(Look(60, 1500, Sleeps(40)));
+        Assert.Equal("a timer", Look(95, 1500, Sleeps(50)));
     }
 
     /// <summary>`nohup dotnet test &amp;`, then `sleep 300`: the job left the tree, and works here.</summary>

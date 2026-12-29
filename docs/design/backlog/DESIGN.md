@@ -309,7 +309,8 @@ of quiet, and also while its turn is still open. The process tree says so:
   repository that polls inside itself, and a run that joins no queue (`fleet-run --unbooked-ok`, `tman run --no-queue`): it has no
   room of its own. An alias of tman that joins no queue by its own settings is not told apart, and counts as a wait.
 - A loop that asks something between two sleeps goes on counting as a wait for 20 seconds of that (`BacklogWaitWatch.PollGrace`),
-  as long as the command uses next to no CPU beside its waits. A loop that builds between its sleeps keeps the slot.
+  as long as the command uses next to no CPU beside its waits. A loop that builds between its sleeps keeps the slot, and a
+  command that worked here before it waits (`pnpm build && fleet-run …`) gives it up some 30 seconds into the wait.
 
 Linux only: where the process table has no command lines (macOS, Windows) the graces above decide. A command line is only
 compared, never logged or shown; the slot's text names the kind of wait. An item whose agent waits within its turn keeps

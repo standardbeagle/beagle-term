@@ -25,11 +25,14 @@ internal static class BacklogWaitRule
     ];
 
     /// <param name="What">The first thing waited for, or null: no wait is there.</param>
-    /// <param name="Waiting">The command shells that only wait.</param>
-    /// <param name="Unknown">The commands that hold anything else.</param>
+    /// <param name="Commands">What the agent runs, each in its own shell.</param>
     /// <param name="Helpers">The agent's own children that are no commands of its (MCP servers): idle ones don't matter.</param>
-    /// <param name="Used">The CPU its commands have used so far, in clock ticks, without what the awaited runs used.</param>
-    internal sealed record Reading(string? What, IReadOnlyList<int> Waiting, IReadOnlyList<int> Unknown, IReadOnlyList<int> Helpers, long Used);
+    internal sealed record Reading(string? What, IReadOnlyList<Command> Commands, IReadOnlyList<int> Helpers);
+
+    /// <param name="Waits">It only waits now; else it holds something not recognised.</param>
+    /// <param name="Used">The CPU it has used so far, in clock ticks, without what the runs it waits for now used.</param>
+    /// <param name="Awaited">Those runs, and the CPU of each.</param>
+    internal sealed record Command(int Pid, bool Waits, long Used, IReadOnlyList<(int Pid, long Used)> Awaited);
 
     /// <summary>What runs under a terminal's process <paramref name="root"/>. Null: this host's table doesn't say (no command lines, which it has where it has CPU times, or no such process).</summary>
     internal static Reading? Read(int root, IReadOnlyList<ProcInfo> table, IReadOnlyList<KnownWait> known)
@@ -37,9 +40,11 @@ internal static class BacklogWaitRule
         var (byPid, childrenOf) = Tree(table);
         if (!byPid.TryGetValue(root, out var top) || top.CpuTicks < 0) return null;
         var agent = FindProcess(root, table);
-        var used = 0L;
         string? what = null;
-        List<int> waiting = [], unknown = [], helpers = [];
+        List<Command> commands = [];
+        List<int> helpers = [];
+        var used = 0L;
+        List<(int Pid, long Used)> awaited = [];
         var left = ProcessesReadAtMost;
 
         if (agent is null) Sort(top);
@@ -56,9 +61,15 @@ internal static class BacklogWaitRule
                 below = over.Pid;
             }
         }
-        return new Reading(what, waiting, unknown, helpers, used);
+        return new Reading(what, commands, helpers);
 
-        void Sort(ProcInfo p) => (Judge(p, inShell: false) == Kind.Waits ? waiting : unknown).Add(p.Pid);
+        void Sort(ProcInfo p)
+        {
+            used = 0;
+            awaited = [];
+            var waits = Judge(p, inShell: false) == Kind.Waits;
+            commands.Add(new Command(p.Pid, waits, used, awaited));
+        }
 
         Kind Judge(ProcInfo p, bool inShell)
         {
@@ -68,6 +79,7 @@ internal static class BacklogWaitRule
             if (known.FirstOrDefault(k => k.Is(words)) is { } wait)
             {
                 what ??= wait.What;
+                awaited.Add((p.Pid, CpuOf([p.Pid], table) ?? 0));
                 return Kind.Waits;
             }
             var children = childrenOf[p.Pid].ToList();
@@ -93,12 +105,12 @@ internal static class BacklogWaitRule
     private static readonly HashSet<string> ShellNames = new(StringComparer.Ordinal) { "sh", "bash", "dash", "zsh" };
     /// <summary>They run one other program and do nothing beside it.</summary>
     private static readonly HashSet<string> Wrappers = new(StringComparer.Ordinal) { "timeout", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "time" };
-    /// <summary>They do as much as they are given to read.</summary>
+    /// <summary>They do as much as they are given to read. Claude Code's own shells run <c>ugrep</c> for grep.</summary>
     private static readonly HashSet<string> Readers = new(StringComparer.Ordinal)
-        { "tail", "head", "tee", "grep", "egrep", "sed", "awk", "gawk", "mawk", "cat", "tr", "cut", "jq", "ts" };
+        { "tail", "head", "tee", "grep", "egrep", "ugrep", "sed", "awk", "gawk", "mawk", "cat", "tr", "cut", "jq", "ts", "sort", "uniq", "wc" };
 
     private static bool IsReader(IReadOnlyList<string> words) => Readers.Contains(Program(words))
-        && !(Program(words) is "grep" or "egrep" && words.Skip(1).Any(w => w.StartsWith("--recursive", StringComparison.Ordinal)
+        && !(Program(words) is "grep" or "egrep" or "ugrep" && words.Skip(1).Any(w => w.StartsWith("--recursive", StringComparison.Ordinal)
             || w.Length > 1 && w[0] == '-' && w[1] != '-' && w.AsSpan().ContainsAny('r', 'R')));
 
     /// <summary>A process's command line, its program first: the table keeps that apart (<see cref="ProcInfo.Name"/>).</summary>
