@@ -50,7 +50,7 @@ import '$lib/stores/plan-shell-window';
 import { MAY_NOT_ANSWER, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { askNavView } from '$lib/stores/view-nav';
-import { notices } from '$lib/stores/posts.svelte';
+import { notices, parsePost } from '$lib/stores/posts.svelte';
 import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
@@ -477,6 +477,16 @@ describe('a project', () => {
     press(buttons[0]);
     expect(runAt).toHaveBeenCalledWith({ sessionManagerId: `host:${hostKey}`, target: 'project', path: '/home/mira/orchard' }, expect.objectContaining({ id: 'new-agent' }));
     uiActionsStore.reset();
+  });
+
+  it('lists the answers nobody has taken yet, in the window', async () => {
+    const s = scenes.normal();
+    const post = parsePost({ id: 'n-1', projectKey: s.overview[0].result!.projects[0].key, title: 'Ship it?', kind: 'action', from: { processId: 'p-1', name: 'neon' },
+      answer: { actionId: 'answer', choices: [], text: 'yes', via: 'event', at: new Date(NOW).toISOString() }, untaken: true }, s.overview[0].hostKey, 'sm-1')!;
+    const forProject = vi.spyOn(notices, 'forProject').mockImplementation((key) => (key === keyOf(s) ? [post] : []));
+    await show(s, ORCHARD);
+    expect(all('[data-testid="untaken-answer"]').map((e) => words(e.querySelector('b')))).toEqual(['Ship it?']);
+    forProject.mockRestore();
   });
 
   it('says on the folded line how many checks failed', async () => {

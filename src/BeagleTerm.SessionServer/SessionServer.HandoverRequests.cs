@@ -167,6 +167,8 @@ public sealed partial class SessionServer
     private void ResumeBacklog()
     {
         _backlogHandler.Service.ResumeAfterHandover(() => _backlogHandler.Sources?.Thaw());
+        // An answer that came before that could not go on to its item yet.
+        _ = _follow.Schedule();
     }
 
     private async Task<bool> BacklogSettledAsync(TimeSpan bound) =>

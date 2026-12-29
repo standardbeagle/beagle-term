@@ -68,7 +68,7 @@
   /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
   const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll(), projectGoalsStore.refresh()]); };
   onMount(planShell.watchTerminals);
-  const { Actions } = planShell;
+  const { Actions, UntakenAnswers } = planShell;
 
   const o = $derived(projectPlanStore.overview);
   const project = $derived(projectPlanStore.project(key));
@@ -394,6 +394,7 @@
       </section>
     {/if}
 
+    {#if UntakenAnswers}<UntakenAnswers windowKey={key} {now} {manyHosts} />{/if}
     <LeftoverBranches {queues} {now} {manyHosts} />
     <MoveTop {move} />
     <section class="backlog" tabindex="-1" aria-labelledby="project-backlog" data-testid="project-backlog" data-plan-section="project-backlog">

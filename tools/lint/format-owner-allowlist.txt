@@ -33,6 +33,7 @@ src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::dayWires.Add(acc.Wire(d.ToS
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globaliz  # wire: a day
 src/BeagleTerm.SessionServer/InstanceDirSweeper.cs::log($"instance dir sweep: removed {path} (instance '{instance}', last used {lastUse:yyyy-MM-dd}, no live daemon)");  # a log line
+src/BeagleTerm.SessionServer/Posts/AnswerHandoff.cs::private static string Utc(DateTime at) => at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";  # text for the next agent; says UTC
 src/BeagleTerm.SessionServer/Posts/AnswerMail.cs::return $" {said} ago ({at:yyyy-MM-dd HH:mm} UTC)";  # mail to an agent; says UTC
 src/BeagleTerm.SessionServer/Posts/TimeLink.cs::return string.Create(CultureInfo.InvariantCulture, $"[{utc:yyyy-MM-dd HH:mm} UTC](time:{utc:yyyy-MM-dd'T'HH:mm:ss'Z'})");  # the owner of the time: link: its words for windows that do not know it, and its wire instant
 src/BeagleTerm.SessionServer/ProgramQuestion/PostRound.cs::private static string Iso(DateTime t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");  # wire: an instant

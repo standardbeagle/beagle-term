@@ -324,7 +324,9 @@ internal sealed partial class BacklogService
         State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
         Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
             : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
-    }, item => item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving : IsLinked(item) ? Outcome.Linked : null);
+    }, item => item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving
+        // A move takes the task and its plan along, not what the user answered to its earlier agents.
+        : item.UserAnswers is { Count: > 0 } ? Outcome.HasAnswers : IsLinked(item) ? Outcome.Linked : null);
 
     /// <summary>
     /// It waits for another item here, or one here waits for it. Another host knows neither: the one would start too early, the other never.

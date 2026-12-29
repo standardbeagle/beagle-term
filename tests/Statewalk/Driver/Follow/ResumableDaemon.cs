@@ -42,7 +42,7 @@ sealed class ResumableDaemon : IDisposable
         Processes = new ProcessRpcHandler(new(), _clients);
         var posts = new PostStore(db, postTime);
         Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db)));
-        Surfaces = new SurfaceRpcHandler(Messages.Resolve);
+        Surfaces = new SurfaceRpcHandler(Messages.Resolve, postTime is null ? null : new SurfaceStore(() => postTime.GetUtcNow().UtcDateTime));
         Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
         {
             DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,

@@ -1,5 +1,6 @@
 /** The planning pages in the BeagleTerm window. Imported by what shows them there. */
 import UiActionButtons from '$lib/components/UiActionButtons.svelte';
+import UntakenAnswers from '$lib/components/plan/UntakenAnswers.svelte';
 import { leavePlan } from './plan-leave';
 import { openAttention, openTerminalOf, openWebPage } from './plan-open';
 import { planShell } from './plan-shell';
@@ -20,6 +21,7 @@ planShell.bind({
   watchTerminals: () => unplacedStore.start(),
   actionRoute: (hostKey) => actionRoute(hostKey) ?? undefined,
   Actions: UiActionButtons,
+  UntakenAnswers,
   whereOpens,
   promptCache: promptCache.of,
   sharedNotices: notices,
