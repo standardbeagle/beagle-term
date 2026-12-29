@@ -145,6 +145,7 @@ Claude planner: a host without one plans nothing with agy.
   break out: it ran no command, wrote nothing, fetched nothing, and followed no link or `..` out. Hooks, MCP servers and
   instructions of the project were not used, and what the user's own agy settings allow did not count: with every read allowed
   there, it still read nothing outside. An older agy writes no plans, and neither does one on Windows, where this was not tried.
+- A refused read ends agy's run with an empty answer (1.6.4), so it is told not to open a file the task names outside the project. When it does so all the same, the item says that.
 - It can't search, so it gets the list of the files, and is told to read at most 25. Without that budget it read until its time was up.
 - A plan it wrote says so (`writtenBy`). The task and the files it reads go to Google, as with any agy session.
 
