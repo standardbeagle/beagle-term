@@ -87,7 +87,9 @@ internal static class BacklogReadiness
             if (others.FirstOrDefault(i => i.Id == id) is not { GivenUp: false } needed) return new(NotReady.NeedsMissing, id);
             if (!needed.Landed) return new(NotReady.WaitsFor, id);
         }
-        foreach (var other in others.Where(i => (i.Holds || i.Claims) && i.Repository == item.Repository))
+        // With nothing of its own to change, nobody's files are in its way. What it changed all the same is weighed.
+        var changesNothing = plan.ChangesNothing && item.Changed.Count == 0;
+        foreach (var other in others.Where(i => !changesNothing && (i.Holds || i.Claims) && i.Repository == item.Repository))
         {
             if (other.Plan is null) return new(NotReady.UnplannedWork, other.Id);
             if (Overlap(item, other, shared) is { } path) return new(NotReady.Overlaps, other.Id, path);

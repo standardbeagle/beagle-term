@@ -25,6 +25,12 @@ describe('an item and its plan, as the host sends them', () => {
     expect(first({ serves: ['a'] })).toBeNull();
   });
 
+  it('says that the work changes nothing only when its plan does, not for an empty list', () => {
+    const nothing = (over: object) => parsePlanning({ plan: { ...PLAN, touches: [], ...over } })!.plan!.changesNothing;
+    expect(nothing({ changesNothing: true })).toBe(true);
+    expect(nothing({})).toBe(false);
+  });
+
   it('a host that starts items without a plan sends none, and neither does an older one', () => {
     expect(item('a', { state: 'queued', planning: null }).planning).toBeNull();
     expect(item('a', { state: 'queued' }).planning).toBeNull();

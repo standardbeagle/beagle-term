@@ -152,7 +152,7 @@
     {#if plan}<h4>Plan</h4><p class="asked">{plan.summary}</p>{/if}
     <dl>
       {#if plan}
-        {#if plan.touches.length > 0}<dt>Changes</dt>{@render files(plan.touches, plan.touchesTotal)}{/if}
+        {#if plan.touches.length > 0}<dt>Changes</dt>{@render files(plan.touches, plan.touchesTotal)}{:else if plan.changesNothing}<dt>Changes</dt><dd>Nothing in the repository</dd>{/if}
         {#if plan.reliesOn.length > 0}<dt>Relies on</dt>{@render files(plan.reliesOn, plan.reliesOnTotal)}{/if}
         {#if plan.changedSince.length > 0}<dt>Changed on main since</dt>{@render files(plan.changedSince, plan.changedSinceTotal)}{/if}
         {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main, ' : ''}{dayTime(plan.checkedAt, now)}</dd>{/if}

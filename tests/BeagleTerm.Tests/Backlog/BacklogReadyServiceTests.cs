@@ -610,6 +610,21 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_plan_may_say_that_it_changes_nothing_and_an_empty_one_is_told_how()
+    {
+        var s = NewService();
+        var (busy, report) = (Add(s), Add(s));
+        Give(s, busy, Plan("."));
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Contains("changesNothing", s.SetPlan(report, Plan(), 0).Problem);
+        Assert.Contains("leave one of the two out", s.SetPlan(report, Plan("src") with { ChangesNothing = true }, 0).Problem);
+        Give(s, report, Plan() with { ChangesNothing = true, ReliesOn = ["src"] });
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy, report], _started);
+    }
+
+    [Fact]
     public void Items_of_an_older_build_are_entered_and_none_is_lost_and_without_plans_they_are_in_line_again()
     {
         var db = Path.Combine(_temp.Path, "backlog.db");

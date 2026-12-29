@@ -425,7 +425,8 @@ internal sealed partial class BacklogService
         if (string.IsNullOrWhiteSpace(plan.Summary)) return (null, "the plan says nothing");
         // It becomes an argument of git.
         if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against");
-        if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
+        if (plan.ChangesNothing && plan.Touches.Count > 0) return (null, "the plan says it changes nothing in the repository, and names files it changes; leave one of the two out");
+        if (plan.Touches.Count == 0 && !plan.ChangesNothing) return (null, "the plan names no file it changes; name them in touches, or say \"changesNothing\": true when the work changes nothing in the repository");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
         if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
         plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
@@ -440,6 +441,8 @@ internal sealed partial class BacklogService
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
         static IReadOnlyList<string> Clean(IReadOnlyList<string> paths) => [.. paths.Select(p => WorkArea.Normalize(p)!).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Nothing another item changes there makes it wrong: its agent reads what is there when it starts.
+        if (plan.ChangesNothing) return (plan with { ReliesOn = [], ChangedSince = [] }, null);
         // Without git nothing tells one agent's changes from another's.
         if (plan.CheckedCommit == BacklogMain.NoGit) return (plan with { Touches = BacklogMain.Everything, ReliesOn = [], ChangedSince = [] }, null);
         return (plan with { Touches = Clean(plan.Touches), ReliesOn = Clean(plan.ReliesOn), ChangedSince = [] }, null);

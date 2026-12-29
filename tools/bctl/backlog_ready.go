@@ -20,7 +20,8 @@ const backlogReadyUsage = `
   bctl backlog set-plan ID [--revision N] (--file F | stdin)
                                     Give it a plan of your own, as JSON: {commit, summary, touches: [],
                                     reliesOn: [], testedBy, needs: {cores, memMb, kind}, dependsOn: [],
-                                    questions: []}. commit is the full id of the commit you read;
+                                    questions: []}. Work that changes nothing in the repository
+                                    says changesNothing: true in place of touches. commit is the full id of the commit you read;
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
   bctl backlog start ID        Start a ready item before the others, as soon as there is room
@@ -52,6 +53,7 @@ type backlogPlanning struct {
 	Plan *struct {
 		Summary  string   `json:"summary"`
 		Touches  []string `json:"touches"`
+		Nothing  bool     `json:"changesNothing"`
 		ReliesOn []string `json:"reliesOn"`
 		Commit   *string  `json:"commit"`
 		TestedBy *string  `json:"testedBy"`
@@ -130,6 +132,9 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 			fmt.Fprintln(out, "Nothing is refactored first:", f.What)
 		}
 		list("Questions for the user", pl.Questions)
+		if pl.Nothing {
+			fmt.Fprintln(out, "Changes: nothing in the repository")
+		}
 		list("Changes", pl.Touches)
 		list("Relies on", pl.ReliesOn)
 		list("After", pl.DependsOn)
@@ -429,10 +434,12 @@ func backlogReadyMCPTools() []mcpTool {
 			InputSchema: schema(map[string]map[string]any{
 				"id":       id,
 				"revision": {"type": "integer", "description": "planning.revision of the item you read. Default 0: it has no plan yet."},
-				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary", "touches"}, "properties": map[string]any{
-					"commit":   str("Full id of the commit you read."),
-					"summary":  str("What changes, in a few sentences."),
-					"touches":  list("Files and folders it changes, relative to the repository."),
+				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary"}, "properties": map[string]any{
+					"commit":  str("Full id of the commit you read."),
+					"summary": str("What changes, in a few sentences."),
+					"touches": list("Files and folders it changes, relative to the repository. Needed unless changesNothing is true."),
+					"changesNothing": map[string]any{"type": "boolean", "description": "The work leaves every file of the repository as it is, such as a report kept elsewhere. " +
+						"It then runs beside any other item."},
 					"reliesOn": list("Files it assumes but does not change."),
 					"testedBy": str("How it is tested."),
 					"needs":    map[string]any{"type": "object", "description": "{cores, memMb, kind: linux | windows}"},

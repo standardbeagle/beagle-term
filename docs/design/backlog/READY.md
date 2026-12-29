@@ -18,6 +18,11 @@ touches, what it relies on without changing, the commit it was checked against, 
 must be on main first, how large it is and what is refactored first, and open questions. A plan with a path outside the repository, a wildcard, or more than the limits
 allow is refused with a reason. Nothing is cut off.
 
+Work that leaves the repository as it is, such as a report kept elsewhere, says so (`changesNothing`). It has no files, so it waits for nobody's,
+nobody waits for it, and main never makes its plan wrong. An item it names in `dependsOn` it still waits for. An empty list of files without
+that word is refused, since it may be a mistake. If its agent changes a file all the same, the item holds that file like any other
+(statewalk model `tests/Statewalk/models/checked/backlog-changes-nothing.kdl`).
+
 ## The rule
 
 `BacklogReadiness.Weigh` answers for one item against all others. In this order, an item is not ready when:

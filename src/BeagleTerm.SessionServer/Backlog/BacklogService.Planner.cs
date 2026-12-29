@@ -150,6 +150,8 @@ internal sealed partial class BacklogService
         }
         foreach (var a in item.PlanAnswers ?? []) sb.Append("\nThe user was asked: ").Append(a.Question).Append("\nand answered: ").Append(a.Answer);
         if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
+        if (plan.ChangesNothing)
+            return sb.Append("\n\nOther agents change this repository at the same time, and any of its files. This work changes nothing in it: leave its files as they are. If one has to change after all, make that a task of its own.").ToString();
         sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
         sb.Append(". Stay within that where you can.");

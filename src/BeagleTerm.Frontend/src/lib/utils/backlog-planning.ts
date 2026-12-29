@@ -17,6 +17,8 @@ export interface ItemPlan {
   touches: string[];
   /** More than `touches` holds where the list was cut for the wire. */
   touchesTotal: number;
+  /** The plan says so: the work leaves every file of the repository as it is. */
+  changesNothing: boolean;
   reliesOn: string[];
   reliesOnTotal: number;
   changedSince: string[];
@@ -104,6 +106,7 @@ function parsePlan(raw: unknown): ItemPlan | null {
   return {
     summary: str(r.summary) ?? '',
     touches, touchesTotal: total(r.touchesTotal, touches),
+    changesNothing: r.changesNothing === true,
     reliesOn, reliesOnTotal: total(r.reliesOnTotal, reliesOn),
     changedSince, changedSinceTotal: total(r.changedSinceTotal, changedSince),
     commit: str(r.commit),
