@@ -45,6 +45,12 @@ internal sealed partial class SmRpcHandler
                 if (WaitingSessionOf(handed) is not { } waiting) return null;
                 sm = waiting;
             }
+            else if (kind == ConnectionKind.Mosh)
+            {
+                // Its terminals ended with the earlier server; the session itself is only an address.
+                if (MoshSessionOf(handed.Id, HandoverClientId, handed.ConnectionUri) is not { } mosh) return null;
+                sm = mosh;
+            }
             else
                 sm = await Builds.BuildAsync(() => new SessionManagerInstance(handed.Id, HandoverClientId, kind, handed.ConnectionUri), ct)
                     .ConfigureAwait(false);
@@ -57,7 +63,7 @@ internal sealed partial class SmRpcHandler
 
         try
         {
-            if (kind != ConnectionKind.PsRemote && handed.Cwd is { Length: > 0 } cwd && Directory.Exists(cwd)) sm.SyncCwdFromClient(cwd);
+            if (!kind.IsOnAnotherComputer() && handed.Cwd is { Length: > 0 } cwd && Directory.Exists(cwd)) sm.SyncCwdFromClient(cwd);
         }
         catch (Exception ex) { ServerLog.Log($"live-upgrade: restoring a rebuilt manager's cwd failed: {ex.GetType().Name}"); }
 

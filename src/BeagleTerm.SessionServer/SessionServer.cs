@@ -52,9 +52,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // One still to be rebuilt first: it is published before it leaves the pending ones.
         if (_pendingManagers.TryGetValue(sessionManagerId, out var pending))
-            return pending.ConnectionKind != nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote) ? null
+            return !BeagleTerm.Sessions.ConnectionKinds.IsOnAnotherComputer(pending.ConnectionKind) ? null
                 : BeagleTerm.Pty.Transport.TransportConfig.Parse(pending.ConnectionUri)?.HostWorkRefusal ?? OnAnotherComputerRefusal;
-        if (_managerRegistry.TryGet(sessionManagerId, out var sm)) return sm.Remote?.Config.HostWorkRefusal;
+        if (_managerRegistry.TryGet(sessionManagerId, out var sm)) return sm.HostWorkRefusal;
         // Its session was not handed to this server, but its terminals say where they are.
         return _processHandler.LiveProcesses().Any(p => p.Model.SessionManagerId == sessionManagerId && OnAnotherComputer(p))
             ? OnAnotherComputerRefusal : null;

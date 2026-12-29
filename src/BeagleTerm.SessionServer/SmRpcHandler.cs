@@ -331,6 +331,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (connectionKind == ConnectionKind.Mosh)
+        {
+            await ConnectMoshAsync(client, request, indexKey, connectionUri, cancellationToken);
+            return;
+        }
+
         // Create new session manager
         var requestedCwd = request.GetStringParam("requestedCwd");
         // Default .psbashrc content the GUI resolved for a machine lacking its own (may be null),
@@ -656,14 +662,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Validates connectionUri format. Accepts local://, ssh://, wsl://, docker:// schemes.
+    /// Validates connectionUri format. Accepts local://, ssh://, wsl://, docker://, psremote:// and mosh:// schemes.
     /// </summary>
     private static bool IsValidConnectionUri(string uri)
     {
         if (string.IsNullOrWhiteSpace(uri))
             return false;
 
-        var validSchemes = new[] { "local://", "ssh://", "wsl://", "docker://", "psremote://" };
+        var validSchemes = new[] { "local://", "ssh://", "wsl://", "docker://", "psremote://", "mosh://" };
         return validSchemes.Any(s => uri.StartsWith(s, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -1742,7 +1748,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
     /// <summary>The folder a command started in, or for a queued one where its session is. Null on another computer: the path is not one of this host.</summary>
     private string? FolderOf(SmExecutionRecord record) =>
-        _registry.TryGet(record.SessionId, out var sm) && sm.ConnectionKind != ConnectionKind.PsRemote ? record.CwdBefore ?? sm.Cwd : null;
+        _registry.TryGet(record.SessionId, out var sm) && !sm.IsElsewhere ? record.CwdBefore ?? sm.Cwd : null;
 
     /// <summary>
     /// <c>sm.clearOutput { sessionId, processIds, executionIds?, clearing? }</c> — the user cleared finished output, all of
@@ -2360,8 +2366,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
     private static readonly SmartCd.SmartCdPowerShellService SmartCdDisplay = new();
 
-    /// <summary>A manager whose runspace is another host's (PowerShell remoting) is not this daemon's to complete for.</summary>
-    private static bool RunsOnThisHost(SessionManagerInstance sm) => sm.Remote is null;
+    /// <summary>A manager whose shell is another host's (PowerShell remoting, Mosh) is not this daemon's to complete for.</summary>
+    private static bool RunsOnThisHost(SessionManagerInstance sm) => !sm.IsElsewhere;
 
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

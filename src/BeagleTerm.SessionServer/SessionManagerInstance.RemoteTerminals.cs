@@ -68,6 +68,13 @@ internal sealed partial class SessionManagerInstance
         }
         catch (PtyHostRequestException ex) when (ex.Reason is { } reason) { throw new RemoteTerminalRefusedException(reason, ex.Message); }
 
+        return PublishRemote(connection, program, args, cols, rows, processId, onExited);
+    }
+
+    /// <summary>Makes a terminal on another computer one of this session's. The caller holds the process gate.</summary>
+    private ManagedProcess PublishRemote(IPtyConnection connection, string program, string[] args, int cols, int rows,
+        string processId, Action<string, string, int>? onExited)
+    {
         _unpublishedConnections.Add(connection);
         var managed = new ManagedProcess(new ProcessModel
         {
