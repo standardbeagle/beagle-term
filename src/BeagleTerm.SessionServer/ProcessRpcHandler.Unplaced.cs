@@ -78,10 +78,10 @@ internal sealed partial class ProcessRpcHandler
 
         TimeSpan GraceFor(string id)
         {
-            if (TryGetOwnerClient(id, out var owner))
-                return owner.IsWindow || owner.IsReturningWindow ? UnplacedGrace : TimeSpan.Zero;
+            if (TryGetOwnerClient(id, out var owner) && (owner.IsWindow || owner.IsReturningWindow))
+                return UnplacedGrace;
 
-            // A split or new tmux window is announced to its opener before the GUI attaches.
+            // A split or new tmux window, also one an agent's client opened, is announced to its opener before the GUI attaches.
             return _panes.TryGet(id, out var pane)
                 && (pane.Number != pane.Window || _panes.OpenerOf(pane.Window) is not null)
                 && WindowHolder(pane.Window) is not null ? UnplacedGrace : TimeSpan.Zero;
