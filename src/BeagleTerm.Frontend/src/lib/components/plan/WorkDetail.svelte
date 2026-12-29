@@ -156,7 +156,7 @@
     {/if}
     {#if may.manage && planning?.maySettle}
       {#if planning.changesNoFile}<p>{item.state === 'running' ? 'Its agent has stopped. ' : ''}Its plan changes nothing in the repository, so it holds nobody's files.</p>
-      {:else}<p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes the same files can start.</p>{/if}
+      {:else}<p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes many of the same files can start.</p>{/if}
       <div class="acts">{#if !planning.changesNoFile}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button>{/if}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Not solved</button></div>
     {:else if may.manage && item.state === 'running'}
       {#if item.unsolved}<p data-testid="work-unsolved">It ends without solving its task, as was said.{planning?.changesNoFile ? '' : ' Its files are held until its agent has stopped.'}</p>

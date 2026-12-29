@@ -157,7 +157,8 @@ internal sealed partial class BacklogService
         if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
         if (plan.ChangesNothing)
             return sb.Append("\n\nOther agents change this repository at the same time, and any of its files. This work changes nothing in it: leave its files as they are. If one has to change after all, make that a task of its own.").ToString();
-        sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
+        var beside = ChangedBeside(item);
+        sb.Append("\n\nOther agents change this repository at the same time").Append(beside.Count == 0 ? ", in other files" : "").Append(". The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
         sb.Append(". Stay within that where you can.");
         if (changed.Count > 0)
@@ -167,9 +168,24 @@ internal sealed partial class BacklogService
             if (changed.Count > 50) sb.Append(" and ").Append(changed.Count - 50).Append(" more");
             sb.Append('.');
         }
+        if (beside.Count > 0)
+        {
+            sb.Append("\nWork that is not on main yet changes some of the same files:");
+            foreach (var (other, files) in beside) sb.Append("\n- “").Append(other.Title).Append("” (").Append(other.Id).Append("): ").AppendJoin(", ", files);
+            sb.Append("\nIn these files commit small, merge main often, keep both sides' changes, and run the file's tests after a merge.");
+        }
         sb.Append("\nFiles that nearly every change touches, and how to merge them:");
         foreach (var by in SharedIn(RepositoryOf(item)).All.GroupBy(f => f.Merge)) sb.Append("\n- ").AppendJoin(", ", by.Select(f => f.Path)).Append(": ").Append(by.Key);
         return sb.ToString();
+    }
+
+    /// <summary>The work that has begun, is not on main yet and changes some of the item's files, and which. One that is only ready is told of this item when it starts.</summary>
+    private List<(BacklogItem Item, IReadOnlyList<string> Files)> ChangedBeside(BacklogItem item)
+    {
+        var (own, shared) = (AsPlanned(item), SharedIn(RepositoryOf(item)));
+        return [.. _store.List().Where(i => i.Id != item.Id && i.State != BacklogStates.Ready).Select(i => (Item: i, Planned: AsPlanned(i)))
+            .Where(o => o.Planned.Holds && o.Planned.Repository == own.Repository)
+            .Select(o => (o.Item, BacklogReadiness.CommonFiles(own, o.Planned, shared))).Where(o => o.Item2.Count > 0)];
     }
 
     private ITimer? _lookTimer;

@@ -1,7 +1,8 @@
 // Checked only: a backlog item is Ready to run only while any other ready or running item can go beside it, and only against the
 // code its plan was compared with (docs/design/backlog/READY.md).
 //
-// Two items whose plans touch the same files. `a` is followed from its plan to its landing; `b` is the other one. A daemon weighs
+// Two items of one repository. They change many of the same files ("Many"), so one waits for the other; or only a few, or one just reads
+// what the other changes ("Few"), and then neither ever waits for the other's files. `a` is followed from its plan to its landing; `b` is the other one. A daemon weighs
 // an item (does the plan fit, is its area free) and then writes the answer, and meanwhile another item may have been made ready.
 // So the write asks again, in the same step. An item keeps its area until its work is on main or was given up: a finished agent whose
 // work has not landed still holds it.
@@ -29,7 +30,7 @@
 // Not modelled: an agent that changes files its plan did not name. The daemon adds those to the area it holds, and a ready
 // item in them goes back to Entered; until it has looked, both stand.
 //
-// Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
+// Safety: no two ready or working items change many of the same files (`an-area-has-one-holder`), a few hold nothing back (`a-few-files-hold-nothing`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
 // an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while none of its work is off main, or by
 // its own word (`only-landed-work-is-free`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
@@ -37,9 +38,9 @@
 // (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
 // the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
 // read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
-// agents (`old-look`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`).
+// agents (`old-look`); one common file is enough to wait (`any-common-file`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`).
 model "backlog-ready"
-fixture "two-entered-items-that-overlap"
+fixture "two-entered-items"
 
 actor "agent" role="agent"
 actor "daemon" role="daemon"
@@ -89,6 +90,23 @@ machine "Sharing" {
     }
 }
 
+machine "Common" {
+    state "Many" initial=#true terminal=#true observe="both change many of the same files, or one may change any"
+    state "Few" terminal=#true observe="both change a few of the same files at most, or one only reads what the other changes"
+    instance "c"
+
+    action "plan-apart" environment=#true description="the plan to be written shares only a few files with the other one" {
+        move from="Many" to="Few"
+        roles "agent"
+        requires "p is None" bound=#true
+    }
+    action "plan-together" environment=#true description="the plan to be written shares many files with the other one" {
+        move from="Few" to="Many"
+        roles "agent"
+        requires "p is None" bound=#true
+    }
+}
+
 machine "Copy" {
     state "None" initial=#true terminal=#true observe="no agent has a copy of the checked commit"
     state "OfChecked" terminal=#true observe="its agent works in a copy of the commit its plan was checked against"
@@ -97,6 +115,7 @@ machine "Copy" {
 
 machine "Item" {
     state "Entered" initial=#true terminal=#true observe="the item is listed as Entered"
+    state "Waits" terminal=#true observe="the item is listed as Entered, because the other one changes the same files"
     state "Weighed" observe="the daemon found that it fits and its area is free, and has not written it"
     state "Ready" terminal=#true observe="the item is listed as Ready to run"
     state "Taken" observe="the item is on record as starting; its terminal is not open"
@@ -112,17 +131,26 @@ machine "Item" {
     action "weigh" description="the daemon looks whether it fits and its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" bound=#true
+    }
+    action "wait-for-files" description="it fits, and the other one holds many of its files" {
+        move from="Entered" to="Waits"
+        roles "daemon"
+        requires "h is Off and p is Fits and c is Many and not (b is Entered or b is Weighed or b is Landed)" bound=#true
+    }
+    action "weigh-again" description="something has changed: it is weighed anew" {
+        move from="Waits" to="Entered"
+        roles "daemon"
     }
     action "make-ready" description="it is written as ready, if that still holds" {
         move from="Weighed" to="Ready"
         roles "daemon"
-        requires "h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "not-ready-after-all" description="something came between: it stays Entered and says what" {
         move from="Weighed" to="Entered"
         roles "daemon"
-        requires "h is On or not (p is Fits) or not (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is On or not (p is Fits) or not (c is Few or b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "lose-ready" description="main has changed in its area: it is Entered again until somebody looked" {
         move from="Ready" to="Entered"
@@ -156,33 +184,33 @@ machine "Item" {
     action "agent-goes-on" environment=#true description="an agent whose files are free takes a prompt" {
         move from="Open" to="Back"
         roles "user" "agent"
-        requires "not (b is Working)" bound=#true
+        requires "c is Few or not (b is Working)" bound=#true
     }
     action "agent-goes-on-beside" environment=#true description="the same, after the other item has started" {
         move from="Open" to="Beside"
         roles "user" "agent"
-        requires "b is Working" bound=#true
+        requires "c is Many and b is Working" bound=#true
     }
     action "see-it-work" description="the daemon sees that it works: it holds its files again" {
         move from="Back" to="Running"
         roles "daemon"
-        requires "not (b is Ready)" bound=#true
+        requires "c is Few or not (b is Ready)" bound=#true
     }
     action "see-it-work-over-ready" description="the same, and the other item, which is only ready, is Entered again" {
         move from="Back" to="Running"
         roles "daemon"
-        requires "b is Ready" bound=#true
+        requires "c is Many and b is Ready" bound=#true
         effect instance="b" from="Ready" to="Entered"
     }
     action "end-unseen" environment=#true description="its terminal is closed before the daemon saw it work: what it left holds its files" {
         move from="Back" to="Unlanded"
         roles "user"
-        requires "not (b is Ready)" bound=#true
+        requires "c is Few or not (b is Ready)" bound=#true
     }
     action "end-unseen-over-ready" environment=#true description="the same, and the other item, which is only ready, is Entered again" {
         move from="Back" to="Unlanded"
         roles "user"
-        requires "b is Ready" bound=#true
+        requires "c is Many and b is Ready" bound=#true
         effect instance="b" from="Ready" to="Entered"
     }
     action "alone-again" description="the other one's work has landed: it holds its files alone" {
@@ -279,7 +307,7 @@ machine "Hold" {
     action "hold-entered" description="the same, of an item that has just lost its place, or is about to get it" {
         move from="Off" to="On"
         roles "user"
-        requires "a is Entered or a is Weighed" bound=#true
+        requires "a is Entered or a is Waits or a is Weighed" bound=#true
     }
     action "let-go" description="the user lets it go on, or the plan is there" {
         move from="On" to="Off"
@@ -298,17 +326,17 @@ machine "Other" {
     action "weigh-other" description="the daemon looks whether its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "a is Entered or a is Weighed or a is Landed or a is Open" bound=#true
+        requires "c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "make-other-ready" description="it is written as ready, if that still holds" {
         move from="Weighed" to="Ready"
         roles "daemon"
-        requires "a is Entered or a is Weighed or a is Landed or a is Open" bound=#true
+        requires "c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" bound=#true
     }
     action "other-not-ready-after-all" description="something came between: it stays Entered and names the item" {
         move from="Weighed" to="Entered"
         roles "daemon"
-        requires "not (a is Entered or a is Weighed or a is Landed or a is Open)" bound=#true
+        requires "not (c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open)" bound=#true
     }
     action "other-gives-way" description="the user makes the first one ready instead" {
         move from="Ready" to="Entered"
@@ -317,7 +345,7 @@ machine "Other" {
     action "start-other" description="the other item starts, unless an agent whose files were free is seen to work" {
         move from="Ready" to="Working"
         roles "daemon"
-        requires "not (a is Back)" bound=#true
+        requires "c is Few or not (a is Back)" bound=#true
     }
     action "land-other" environment=#true description="its work lands, or the user gives it up" {
         move from="Working" to="Landed"
@@ -363,16 +391,21 @@ machine "Start" {
     }
 }
 
-invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Rests or a is Unlanded) => not (b is Ready or b is Working)"
+invariant "an-area-has-one-holder" "(c is Many and (a is Ready or a is Taken or a is Running or a is Rests or a is Unlanded)) => not (b is Ready or b is Working)"
+invariant "a-few-files-hold-nothing" "c is Few => not (a is Waits)"
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
 invariant "only-landed-work-is-free" "a is Open => (not (w is OffMain) or d is Counts)"
-invariant "nothing-starts-beside-work" "a is Back => not (b is Working)"
-invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"
+invariant "nothing-starts-beside-work" "(c is Many and a is Back) => not (b is Working)"
+invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Waits or a is Weighed)"
 
 variant "unprotected" expect="an-area-has-one-holder" description="the write does not ask again whether the area is free" {
-    change "Item.make-ready" "requires" from="h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
-    change "Other.make-other-ready" "requires" from="a is Entered or a is Weighed or a is Landed or a is Open" to="b is Weighed"
+    change "Item.make-ready" "requires" from="h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits"
+    change "Other.make-other-ready" "requires" from="c is Few or a is Entered or a is Waits or a is Weighed or a is Landed or a is Open" to="b is Weighed"
+}
+
+variant "any-common-file" expect="a-few-files-hold-nothing" description="one file that both change, or one only reads, keeps an item waiting" {
+    change "Item.wait-for-files" "requires" from="h is Off and p is Fits and c is Many and not (b is Entered or b is Weighed or b is Landed)" to="h is Off and p is Fits and not (b is Entered or b is Weighed or b is Landed)"
 }
 
 variant "any-commit" expect="an-agent-works-on-the-checked-code" description="the agent gets a copy of what main is by then" {
@@ -380,7 +413,7 @@ variant "any-commit" expect="an-agent-works-on-the-checked-code" description="th
 }
 
 variant "held" expect="what-is-held-back-waits" description="the write does not ask again whether the item was put back" {
-    change "Item.make-ready" "requires" from="h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" to="p is Fits and (b is Entered or b is Weighed or b is Landed)"
+    change "Item.make-ready" "requires" from="h is Off and p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)" to="p is Fits and (c is Few or b is Entered or b is Weighed or b is Landed)"
 }
 
 variant "kill" expect="an-agent-works-on-the-checked-code" description="the next daemon goes on with a start it finds, without weighing the item again" {
@@ -426,5 +459,5 @@ variant "off-main" expect="only-landed-work-is-free" description="an agent that 
 }
 
 variant "old-look" expect="nothing-starts-beside-work" description="a start goes by an older look at the agents" {
-    change "Other.start-other" "requires" from="not (a is Back)" to="b is Ready"
+    change "Other.start-other" "requires" from="c is Few or not (a is Back)" to="b is Ready"
 }

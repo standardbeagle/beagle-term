@@ -26,7 +26,7 @@ internal sealed record WorkPlan
     /// for nobody's files. Said, never guessed from the empty list. What its agent changes all the same counts like any other's.
     /// </summary>
     public bool ChangesNothing { get; init; }
-    /// <summary>What the plan assumes but does not change: a change there can make it wrong all the same.</summary>
+    /// <summary>What the plan assumes but does not change: a change on main there can make it wrong all the same. It keeps no other item waiting.</summary>
     public IReadOnlyList<string> ReliesOn { get; init; } = [];
     public required string CheckedCommit { get; init; }
     public required DateTime CheckedAt { get; init; }
@@ -85,7 +85,7 @@ internal static class WorkArea
         return a.Length == 0 || (b.StartsWith(a, StringComparison.OrdinalIgnoreCase) && (b.Length == a.Length || b[a.Length] == '/'));
     }
 
-    /// <summary>The first of <paramref name="paths"/> that meets one of <paramref name="others"/>; the narrower of the two, null when none does.</summary>
-    public static string? FirstMeeting(IEnumerable<string> paths, IReadOnlyCollection<string> others) => paths
-        .SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).FirstOrDefault();
+    /// <summary>What is in both: of every two that meet, the narrower. A folder that both name is one path, whatever is in it.</summary>
+    public static IReadOnlyList<string> Common(IEnumerable<string> paths, IReadOnlyCollection<string> others) => [.. paths
+        .SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).Distinct(StringComparer.OrdinalIgnoreCase)];
 }
