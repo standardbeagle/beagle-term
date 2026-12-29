@@ -8,7 +8,7 @@ removed by this report. Each group of findings became its own piece of work; thi
 | Verdict | Meaning | What happens |
 |---|---|---|
 | A | nothing in the product reaches it, or something newer replaced it completely | removed, by area |
-| B | a person can still reach it, but it belongs to an older idea of the product | the product owner decides |
+| B | a person can still reach it, but it belongs to an older idea of the product | the product owner decided, see below |
 | C | looks old, is needed | stays, with the reason below |
 
 ## How a finding was proven
@@ -109,7 +109,7 @@ In the page: the listener for `slash:unknown`, which nothing sends.
 - Evidence: `git grep -nE '\bCreateSessionAsync\(' -- src/BeagleTerm` finds the definition and an agent chat
   method of the same name. `docs/features/terminal-socket-protocol.md` says the app creates none.
 - `TerminalSocketAuth` stays: the session server uses it. The attach path in the same classes depends on B1,
-  and the socket on B5, so this waits for both answers.
+  and the socket on B5; both are decided, and the dialog goes first.
 
 ### A6. Page: functions, types and styles with no user
 
@@ -154,7 +154,7 @@ The writing can go. The table and what is stored in it stay.
   SDKs described as clients of the control socket.
 - `docs/features/terminal-socket-protocol.md` names the wrong protocol file.
 
-## B: the product owner decides
+## B: decided by the product owner
 
 | | What | How it is reached | The newer way |
 |---|---|---|---|
@@ -165,9 +165,16 @@ The writing can go. The table and what is stored in it stay.
 | B5 | The terminal SDKs in `sdk/` (15,361 lines) | published in this repository | `bctl` and its MCP tools |
 | B6 | The "Server Ready" notice read from terminal output | cannot appear for a terminal opened today | none |
 
-<!-- decisions -->
-Asked on 29 December 2026. The answers are recorded here when they come.
-<!-- /decisions -->
+The product owner decided on 29 December 2026:
+
+| | Decision |
+|---|---|
+| B1 | remove the dialog, then the terminal path behind it |
+| B2 | remove all eight commands |
+| B3 | remove the picker |
+| B4 | remove the panel; Rescan and the plugin's version move to Settings › Add-ons |
+| B5 | remove the SDKs and their pages |
+| B6 | drop the notice and the rules that read terminal output for it |
 
 ## C: looks old, stays
 
