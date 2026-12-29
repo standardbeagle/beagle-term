@@ -293,6 +293,17 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public void The_agent_that_was_picked_stays_when_the_user_chooses_it()
+    {
+        var s = NewService();
+        var id = AddOpen(s);
+        s.Store.Put(s.Store.Get(id)! with { Agent = BacklogAgents.Claude, AgentPicked = true, State = BacklogStates.Failed });
+        Assert.Equal(BacklogService.Outcome.Done, s.Update(id, null, null, null, starts: i => new(BacklogAgents.Claude, i.Model, i.Effort)).Outcome);
+        s.Retry(id);
+        Assert.Equal((BacklogAgents.Claude, false), (s.Store.Get(id)!.Agent, s.Store.Get(id)!.AgentPicked));
+    }
+
+    [Fact]
     public void Another_agent_is_noted_and_the_same_one_changes_nothing()
     {
         var s = NewService();

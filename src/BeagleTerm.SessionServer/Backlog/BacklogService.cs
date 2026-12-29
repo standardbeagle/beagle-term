@@ -1723,7 +1723,8 @@ internal sealed partial class BacklogService : IDisposable
             if (updated.Prompt != item.Prompt && item.IsWaiting && item.Plan is { Questions.Count: > 0 } && !byUser) return (Outcome.AsksUser, item);
             // The leave was given for the task as it was. An agent, which is asked itself, does not write what one that isn't asked does.
             if (updated.Prompt != item.Prompt && !byUser) updated = updated with { SkipPermissions = false };
-            if (starts?.Invoke(item) is { } on && on != new AgentChoice(item.Agent, item.Model, item.Effort))
+            // The agent that was picked for it, chosen now, stays its agent when it is tried again.
+            if (starts?.Invoke(item) is { } on && (on != new AgentChoice(item.Agent, item.Model, item.Effort) || item.AgentPicked && on.Agent is not null))
                 updated = updated with
                 {
                     Agent = on.Agent, AgentPicked = false, Model = on.Model, Effort = on.Effort, Move = EditedIn(item),
