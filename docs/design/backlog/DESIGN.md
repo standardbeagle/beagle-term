@@ -383,12 +383,16 @@ says that its turn is over`.
 - Taking a slot takes a while (room, the source's lease, a worktree). The cap is checked once more just before the
   terminal starts, and an item whose slot went back to its agent meanwhile waits on, with no attempt counted. Its lease
   is given back first: until the source has answered, the item is not claimed again.
-- The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
+- A restart changes no slot. `backlog.db` (`slots`) keeps each agent's rest: what it is, since when, and whether its slot is free.
+  The next daemon counts from there at once, and a grace under way goes on. What the agent's processes had used of the host goes with its
+  terminal (`HandedRest`), as do the account and who started what, so one that worked meanwhile is seen to have. An agent whose state
+  the next daemon can't establish holds its slot.
 - The fleet's `agents` booking (§4) follows the same rule, for every agent terminal and not only the backlog's:
   [fleet-allocation](../../features/fleet-allocation.md), "A resting agent books nothing".
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
   any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
-  another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
+  another starts, and a job that never ends; its variant starts without counting again. A restart is an action of
+  `backlog-slot`, and the variant that starts the grace afresh fails.
 
 ### 5.3 agy without permission questions
 

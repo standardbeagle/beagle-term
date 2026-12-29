@@ -7,7 +7,7 @@
 // host is then over its cap. Nothing is stopped for that; nothing new starts until the count is under it. A start weighs the count,
 // then books room, takes a lease and makes a worktree, which takes a while; so it counts once more before the terminal opens
 // (Counted). That count and the opening are one step here: who goes on between the two goes on beside it.
-// A daemon that takes over has not seen anybody rest: it counts everyone again, and lets them go after the same minutes.
+// A daemon that takes over counts from what the one before it kept, so nobody's place changes by it (backlog-slot, `restart`).
 // A job elsewhere may never end: `a` then stays Away, and the queue goes on.
 //
 // The user may start one ready item over the cap ("Start now" in a window). Only that item passes, one start at a time as ever, and
