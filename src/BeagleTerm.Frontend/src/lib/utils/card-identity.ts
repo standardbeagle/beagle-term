@@ -18,6 +18,7 @@ import { time } from './formats.svelte';
 import { monogram } from './monogram';
 import { terminalDescriptor } from './terminal-descriptor';
 import { sameComputer } from './host-name';
+import { CONSOLE_NAME } from './console-face';
 
 /** What the daemon (and the window's desktop listing) says about one terminal. */
 export interface CardFacts {
@@ -49,6 +50,8 @@ export interface CardFacts {
   /** What the daemon calls it (`TerminalNaming`) and where that came from; absent from an older daemon. */
   name?: string | null;
   nameSource?: string | null;
+  /** It is a desktop's console: the machine its next command runs on. */
+  consoleOn?: string | null;
   /** The program's window title (an agent's session topic), for a daemon too old to name it. */
   title?: string | null;
 }
@@ -86,7 +89,9 @@ export interface CardIdentity {
   secondary: string[];
 }
 
-export const SHELL: CardAgent = { key: null, label: 'Shell', mark: '>_', color: null };
+export const SHELL: CardAgent = { key: null, label: 'Shell', mark: 'Sh', color: null };
+/** The desktop's console: drawn with its own icon (ConsoleIcon), so it has no letters. */
+export const CONSOLE: CardAgent = { key: null, label: CONSOLE_NAME, mark: '', color: null };
 
 /** Programs that ARE a shell: a terminal running one is "Shell", whatever it is called. */
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'elvish', 'xonsh', 'pwsh', 'powershell', 'cmd', 'login']);
@@ -108,6 +113,12 @@ export function cardAgent(agent: string | null | undefined, program?: string | n
 }
 
 export function cardIdentity(f: CardFacts): CardIdentity {
+  if (f.consoleOn) {
+    return {
+      headline: CONSOLE_NAME, detail: null, context: f.consoleOn, lead: f.consoleOn, leadKind: 'folder', branch: null,
+      agent: CONSOLE, host: null, secondary: f.desktop && f.desktop !== f.consoleOn ? [f.desktop] : []
+    };
+  }
   const lead = f.project ?? f.folder;
   const d = terminalDescriptor({
     name: f.given?.trim() || f.name,
@@ -229,7 +240,8 @@ export function middleTruncate(text: string, max: number): string {
 export function cardAccessibleName(identity: CardIdentity, state: string, disambiguator?: string | null): string {
   const lead = identity.leadKind === 'none' ? null : identity.branch ? `${identity.lead} on ${identity.branch}` : identity.lead;
   const headline = identity.headline === identity.lead ? null : identity.headline;
-  return [headline, lead, identity.agent.label, state, disambiguator].filter(Boolean).join(', ');
+  const agent = identity.agent.label === headline ? null : identity.agent.label;
+  return [headline, lead, agent, state, disambiguator].filter(Boolean).join(', ');
 }
 
 /**

@@ -28,6 +28,9 @@
     type FilterResult,
     type MarkedText
   } from '$lib/utils/rail-filter';
+  import ConsoleIcon from '../ConsoleIcon.svelte';
+  import { consoleLink, consoleMachine } from '$lib/stores/console-identity';
+  import type { DesktopProcess } from '$lib/types/desktop';
   import StateOrb from './StateOrb.svelte';
   import { ORB_OF } from './NodeRow.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
@@ -206,6 +209,12 @@
     if (!to || !listEl?.contains(to)) focusInList = false;
   }
 
+  /** The desktop's console, when the result is one: it says the machine its next command runs on. */
+  function consoleOf(r: FilterResult): DesktopProcess | undefined {
+    const n = r.target.to === 'node' ? r.target.node : null;
+    return n?.kind === 'process' && n.console ? desktopStore.desktops.find((d) => d.id === n.desktopId)?.processes.find((p) => p.id === n.processId) : undefined;
+  }
+
   function glyphOf(r: FilterResult): RailIconName {
     const t = r.target;
     if (t.to === 'node') {
@@ -252,23 +261,27 @@
     >
       {#each results as r, i (r.key)}
         {@const orb = r.status ? ORB_OF[r.status] : null}
+        {@const cli = consoleOf(r)}
+        {@const machine = cli ? consoleMachine(cli)?.label : undefined}
         <!-- svelte-ignore a11y_click_events_have_key_events (the list owns the keys) -->
         <div
           class="row"
-          class:two={r.meta.length > 0 || !!r.crumb}
+          class:two={r.meta.length > 0 || !!r.crumb || !!machine}
           role="treeitem"
           aria-level={1}
           aria-selected={false}
           aria-posinset={i + 1}
           aria-setsize={results.length}
-          aria-label={filterResultAccessibleName(r)}
+          aria-label={machine ? `${machine}, ${filterResultAccessibleName(r)}` : filterResultAccessibleName(r)}
           tabindex={r.key === tabStop ? 0 : -1}
           data-row-key={r.key}
           data-target={r.target.to}
           onclick={() => { focused = r.key; open(r, true); }}
         >
           <span class="lead">
-            {#if orb}
+            {#if cli}
+              <ConsoleIcon state={orb} link={consoleLink(cli)} />
+            {:else if orb}
               <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
             {:else}
               <span class="glyph"><RailIcon name={glyphOf(r)} /></span>
@@ -276,12 +289,13 @@
           </span>
           <span class="tx">
             <span class="t" class:mono={r.target.to === 'node'}>{@render marked(r.title)}</span>
-            {#if r.meta.length > 0 || r.crumb}
+            {#if r.meta.length > 0 || r.crumb || machine}
               <span class="m">
+                {#if machine}<span class="ph">{machine}</span>{/if}
                 {#each r.meta as m, j (j)}
-                  <span class="ph" class:d={j > 0}>{@render marked(m)}</span>
+                  <span class="ph" class:d={j > 0 || !!machine}>{@render marked(m)}</span>
                 {/each}
-                {#if r.crumb}<span class="ph crumb" class:d={r.meta.length > 0}>in {r.crumb}</span>{/if}
+                {#if r.crumb}<span class="ph crumb" class:d={r.meta.length > 0 || !!machine}>in {r.crumb}</span>{/if}
               </span>
             {/if}
           </span>

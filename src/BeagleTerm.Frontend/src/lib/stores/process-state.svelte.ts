@@ -77,7 +77,7 @@ export interface ProcessStateDeps {
   dock(desktopId: string, processId: string, opts?: { reveal?: boolean }): void;
   /** On the dock now (dock.svelte `isDocked`). Absent: nothing is ever docked. */
   isDocked?(desktopId: string, processId: string): boolean;
-  /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
+  /** Off the dock; its place in its desktop's list stays (dock.svelte `undock`). */
   undock?(desktopId: string, processId: string): void;
   /** The pane a process is folded into as a tab (pane-tabs), or null. Absent: nothing is ever folded. */
   foldedHostOf?(desktopId: string, processId: string): string | null;
@@ -550,8 +550,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
 
     // In front means off the dock: a process is either on the rail or on the desktop, never
-    // shown in front while its card still says it is docked (dock.svelte.ts). Undocking drops it
-    // at the end of the desktop's list.
+    // shown in front while its card still says it is docked (dock.svelte.ts). Its place
+    // in the desktop's list stays.
     if (deps.isDocked?.(desktopId, processId)) deps.undock?.(desktopId, processId);
 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));

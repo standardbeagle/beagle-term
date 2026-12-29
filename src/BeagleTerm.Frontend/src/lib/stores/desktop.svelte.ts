@@ -73,7 +73,7 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
-import { consoleStore } from '$lib/stores/console.svelte';
+import { cliOf, consoleStore } from '$lib/stores/console.svelte';
 import { findSessionProcess } from '$lib/utils/object-actions';
 import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { paneTabs } from './pane-tabs.svelte';
@@ -283,41 +283,26 @@ function createDesktopStore() {
 
   /**
    * The dock is a drawer for the processes that are NOT panes. Docking one (here, from the daemon,
-   * or from another window) takes it out of the pane tree. This window undocking one drops it at the
-   * END of the desktop's process list — the daemon's SetPlacement moves its row there too, so a
-   * reload agrees — and adds no pane: whoever undocked it says where it shows (a dock card's click
-   * brings it to the front; tileProcess and a tmux split lay it out). A placement applied from the
-   * daemon never touches the list or the panes here: a restore row saying "pane" is every ordinary
-   * process, and the rows and the stored tree already say where each one is. One another client just
-   * made does move in the list (`remote.settlePlacements`).
+   * or from another window) takes it out of the pane tree. Undocking one adds no pane: whoever
+   * undocked it says where it shows (a dock card's click brings it to the front; tileProcess and a
+   * tmux split lay it out). Neither changes its place in the desktop's process list, which is the
+   * user's order, here or on the daemon (SetPlacement).
    */
   function onPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
-    if (kind === 'drawer') {
-      // The front goes to a neighbouring pane first, so the rest of the layout stays on screen.
-      // The stored tree, not the drawn one: the dock already prunes this process from what is drawn.
-      const d = desktops.find((x) => x.id === desktopId);
-      const shown = leaves(d?.paneLayout?.root).filter((id) => d?.processes.some((p) => p.id === id));
-      const at = shown.indexOf(processId);
-      // A process shown alone, outside the tree, has no neighbour there: the ordinary rule picks.
-      if (d?.foregroundProcessId === processId && shown.length >= 2 && at >= 0) {
-        const next = shown[at > 0 ? at - 1 : 1];
-        if (next && next !== processId) setForeground(desktopId, next);
-      }
-      panes.forgetProcess(desktopId, processId);
-      // Whatever docked it here: the header, the rail's menu, a column move asked for by a window call.
-      if (origin === 'local') keepFrontOffDock(desktopId);
-      return;
+    if (kind !== 'drawer') return;
+    // The front goes to a neighbouring pane first, so the rest of the layout stays on screen.
+    // The stored tree, not the drawn one: the dock already prunes this process from what is drawn.
+    const d = desktops.find((x) => x.id === desktopId);
+    const shown = leaves(d?.paneLayout?.root).filter((id) => d?.processes.some((p) => p.id === id));
+    const at = shown.indexOf(processId);
+    // A process shown alone, outside the tree, has no neighbour there: the ordinary rule picks.
+    if (d?.foregroundProcessId === processId && shown.length >= 2 && at >= 0) {
+      const next = shown[at > 0 ? at - 1 : 1];
+      if (next && next !== processId) setForeground(desktopId, next);
     }
-    if (origin === 'local') moveToEnd(desktopId, processId);
-  }
-
-  /** Where a process that left the dock goes in its desktop's list; the daemon's SetPlacement does the same. */
-  function moveToEnd(desktopId: string, processId: string) {
-    updateDesktop(desktopId, (d) => {
-      const moving = d.processes.find((p) => p.id === processId);
-      if (!moving || d.processes[d.processes.length - 1] === moving) return d;
-      return { ...d, processes: [...d.processes.filter((p) => p !== moving), moving] };
-    });
+    panes.forgetProcess(desktopId, processId);
+    // Whatever docked it here: the header, the rail's menu, a column move asked for by a window call.
+    if (origin === 'local') keepFrontOffDock(desktopId);
   }
 
   /**
@@ -418,6 +403,14 @@ function createDesktopStore() {
   }
 
   // --- Immutable update helpers ---
+
+  /** One console on a desktop as its rows change here, by the rule its daemon marks them with (CliRoles.Assign). */
+  function withOneConsole(processes: DesktopProcess[]): DesktopProcess[] {
+    const cli = cliOf({ processes });
+    if (!cli) return processes;
+    return processes.map((p) => (p.id === cli.id ? (p.cliRole === 'cli' ? p : { ...p, cliRole: 'cli' })
+      : p.cliRole === 'cli' ? { ...p, cliRole: 'extra-shell' } : p));
+  }
 
   function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
     desktops = desktops.map((d) => (d.id === id ? updater(d) : d));
@@ -594,7 +587,7 @@ function createDesktopStore() {
     process = { ...process, name: clipName(process.name) };
     updateDesktop(desktopId, (d) => ({
       ...d,
-      processes: [...d.processes, process],
+      processes: withOneConsole([...d.processes, process]),
       foregroundProcessId: process.id
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
@@ -615,13 +608,13 @@ function createDesktopStore() {
     paneTabs.processLeft(owner.desktopId, processId);
     let fallback: string | null = null;
     updateDesktop(owner.desktopId, (d) => {
-      const processes = d.processes.filter((p) => p.id !== processId);
+      const processes = withOneConsole(d.processes.filter((p) => p.id !== processId));
       if (d.foregroundProcessId !== processId) return { ...d, processes };
       fallback = fallbackForegroundProcessId(processes, dockedOn(owner.desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     updateDesktop(toDesktopId, (d) => ({
-      ...d, processes: [...d.processes, process], foregroundProcessId: d.foregroundProcessId ?? process.id
+      ...d, processes: withOneConsole([...d.processes, process]), foregroundProcessId: d.foregroundProcessId ?? process.id
     }));
     sendLayoutCommand('desktop:addProcess', { desktopId: toDesktopId, process: backendProcessPayload(process) });
     if (fallback) send('desktop:setForeground', { desktopId: owner.desktopId, processId: fallback });
@@ -2823,27 +2816,21 @@ function createDesktopStore() {
         flushSync(() => {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
-              const processes = d.processes.filter((p) => p.id !== processId);
+              const processes = withOneConsole(d.processes.filter((p) => p.id !== processId));
               const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
               return { ...d, processes, foregroundProcessId: fg };
             }
             if (d.id === to.id) {
-              return { ...d, processes: [...d.processes, moving], foregroundProcessId: d.foregroundProcessId ?? moving.id };
+              return { ...d, processes: withOneConsole([...d.processes, moving]), foregroundProcessId: d.foregroundProcessId ?? moving.id };
             }
             return d;
           });
         });
         return true;
       },
-      /**
-       * After all the placements of a change are applied: what came off the dock is last in the list,
-       * as in the daemon's, and the front is not a docked process (keepFrontOffDock).
-       */
-      settlePlacements(desktopId: string, undocked: readonly string[]) {
-        flushSync(() => {
-          for (const id of undocked) moveToEnd(desktopId, id);
-          keepFrontOffDock(desktopId);
-        });
+      /** After all the placements of a change are applied: the front is not a docked process (keepFrontOffDock). */
+      settlePlacements(desktopId: string) {
+        flushSync(() => keepFrontOffDock(desktopId));
       },
       /** Brings a desktop (and one of its processes) forward. The caller decides whether it may. */
       focus(desktopId: string, processId?: string) {

@@ -2,6 +2,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { clearBackgroundWork, leaveOneShell, resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { dockOpen } from '../fixtures/dock';
 import { fixedTerminals, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
 
 /**
@@ -254,7 +255,7 @@ test.describe('The Icons column holds still', () => {
   test.describe.configure({ timeout: 90_000 });
 
   // The page's socket is answered from fixtures/fixed-desktop.ts: what each terminal says, and when, is the test's.
-  test('a name that goes, a state that changes and a scrollbar move no icon; one that needs you slides, unstretched', async ({ playwright, baseURL }) => {
+  test('a name that goes, a state that changes and a scrollbar move no icon, nor does one that needs you; one the user moves slides, unstretched', async ({ playwright, baseURL }) => {
     // Playwright hides scrollbars, and one that takes room is half of what is looked at here.
     const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
     const context = await browser.newContext({ baseURL, viewport: { width: 1500, height: 1600 } });
@@ -292,10 +293,25 @@ test.describe('The Icons column holds still', () => {
     expect(Object.keys(still)).toHaveLength(host.terminals.length);
     expect(Object.entries(still).filter(([, s]) => s.moving > 0 || s.boxes.length > 1)).toEqual([]);
 
-    // An order that changes is shown: the icon slides to its new place, at its own size.
+    // One that needs the user is marked where it stands: it moves nothing (list-order.ts).
+    const order = () => icons.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId!));
+    const before = await order();
+    const idle = icons.and(page.locator('[data-process-id="t-idle"]'));
     await watchIcons(page);
     await say('t-idle', { state: 'needs-input' });
-    await expect(icons.nth(1)).toHaveAttribute('data-process-id', 't-idle');
+    await expect(idle).toHaveAttribute('data-status', 'needs-input');
+    await page.waitForTimeout(400);
+    const asked = await stopWatching(page);
+    expect(await order(), 'asking moved an icon').toEqual(before);
+    expect(Object.entries(asked).filter(([, s]) => s.moving > 0 || s.boxes.length > 1)).toEqual([]);
+
+    // An order the user changes is shown: the icon slides to its new place, at its own size.
+    const at = before.indexOf('t-idle');
+    const moved = [...before.slice(0, at - 1), 't-idle', before[at - 1], ...before.slice(at + 1)];
+    await watchIcons(page);
+    await dockOpen(idle).focus();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect.poll(order).toEqual(moved);
     await page.waitForTimeout(400);
     const slid = await stopWatching(page);
     expect(slid['t-idle'].moving).toBeGreaterThan(0);

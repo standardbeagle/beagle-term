@@ -1,6 +1,11 @@
 <script lang="ts">
   import { processTitle } from '$lib/stores/process-title';
-  import type { Desktop, ProcessState } from '$lib/types/desktop';
+  import type { Desktop, DesktopProcess, ProcessState } from '$lib/types/desktop';
+  import { consoleLink, consoleMachine, isConsole } from '$lib/stores/console-identity';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { processRingState } from '$lib/stores/process-identity';
+  import { paneTileState } from '$lib/utils/tile-header';
+  import ConsoleIcon from './ConsoleIcon.svelte';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
 
   interface Props {
@@ -59,18 +64,15 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  const sortedProcesses = $derived(
-    [...desktop.processes].sort((a, b) => {
-      const aExited = a.state === 'exited' ? 1 : 0;
-      const bExited = b.state === 'exited' ? 1 : 0;
-      return aExited - bExited;
-    })
-  );
+  /** The console, then the desktop's own order: one that ends while the list is open does not move the others. */
+  const processes = $derived([...desktop.processes.filter(isConsole), ...desktop.processes.filter((p) => !isConsole(p))]);
+  const consoleOrb = (p: DesktopProcess) => (p.state === 'exited' ? 'exit' as const
+    : paneTileState(processRingState(p, { executing: desktopStore.isProcessExecuting(p.id) }), 'shell').orb);
 
   const selectedIndex = $derived(
     selectedProcessId === null
       ? 0
-      : Math.max(0, sortedProcesses.findIndex(p => p.id === selectedProcessId))
+      : Math.max(0, processes.findIndex(p => p.id === selectedProcessId))
   );
 
   function handleKeydown(event: KeyboardEvent) {
@@ -78,8 +80,8 @@
     switch (event.key) {
       case 'ArrowUp': {
         event.preventDefault();
-        const newIndex = (selectedIndex - 1 + sortedProcesses.length) % sortedProcesses.length;
-        selectedProcessId = sortedProcesses[newIndex]?.id ?? null;
+        const newIndex = (selectedIndex - 1 + processes.length) % processes.length;
+        selectedProcessId = processes[newIndex]?.id ?? null;
         confirmKillId = null;
         break;
       }
@@ -89,21 +91,21 @@
         break;
       case 'ArrowDown': {
         event.preventDefault();
-        const newIndex = (selectedIndex + 1) % sortedProcesses.length;
-        selectedProcessId = sortedProcesses[newIndex]?.id ?? null;
+        const newIndex = (selectedIndex + 1) % processes.length;
+        selectedProcessId = processes[newIndex]?.id ?? null;
         confirmKillId = null;
         break;
       }
       case 'Enter':
         event.preventDefault();
-        if (sortedProcesses[selectedIndex]) {
-          onSelect(sortedProcesses[selectedIndex].id);
+        if (processes[selectedIndex]) {
+          onSelect(processes[selectedIndex].id);
           onClose();
         }
         break;
       case 'Delete': {
         event.preventDefault();
-        const proc = sortedProcesses[selectedIndex];
+        const proc = processes[selectedIndex];
         if (proc) {
           if (confirmKillId === proc.id) {
             onKill(proc.id);
@@ -137,7 +139,7 @@
       Processes &mdash; {desktop.name}
     </div>
     <div class="picker-list" role="listbox" aria-label="Processes">
-      {#each sortedProcesses as process, i (process.id)}
+      {#each processes as process, i (process.id)}
         <button
           type="button"
           role="option"
@@ -152,9 +154,11 @@
           <span class="picker-indicator">
             {process.id === desktop.foregroundProcessId ? '>' : ' '}
           </span>
-          <span class="picker-state">{stateIcon(process.state)}</span>
+          {#if isConsole(process)}<ConsoleIcon state={consoleOrb(process)} link={consoleLink(process)} size="14px" />{:else}<span class="picker-state">{stateIcon(process.state)}</span>{/if}
           <span class="picker-name" title={processTitle(process)}>{processTitle(process)}</span>
-          {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
+          {#if isConsole(process)}
+            <span class="picker-source">{consoleMachine(process)?.label}</span>
+          {:else if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
             <span class="picker-source" title={getHostname(process.sessionManagerId)}>{getHostname(process.sessionManagerId)}</span>
           {/if}
           <span class="picker-duration">{formatDuration(process.startedAt)}</span>

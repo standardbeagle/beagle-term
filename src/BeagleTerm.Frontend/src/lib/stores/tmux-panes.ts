@@ -133,7 +133,7 @@ export interface TmuxPanesDeps {
   createDesktop(name: string, host: string | undefined, opts: { id: string; activate: boolean }): string;
   /** Whether a desktop process is in the dock drawer (dock.svelte.ts) — out of the pane tree. */
   isDocked(desktopId: string, processId: string): boolean;
-  /** Out of the drawer, to the end of its desktop's list; its pane is the caller's (dockStore.undock). */
+  /** Out of the drawer, its place in its desktop's list kept; its pane is the caller's (dockStore.undock). */
   undock(desktopId: string, processId: string): void;
   /** Into the drawer (a respawned pane keeps its predecessor's place there). */
   dock(desktopId: string, processId: string): void;

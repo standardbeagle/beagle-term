@@ -70,7 +70,7 @@ async function openTile(page: Page, script: string, ready: string): Promise<Loca
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   // A new tile takes the desktop's focus, which hides the shell's command line: go back to the shell for the next one.
   if (!(await textarea(page).isVisible())) {
-    await processTabs(page).filter({ hasText: 'PowerShell' }).first().click();
+    await processTabs(page).filter({ has: page.getByTestId('console-icon') }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
   }
   await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded}`);

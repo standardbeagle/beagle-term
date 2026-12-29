@@ -27,7 +27,7 @@ export interface TileStateFacts {
   outcome?: RunOutcome;
   /** Its host is down, or it is held elsewhere. */
   disconnected?: boolean;
-  /** A detected agent runs in it (an idle agent is a ring; an idle shell is `›_`). */
+  /** A detected agent runs in it (an idle agent is a ring; an idle shell is a boxed prompt). */
   agent?: boolean;
   now: number;
 }
@@ -100,7 +100,7 @@ export function machineLabel(f: { host: string; hostTitle?: string | null; home:
   return { text: f.host, chip, title: f.hostTitle || f.host };
 }
 
-/** A pane's state (the dock card's rule, `ActivityState`) as a header says it: shells at their prompt draw `›_`. */
+/** A pane's state (the dock card's rule, `ActivityState`) as a header says it: shells at their prompt draw a boxed prompt. */
 export function paneTileState(
   state: 'disconnected' | 'needs-input' | 'stalled' | 'working' | 'ready' | undefined,
   kind: 'shell' | 'agent',

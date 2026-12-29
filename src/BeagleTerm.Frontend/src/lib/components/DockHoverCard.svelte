@@ -8,6 +8,7 @@
    * Pointer-over keeps it open (`onEnter` / `onLeave`), so the pointer can travel onto it to read a
    * long path without it vanishing under the cursor.
    */
+  import ConsoleIcon from './ConsoleIcon.svelte';
   import { portal } from '$lib/actions/portal';
   import type { HoverRow } from '$lib/utils/dock-hover';
   import type { DockIdentity } from '$lib/utils/dock-identity';
@@ -73,7 +74,7 @@
   onpointerleave={() => onLeave?.()}
 >
   <div class="head">
-    <span class="mark" aria-hidden="true">{identity.mark}</span>
+    {#if identity.console}<ConsoleIcon size="22px" />{:else}<span class="mark" aria-hidden="true">{identity.mark}</span>{/if}
     <span class="head-text">
       <span class="lead" data-testid="dock-hover-lead">{identity.lead}</span>
       <span class="who" data-testid="dock-hover-who">{identity.who}</span>

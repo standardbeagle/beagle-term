@@ -4,6 +4,7 @@
  * The rule that turns them into a card's lines is the shared one (`$lib/utils/card-identity.ts`); this only gathers.
  */
 import { cardIdentity, disambiguators, hostWorthShowing, type CardFacts, type CardIdentity } from '$lib/utils/card-identity';
+import { hostLabelOf } from '$lib/utils/host-name';
 import { computerNameOf } from '$lib/stores/host-identity.svelte';
 import type { TerminalActivity } from './inbox-model';
 import { phoneCardModel, terminalDescriptor, type PhoneCardModel } from '$lib/utils/terminal-descriptor';
@@ -13,6 +14,8 @@ export interface CardPlace {
   name: string | null;
   given?: string | null;
   desktop: string;
+  /** It is that desktop's console: the connection key of the machine its next command runs on, null for its own. */
+  console?: { target: string | null };
 }
 
 export function cardFactsOf(a: TerminalActivity, place: CardPlace | undefined, host: string | null): CardFacts {
@@ -25,6 +28,7 @@ export function cardFactsOf(a: TerminalActivity, place: CardPlace | undefined, h
     program: a.commandLine ?? a.program ?? null,
     host,
     desktop: place?.desktop ?? null,
+    ...(place?.console ? { consoleOn: hostLabelOf(place.console.target ?? a.hostKey) } : {}),
     given: place?.given ?? null,
     pane: a.pane ?? null,
     startedAt: a.startedAt ?? null,

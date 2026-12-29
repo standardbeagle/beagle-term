@@ -1,7 +1,8 @@
 <script lang="ts">
+  import ConsoleIcon from './ConsoleIcon.svelte';
   import type { Desktop } from '$lib/types/desktop';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
-  import { GOTO_STATE_LABEL, desktopEntries, gotoWhere, type GotoEntry } from '$lib/utils/goto-entries';
+  import { GOTO_ORB, GOTO_STATE_LABEL, desktopEntries, gotoWhere, type GotoEntry } from '$lib/utils/goto-entries';
   import { gotoLookups } from '$lib/utils/goto-lookups';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
@@ -163,7 +164,7 @@
                 tabindex="-1"
               >
                 <span class="card-process-fg">{row.isForeground ? '*' : ' '}</span>
-                <span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>
+                {#if row.console}<span class="card-console" title={GOTO_STATE_LABEL[row.state]}><ConsoleIcon state={GOTO_ORB[row.state]} link={row.console.link} size="14px" /></span>{:else}<span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>{/if}
                 <span class="card-process-text">
                   <span class="card-process-name" title={row.name}>{row.name}</span>
                   {#if where}<span class="card-process-source" title={where}>{where}</span>{/if}
@@ -201,6 +202,7 @@
 </div>
 
 <style>
+  .card-console { flex: none; display: grid; margin: 0 -3px; }
   .overview-backdrop {
     position: fixed;
     inset: 0;

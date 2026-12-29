@@ -240,6 +240,8 @@ export function chosenName(p: NamedFacts): string | null {
 export type DockLeadKind = 'project' | 'task' | 'folder' | 'name';
 
 export interface DockIdentity {
+  /** The desktop's console: it wears its own icon (ConsoleIcon), not letters. */
+  console?: boolean;
   /** The agent's key (`claude`, `codex`, …) or null for a program that is not one. */
   agent: string | null;
   /** Who runs: the agent's name, else the program. */

@@ -9,7 +9,10 @@
  * Pure on purpose. The caller supplies what the stores know through small lookups, so this is
  * testable without a component tree.
  */
+import type { ShellStatus } from '$lib/stores/console.svelte';
 import type { Desktop } from '$lib/types/desktop';
+import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
+import { CONSOLE_NAME } from './console-face';
 import { nodeProcessId, type ActivateRef, type LeafStatus, type RailNode } from './rail-nodes';
 
 /**
@@ -19,7 +22,7 @@ import { nodeProcessId, type ActivateRef, type LeafStatus, type RailNode } from 
  */
 export type GotoState = 'needs-input' | 'working' | 'idle' | 'disconnected' | 'unverified' | 'exited';
 
-/** Display and sort order: what needs you first, what is finished last. */
+/** The order of the state filters: what needs you first, what is finished last. The rows keep the desktops' order. */
 export const GOTO_STATE_ORDER: readonly GotoState[] = [
   'needs-input',
   'working',
@@ -61,6 +64,8 @@ export interface GotoEntry {
   detail?: string;
   /** Where opening it goes, down to the one terminal of a console that holds several. */
   activate: ActivateRef;
+  /** The desktop's console: listed first, with its own icon. */
+  console?: { link: ShellStatus };
   isForeground: boolean;
   isActiveDesktop: boolean;
 }
@@ -72,6 +77,7 @@ export interface GotoFacts {
   host?: string;
   branch?: string;
   detail?: string;
+  console?: { link: ShellStatus };
 }
 
 export interface GotoLookups {
@@ -117,6 +123,11 @@ const GOTO_STATE_OF: Record<LeafStatus, GotoState> = {
   exited: 'exited'
 };
 
+/** The state as the console's badge draws it (ConsoleIcon). */
+export const GOTO_ORB: Record<GotoState, OrbState> = {
+  'needs-input': 'needs', working: 'working', idle: 'idle', disconnected: 'off', unverified: 'unv', exited: 'exit'
+};
+
 /** Something to go to: a shell, a terminal, an agent. A shell's running command is that shell's row, not its own. */
 function isPlace(node: RailNode): boolean {
   switch (node.kind) {
@@ -133,34 +144,35 @@ function isPlace(node: RailNode): boolean {
   }
 }
 
-/** One desktop's rows, in the desktop's own order (the desktop overview's cards). */
+/** One desktop's rows, in the desktop's own order after its console (the desktop overview's cards). */
 export function desktopEntries(desktop: Desktop, activeDesktopId: string | null, lookups: GotoLookups): GotoEntry[] {
-  return lookups.nodesOf(desktop.id).filter(isPlace).map((node) => {
+  const entries = lookups.nodesOf(desktop.id).filter(isPlace).map((node): GotoEntry => {
+    const facts = lookups.factsOf(node, desktop);
     const processId = nodeProcessId(node);
     return {
       key: node.key,
       desktopId: desktop.id,
       desktopName: desktop.name,
       ...(processId ? { processId } : {}),
-      name: node.title,
+      name: facts.console ? CONSOLE_NAME : node.title,
       command: node.kind === 'process' || node.kind === 'terminal' ? node.detail ?? '' : '',
       state: GOTO_STATE_OF[node.status],
       activate: node.activate,
-      ...lookups.factsOf(node, desktop),
+      ...facts,
       isForeground: processId !== undefined && desktop.foregroundProcessId === processId,
       isActiveDesktop: desktop.id === activeDesktopId
     };
   });
+  return [...entries.filter((e) => e.console), ...entries.filter((e) => !e.console)];
 }
 
-/** Every desktop's rows: what needs you first, what is finished last, else in the desktops' order. */
+/** Every desktop's rows, in the desktops' order and each desktop's own: a state marks a row and never moves it. */
 export function buildGotoEntries(
   desktops: readonly Desktop[],
   activeDesktopId: string | null,
   lookups: GotoLookups
 ): GotoEntry[] {
-  const rank = (e: GotoEntry) => GOTO_STATE_ORDER.indexOf(e.state);
-  return desktops.flatMap((d) => desktopEntries(d, activeDesktopId, lookups)).sort((a, b) => rank(a) - rank(b));
+  return desktops.flatMap((d) => desktopEntries(d, activeDesktopId, lookups));
 }
 
 /** Who and where, as one line: `Claude Code · beagle-term · devbox · task/a`. Never repeats the row's name. */

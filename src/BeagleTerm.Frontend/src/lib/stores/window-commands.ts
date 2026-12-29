@@ -53,6 +53,7 @@ export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): s
     if (!name) return 'rename needs a non-empty name';
     const at = locateProcess(deps.desktops(), c.process);
     if (!at) return `no terminal ${c.process}`;
+    if (deps.desktops().some((d) => d.processes.some((p) => p.id === at.processId && p.cliRole === 'cli'))) return 'the console cannot be renamed';
     deps.renameProcess(at.desktopId, at.processId, name);
     return undefined;
   }

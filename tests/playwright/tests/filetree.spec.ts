@@ -355,7 +355,7 @@ test('the tree follows what is in front: a terminal\'s own folder, then the cons
   await expect(nodes(page).first(), 'the terminal\'s folder is named but its files are not shown').toBeVisible({ timeout: 15_000 });
 
   // The console moves on; the terminal stays where it was started.
-  await rows.filter({ hasText: 'PowerShell' }).first().click();
+  await rows.filter({ has: page.getByTestId('console-icon') }).first().click();
   await runCommand(page, 'Set-Location ([IO.Path]::GetTempPath())');
   await expect.poll(() => treeRootPath(page), { timeout: 15_000 }).not.toBe(started);
   await rows.last().click();

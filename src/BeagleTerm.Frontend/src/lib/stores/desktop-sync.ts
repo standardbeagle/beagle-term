@@ -147,7 +147,7 @@ export interface DesktopSyncDeps {
   activeDesktopId(): string | null;
   windowHasFocus(): boolean;
   remote: typeof desktopStore.remote;
-  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): boolean;
+  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): void;
   /** Rows an owner listed, whole: the dock record's one-time migration reads them. */
   desktopsListed?(rows: readonly Row[]): void;
   /** The desktop's dock columns as a row carries them (a row without them changes nothing). */
@@ -268,10 +268,10 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     for (const row of rows) {
       // Columns first: a placement names one of them.
       if (ownLayoutEdits.mayApply(`columns:${row.id}`, at)) deps.applyDockColumns(row.id, row.dockColumns);
-      const undocked = (row.processes ?? [])
-        .filter((p) => ownLayoutEdits.mayApply(`process:${p.id}`, at))
-        .filter((p) => deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null));
-      deps.remote.settlePlacements(row.id, undocked.map((p) => p.id));
+      for (const p of row.processes ?? []) {
+        if (ownLayoutEdits.mayApply(`process:${p.id}`, at)) deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null);
+      }
+      deps.remote.settlePlacements(row.id);
     }
     deps.desktopsListed?.(rows);
   }

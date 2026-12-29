@@ -79,12 +79,12 @@ describe('what an item says', () => {
   });
 });
 
-it('puts what needs the user first, then a failed run, then the oldest', () => {
+it('is in the order it started, whatever became of it', () => {
   const ids = orderItems([
     item({ id: 'new', startedAt: 9 }), item({ id: 'old', startedAt: 1 }), item({ id: 'asks', startedAt: 8, needsUser: true }),
     item({ id: 'failed', startedAt: 7, failed: true })
   ]).map((i) => i.id);
-  expect(ids).toEqual(['asks', 'failed', 'old', 'new']);
+  expect(ids).toEqual(['old', 'failed', 'asks', 'new']);
 });
 
 describe('the end of an output', () => {

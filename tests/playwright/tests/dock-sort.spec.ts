@@ -1,6 +1,6 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
-import { closeDockedProcesses, leaveOneShell, resetAppState, textarea } from '../fixtures/index';
+import { closeDockedProcesses, leaveOneShell, resetAppState, textarea, waitForSession } from '../fixtures/index';
 import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock, dockOpen } from '../fixtures/dock';
 
 /** Sorting the dock by hand: by the card, by its handle, by the keyboard, and after a reload. */
@@ -17,6 +17,8 @@ test.describe('the order of the docked cards', () => {
 
   test.afterAll(async ({ localPage }) => {
     await closeDockedProcesses(localPage);
+    // The console was docked too: the next spec gets a shell again, not an empty desktop.
+    await waitForSession(localPage, '/?auto-session');
   });
 
   test('docked cards sort by dragging the card or its handle, and the order survives a reload', async ({ localPage: page }) => {

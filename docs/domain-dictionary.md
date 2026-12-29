@@ -68,6 +68,10 @@ To end the work of a **desktop** or of a **session server**, after saying what w
 A shell or program with a screen, owned by a **session server** and known by one id and one name wherever it is shown.
 - Avoid: PTY, process (the code's `ManagedProcess` and `process.*`), console.
 
+**Console**
+The one place on a **desktop** where commands for any of its machines are typed and their results stay. It is listed first, called "Console" with the machine it points at, and has an icon of its own: a prompt sign.
+- Avoid: CLI (the code's and the design's word), command panel, shell (an extra shell is not the console).
+
 **Pane**
 One area of a **desktop**'s layout, showing a terminal, a chat or a **panel**, or several as tabs.
 - Avoid: tile (the code's word for a pane that holds a terminal), split (the act that makes one).

@@ -321,7 +321,7 @@ public class LayoutServiceTests : IDisposable
     }
 
     [Fact]
-    public void SetPlacement_LeavingTheDrawer_DropsTheProcessAtTheEndOfItsDesktop_AndAReloadAgrees()
+    public void SetPlacement_IntoAndOutOfTheDrawer_KeepsTheProcessesOrder_AndAReloadAgrees()
     {
         var svc = new LayoutService(_store);
         var d = svc.GetLayout().Desktops[0].Id;
@@ -330,15 +330,14 @@ public class LayoutServiceTests : IDisposable
         svc.AddProcess(d, Proc("p3", d));
 
         svc.SetPlacement("p1", ProcessPlacement.Drawer);
-        // Docking does not move it: it keeps its slot while it is on the dock.
         Assert.Equal(new[] { "p1", "p2", "p3" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
 
         svc.SetPlacement("p1", ProcessPlacement.Pane);
-        Assert.Equal(new[] { "p2", "p3", "p1" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
-        Assert.Equal(ProcessPlacement.Pane, svc.GetLayout().Desktops[0].Processes[2].Placement?.Kind);
+        Assert.Equal(new[] { "p1", "p2", "p3" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
+        Assert.Equal(ProcessPlacement.Pane, svc.GetLayout().Desktops[0].Processes[0].Placement?.Kind);
 
         var reloaded = new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d);
-        Assert.Equal(new[] { "p2", "p3", "p1" }, reloaded.Processes.Select(p => p.Id));
+        Assert.Equal(new[] { "p1", "p2", "p3" }, reloaded.Processes.Select(p => p.Id));
     }
 
     [Fact]
@@ -374,12 +373,12 @@ public class LayoutServiceTests : IDisposable
         Assert.Equal("one:p1=drawer one:p2=drawer one:p3=drawer one:p4=pane two:q1=pane", PlacesOnDisk());
 
         svc.SetPlacement("p2", ProcessPlacement.Pane);
-        Assert.Equal("one:p1=drawer one:p3=drawer one:p4=pane one:p2=pane two:q1=pane", PlacesOnDisk());
+        Assert.Equal("one:p1=drawer one:p2=pane one:p3=drawer one:p4=pane two:q1=pane", PlacesOnDisk());
 
         // Said twice, or about a process that is not there: nothing moves.
         svc.SetPlacement("p1", ProcessPlacement.Drawer);
         Assert.Null(svc.SetPlacement("nope", ProcessPlacement.Pane));
-        Assert.Equal("one:p1=drawer one:p3=drawer one:p4=pane one:p2=pane two:q1=pane", PlacesOnDisk());
+        Assert.Equal("one:p1=drawer one:p2=pane one:p3=drawer one:p4=pane two:q1=pane", PlacesOnDisk());
         // Where a process sits says nothing about which one is in front; the window decides that.
         Assert.Equal("p4", new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d).ForegroundProcessId);
     }
