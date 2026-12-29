@@ -6,10 +6,13 @@
   import { ANY_HOST, BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { capitalized } from '$lib/utils/plan-words';
+  import { createFileIntake } from '$lib/utils/file-intake.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { planAccess } from '$lib/stores/plan-access.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
   import { pickerProjectsOf } from '$lib/stores/picker-projects';
+  import QuestionFiles from '../posts/QuestionFiles.svelte';
   import ProjectPicker from '../ProjectPicker.svelte';
   import StartsOn from './StartsOn.svelte';
 
@@ -39,6 +42,14 @@
   const chosen = $derived(fit.hosts.find((h) => h.hostKey === addWork.place.hostKey));
   const better = $derived(fit.suggested === addWork.place.hostKey ? undefined : fit.hosts.find((h) => h.hostKey === fit.suggested));
 
+  /** Files that are there already stay to be seen when the host is changed to one that takes none. */
+  const files = $derived(planAccess.mayAttach && (addWork.takesFiles || addWork.files.items.length > 0) ? addWork.files : null);
+  const intake = createFileIntake({
+    takes: () => files !== null,
+    attach: (list, folders) => files?.add(list, folders),
+    offer: (list) => files?.offer(list)
+  });
+
   onMount(() => {
     field.focus();
     // A terminal that takes the keyboard while this is open would get the next keys as a command.
@@ -56,13 +67,14 @@
 </script>
 
 <div class="behind plan-parts">
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc and Ctrl+Enter for the whole form) -->
-  <div class="add" role="dialog" aria-modal="true" aria-labelledby={`${uid}-h`} tabindex="-1" data-testid="add-work" bind:this={root} use:focusTrap {onkeydown}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc, Ctrl+Enter, pasted and dropped files for the whole form) -->
+  <div class="add" role="dialog" aria-modal="true" aria-labelledby={`${uid}-h`} tabindex="-1" data-testid="add-work" class:dropping={intake.dropping} bind:this={root} use:focusTrap {onkeydown} {...intake.on}>
     <form onsubmit={(e) => { e.preventDefault(); void addWork.add(); }}>
       <header><h2 id={`${uid}-h`}>Add work</h2><button type="button" class="plan-x" aria-label="Close, and keep what is typed" title="Close (Esc)" data-panel-close onclick={() => addWork.close()}>×</button></header>
       <label><span>What should the agent do?</span>
         <textarea rows="6" maxlength={MAX_PROMPT_CHARS} bind:this={field} bind:value={addWork.prompt} data-testid="add-work-prompt"></textarea>
       </label>
+      {#if files}<QuestionFiles {files} dropping={intake.dropping} to="this work" />{/if}
       {#if withTitle}
         <label><span>Title</span><input type="text" maxlength={MAX_TITLE_CHARS} bind:value={addWork.title} data-testid="add-work-title" /></label>
       {/if}
@@ -105,6 +117,7 @@
     background: var(--surface-overlay); color: var(--text-primary); font-size: var(--font-size); box-shadow: 0 18px 48px var(--scrim-overlay);
   }
   .add:focus { outline: none; }
+  .dropping { border-color: var(--accent); }
   form { display: grid; gap: 12px; }
   header { display: flex; align-items: center; justify-content: space-between; }
   h2 { margin: 0; font-size: 1.15em; font-weight: 650; }
@@ -123,6 +136,7 @@
   footer { display: flex; align-items: center; gap: 8px; }
   footer span { flex: 1; }
   :global([data-input-mode='touch']) :is(textarea, input, select) { min-height: 44px; }
+  :global([data-input-mode='touch']) .add :global(.question-files button) { min-width: 44px; min-height: 44px; }
   @media (max-width: 600px) {
     .behind { padding: 0; }
     .add { height: 100%; border: 0; border-radius: 0; }

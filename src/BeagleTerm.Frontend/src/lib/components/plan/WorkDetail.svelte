@@ -2,6 +2,7 @@
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
   import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
   import { BACKLOG_PRIORITIES, canRetry, type BacklogStart, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
+  import { formatBytes } from '$lib/utils/format-bytes';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
   import { needsWords, partOf, placeBeside, rowNote, rowWhen, runsWith, usageWords, type WorkRow } from '$lib/utils/work-list';
@@ -164,6 +165,10 @@
     {/if}
 
     {#if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
+    {#if item.files}
+      <h4>Attached files</h4>
+      <ul class="files" data-testid="work-files">{#each item.files as f (f.name)}<li>{f.name} <small>{formatBytes(f.bytes)}</small></li>{/each}</ul>
+    {/if}
     {#if plan}<h4>Plan</h4><p class="asked">{plan.summary}</p>{/if}
     <dl>
       {#if plan}

@@ -168,6 +168,7 @@ together while it is sent (`lib/utils/dropped-tree.ts`). One upload goes on afte
 - [`terminal-file`](../states/terminal-file.md): one file on a terminal, from the drop until its path is typed.
 - [`phone-send`](../states/phone-send.md): files sent from the phone as one send, with Cancel and Retry.
 - [`question-file`](../states/question-file.md): one file on an answer, until the question is over.
+- [`work-file`](../states/work-file.md): one file on the Add work form, until the item is added, on the host that gets it.
 
 ## 10. The table: window x host x content
 
@@ -216,3 +217,25 @@ A file let go beside every pane (sidebar, status bar) is refused, and the window
 
 - Real agents: a program that records its input stands in for them in a terminal, and a mock agent in the chats.
 - A drag from the system's file manager into the real window. The tests drag inside a browser.
+
+## 11. Files on new work
+
+The Add work form takes files that are dropped, pasted or chosen. Files alone are enough: the first one's name is then the title, and
+the agent is told that its task is in them.
+
+They are uploaded at once to the host that gets the item, or to this computer while no host is chosen, with `for: "backlog:add"`. Only
+`backlog.add {files: [{uploadId}]}` takes such an upload. When another host is chosen, the uploads are given up on the first and sent to
+the second. Closing the form keeps the files; a reload of the page loses them, so the phone holds its updates back while there are some.
+
+The session server moves the files to `backlog-files/<item id>/` beside `backlog.db` before it adds the item, and makes them uploads again
+when the item is refused. There they stay for as long as the item is listed. An item that is removed while its agent runs leaves them
+for 30 days. The item says `files: [{name, path, bytes, type}]`.
+
+- **The agent** gets the list of section 2 after its task.
+- **The planner** gets text files as text, before the files that the task names, and up to 8 pictures (png, jpg, gif, webp; 10 MB each) to
+  look at. They are copies in a folder of their own, removed when the plan is written. Other files are named to it as left out.
+- **Another host**: before the item is held back, the window reads its files from the one host in slices and uploads them to the other
+  (`backlog.files`, `file.serve`, `paste.file*`). When one does not arrive, nothing has changed.
+- **An older session server** does not say `takesFiles` (`backlog.list`, `backlog.fit`). The form attaches nothing for that host, and an
+  item with files is not moved to it.
+- **A phone** needs **Transfer files** as well as **Start agents**.

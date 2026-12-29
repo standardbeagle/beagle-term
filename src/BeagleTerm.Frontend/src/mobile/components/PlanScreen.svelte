@@ -43,8 +43,8 @@
     void planView.page;
     void transport.scopes().catch(() => {});
   });
-  // The Add work form and the answers to a plan keep their text when they are closed, where the look at the page's fields does not see it.
-  const typed = $derived(addWork.prompt.trim() !== '' || addWork.title.trim() !== '' || workActs.hasDrafts);
+  // The Add work form and the answers to a plan keep their text (and files) when they are closed, where the look at the page's fields does not see it.
+  const typed = $derived(addWork.prompt.trim() !== '' || addWork.title.trim() !== '' || addWork.files.items.length > 0 || workActs.hasDrafts);
   $effect(() => (typed ? holdUpdates() : undefined));
   // A move that was only looked at is let go with the pages.
   onDestroy(() => projectPlanStore.cancelMove());

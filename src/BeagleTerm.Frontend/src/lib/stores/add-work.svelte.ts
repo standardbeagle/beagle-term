@@ -1,13 +1,21 @@
 /**
  * The Add work form, one for the whole window: the sidebar, the planning pages and the leader command all open it. It starts with
  * the project and the priority the user last chose, and with no host and no agent: a host with room takes the work, and picks the
- * agent. Closing it keeps what was typed for the next time, so nothing is lost and nothing has to ask.
+ * agent. Closing it keeps what was typed and attached for the next time, so nothing is lost and nothing has to ask.
+ *
+ * Attached files are uploaded at once to the host that gets the item (this computer while no host is chosen), and again when another
+ * is chosen: an upload is one session server's. The item takes them by upload id (docs/design/file-transfer.md, section 11).
  */
 import { ANY_HOST, BACKLOG_AGENTS, BACKLOG_PRIORITIES, lastChosen, type BacklogAgent, type BacklogPriority, type BacklogStart } from '$lib/utils/backlog';
 import type { PickerChoice } from '$lib/utils/project-picker';
+import { hostRouteId } from '$lib/utils/connection';
+import { hostLabelOf } from '$lib/utils/host-name';
 import { backlogStore, type BacklogAddRequest } from './backlog.svelte';
+import { ChatAttachments, type QuestionTarget } from './chat-attachments.svelte';
+import { hostRoutes } from './host-routes';
 import { notOffered } from './picker-projects';
 import { projectRegistry } from './project-registry.svelte';
+import { tryRequest } from './rpc';
 
 const shortened = (s: string) => (s.length > 60 ? `${s.slice(0, 59).trimEnd()}…` : s);
 
@@ -29,6 +37,12 @@ const emptyDraft = (): Draft => ({
   prompt: '', title: '', place: { hostKey: 'local', project: '' }, agent: null, model: null, effort: null, priority: 'normal', byHand: false
 });
 
+/** What the uploads are for, which only `backlog:add` takes, and the way to `hostKey` whenever one is sent. Away, it is never another host. */
+const uploadsTo = (hostKey: string): QuestionTarget => ({
+  for: 'backlog:add',
+  route: () => ({ sessionManagerId: hostRoutes.reaches(hostKey) ? hostRoutes.idOf(hostKey) : hostRouteId(hostKey) })
+});
+
 function createAddWork() {
   let isOpen = $state(false);
   const draft = $state(emptyDraft());
@@ -37,15 +51,27 @@ function createAddWork() {
   /** What became of a piece of work the form no longer shows. */
   let told = $state<string | null>(null);
 
+  /** The host that gets the item, and so its files. */
+  const keeperOf = (hostKey: string) => (hostKey === ANY_HOST ? 'local' : hostKey);
+  let filesOn = 'local';
+  const files = new ChatAttachments(tryRequest, uploadsTo(filesOn));
+  function setPlace(to: PickerChoice) {
+    draft.place = to;
+    const keeper = keeperOf(to.hostKey);
+    if (keeper === filesOn) return;
+    filesOn = keeper;
+    files.retarget(uploadsTo(keeper));
+  }
+
   function put(c: { hostKey?: string; project?: string }) {
     const last = lastChosen(backlogStore.hosts, c, notOffered);
-    draft.place = { hostKey: last.hostKey, project: last.project };
+    setPlace({ hostKey: last.hostKey, project: last.project });
     if (!draft.byHand) draft.priority = last.priority;
   }
 
   /** This computer keeps work without a host until one takes it. An older session server here would start it, on Claude. */
   const canBeAnywhere = $derived(!!backlogStore.host('local')?.takesUnassigned);
-  const host = $derived(backlogStore.host(draft.place.hostKey === ANY_HOST ? 'local' : draft.place.hostKey));
+  const host = $derived(backlogStore.host(keeperOf(draft.place.hostKey)));
   const canPick = $derived(!!host?.takesUnassigned);
   /** On a host that must be told one, the agent last chosen there. */
   const agent = $derived(draft.agent ?? (canPick ? null : lastChosen(backlogStore.hosts, draft.place).agent));
@@ -60,7 +86,8 @@ function createAddWork() {
 
   /** The draft as its host gets it. */
   const request = (): BacklogAddRequest => ({
-    ...place(), prompt: draft.prompt, ...start, agent, priority: draft.priority, title: draft.title.trim() || undefined
+    ...place(), prompt: draft.prompt, ...start, agent, priority: draft.priority, title: draft.title.trim() || undefined,
+    files: files.items.length ? files.uploads().map((uploadId) => ({ uploadId })) : undefined
   });
   function place(): Pick<BacklogAddRequest, 'hostKey' | 'project' | 'unassignedHost' | 'projectName'> {
     const { hostKey, project } = draft.place;
@@ -88,12 +115,17 @@ function createAddWork() {
     get title() { return draft.title; },
     set title(v: string) { draft.title = v; },
 
+    /** What goes with the work. A list that stays the same one while the page is open. */
+    get files() { return files; },
+    /** The chosen host can keep files with an item. */
+    get takesFiles() { return !!host?.takesFiles; },
+
     /** `at`: the project it was opened from; else the one last added to. */
     open(at: { hostKey?: string; project?: string } = {}) {
       if (isOpen) return;
       isOpen = true;
-      const isNew = !draft.prompt.trim();
-      // Nothing was typed the last time: an agent or a priority chosen then was for work that never came.
+      const isNew = !draft.prompt.trim() && !files.items.length;
+      // Nothing was typed or attached the last time: an agent or a priority chosen then was for work that never came.
       if (isNew) Object.assign(draft, { agent: null, model: null, effort: null, byHand: false });
       if (isNew || at.project) put(canBeAnywhere ? { ...at, hostKey: ANY_HOST } : at);
     },
@@ -101,7 +133,7 @@ function createAddWork() {
     close() { [isOpen, error, told] = [false, null, null]; },
     choose(c: PickerChoice) {
       if (c.project) put(c);
-      else draft.place = c;
+      else setPlace(c);
     },
     setStart(v: BacklogStart) {
       if (v.agent !== null && !(BACKLOG_AGENTS as readonly string[]).includes(v.agent)) return;
@@ -114,12 +146,18 @@ function createAddWork() {
     async add(): Promise<boolean> {
       if (busy) return false;
       told = null;
-      error = !draft.prompt.trim() ? 'Write what the agent should do.' : !draft.place.project ? 'Choose a project.' : null;
+      error = !draft.prompt.trim() && !files.items.length ? 'Write what the agent should do, or attach files that say it.'
+        : !draft.place.project ? 'Choose a project.'
+        : files.items.length && !host?.takesFiles ? `BeagleTerm on ${hostLabelOf(keeperOf(draft.place.hostKey))} is older and takes no files with work. Update it, or remove them.`
+        : null;
       if (error) return false;
+      // Said beside the files, where it goes away by itself once they have arrived.
+      if (files.blocked) { files.note = files.blocked; return false; }
       busy = true;
       const now = () => JSON.stringify([request(), draft.title]);
       const sent = now();
-      const name = `“${shortened(draft.title.trim() || draft.prompt.trim().split('\n')[0])}”`;
+      const given = files.uploads();
+      const name = `“${shortened(draft.title.trim() || draft.prompt.trim().split('\n')[0] || files.items[0].name)}”`;
       error = await backlogStore.add(request());
       busy = false;
       const isShown = now() === sent;
@@ -127,6 +165,7 @@ function createAddWork() {
         if (!isOpen || !isShown) error = `${name} was not added: ${error}`;
         return false;
       }
+      files.given(given);
       // What was typed or chosen meanwhile stays: it may be the next piece of work, or a correction that came too late.
       if (isShown) { clear(); isOpen = false; }
       else told = `${name} was added as it was when you pressed Add. What the form says now was not.`;
