@@ -76,10 +76,21 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
 
+        TimeSpan GraceFor(string id)
+        {
+            if (TryGetOwnerClient(id, out var owner) && (owner.IsWindow || owner.IsReturningWindow))
+                return UnplacedGrace;
+
+            // A split or new tmux window, also one an agent's client opened, is announced to its opener before the GUI attaches.
+            return _panes.TryGet(id, out var pane)
+                && (pane.Number != pane.Window || _panes.OpenerOf(pane.Window) is not null)
+                && WindowHolder(pane.Window) is not null ? UnplacedGrace : TimeSpan.Zero;
+        }
+
         var now = DateTime.UtcNow;
         var rows = new List<object>();
         var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
-        foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, id => _commandTerminals.ContainsKey(id) || IsActionRun(id), now, UnplacedGrace))
+        foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, id => _commandTerminals.ContainsKey(id) || IsActionRun(id), now, GraceFor))
         {
             var m = managed.Model;
             var verdict = managed.CurrentActivity(now);
@@ -130,13 +141,13 @@ internal sealed partial class ProcessRpcHandler
 internal static class UnplacedRule
 {
     public static IEnumerable<ManagedProcess> Select(IEnumerable<ManagedProcess> live, IReadOnlySet<string> recorded,
-        IReadOnlyCollection<string> placedByWindow, Func<string, bool> isCommandTerminal, DateTime utcNow, TimeSpan grace)
+        IReadOnlyCollection<string> placedByWindow, Func<string, bool> isCommandTerminal, DateTime utcNow, Func<string, TimeSpan> graceFor)
     {
         var placed = placedByWindow.Count == 0 ? null : new HashSet<string>(placedByWindow, StringComparer.Ordinal);
         foreach (var managed in live)
         {
             var id = managed.Model.Id;
-            if (IsPlaced(id, managed.Model.StartedAt, recorded, placed, isCommandTerminal, utcNow, grace)) continue;
+            if (IsPlaced(id, managed.Model.StartedAt, recorded, placed, isCommandTerminal, utcNow, graceFor(id))) continue;
             yield return managed;
         }
     }
@@ -146,5 +157,5 @@ internal static class UnplacedRule
         recorded.Contains(id)
         || placedByWindow?.Contains(id) == true
         || isCommandTerminal(id)
-        || utcNow - startedAtUtc < grace;
+        || (grace > TimeSpan.Zero && utcNow - startedAtUtc < grace);
 }
