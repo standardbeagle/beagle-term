@@ -59,18 +59,13 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  const sortedProcesses = $derived(
-    [...desktop.processes].sort((a, b) => {
-      const aExited = a.state === 'exited' ? 1 : 0;
-      const bExited = b.state === 'exited' ? 1 : 0;
-      return aExited - bExited;
-    })
-  );
+  /** The desktop's own order: one that ends while the list is open does not move the others. */
+  const processes = $derived(desktop.processes);
 
   const selectedIndex = $derived(
     selectedProcessId === null
       ? 0
-      : Math.max(0, sortedProcesses.findIndex(p => p.id === selectedProcessId))
+      : Math.max(0, processes.findIndex(p => p.id === selectedProcessId))
   );
 
   function handleKeydown(event: KeyboardEvent) {
@@ -78,8 +73,8 @@
     switch (event.key) {
       case 'ArrowUp': {
         event.preventDefault();
-        const newIndex = (selectedIndex - 1 + sortedProcesses.length) % sortedProcesses.length;
-        selectedProcessId = sortedProcesses[newIndex]?.id ?? null;
+        const newIndex = (selectedIndex - 1 + processes.length) % processes.length;
+        selectedProcessId = processes[newIndex]?.id ?? null;
         confirmKillId = null;
         break;
       }
@@ -89,21 +84,21 @@
         break;
       case 'ArrowDown': {
         event.preventDefault();
-        const newIndex = (selectedIndex + 1) % sortedProcesses.length;
-        selectedProcessId = sortedProcesses[newIndex]?.id ?? null;
+        const newIndex = (selectedIndex + 1) % processes.length;
+        selectedProcessId = processes[newIndex]?.id ?? null;
         confirmKillId = null;
         break;
       }
       case 'Enter':
         event.preventDefault();
-        if (sortedProcesses[selectedIndex]) {
-          onSelect(sortedProcesses[selectedIndex].id);
+        if (processes[selectedIndex]) {
+          onSelect(processes[selectedIndex].id);
           onClose();
         }
         break;
       case 'Delete': {
         event.preventDefault();
-        const proc = sortedProcesses[selectedIndex];
+        const proc = processes[selectedIndex];
         if (proc) {
           if (confirmKillId === proc.id) {
             onKill(proc.id);
@@ -137,7 +132,7 @@
       Processes &mdash; {desktop.name}
     </div>
     <div class="picker-list" role="listbox" aria-label="Processes">
-      {#each sortedProcesses as process, i (process.id)}
+      {#each processes as process, i (process.id)}
         <button
           type="button"
           role="option"

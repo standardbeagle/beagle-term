@@ -1146,7 +1146,7 @@ Not open here 3
 
 - Desktop order is the user's. It never reorders by state. A desktop expands only by the user's act.
 - **Click activates and never toggles. The chevron toggles. Double-click renames.** (`DesktopCard.svelte:166–167` today; three E2E rows in 9.1.)
-- More than 10 children: the first 10 **in position order**, plus any blocked or failed child beyond them (appended in position order), then "+ n more". Rows are never re-sorted by state.
+- More than 10 children: the first 10 **in position order**, plus any blocked or failed child beyond them (appended in position order), then "+ n more". Rows are never re-sorted by state. One that was shown for its state stays when that clears, while the pointer or the keyboard is in the list and until the user leaves the desktop.
 - When "Not open here" is below the fold, a **docked bar** above the footer ("Not open here 3 ↓") jumps to it. It is part of the layout and covers no row (`mockup-states`, Short window).
 - A desktop with children on more than one host shows its own host tag and each differing child carries its own.
 

@@ -52,8 +52,10 @@ describe('an agent started at a shell prompt', () => {
   );
   const rows = buildGotoEntries(desktops, 'd1', all);
 
-  it('has a row of its own, and comes first when it needs you', () => {
-    expect(rows.map((r) => [r.name, r.state])).toEqual([['Refund rounding', 'needs-input'], ['PowerShell', 'idle']]);
+  const agent = rows.find((r) => r.key === 'run:e1')!;
+
+  it('has a row of its own, after the console it was started in, marked when it needs you', () => {
+    expect(rows.map((r) => [r.name, r.state])).toEqual([['PowerShell', 'idle'], ['Refund rounding', 'needs-input']]);
   });
 
   it('is found by title, agent, project, host and question', () => {
@@ -63,12 +65,12 @@ describe('an agent started at a shell prompt', () => {
   });
 
   it('opens its own terminal, not only the console around it', () => {
-    expect(rows[0].activate).toEqual({ to: 'process', desktopId: 'd1', processId: 'PowerShell', executionId: 'e1' });
-    expect(rows[0].processId).toBeUndefined();
+    expect(agent.activate).toEqual({ to: 'process', desktopId: 'd1', processId: 'PowerShell', executionId: 'e1' });
+    expect(agent.processId).toBeUndefined();
   });
 
   it('says who and where', () => {
-    expect(gotoWhere(rows[0])).toBe('Claude Code · shop-api · devbox');
+    expect(gotoWhere(agent)).toBe('Claude Code · shop-api · devbox');
   });
 });
 

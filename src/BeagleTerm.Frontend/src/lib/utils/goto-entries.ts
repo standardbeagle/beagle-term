@@ -19,7 +19,7 @@ import { nodeProcessId, type ActivateRef, type LeafStatus, type RailNode } from 
  */
 export type GotoState = 'needs-input' | 'working' | 'idle' | 'disconnected' | 'unverified' | 'exited';
 
-/** Display and sort order: what needs you first, what is finished last. */
+/** The order of the state filters: what needs you first, what is finished last. The rows keep the desktops' order. */
 export const GOTO_STATE_ORDER: readonly GotoState[] = [
   'needs-input',
   'working',
@@ -153,14 +153,13 @@ export function desktopEntries(desktop: Desktop, activeDesktopId: string | null,
   });
 }
 
-/** Every desktop's rows: what needs you first, what is finished last, else in the desktops' order. */
+/** Every desktop's rows, in the desktops' order and each desktop's own: a state marks a row and never moves it. */
 export function buildGotoEntries(
   desktops: readonly Desktop[],
   activeDesktopId: string | null,
   lookups: GotoLookups
 ): GotoEntry[] {
-  const rank = (e: GotoEntry) => GOTO_STATE_ORDER.indexOf(e.state);
-  return desktops.flatMap((d) => desktopEntries(d, activeDesktopId, lookups)).sort((a, b) => rank(a) - rank(b));
+  return desktops.flatMap((d) => desktopEntries(d, activeDesktopId, lookups));
 }
 
 /** Who and where, as one line: `Claude Code · beagle-term · devbox · task/a`. Never repeats the row's name. */

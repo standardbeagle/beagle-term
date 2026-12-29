@@ -135,10 +135,9 @@ export function itemOrb(item: WorkItem): OrbState {
   return 'running';
 }
 
-/** What needs the user first, then what failed, then the rest in the order they started. */
+/** In the order they started: one that needs the user, or failed, is marked where it is. */
 export function orderItems(items: readonly WorkItem[]): WorkItem[] {
-  const rank = (i: WorkItem) => (i.needsUser ? 0 : i.failed ? 1 : 2);
-  return [...items].sort((a, b) => rank(a) - rank(b) || (a.startedAt ?? 0) - (b.startedAt ?? 0) || (a.id < b.id ? -1 : 1));
+  return [...items].sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || (a.id < b.id ? -1 : 1));
 }
 
 /** The last lines of an output as a screen would leave them: colours dropped, a line rewritten in place shown as it ended. */

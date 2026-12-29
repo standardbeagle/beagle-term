@@ -330,6 +330,13 @@ describe('visibleChildren', () => {
     expect(hidden).toBe(3);
   });
 
+  it('keeps a later row that was shown and no longer needs the user, and names the rows it would keep', () => {
+    const { shown, hidden, late } = visibleChildren(asTurns(many(14, [12])), new Set(['process:p11', 'process:gone']));
+    expect(shown.slice(10).map((n) => n.key)).toEqual(['process:p11', 'process:p12']);
+    expect(late).toEqual(['process:p11', 'process:p12']);
+    expect(hidden).toBe(2);
+  });
+
   it('never folds a desktop process away: the rail is where processes are switched', () => {
     const { shown, hidden } = visibleChildren(many(14));
     expect(shown).toHaveLength(14);

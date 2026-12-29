@@ -2,8 +2,8 @@
   import { leaderStore } from '$lib/stores/leader.svelte';
   /**
    * Go to any terminal on any desktop: one list, filtered by what it is doing and by text. The
-   * point is the glance-and-route loop — see which agents need you, jump to one — so the rows are
-   * ordered by state (needing you first) and each carries the program's own status line.
+   * point is the glance-and-route loop — see which agents need you, jump to one — so each row
+   * is marked with its state, one press filters to a state, and each carries the program's own status line.
    *
    * Below the terminals, registered SEARCH SOURCES add sections for the active desktop's code
    * project (symbols, content, panel commands, plugin sources). They are asked only once a query is
