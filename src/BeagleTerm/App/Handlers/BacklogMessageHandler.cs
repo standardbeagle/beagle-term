@@ -60,7 +60,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
         register("backlog:updateSource", p => RelayAsync("backlog:updateSource", "backlog.updateSource", p, UpdateSourceArgs));
-        register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
+        register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, q => IdArgs(q) is { } args ? Window.Into(args) : null));
         register("backlog:branches", p => RelayAsync("backlog:branches", "backlog.branches", p, ProjectArgs));
         register("backlog:mergeBranch", p => RelayAsync("backlog:mergeBranch", "backlog.mergeBranch", p, BranchArgs));
         register("backlog:settleBranches", p => RelayAsync("backlog:settleBranches", "backlog.settleBranches", p, ProjectArgs));

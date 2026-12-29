@@ -60,12 +60,12 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow, changesStart ? StartsOn : null);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip && !client.IsWindow)"] =
-            (Needs.Any, "backlog.add: letting agy run without permission questions is the user's to choose, from the desktop or a phone, as an /acp chat's Allow all is"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (skip is { ValueKind: JsonValueKind.True } && !client.IsWindow)"] =
-            (Needs.Any, "backlog.addSource / backlog.updateSource: the same choice for a source's items; taking it back is anyone's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, start(new SourceStart()), client.IsWindow);"] =
+            (Needs.Any, "backlog.addSource: an agent's second source of a tracker whose agy asks for permission asks too; the user's phone may choose"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var outcome = sources.Update(id, change, client.IsWindow);"] =
-            (Needs.Any, "backlog.updateSource: while a source's agy is not asked for permission, only the user changes which tasks it gets"),
+            (Needs.Any, "backlog.updateSource: only the user ends that a source's agy asks for permission, from the desktop or a phone, as an /acp chat's Allow all is"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var outcome = sources.Remove(id, client.IsWindow);"] =
+            (Needs.Any, "backlog.removeSource: a source whose agy asks for permission would ask no more when it is added again"),
         [Ss + "Capabilities/GitRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsWindow)"] =
             (Needs.Any, "git.history edit/goto/apply/goback/forget/settle: the user's draft and branch are the user's to change, from any of their windows; an agent is refused"),
         [Ss + "CallerIdentity.cs::if (client.IsWindow) _ = client.WriteLineAsync(line, CancellationToken.None);"] =

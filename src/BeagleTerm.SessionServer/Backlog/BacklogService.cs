@@ -877,7 +877,7 @@ internal sealed partial class BacklogService : IDisposable
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
-                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null || inPlace : null,
+                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
@@ -1371,7 +1371,7 @@ internal sealed partial class BacklogService : IDisposable
     internal sealed record AddRequest(string Project, string ProjectName, string? Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
-        string? Model = null, string? Effort = null, bool SkipPermissions = false, string? AddedBy = null,
+        string? Model = null, string? Effort = null, bool AsksPermissions = false, string? AddedBy = null,
         bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null, bool UnassignedHost = false);
 
     /// <summary>
@@ -1406,7 +1406,7 @@ internal sealed partial class BacklogService : IDisposable
                 Agent = r.Agent,
                 Model = r.Model,
                 Effort = r.Effort,
-                SkipPermissions = r.SkipPermissions,
+                AsksPermissions = r.AsksPermissions,
                 Prompt = r.Prompt,
                 Title = string.IsNullOrWhiteSpace(r.Title) ? BacklogNames.TitleFrom(r.Prompt) : r.Title.Trim(),
                 Cwd = r.Cwd,
@@ -1721,15 +1721,9 @@ internal sealed partial class BacklogService : IDisposable
             if (item is not ({ IsWaiting: true } or { State: BacklogStates.Failed })) return (Outcome.NotQueued, item);
             updated = WithTask(item, priority ?? item.Priority, title is { Length: > 0 } ? title.Trim() : item.Title, prompt is { Length: > 0 } ? prompt : item.Prompt);
             if (updated.Prompt != item.Prompt && item.IsWaiting && item.Plan is { Questions.Count: > 0 } && !byUser) return (Outcome.AsksUser, item);
-            // The leave was given for the task as it was. An agent, which is asked itself, does not write what one that isn't asked does.
-            if (updated.Prompt != item.Prompt && !byUser) updated = updated with { SkipPermissions = false };
             // The agent that was picked for it, chosen now, stays its agent when it is tried again.
             if (starts?.Invoke(item) is { } on && (on != new AgentChoice(item.Agent, item.Model, item.Effort) || item.AgentPicked && on.Agent is not null))
-                updated = updated with
-                {
-                    Agent = on.Agent, AgentPicked = false, Model = on.Model, Effort = on.Effort, Move = EditedIn(item),
-                    SkipPermissions = updated.SkipPermissions && on.Agent == BacklogAgents.Agy,
-                };
+                updated = updated with { Agent = on.Agent, AgentPicked = false, Model = on.Model, Effort = on.Effort, Move = EditedIn(item) };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
@@ -1755,11 +1749,11 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// Whether the item may run without permission questions now: the leave is its source's, so one taken back there holds for what
-    /// was imported before too.
+    /// Whether the item may run without permission questions now. What its source says counts for what was imported before too; with the
+    /// source gone, nobody can say that it did not have its agents ask.
     /// </summary>
     internal bool MaySkipPermissions(BacklogItem item) =>
-        item.SkipPermissions && (item.SourceId is null || _store.Source(item.SourceId) is { SkipPermissions: true });
+        item is { Agent: BacklogAgents.Agy, AsksPermissions: false } && (item.SourceId is null || _store.Source(item.SourceId) is { AsksPermissions: false });
 
     private static BacklogMove? EditedIn(BacklogItem item) => item.Move is { } move ? move with { Edited = true } : null;
 

@@ -207,7 +207,9 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             if (Prop(item, name) is { } v) args[name] = v;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)
             args["answers"] = answers;
+        // Null for an agy that is to ask; another agent's says nothing, and the item may be given to agy there.
         if (Prop(item, "permissions") is { ValueKind: JsonValueKind.Object }) args["skipPermissions"] = true;
+        else if (Str(item, "agent", 16) == "agy") args["skipPermissions"] = false;
         return args;
     }
 

@@ -45,7 +45,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
         _processes.SpawnBacklogOverride = (_, args, _, _, _) => { given = args; throw new IOException("enough"); };
         var item = _item with
         {
-            Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true, PermissionsSkipped = own, WorktreeState = "active",
+            Agent = "agy", Model = "gemini-helium-high", PermissionsSkipped = own, WorktreeState = "active",
             Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", _dir.Path),
         };
         await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);

@@ -269,12 +269,14 @@ public sealed class BacklogRpcTests : IDisposable
             .GetProperty("result").GetProperty("item");
         Assert.Equal("gemini-helium-high", item.GetProperty("model").GetString());
         Assert.False(item.TryGetProperty("effort", out _));
+        Assert.Contains("without permission questions", item.GetProperty("permissions").GetProperty("text").GetString());
+        item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = false }))
+            .GetProperty("result").GetProperty("item");
         Assert.False(item.TryGetProperty("permissions", out _));
 
         string? ReasonOf(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString();
         Assert.Equal("bad-model", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", model = "gemini-4-argon-high" })));
         Assert.Equal("bad-model", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", effort = "huge" })));
-        Assert.Equal("window-only", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = true })));
 
         var agents = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("agents").EnumerateArray()
             .ToDictionary(a => a.GetProperty("agent").GetString()!, a => a.GetProperty("models").EnumerateArray().Select(m => m.GetString()).ToList());
