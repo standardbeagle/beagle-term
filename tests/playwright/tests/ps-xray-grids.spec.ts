@@ -32,6 +32,8 @@ test('a pipeline shows each stage with what it passed on', async ({ localPage: p
 
 test('ticked rows become $sel and Pipe to… prefills the next command', async ({ localPage: page }) => {
   const block = await run(page, '1..5 | ForEach-Object { [pscustomobject]@{ N = $_; Name = "row$_" } }');
+  // A result opens in the Styled view; its header offers the grid.
+  await block.getByRole('button', { name: 'Grid', exact: true }).click();
   await block.locator('.grid-filter').fill('row2');
   await expect(block.getByTestId('grid-count')).toContainText('1');
   await block.locator('tbody .row-select').first().check();
