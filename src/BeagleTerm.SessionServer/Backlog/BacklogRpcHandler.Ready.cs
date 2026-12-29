@@ -59,6 +59,10 @@ internal sealed partial class BacklogRpcHandler
     internal string? WhyWaits(BacklogItem i) =>
         (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) : null) ?? Service.WaitOf(i).Text;
 
+    /// <summary>Why "Start now" does nothing for it, and so what would help.</summary>
+    private string NotReadyText(BacklogItem? item) =>
+        item is null || Service.NotReadyBecause(item) is not { Why: not null } why ? "That item is not ready to run yet" : $"That item is not ready to run yet: {NotReadyText(why, item)}";
+
     private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? HeldText(i) : WhyText(why, i);
 
     private static object UseWire(PlanUse u) => new
@@ -137,7 +141,7 @@ internal sealed partial class BacklogRpcHandler
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         client.TryDeclareWindow(request);
-        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans", "no-planner", ct);
+        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans. Write it yourself: bctl backlog set-plan", "no-planner", ct);
         else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
     }
 
@@ -246,7 +250,7 @@ internal sealed partial class BacklogRpcHandler
         var (outcome, item, problem) = act();
         if (outcome == BacklogService.Outcome.Refused) await RefuseAsync(client, request, $"The plan can't be used: {problem}", "bad-plan", ct);
         else if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "The plan has changed since; look at it again", "changed", ct);
-        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct, item);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }
 

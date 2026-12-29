@@ -423,15 +423,15 @@ internal sealed partial class BacklogService
     /// <summary>The plan with its paths as they are compared, or what is wrong with it. Too much is refused, never cut off.</summary>
     private static (WorkPlan? Plan, string? Problem) Checked(WorkPlan plan)
     {
-        if (string.IsNullOrWhiteSpace(plan.Summary)) return (null, "the plan says nothing");
+        if (string.IsNullOrWhiteSpace(plan.Summary)) return (null, "the plan says nothing; put what changes in summary");
         // It becomes an argument of git.
-        if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against");
+        if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against; give the full id of the one you read (git rev-parse HEAD) as commit");
         if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
-        if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
+        if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items; name only those it needs first");
         plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
         // With more, it could never be answered in full.
-        if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions");
+        if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions; put some together");
         if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
         if (plan.Size is not null && !WorkPlan.Sizes.Contains(plan.Size)) return (null, "the plan's size is none of " + string.Join(", ", WorkPlan.Sizes));
         if (plan.IsMajor && string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) return (null, "a plan of size l or xl says which refactoring comes first, or why none is worth it");
