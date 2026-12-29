@@ -7,6 +7,7 @@
 // and no unread message. Otherwise the item stays open and the next look begins anew.
 // The mark is on disk before the program is told to end, so that an end nobody of this daemon saw (it was killed in between) counts as the
 // close it was, and not as work that was cut off: its task would go back to the tracker, and another agent would do it again.
+// A word that it stays open counts until the mark is made: both are decided under one lock. After that it is refused, not promised and broken.
 // A program is gone before its end is told (its last output is read first): a look in between leaves the mark alone.
 // Checked only: driven by BacklogCloseTests and BacklogTerminalStartTests.
 model "backlog-close-race"
@@ -25,17 +26,17 @@ machine "Item" {
     action "look" description="nothing cheap to know keeps it open" {
         move from="Finished" to="Asking"
         roles "daemon"
-        requires "program is Runs and user is Away" bound=#true
+        requires "program is Runs and user is Away and not (word is Kept)" bound=#true
     }
     action "mark" description="git shows nothing left, and nobody has come" {
         move from="Asking" to="Closing"
         roles "daemon"
-        requires "program is Runs and user is Away" bound=#true
+        requires "program is Runs and user is Away and not (word is Kept)" bound=#true
     }
-    action "leave" description="somebody came while git was asked" {
+    action "leave" description="somebody came, or said that it stays open, while git was asked" {
         move from="Asking" to="Finished"
         roles "daemon"
-        requires "program is Runs and user is There" bound=#true
+        requires "program is Runs and (user is There or word is Kept)" bound=#true
     }
     action "refuse" description="somebody came after the mark: the terminal is not ended" {
         move from="Closing" to="Finished"
@@ -90,6 +91,36 @@ machine "User" {
     }
 }
 
+machine "Word" {
+    state "Unsaid" initial=#true terminal=#true observe="nobody asked for it to stay open"
+    state "Kept" observe="it was promised to stay open for a time"
+    state "TooLate" terminal=#true observe="refused: it is closing or closed"
+    state "Broken" observe="promised, and the terminal ended all the same"
+    instance "word"
+
+    action "say" environment=#true description="the agent or the user asks for it to stay open" {
+        move from="Unsaid" to="Kept"
+        roles "user"
+        requires "item is Finished or item is Asking" bound=#true
+    }
+    action "sayTooLate" environment=#true description="the same, once it is marked" {
+        move from="Unsaid" to="TooLate"
+        roles "user"
+        requires "item is Closing or item is Done" bound=#true
+    }
+    action "passes" environment=#true description="its time is over, or it is taken back" {
+        move from="Kept" to="Unsaid"
+        roles "user"
+        requires "program is Runs" bound=#true
+    }
+    action "breaks" environment=#true description="the program ended although it was promised" {
+        move from="Kept" to="Broken"
+        roles "user"
+        requires "program is Ended" bound=#true
+    }
+}
+
+invariant "a-promise-to-stay-open-holds" "not (word is Broken)"
 invariant "nobody-loses-what-they-typed" "not (user is Lost)"
 invariant "a-close-is-never-taken-for-a-cut" "not (item is Again)"
 
@@ -101,4 +132,10 @@ variant "ends-before-the-mark" expect="a-close-is-never-taken-for-a-cut" descrip
 }
 variant "forgets-the-mark" expect="a-close-is-never-taken-for-a-cut" description="a look between the program's end and the report of it finds no terminal, and takes the mark away" {
     change "Item.refuse" "requires" from="program is Runs and user is There" to="program is Ended or user is There"
+}
+variant "promises-too-late" expect="a-promise-to-stay-open-holds" description="the word is taken although the item is closing" {
+    change "Word.say" "requires" from="item is Finished or item is Asking" to="item is Finished or item is Asking or item is Closing"
+}
+variant "marks-on-an-old-look" expect="a-promise-to-stay-open-holds" description="the item is marked without reading what was said since the look" {
+    change "Item.mark" "requires" from="program is Runs and user is Away and not (word is Kept)" to="program is Runs and user is Away"
 }

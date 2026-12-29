@@ -18,7 +18,8 @@ internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyLis
 /// <param name="AtWork">The terminals whose agent works there at this moment.</param>
 /// <param name="InUse">Somebody has the folder open, at work or not: it is not taken from under them.</param>
 /// <param name="LastAt">When somebody was last at it, those who only came to settle it left out.</param>
-internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null)
+/// <param name="Seen">The terminal whose agent was seen on it last, and when.</param>
+internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null, BranchSighting? Seen = null)
 {
     public static readonly BranchWorkers None = new([], false, null);
 }
@@ -99,7 +100,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 var workers = WorkersOf(project, facts);
                 // An agent can be at it for a day without a commit: it is quiet from when that agent left.
                 var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
-                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)));
+                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)) { Seen = workers.Seen });
             }
         }
         return new(project, Now, [.. branches.OrderByDescending(b => b.Standing).ThenBy(b => b.Facts.ChangedAt)], problem, dropped, unread);
@@ -121,11 +122,12 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         if (names.Count == 0 || !IsRepository(folder)) return ([], null);
         if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
-        var read = await _reader.ReadAsync(folder, ct, names.Contains).ConfigureAwait(false);
+        // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
+        var read = await _reader.ReadAsync(folder, ct, n => names.Contains(n) || n.IndexOf('/') is > 0 and var slash && names.Contains(n[(slash + 1)..])).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
         var pending = drops.Pending(common);
-        return ([.. read.Branches.Where(b => b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+        return ([.. read.Branches.Where(b => (names.Contains(b.Name) || names.Contains(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
     }
 
     /// <summary>

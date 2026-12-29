@@ -16,7 +16,7 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var outcome = Service.StayOpen(id, TimeSpan.FromMinutes(minutes));
-        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, "Its agent does not run, so it has no terminal to keep open", "not-running", ct);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, "Its session is closing or has ended, so there is no terminal to keep open", "not-running", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
 }

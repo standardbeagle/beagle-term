@@ -24,6 +24,8 @@ public sealed class BacklogCloseTests : IDisposable
     private GitHubWork? _requests = new(GitHubWorkStates.Ok);
     private BacklogTerminalFacts? _facts = new(0, false, false, "m1", "Merged as #7.");
     private bool _works;
+    /// <summary>The terminal last seen on a branch, by the branch's name.</summary>
+    private readonly Dictionary<string, BranchSighting> _seen = [];
     /// <summary>What happens while git and GitHub are asked.</summary>
     private Action? _meanwhile;
     /// <summary>What the terminal says when it is told to end: true, it ended.</summary>
@@ -58,6 +60,7 @@ public sealed class BacklogCloseTests : IDisposable
             AgentFolders = () => [Checkout], Worktrees = new GitBacklogWorktrees(), Main = main,
             Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time)
             {
+                WorkersOf = (_, b) => BranchWorkers.None with { Seen = _seen.GetValueOrDefault(b.Name) },
                 FoldersOf = _ => [Checkout], RequestsOf = (_, _) => { _meanwhile?.Invoke(); return Task.FromResult(_requests); },
             },
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts(_works ? "working" : "ready", OwnWord: true, TurnEnded: !_works, WakeUps: 0, Asked: false) : null,
@@ -96,11 +99,14 @@ public sealed class BacklogCloseTests : IDisposable
         return s.Store.Get(id)!;
     }
 
-    private static async Task Commit(BacklogItem item)
+    private static Task Commit(BacklogItem item) => Commit(item.Worktree!.Path);
+
+    /// <summary>With a file in it: an empty commit holds no work that main could lack.</summary>
+    private static async Task Commit(string folder)
     {
-        await File.WriteAllTextAsync(Path.Combine(item.Worktree!.Path, "work.txt"), "work\n");
-        await Git(item.Worktree.Path, "add", "work.txt");
-        await Git(item.Worktree.Path, "commit", "-q", "-m", "work");
+        await File.WriteAllTextAsync(Path.Combine(folder, "work.txt"), "work\n");
+        await Git(folder, "add", "work.txt");
+        await Git(folder, "commit", "-q", "-m", "work");
     }
 
     private async Task<BacklogItem> Look(BacklogService s, BacklogItem item)
@@ -158,6 +164,106 @@ public sealed class BacklogCloseTests : IDisposable
         var now = await Look(s, item);
         KeptFor(BacklogKeepsOpen.Work, now);
         Assert.Contains("fix/other", now.Close!.Text);
+    }
+
+    /// <summary>Made, worked on and left again within one turn: it was never seen there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_branch_it_left_again_counts_unless_somebody_else_was_at_it(bool inAFolderOfItsOwn)
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        var tree = item.Worktree!.Path;
+        if (inAFolderOfItsOwn) await Git(tree, "worktree", "add", "-q", "-b", "fix/a", tree = Path.Combine(_temp.Path, "beside"));
+        else await Git(tree, "checkout", "-q", "-b", "fix/a");
+        await Commit(tree);
+        if (!inAFolderOfItsOwn) await Git(tree, "checkout", "-q", item.Worktree.Branch);
+        var now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Work, now);
+        Assert.Contains("fix/a", now.Close!.Text);
+
+        _seen["fix/a"] = new BranchSighting("p-other", _time.GetUtcNow().UtcDateTime);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+    }
+
+    /// <summary>What the user works on in their own folder meanwhile is not the agent's.</summary>
+    [Fact]
+    public async Task What_the_user_leaves_in_the_projects_own_folder_keeps_nothing_open()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        await Git(Checkout, "checkout", "-q", "-b", "mine");
+        await Commit(Checkout);
+        await File.WriteAllTextAsync(Path.Combine(Checkout, "notes.txt"), "x");
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+    }
+
+    [Fact]
+    public async Task One_that_settles_the_old_branches_stays_open_while_one_is_left_or_only_proposed()
+    {
+        using var s = await NewService();
+        await Git(Checkout, "branch", "old");
+        await Git(Checkout, "worktree", "add", "-q", Path.Combine(_temp.Path, "old"), "old");
+        await Commit(Path.Combine(_temp.Path, "old"));
+        // From before its agent began.
+        _time.Advance(TimeSpan.FromHours(1));
+        var item = await Finished(s);
+        s.Store.Put(item with { SettlesBranches = true });
+        // Too young for a leftover, and nobody saw the agent there.
+        _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 1)
+        {
+            PullRequests = [new GitHubPullRequest(7, "old", "https://example.com/7", null, false, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), "old", "", false,
+                "yes", null, [], new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, [])],
+        };
+        KeptFor(BacklogKeepsOpen.Request, await Look(s, item));
+        await Git(Checkout, "merge", "-q", "--ff-only", "old");
+        _requests = new GitHubWork(GitHubWorkStates.Ok);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+    }
+
+    [Fact]
+    public async Task A_repository_without_a_main_branch_can_not_say_that_work_is_on_it()
+    {
+        using var s = await NewService();
+        await Git(Checkout, "branch", "-m", "main", "trunk");
+        var item = await Finished(s, commit: true);
+        KeptFor(BacklogKeepsOpen.Untold, await Look(s, item));
+    }
+
+    /// <summary>Taken back here after it was pushed: the remote still has it.</summary>
+    [Fact]
+    public async Task What_only_the_remote_still_holds_keeps_it_open()
+    {
+        using var s = await NewService();
+        await Git(_temp.Path, "init", "-q", "--bare", "remote.git");
+        await Git(Checkout, "remote", "add", "origin", Path.Combine(_temp.Path, "remote.git"));
+        await Git(Checkout, "push", "-q", "origin", "main");
+        var item = await Finished(s, commit: true);
+        await Git(item.Worktree!.Path, "push", "-q", "origin", item.Worktree.Branch);
+        await Git(item.Worktree.Path, "reset", "-q", "--hard", "main");
+        var now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.Work, now);
+        Assert.Contains("origin/" + item.Worktree.Branch, now.Close!.Text);
+    }
+
+    [Fact]
+    public async Task A_word_to_stay_open_said_while_git_is_asked_counts_and_one_said_too_late_is_refused()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        _meanwhile = () => Assert.Equal(BacklogService.Outcome.Done, s.StayOpen(item.Id, TimeSpan.FromMinutes(3)));
+        KeptFor(BacklogKeepsOpen.Stay, await Look(s, item));
+        _meanwhile = null;
+        BacklogService.Outcome? late = null;
+        _mayEnd = () => { late = s.StayOpen(item.Id, TimeSpan.FromMinutes(3)); return true; };
+        await Look(s, item);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        Assert.Equal(BacklogService.Outcome.NotQueued, late);
+        await s.CleanupsSettled();
     }
 
     [Theory]

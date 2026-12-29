@@ -414,14 +414,17 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 | `work` | commits of its branches that are not on main, or files nobody committed |
 | `untold` | git or GitHub gave no answer; it is asked again |
 
-- **When it can't tell, it stays open.** Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
+- **Its work is more than its own branch.** A branch with work from after its agent began counts as its own when no other agent was seen on it since and no other
+  item has it, so one made and left within a turn, or in a folder of its own, is not missed. What is in the project's own folder is the user's, unless the agent stood there. An item that
+  settles old branches stays open for each that is left or only proposed.
+- **When it can't tell, it stays open**, also where the repository has no main branch. Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
 - **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to
-  the terminal in between keeps it open. A daemon that ends in between finds the item `closing` and counts its end as the close it was.
+  the terminal in between keeps it open, and a word to stay open that comes after that step is refused. A daemon that ends in between finds the item `closing` and counts its end as the close it was.
 - **What stays.** The item is `finished` without an exit code, since the program was ended from outside, and its task is done. It keeps its last message, its
   conversation, its agent and the folder it ran in. The conversation itself stays on disk. The worktree is cleaned up as after any end (§5.1).
 - **To keep one open:** `backlog.stayOpen {id, minutes}` (`bctl backlog stay-open`, `backlog_stay_open`), at most 1440 minutes. It ends with its time or
   with the agent's next turn; 0 takes it back.
-- **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs: a git that gave no answer says
+- **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs, each time a minute later than the last: a git that gave no answer says
   nothing of the worktree.
 - The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
 

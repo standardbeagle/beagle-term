@@ -58,12 +58,17 @@ internal static class BacklogCloseRule
 {
     /// <param name="until">The time of day somebody asked it to stay open until, in the user's format.</param>
     internal static BacklogKept? Decide(BacklogItem item, BacklogTerminalFacts facts, DateTime now, Func<DateTime, string> until) =>
-        item.Unsolved ? new(BacklogKeepsOpen.Unsolved, "its task is not solved, as was said")
-        : item.StayOpen is { } stay && now < stay.Until ? new(BacklogKeepsOpen.Stay, $"asked to, until {until(stay.Until)}")
+        Said(item, now, until) is { } said ? said
         : facts.Unread > 0 ? new(BacklogKeepsOpen.Mail, facts.Unread == 1 ? "it has not read a message" : $"it has not read {facts.Unread} messages")
         : facts.Typing ? new(BacklogKeepsOpen.Typing, "you have begun a line in its terminal")
         : facts.Window ? new(BacklogKeepsOpen.Window, "a window holds its terminal")
         : item.Conversation is null ? new(BacklogKeepsOpen.Conversation, "its conversation is not known, so it could not be opened again")
+        : null;
+
+    /// <summary>What somebody has said of the item that keeps it open. It can be said at any moment, also while git is asked.</summary>
+    internal static BacklogKept? Said(BacklogItem item, DateTime now, Func<DateTime, string> until) =>
+        item.Unsolved ? new(BacklogKeepsOpen.Unsolved, "its task is not solved, as was said")
+        : item.StayOpen is { } stay && now < stay.Until ? new(BacklogKeepsOpen.Stay, $"asked to, until {until(stay.Until)}")
         : null;
 }
 

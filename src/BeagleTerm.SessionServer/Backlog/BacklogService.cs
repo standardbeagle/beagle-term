@@ -1240,15 +1240,16 @@ internal sealed partial class BacklogService : IDisposable
         }
     }
 
-    /// <summary>How often git gave no answer about an ended item's worktree, in this daemon's life. Under <see cref="_cleanups"/>.</summary>
-    private readonly Dictionary<string, int> _unreadCleanups = new(StringComparer.Ordinal);
+    /// <summary>How often git gave no answer about an ended item's worktree, in this daemon's life, and when last. Under <see cref="_cleanups"/>.</summary>
+    private readonly Dictionary<string, (int Times, DateTime At)> _unreadCleanups = new(StringComparer.Ordinal);
     private const int MaxUnreadCleanups = 5;
 
     /// <summary>One nobody has looked at yet, or whose look got no answer from git: that one is asked again, a few times.</summary>
     private bool IsToBeCleanedUp(BacklogItem item)
     {
         if (item.WorktreeState != GitBacklogWorktrees.BranchUnread) return item.WorktreeState == "active";
-        lock (_cleanups) return _unreadCleanups.GetValueOrDefault(item.Id) < MaxUnreadCleanups;
+        // Each time a minute later than the last: a git that is busy now is still busy at the next tick.
+        lock (_cleanups) return !_unreadCleanups.TryGetValue(item.Id, out var last) || last.Times < MaxUnreadCleanups && !IsWithin(last.At, TimeSpan.FromMinutes(last.Times));
     }
 
     /// <summary>
@@ -1284,7 +1285,7 @@ internal sealed partial class BacklogService : IDisposable
                 lock (_cleanups)
                 {
                     _cleaning.Remove(item.Id);
-                    if (state == GitBacklogWorktrees.BranchUnread) _unreadCleanups[item.Id] = _unreadCleanups.GetValueOrDefault(item.Id) + 1;
+                    if (state == GitBacklogWorktrees.BranchUnread) _unreadCleanups[item.Id] = (_unreadCleanups.GetValueOrDefault(item.Id).Times + 1, Now);
                     else _unreadCleanups.Remove(item.Id);
                 }
                 if (updated is not null) Changed?.Invoke(updated);

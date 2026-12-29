@@ -37,9 +37,15 @@ internal sealed record BranchFacts(string Name, string Tip, bool Local, string? 
     public bool Detached { get; init; }
 }
 
+/// <summary>The terminal of an agent that was seen on a branch, and when.</summary>
+internal sealed record BranchSighting(string ProcessId, DateTime At);
+
 /// <summary>A branch, where its work stands, and what that was judged by.</summary>
 /// <param name="Agent">Who was last seen on it, while or after its terminal ran; null: nobody BeagleTerm knows.</param>
-internal sealed record BranchWork(BranchFacts Facts, BranchRequest? Request, bool RequestTold, string? Agent, BranchStanding Standing);
+internal sealed record BranchWork(BranchFacts Facts, BranchRequest? Request, bool RequestTold, string? Agent, BranchStanding Standing)
+{
+    public BranchSighting? Seen { get; init; }
+}
 
 /// <summary>The one rule for where a branch stands. Pure.</summary>
 internal static class BranchRule

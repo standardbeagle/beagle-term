@@ -126,8 +126,13 @@ internal sealed partial class BacklogService
     {
         if (CloseFactsOf!(pid) is null) return null;
         var saved = true;
-        var moved = Touch(id, i => i.State != BacklogStates.Running || i.ProcessId != pid || BacklogClose.Next(i.Close, what, Now, keeps) is var next && next == i.Close
-            ? i : i with { Close = BacklogClose.Next(i.Close, what, Now, keeps) }, put: next => saved = _store.Commit(put: [next]));
+        var moved = Touch(id, i =>
+        {
+            if (i.State != BacklogStates.Running || i.ProcessId != pid) return i;
+            // Said since the look: it counts, up to the moment the item is marked.
+            var next = BacklogClose.Next(i.Close, what, Now, what == BacklogCloseEvent.Looked ? keeps ?? BacklogCloseRule.Said(i, Now, UntilText) : keeps);
+            return next == i.Close ? i : i with { Close = next };
+        }, put: next => saved = _store.Commit(put: [next]));
         return saved && moved is { State: BacklogStates.Running } && moved.ProcessId == pid ? moved : null;
     }
 
@@ -150,6 +155,8 @@ internal sealed partial class BacklogService
         // Compared with main as it is there now: what was merged a minute ago is on it.
         if (Main is null) return Untold("main can't be read");
         if ((await Main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) return Untold(stale);
+        // For the ledger no work can be missing from a main that is not there; here nobody can say that it is on it.
+        if ((await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false)).Reference is null or "HEAD") return Untold("its repository has no main branch");
         var names = OwnBranches(item);
         // It may have made a branch in its folder that nobody has seen it on.
         if (await BranchReader.StandsOnAsync(folder, ct).ConfigureAwait(false) is not { } stands) return Untold("git can't tell what its folder stands on");
@@ -160,11 +167,31 @@ internal sealed partial class BacklogService
         if (open is not null)
             return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
         if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on main");
-        if (item.SettlesBranches && (ledger.Last(item.Project) is not { } seen || seen.Unread || seen.Leftovers.Any()))
-            return new(BacklogKeepsOpen.Work, "work is still left on the project's branches");
-        return unheard ? Untold("GitHub did not say which pull requests are open") : null;
+        if (unheard) return Untold("GitHub did not say which pull requests are open");
+        // Those nobody saw it on: made and left within one turn, in a folder of their own, or the old ones it was sent to settle.
+        var all = await ledger.LookAsync(item.Project, ct).ConfigureAwait(false);
+        if (all.Problem is { } unread) return Untold(unread);
+        return all.NotOnMain.FirstOrDefault(b => MayBeIts(item, b)) is not { } its ? null
+            : its.Request is { State: "open" } request ? new(BacklogKeepsOpen.Request, $"pull request #{request.Number} is {(request.Draft ? "a draft" : "open")}")
+            : new(BacklogKeepsOpen.Work, $"{Left(its.Facts)} on {its.Facts.Name}, and not on main");
 
         static BacklogKept Untold(string why) => new(BacklogKeepsOpen.Untold, "whether its work is on main can't be told: " + why);
+    }
+
+    /// <summary>
+    /// Whether an item's agent may have done this work: it is from after the agent began, and nobody else is known to have been at it. What
+    /// is in the project's own folder is the user's, unless the agent stood there (<see cref="OwnBranches"/>). One that settles old branches answers for each that is left.
+    /// </summary>
+    private bool MayBeIts(BacklogItem item, BranchWork branch)
+    {
+        // Git counts in whole seconds.
+        if (item.StartedAt is not { } began) return true;
+        began = new DateTime(began.Ticks - began.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var since = branch.Facts.ChangedAt >= began || item.SettlesBranches && (branch.Standing == BranchStanding.Leftover || branch.Request is { State: "open" } r && r.UpdatedAt >= began);
+        if (!since) return false;
+        if (branch.Seen is { } seen && seen.ProcessId != item.ProcessId && seen.At >= began) return false;
+        if (branch.Facts.Worktree is { } tree && new[] { item.Checkout, item.Worktree?.Checkout, ProjectRoot(item.Project) }.Any(f => f is not null && RepoPaths.Canonicalize(f) == RepoPaths.Canonicalize(tree))) return false;
+        return !_store.List().Any(i => i.Id != item.Id && (i.IsActive || i.EndedAt >= began) && OwnBranches(i).Contains(branch.Facts.Name));
     }
 
     /// <summary>
@@ -175,11 +202,13 @@ internal sealed partial class BacklogService
     {
         if (stay < TimeSpan.Zero || stay > BacklogStayOpen.Most) return Outcome.Refused;
         var saved = true;
-        var updated = Touch(id, i => i.State != BacklogStates.Running ? i : i with { StayOpen = stay == TimeSpan.Zero ? null : new(Now + stay, Now) },
+        // One that is being closed can't be kept any more, and nobody is told that it can.
+        var closing = false;
+        var updated = Touch(id, i => i.State != BacklogStates.Running || (closing = i.Close is { Step: BacklogCloseStep.Closing }) ? i : i with { StayOpen = stay == TimeSpan.Zero ? null : new(Now + stay, Now) },
             put: next => saved = _store.Commit(put: [next]));
         if (!saved) return Outcome.NotSaved;
         if (updated is null) return Outcome.NotFound;
-        if (updated.State != BacklogStates.Running) return Outcome.NotQueued;
+        if (closing || updated.State != BacklogStates.Running) return Outcome.NotQueued;
         Nudge();
         return Outcome.Done;
     }

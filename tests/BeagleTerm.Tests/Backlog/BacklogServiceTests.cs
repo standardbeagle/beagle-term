@@ -1533,11 +1533,15 @@ public sealed class BacklogServiceTests : IDisposable
         var item = Add(s, "a");
         await s.TickAsync(CancellationToken.None);
         async Task Tick() { await s.TickAsync(CancellationToken.None); await s.CleanupsSettled(); }
+        async Task Later() { _time.Advance(TimeSpan.FromMinutes(6)); await Tick(); }
 
         s.OnExited("p-" + item.Id, 0);
         await s.CleanupsSettled();
         Assert.Equal(GitBacklogWorktrees.BranchUnread, s.Store.Get(item.Id)!.WorktreeState);
+        // Not all at once: what keeps git busy lasts longer than a few ticks.
         for (var i = 0; i < 10; i++) await Tick();
+        Assert.Single(worktrees.CleanedUp);
+        for (var i = 0; i < 10; i++) await Later();
         Assert.Equal(5, worktrees.CleanedUp.Count);
 
         var again = Add(s, "a");
@@ -1545,7 +1549,7 @@ public sealed class BacklogServiceTests : IDisposable
         s.OnExited("p-" + again.Id, 0);
         await s.CleanupsSettled();
         worktrees.CleanupState = "removed";
-        await Tick();
+        await Later();
         Assert.Equal("removed", s.Store.Get(again.Id)!.WorktreeState);
     }
 
