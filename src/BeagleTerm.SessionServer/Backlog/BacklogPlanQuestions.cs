@@ -153,7 +153,7 @@ internal sealed class BacklogPlanQuestions
         var round = new PostRound(PostRound.QuestionKind, $"plan:{item.Id}:{plan.Revision}", PostRound.BindItem,
             Questions: [.. open.Select(q => QuestionFor(q.Text, q.At, plan.Choices?.FirstOrDefault(c => c.Question == q.Text), isTitle))]);
         return new Post("", item.Project, item.ProjectName, "action", "info", PostRpcHandler.ReservedPrefix + "plan", KeyOf(item.Id, plan.Revision), title, AboutPlan(item, plan), null, [],
-            new PostFrom(null, "BeagleTerm", null), default, default, null, null, Summary: $"For the plan of “{item.Title}”", Round: round, Demand: "decide")
+            new PostFrom(null, "BeagleTerm", null), default, default, null, null, Round: round, Demand: "decide")
         { Work = new PostWork(item.Id, item.Source?.Ref) };
     }
 

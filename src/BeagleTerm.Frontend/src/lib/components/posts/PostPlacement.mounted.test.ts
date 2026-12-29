@@ -143,6 +143,16 @@ describe('where a post may show', () => {
     expect(marker.getAttribute('aria-label')).toBe('Asks you 2 things: Question q-plan');
   });
 
+  it('says nothing of a terminal for a question no terminal asked', async () => {
+    await listed([post('plan', '', { from: { processId: null, name: 'BeagleTerm', agent: null } })]);
+    render(NoticeColumn, {});
+    noticeColumn.open({ hostKey: 'local', noticeId: 'plan' });
+    await settle();
+    const asker = document.querySelector('[data-testid="notice-column"] [data-testid="post-asker"]')!;
+    expect(asker.textContent).toContain('BeagleTerm');
+    expect(asker.textContent).not.toContain('terminal is not');
+  });
+
   it("the marker opens the post column at that terminal's post, focused, with who asked", async () => {
     await listed([post('qa', 'p-a'), post('qb', 'p-b')]);
     const paneA = render(PostMarker, { owners: ['p-a'], inTitle: true });

@@ -243,6 +243,8 @@ test('what a plan asks is a question like any other: answered in the panel, on t
       await expect(desktop(p)).toBeVisible({ timeout: 60_000 });
       await showQuestion(p, store.question);
       const card = panel.getByTestId('post-round');
+      await expect(panel.getByTestId('post-asker')).not.toContainText('terminal');
+      await expect(panel.getByText('For the plan of')).toHaveCount(1);
       await expect(card.getByTestId('post-round-why')).toHaveText(store.why);
       await look(p);
       await card.getByRole('radio', { name: /SQLite/ }).click();
@@ -258,8 +260,8 @@ test('what a plan asks is a question like any other: answered in the panel, on t
       const row = p.getByTestId('mobile-section-needs').getByTestId('mobile-row').filter({ hasText: 'When does the mail' });
       await expect(row).toBeVisible({ timeout: 60_000 });
       await look(p);
-      await row.tap();
-      const round = p.getByTestId('mobile-round');
+      await expect(row.getByTestId('mobile-card-context')).not.toContainText('Shell');
+      const round = row.getByTestId('mobile-round');
       await expect(round).toBeVisible();
       await round.getByRole('radio', { name: /Friday noon/ }).tap();
       await shot(p, 'plan-question-phone');

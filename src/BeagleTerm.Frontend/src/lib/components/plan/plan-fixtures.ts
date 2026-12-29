@@ -527,7 +527,7 @@ function readyWork(): PlanScene {
   };
   s.posts = [{
     id: 'n-colour', projectKey: TIDEPOOL, projectName: 'tidepool', kind: 'action', severity: 'info', demand: 'decide', category: 'beagleterm.plan', state: 'open', answerable: true,
-    title: 'Should the new palette be the one everybody gets at first?', summary: 'For the plan of “Colours for people who mix up red and green”',
+    title: 'Should the new palette be the one everybody gets at first?', summary: null,
     body: 'For the plan of “Colours for people who mix up red and green”.\n\nTwo palettes; the person picks one in the settings.',
     itemId: 'e-colour', from: { processId: null, name: 'BeagleTerm', agent: null }, createdAt: new Date(NOW - 2 * HOUR).toISOString(), updatedAt: new Date(NOW - 2 * HOUR).toISOString(),
     readAt: null, actions: [], round: { protocol: 'question', id: 'plan:e-colour:4', state: 'open', bind: 'item', questions: [{
