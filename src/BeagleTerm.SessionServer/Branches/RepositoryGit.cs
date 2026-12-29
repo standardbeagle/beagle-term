@@ -41,6 +41,11 @@ internal static class RepositoryGit
         ProcessRunner.RunCappedAsync("git",
             ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options);
 
+    /// <summary>The git folder that all worktrees of a repository share, there as long as the repository is; null outside git.</summary>
+    public static async Task<string?> CommonAsync(string folder, CancellationToken ct) =>
+        await ReadAsync(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct).ConfigureAwait(false)
+            is { ExitCode: 0, TimedOut: false } r ? r.Stdout.Trim() : null;
+
     /// <summary>The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.</summary>
     public static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct)
     {

@@ -262,8 +262,10 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
         .Where(e => Method(e) == "process.queue" && Params(e).GetProperty("processId").GetString() == pid)
         .Select(e => (JsonElement?)Params(e).GetProperty("queue")).LastOrDefault();
 
-    [SkippableFact]
-    public async Task AWaitingPrompt_StartsAThreadInItsOwnFolder_AndComesBackWhenTheThreadIsStopped()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)] // the chat is in a linked worktree: the copy is made from the main folder, and lacks what is uncommitted where the chat is
+    public async Task AWaitingPrompt_StartsAThreadInItsOwnFolder_AndComesBackWhenTheThreadIsStopped(bool linked)
     {
         var claude = FakeClaude();
         Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
@@ -273,6 +275,12 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
         await GitAsync(repo, "init", "-q", "-b", "main");
         await GitAsync(repo, "add", "src");
         await GitAsync(repo, "commit", "-q", "-m", "first");
+        if (linked)
+        {
+            var mine = Path.Combine(_bin, "mine");
+            await GitAsync(repo, "worktree", "add", "-q", "--detach", mine);
+            repo = mine;
+        }
         await File.WriteAllTextAsync(Path.Combine(repo, "src", "b.txt"), "not committed\n");
 
         var server = Daemon.CreateIsolatedForTests();
