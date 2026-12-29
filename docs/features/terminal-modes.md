@@ -65,6 +65,20 @@ You normally do not need `/x`. The session server decides per command
 
 The frontend asks the server; it does not keep its own list of TUI programs.
 
+### Typing on a slow connection
+
+When a program on another computer takes more than 40 ms to show what you type, the window shows
+each letter at the cursor at once. The program's own answer then takes its place. If the program
+shows something else, the letter goes away.
+
+- Text a program hides, such as a password, is never shown.
+- An Enter, an arrow or another key that does something waits for the program, as before.
+- In a full-screen program such as `vim`, letters show at once only after the program itself has
+  shown one you typed since the last Enter, arrow or other such key.
+
+The rules are in [echo-prediction](../states/echo-prediction.md), the reasons and measurements in
+[typing-latency](../design/typing-latency.md).
+
 ### Session commands
 
 These are the slash commands that exist for PTY sessions (`BUILTIN_SLASH_COMMANDS` in
