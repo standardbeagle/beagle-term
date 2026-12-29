@@ -322,14 +322,17 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
-    public void AProjectWithAnotherKey_TakesItsGoalsAlong_AndHostsThatMoveItEachForThemselvesAgree()
+    public void AProjectWithAnotherKey_HasItsGoalsThere_AndKeepsThemWhereItStillHasTheOldOne()
     {
         var (here, there, goal) = Apart();
         var other = here.Create("Other", null).Goals[0];
         here.Link(goal.Id, "p", "branch:x");
         here.Link(goal.Id, "p", "branch:y");
-        // Chosen under the new key already: that stands.
+        // Chosen under the new key already: that stands, no goal included.
         here.Link(other.Id, "q", "branch:y");
+        here.Link(goal.Id, "p", "branch:off");
+        here.Link(goal.Id, "q", "branch:off");
+        here.Link(null, "q", "branch:off");
         var suggestion = Suggest(here, "branch:z", title: "New goal");
         here.Correct("p", "task:t", "branch:x", true, null);
         Meet(here, there);
@@ -340,20 +343,29 @@ public sealed class GoalStoreTests : IDisposable
         var moved = here.Records(null).Links;
         here.MoveProject("p", "q");
         Assert.Equal(moved, here.Records(null).Links);
-        // The other host moves it later, after it heard of this one or before.
+        Assert.Equal(["q"], here.LinkedProjects());
+
+        // On the other host the project has its old key still, and work under it.
+        Meet(here, there);
+        Assert.Equal(["p", "q"], there.LinkedProjects()!.Order());
+        there.Link(goal.Id, "p", "branch:later");
+        Meet(here, there);
+        Assert.Equal(["p", "q"], here.LinkedProjects()!.Order());
+        here.MoveProject("p", "q");
+        Meet(here, there);
         there.MoveProject("p", "q");
         Meet(here, there);
 
         foreach (var store in new[] { here, there })
         {
             Assert.Equal(["q"], store.LinkedProjects());
-            Assert.Equal([("branch:x", goal.Id), ("branch:y", other.Id)],
-                store.Read().Links.Where(l => l.GoalId is not null).Select(l => (l.Piece, l.GoalId!)));
+            Assert.Equal([("branch:later", goal.Id), ("branch:x", goal.Id), ("branch:y", other.Id)],
+                store.Read().Links.Where(l => l.GoalId is not null && l.Project == "q").Select(l => (l.Piece, l.GoalId!)).Order());
+            Assert.Equal(4, store.Read().Links.Count(l => l.GoalId == goal.Id && l.Project == "p"));
         }
         var held = here.Read();
         Assert.Equal((suggestion.Id, "q"), (Assert.Single(held.Suggestions).Suggestion.Id, held.Suggestions[0].Suggestion.Project));
         Assert.Equal(("q", "task:t"), (Assert.Single(held.Corrections).Project, held.Corrections[0].Part));
-        Assert.Contains(here.History("q", "branch:x").Links, l => l.GoalId == goal.Id && l.Project == "q");
     }
 
     [Fact]

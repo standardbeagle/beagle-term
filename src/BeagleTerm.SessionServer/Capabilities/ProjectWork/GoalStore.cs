@@ -100,9 +100,13 @@ internal sealed class GoalStore
     }
 
     /// <summary>The projects with a piece under a goal; null when that can't be read now.</summary>
-    public IReadOnlyList<string>? LinkedProjects() => Read() is { State: GoalStoreStates.Ok } held
-        ? [.. held.Links.Where(l => l.GoalId is { } id && held.Goals.GetValueOrDefault(id) is { Deleted: false }).Select(l => l.Project).Distinct(StringComparer.Ordinal)]
-        : null;
+    public IReadOnlyList<string>? LinkedProjects()
+    {
+        if (Read() is not { State: GoalStoreStates.Ok } held) return null;
+        var records = held.Links.Select(l => (l.Project, l.Piece)).ToHashSet();
+        return [.. held.Links.Where(l => l.GoalId is { } id && held.Goals.GetValueOrDefault(id) is { Deleted: false } && !IsAlong(l, records))
+            .Select(l => l.Project).Distinct(StringComparer.Ordinal)];
+    }
 
     /// <summary>Everything, deleted goals and removed links too, in a fixed order from after <paramref name="after"/> on.</summary>
     public GoalRecordsResponse Records(string? after)
@@ -376,25 +380,22 @@ internal sealed class GoalStore
     // ---- steps, each inside a transaction ------------------------------------------------------------------------
 
     /// <summary>
-    /// A project has another key now: what is under its goals, what agents suggested, what the user corrected and the history go along.
-    /// A choice the user already made under the new key stands. Under the old key each link stays as one that is taken off, as a change
-    /// like any other: a host that has not moved yet would else bring it back.
+    /// A project has another key now: its branches and items are under the same goals there, and what agents suggested, what the user corrected and
+    /// the history go along. What the user chose under the new key stands, a goal taken off included. The links under the old key stay, for on
+    /// another host the project may still have that key, and links are every host's: <see cref="LinkedProjects"/> leaves them out here. A copy is the
+    /// same on every host that makes it.
     /// </summary>
     public void MoveProject(string from, string to)
     {
-        if (_path is null || !Reading(db => Holds(db, from))) return;
+        if (_path is null) return;
+        lock (_along) _along[from] = to;
+        if (!Reading(db => ToCopy(db).Count > 0 || Moving.Any(t => Rows<object>(db, $"SELECT json FROM {t} WHERE project = $p LIMIT 1", ("$p", from)).Count > 0))) return;
         Writing(db =>
         {
-            foreach (var old in Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", from)).Where(l => l.GoalId is not null))
+            foreach (var link in ToCopy(db))
             {
-                var there = FindLink(db, to, old.Piece);
-                if (there?.GoalId is null)
-                {
-                    if (there is null) RoomForLink(db);
-                    Put(db, Later(old with { Project = to }, there));
-                }
-                KeepVersion(db, old);
-                Put(db, Later(old with { GoalId = null }, null));
+                RoomForLink(db);
+                Put(db, link with { Project = to, Revision = 1, Past = null });
             }
             Exec(db, "UPDATE link_versions SET project = $to, json = json_set(json, '$.project', $to) WHERE project = $from", ("$from", from), ("$to", to));
             Exec(db, "UPDATE suggestions SET project = $to, json = json_set(json, '$.Suggestion.project', $to) WHERE project = $from", ("$from", from), ("$to", to));
@@ -404,15 +405,18 @@ internal sealed class GoalStore
             return true;
         });
 
-        // Of the copies there are of it, the one that holds on every host.
-        GoalLink Later(GoalLink link, GoalLink? than) => link with
-        {
-            Revision = Math.Max(link.Revision, than?.Revision ?? 0) + 1,
-            ChangedAt = GoalRules.IsAhead(link.ChangedAt, Now) ? Now : Math.Max(Now, Math.Max(link.ChangedAt, than?.ChangedAt ?? 0)),
-            Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(link.Version, link.Past),
-        };
-        static bool Holds(SqliteConnection db, string project) => Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", project)).Exists(l => l.GoalId is not null)
-            || new[] { "link_versions", "suggestions", "corrections" }.Any(t => Rows<object>(db, $"SELECT json FROM {t} WHERE project = $p LIMIT 1", ("$p", project)).Count > 0);
+        List<GoalLink> ToCopy(SqliteConnection db) =>
+            [.. Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", from)).Where(l => l.GoalId is not null && FindLink(db, to, l.Piece) is null)];
+    }
+
+    private static readonly string[] Moving = ["link_versions", "suggestions", "corrections"];
+    /// <summary>The projects that have another key on this host, and which (<see cref="MoveProject"/>).</summary>
+    private readonly Dictionary<string, string> _along = new(StringComparer.Ordinal);
+
+    /// <summary>Whether a link is one that is under its project's new key as well.</summary>
+    private bool IsAlong(GoalLink link, IReadOnlySet<(string Project, string Piece)> records)
+    {
+        lock (_along) return _along.TryGetValue(link.Project, out var to) && records.Contains((to, link.Piece));
     }
 
     private static Refusal Full(string text) => new(GoalRefusals.Full, text);
