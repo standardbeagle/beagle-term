@@ -82,7 +82,6 @@
     desktopId?: string;
     onSelectConnection: (connection: ConnectionSelection) => void;
     onRunCommand: (command: string) => void;
-    /** Put a command from a chat into the terminal input; the chat itself steps aside. */
   }
 
   let {

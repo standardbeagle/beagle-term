@@ -203,8 +203,10 @@ internal sealed class PtyScreen
     /// What a finished operation leaves behind for someone who was not watching: not the bytes that
     /// went past (the ring answers that, badly) but what the terminal showed at the end. Scrollback
     /// is included so output that scrolled off the visible rows is still reachable.
+    /// <para><paramref name="joinWrapped"/>: a line the terminal wrapped over several rows is one line again, as the
+    /// program printed it, so an address or path in it is whole. For text shown at another width than the terminal's.</para>
     /// </remarks>
-    public string? TryTailText(int maxLines, int maxChars)
+    public string? TryTailText(int maxLines, int maxChars, bool joinWrapped = false)
     {
         try
         {
@@ -214,7 +216,8 @@ internal sealed class PtyScreen
             while (last >= 0 && (buffer.GetLine(last)?.TranslateToString(trimRight: true) ?? string.Empty).Length == 0) last--;
             if (last < 0 || maxLines <= 0) return string.Empty;
             var first = Math.Max(0, last - maxLines + 1);
-            var joined = string.Join('\n', ReadRows(first, last - first + 1, out _));
+            var rows = ReadRows(first, last - first + 1, out _);
+            var joined = joinWrapped ? JoinWrapped(rows, first) : string.Join('\n', rows);
             return joined.Length <= maxChars ? joined : joined[^maxChars..];
         }
         catch (Exception ex)
@@ -222,6 +225,22 @@ internal sealed class PtyScreen
             ServerLog.Log($"{_ownerId} screen tail failed: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>Rows as read (secrets already masked), with a newline only where the program ended a line.</summary>
+    private string JoinWrapped(string[] rows, int first)
+    {
+        var text = new System.Text.StringBuilder();
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (i > 0 && _terminal.Buffer.GetLine(first + i)?.IsWrapped != true) text.Append('\n');
+            text.Append(rows[i]);
+            // A space at the edge was trimmed with the row, and separates two words of the joined line.
+            if (i + 1 < rows.Length && _terminal.Buffer.GetLine(first + i + 1)?.IsWrapped == true
+                && _terminal.Buffer.GetLine(first + i)?.TranslateToString(trimRight: false) is { } whole)
+                text.Append(' ', whole.Length - whole.TrimEnd(' ').Length);
+        }
+        return text.ToString();
     }
 
     /// <summary>More lines were printed than the scrollback keeps: a snapshot no longer holds the earliest of them.</summary>

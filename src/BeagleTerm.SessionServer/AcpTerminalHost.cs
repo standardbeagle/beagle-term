@@ -123,7 +123,7 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
             ? new AcpTerminalExit(null, signal)
             : new AcpTerminalExit(code, null);
         string? screen = null;
-        try { screen = exiting?.Pump.TryScreenTail(MaxExitScreenLines, MaxExitScreenChars); }
+        try { screen = exiting?.Pump.TryScreenTail(MaxExitScreenLines, MaxExitScreenChars, joinWrapped: true); }
         catch (Exception ex) { ServerLog.Log($"acp terminal: last screen of {t.Id} unreadable: {ex.GetType().Name}"); }
         t.Exit.TrySetResult(exit);
         _notify(t.ChatId, new

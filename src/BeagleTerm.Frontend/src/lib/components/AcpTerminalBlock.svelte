@@ -134,7 +134,9 @@
     overflow: auto;
     font-family: var(--font-mono, monospace);
     font-size: 0.72rem;
-    white-space: pre;
+    /* The daemon sends each line whole, not as the terminal's width broke it. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .acp-terminal-empty { padding: 0.3rem 0.45rem; font-size: 0.72rem; opacity: 0.6; }
 </style>
