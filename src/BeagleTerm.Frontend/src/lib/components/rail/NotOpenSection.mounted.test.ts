@@ -154,7 +154,7 @@ describe('NotOpenSection: shutting down', () => {
     wire.desktops = [row('a'), row('b'), row('blank', { detachedAt: null, processes: [] }), row('busy', { detachedAt: null })];
     wire.previews = { a: look([term('1'), term('2')]), b: look([term('3')]), blank: look([], false) };
     const el = await render();
-    button(el, 'Shut down 3 closed desktops on beagle-x')!.click();
+    button(el, 'Shut down closed desktops: 3 on beagle-x')!.click();
     expect((await question()).desktops).toEqual([
       { id: 'a', name: 'a', detail: '2 terminals' }, { id: 'b', name: 'b', detail: '1 terminal' },
       { id: 'blank', name: 'blank', detail: 'nothing running' }
@@ -172,6 +172,13 @@ describe('NotOpenSection: shutting down', () => {
     const el = await render();
     expect(rows(el)).toEqual(['web']);
     expect([...el.querySelectorAll('.detached-title')].map((n) => n.textContent)).toEqual(['mine', 'other']);
-    expect(button(el, 'Shut down 2 closed desktops')).not.toBeNull();
+    expect(button(el, 'Shut down closed desktops: 2')).not.toBeNull();
+  });
+
+  it('the name a screen reader says holds the words on the button (WCAG 2.5.3)', async () => {
+    wire.desktops = [row('a'), row('b')];
+    const el = await render();
+    const clearOut = el.querySelector('[data-act="clear-out"]')!;
+    expect(clearOut.getAttribute('aria-label')).toContain(clearOut.textContent!.trim().replace('…', ''));
   });
 });
