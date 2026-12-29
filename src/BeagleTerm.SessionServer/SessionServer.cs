@@ -434,7 +434,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.HostFloor, "post store writes"));
-        offer?.Reasons.Add(new("unread notices", Keys: () => posts.IsPersistent ? posts.UnreadProjects() : null));
+        offer?.Reasons.Add(new("unread notices", Keys: () => posts.IsPersistent ? posts.UnreadProjects() : null,
+            Move: m => posts.MoveProject(m.From, m.To, m.ToName)));
         processes.TileStarts.OpenFile = posts.OpenFile;
         processes.TileStarts.Load();
         var notices = new Posts.PostRpcHandler(posts, handler)
@@ -1512,23 +1513,19 @@ public sealed partial class SessionServer : IAsyncDisposable
             Goals = new Capabilities.ProjectWork.GoalStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "goals.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
             Projects = registry.ListOffered,
+            Review = registry.ReviewIfDue,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
             Waited = id => _projectSummaryHandler.Activity.Get(id) is { } time ? (time.Start, time.NeedsInputMs) : null,
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
-        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects));
+        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects, Move: m => host.Goals.MoveProject(m.From, m.To)));
+        registry.Offer?.Reasons.Add(new("work sightings", Move: m => host.Sightings.MoveProject(m.From, m.To)));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
-            Find = reference =>
-            {
-                var found = registry.Find(reference);
-                if (found.Entry is not null || found.Ambiguous.Count > 0 || !Path.IsPathFullyQualified(reference)) return found;
-                // Asked for by name, so a temp folder counts too, as opening it would.
-                if (repos.Get(reference) is { State: BeagleTerm.Capabilities.RepoIdentityStates.Repo } repo) registry.Record(reference, repo, opened: true);
-                return registry.Find(reference);
-            },
+            // Asked for by name, so a temp folder counts too, as opening it would.
+            Find = reference => registry.FindNow(reference, folder => repos.Get(folder), (folder, repo) => registry.Record(folder, repo, opened: true)),
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
         _projectOverviewHandler = new Capabilities.ProjectWork.ProjectOverviewRpcHandler(host);
@@ -1788,7 +1785,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _projectHandler.Registry.Offer?.Reasons.AddRange(
         [
             new("backlog", Keys: () => service.Store.IsPersistent
-                ? service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)) : null),
+                ? service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)) : null,
+                Move: m => service.MoveProject(m.From, m.To, m.ToName)),
+            new("dropped branches", Move: m => ledger.Drops.MoveProject(m.From, m.To)),
             new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
                 .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
             new("running chats", Folders: _acpHandler.AgentFolders),

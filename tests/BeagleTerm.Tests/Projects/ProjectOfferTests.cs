@@ -263,6 +263,43 @@ public sealed class ProjectOfferTests : IDisposable
     private static string OpenCloned(ProjectRegistry reg, string folder, string origin = AppOrigin, string? main = null) =>
         reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, main ?? folder, "main", main is not null, origin), opened: true)!;
 
+    [Fact]
+    public void What_is_filed_under_an_old_key_moves_to_the_new_one_and_a_failed_move_is_tried_again()
+    {
+        HashSet<string> filed = [];
+        List<ProjectMove> moves = [];
+        var (broken, unreadable) = (true, true);
+        var reg = NewRegistry(null,
+            new OfferReason("notices", Keys: () => unreadable ? null : []),
+            new OfferReason("backlog", Keys: () => filed, Move: m =>
+            {
+                if (broken) throw new IOException("disk full");
+                moves.Add(m);
+                if (filed.Remove(m.From)) filed.Add(m.To);
+            }));
+        var folder = Folder(_home, "work/app");
+        var old = OpenCloned(reg, folder);
+        filed.Add(old);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        // What can't all be read is not moved at all; what can't be moved stays listed where it is.
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+        (broken, unreadable) = (false, true);
+        reg.Review();
+        Assert.Empty(moves);
+        (broken, unreadable) = (true, false);
+        reg.Review();
+        Assert.True(reg.IsOffered(old));
+
+        broken = false;
+        reg.Review();
+        Assert.Equal([new ProjectMove(old, renamed, "app-public")], moves);
+        Assert.Equal([renamed], filed);
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+    }
+
     private const string RenamedOrigin = "github.com/acme/app-public";
 
     [Fact]
@@ -349,11 +386,12 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal(2, reg.Find("app").Ambiguous.Count);
         Assert.Equal(cloned, reg.Find(folder).Entry?.Key);
         filed.Clear();
+        // The user pinned the project, not its key.
         reg.SetPinned(old, true);
         reg.Review();
-        Assert.True(reg.IsOffered(old));
+        Assert.False(reg.IsOffered(old));
+        Assert.Equal((false, true), (reg.Get(old)!.Pinned, reg.Get(cloned)!.Pinned));
 
-        reg.SetPinned(old, false);
         After(TimeSpan.FromDays(400), reg);
         Assert.False(reg.IsOffered(old));
         Assert.NotNull(reg.Get(old));

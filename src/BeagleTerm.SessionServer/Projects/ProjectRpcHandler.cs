@@ -30,7 +30,8 @@ namespace BeagleTerm.SessionServer.Projects;
 /// </summary>
 internal sealed class ProjectRpcHandler : RpcHandlerBase
 {
-    private static readonly TimeSpan ReviewWait = TimeSpan.FromSeconds(2);
+    /// <summary>How long a list waits for the registry to look again.</summary>
+    internal static readonly TimeSpan ReviewWait = TimeSpan.FromSeconds(2);
     internal const int MaxPaths = 64;
     internal const int MaxPathChars = 4096;
     internal const int MaxKeyChars = 4200;
