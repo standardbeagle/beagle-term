@@ -410,6 +410,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// </summary>
     public Func<string, Task<string>>? PasswordProvider { get; set; }
 
+    /// <summary>Whether to ask the host for compressed output. Its manager sets it; without one the link's output is plain.</summary>
+    internal CompressedOutputWish? CompressedOutput { get; init; }
+
     /// <summary>
     /// Token-aware form of <see cref="PasswordProvider"/>; preferred when both are set. The token
     /// fires when the prompt budget expires or the connect is cancelled, so the dialog can be
@@ -1854,7 +1857,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
         // WireBridge arms the disconnect latch for THIS fresh bridge (each --attach — the initial
         // one and the post-restart retry — gets its own armed latch) and starts the read loop.
-        WireBridge(new SessionBridge(readLine, writeLine, Host));
+        WireBridge(new SessionBridge(readLine, writeLine, Host, compressedOutput: CompressedOutput));
         Log($"Phase: Bridge started, reading loop active for {Host}");
 
         // Note: We intentionally do NOT poll the bridge process exit status here
