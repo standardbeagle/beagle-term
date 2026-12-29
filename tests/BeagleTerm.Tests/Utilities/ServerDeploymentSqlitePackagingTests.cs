@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using BeagleTerm.Pty.Transport;
 using BeagleTerm.Utilities;
 using Xunit;
 
@@ -270,6 +271,60 @@ public sealed class ServerDeploymentSqlitePackagingTests
         finally { CleanupRid(rid); }
     }
 
+    /// <summary>A package carries each server once: the archive, its hash and its file list, and no folder.</summary>
+    [Theory]
+    [InlineData(true, "10.0.0")]
+    [InlineData(false, "MISSING")]
+    public void SelectEmbeddedServer_TakesAPackedServerWithoutAFolder(bool frameworkDependent, string dotnet)
+    {
+        var rid = NewRid();
+        var payload = CreatePackedServer(rid, frameworkDependent, "5\tBeagleTerm.SessionServer.dll\n");
+        try
+        {
+            Assert.Equal((payload, frameworkDependent), ServerDeployment.SelectEmbeddedServer(rid, dotnet));
+            Assert.Equal("the-hash", ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent));
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    /// <summary>Without one of the three a server can not be deployed or judged, so it does not count as shipped.</summary>
+    [Theory]
+    [InlineData(".tar.gz")]
+    [InlineData(".hash")]
+    [InlineData(".list")]
+    public void FindEmbeddedServerDir_RefusesAPackedServerThatLacksAPart(string part)
+    {
+        var rid = NewRid();
+        var payload = CreatePackedServer(rid, frameworkDependent: false, "5\tBeagleTerm.SessionServer.dll\n");
+        try
+        {
+            File.Delete(payload + part);
+            Assert.Null(ServerDeployment.FindEmbeddedServerDir(rid));
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    /// <summary>The room check asks for the same space from the list as from the folder the list was made of.</summary>
+    [Fact]
+    public void MeasureUnpackedBytes_IsTheSame_FromTheListAndFromTheFolder()
+    {
+        var rid = NewRid();
+        var payload = CreateEmbeddedLayout(rid, frameworkDependent: false, new byte[5000], hashFileContent: null);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(payload, "a", "b"));
+            File.WriteAllBytes(Path.Combine(payload, "a", "b", "empty"), []);
+            // Blocks of 4 KiB: 1 + 2 for the files, 3 for the folders, none for the empty file.
+            Assert.Equal(6 * 4096, StagedDeploy.MeasureUnpackedBytes(payload));
+
+            Directory.Delete(payload, recursive: true);
+            CreatePackedServer(rid, frameworkDependent: false,
+                "4\tBeagleTerm.SessionServer\n5000\tBeagleTerm.SessionServer.dll\n0\ta/b/empty\n");
+            Assert.Equal(6 * 4096, StagedDeploy.MeasureUnpackedBytes(payload));
+        }
+        finally { CleanupRid(rid); }
+    }
+
     [Fact]
     public void SelectEmbeddedServer_ReportsNoDir_WhenNothingEmbedded()
     {
@@ -351,12 +406,24 @@ public sealed class ServerDeploymentSqlitePackagingTests
         return dir;
     }
 
+    /// <summary>A server as a package carries it: no folder. Returns the path the three files share.</summary>
+    private static string CreatePackedServer(string rid, bool frameworkDependent, string list)
+    {
+        var payload = Path.Combine(SessionServerRoot, frameworkDependent ? $"{rid}-fd" : rid);
+        Directory.CreateDirectory(SessionServerRoot);
+        File.WriteAllText(payload + ".tar.gz", "archive");
+        File.WriteAllText(payload + ".hash", "the-hash\n");
+        File.WriteAllText(payload + ".list", list);
+        return payload;
+    }
+
     private static void CleanupRid(string rid)
     {
         foreach (var name in new[] { rid, $"{rid}-fd" })
         {
             try { Directory.Delete(Path.Combine(SessionServerRoot, name), recursive: true); } catch { }
-            try { File.Delete(Path.Combine(SessionServerRoot, $"{name}.hash")); } catch { }
+            foreach (var part in new[] { ".tar.gz", ".hash", ".list" })
+                try { File.Delete(Path.Combine(SessionServerRoot, name + part)); } catch { }
         }
     }
 
