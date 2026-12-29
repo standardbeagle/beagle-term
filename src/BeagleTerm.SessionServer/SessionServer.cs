@@ -1737,6 +1737,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             WorkersOf = WorkersOn,
             Quiet = settings.Now.LeftoverAfter,
         };
+        var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
@@ -1759,10 +1760,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             HasSession = () => _processHandler.CanStartBacklogItem,
             ServerEnds = () => IsEnding,
             Branches = ledger,
+            Told = told,
             FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
             AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
         };
-        var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
         service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], told.News(seen));
         _processHandler.ThreadWorkLeft = async thread =>
         {
@@ -1791,6 +1792,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)) : null,
                 Move: m => service.MoveProject(m.From, m.To, m.ToName)),
             new("dropped branches", Move: m => ledger.Drops.MoveProject(m.From, m.To)),
+            new("branches told", Move: m => told.MoveProject(m.From, m.To)),
             new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
                 .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
             new("running chats", Folders: _acpHandler.AgentFolders),

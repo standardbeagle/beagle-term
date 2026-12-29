@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer.Branches;
 
 /// <summary>
 /// Which leftovers the user was told of, in a file, so that a restart, or an agent that took one up and left it again, is no news. One counts
-/// as the same as long as its branch is at the same commit and not on main.
+/// as the same as long as its branch is at the same commit and not on main. And which projects were looked at before, each as its key alone.
 /// </summary>
 internal sealed class BranchesTold(string? path)
 {
@@ -25,6 +25,32 @@ internal sealed class BranchesTold(string? path)
             var news = now.Leftovers.Where(b => told.Add(Key(now.Project, b))).Select(b => b.Facts.Name).ToList();
             if (news.Count > 0 || told.Count != before) Save(told);
             return news;
+        }
+    }
+
+    /// <summary>Whether what was left over in the project when it was first looked at has been seen to.</summary>
+    public bool WasLookedAt(string project)
+    {
+        lock (_lock) return (_told ??= Read()).Contains(project);
+    }
+
+    public void LookedAt(string project)
+    {
+        lock (_lock)
+            if ((_told ??= Read()).Add(project)) Save(_told);
+    }
+
+    /// <summary>A project has another key: what was told of it, and that it was looked at, holds for that one.</summary>
+    public void MoveProject(string from, string to)
+    {
+        lock (_lock)
+        {
+            var told = _told ??= Read();
+            var moving = told.Where(k => k == from || k.StartsWith(from + "\n", StringComparison.Ordinal)).ToList();
+            if (moving.Count == 0) return;
+            told.ExceptWith(moving);
+            told.UnionWith(moving.Select(k => to + k[from.Length..]));
+            Save(told);
         }
     }
 

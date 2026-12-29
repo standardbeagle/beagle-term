@@ -412,7 +412,7 @@ internal static class DispatchOrdering
             "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
             // Git and the ledger's own locks, and what is dropped is judged at the commit the caller names.
-            "backlog.branches", "backlog.mergeBranch", "backlog.dropBranch");
+            "backlog.branches", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.

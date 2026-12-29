@@ -36,7 +36,7 @@ public class WindowAuthorityInvariantTests
     {
         [Ss + "Backlog/BacklogItem.cs::&& !caller.IsWindow && (caller.ProcessId ?? ByProgram) == (AddedBy ?? (SourceId is null ? null : ByProgram));"] =
             (Needs.Any, "a window is the user, who needs no leave to replace a plan's question; the phone may too"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram));"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles));"] =
             (Needs.Any, "records that the user added the item, from the phone too"),
         [Ss + "Backlog/BacklogRpcHandler.Branches.cs::var by = client.IsWindow ? \"the user\" : caller is null ? \"a program\" : NameOfTerminal(caller) ?? \"an agent\";"] =
             (Needs.Any, "backlog.dropBranch: only the name that goes on record with the drop; it allows nothing, and DeviceGate refuses a phone"),
