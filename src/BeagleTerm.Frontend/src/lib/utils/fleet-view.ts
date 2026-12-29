@@ -8,7 +8,7 @@
  */
 import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
-  FleetAgent, FleetAllocation, FleetAction, FleetAwayRun, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
+  FleetAgent, FleetAllocation, FleetAction, FleetAwayRun, FleetBusy, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
 } from '$lib/types/fleet';
 
@@ -657,6 +657,12 @@ export function waitText(seconds: number | undefined | null): string {
 /** 0.234 → "23%"; "–" when unknown. */
 export function shareText(v: number | undefined | null): string {
   return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`;
+}
+
+/** "62%", or "unknown": what a machine does now is never a dash that reads as nothing. "–" from a daemon that does not say. */
+export function busyText(busy: FleetBusy | undefined): string {
+  if (!busy) return '–';
+  return busy.state === 'measured' ? shareText(busy.share) : 'unknown';
 }
 
 /**

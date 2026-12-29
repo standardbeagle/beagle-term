@@ -531,8 +531,8 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-chart"]').querySelector('title')!.textContent).toBe(`${calendarDay('2026-12-03')}: 10 runs`);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
-      ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
-      ['All hosts', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4']
+      ['buildhost3', '15', '30', '0s', '10m', '–', '25%', '2x', '1+2? (5%)', '6', '4'],
+      ['All hosts', '15', '30', '0s', '10m', '–', '25%', '2x', '1+2? (5%)', '6', '4']
     ]);
     expect(q('[data-testid="fleet-stats-unknown"]').textContent!.trim()).toBe('7 runs ended without an exit status anybody saw: neither passed nor failed.');
     expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
@@ -547,6 +547,27 @@ describe('FleetStats (the efficiency view)', () => {
     expect(missing.textContent!.replace(/\s+/g, ' ').trim())
       .toBe('Missing recent work: buildhost3 (tman: unknown flag --all; never read); mac (last read 3h 0m ago)');
     expect(missing.compareDocumentPosition(q('[data-testid="fleet-stats-hosts"]')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows how busy the machines are now beside the day, and names what is unknown or left out', async () => {
+    const one = (name: string, over: Record<string, unknown>) => ({ host: name, machines: [name], capacityCores: 8, days: [day('2026-12-04', 1)], total: day('', 1), ...over });
+    answers['fleet:stats'] = async () => ({ ok: true, value: {
+      days: 1, from: '2026-12-04', to: '2026-12-04', timeZone: 'UTC', at: NOW,
+      hosts: [one('buildhost3', { busy: { state: 'measured', cores: 20.04, capacityCores: 32, share: 0.6263, at: NOW - 9_000 } }),
+        one('buildhost4', { busy: { state: 'unknown', reason: 'its last reading is too old to count' } }),
+        one('basehub', { busy: { state: 'measured', cores: 4, capacityCores: 8, share: 0.5 }, leftOut: 'the hub' })],
+      fleet: { host: 'fleet', machines: [], capacityCores: 40, days: [{ ...day('2026-12-04', 3), utilisation: 0.31, underWayRuns: 2, underWayUnmeasured: 1 }], total: day('', 3),
+        busy: { state: 'measured', cores: 20.04, capacityCores: 32, share: 0.6263, at: NOW - 9_000, reason: 'buildhost4 (its last reading is too old to count)' } },
+      trend: { verdict: 'steady', windowDays: 0 }, collection: [], storedHours: 1, retentionDays: 400
+    } });
+    render(FleetStats, { days: 1 });
+    await settle();
+    const text = (id: string) => q(`[data-testid="${id}"]`).textContent!.replace(/\s+/g, ' ').trim();
+    expect(text('fleet-stats-busy')).toBe("Busy now: 63% (20 of 32 cores, Windows and WSL together, read 9s ago) — tman's runs today, on average: 31%, 2 under way included");
+    expect(text('fleet-stats-busy-unknown')).toBe('Not known now: buildhost4 (its last reading is too old to count)');
+    expect(text('fleet-stats-left-out')).toBe('Not in the share: basehub (the hub)');
+    expect(text('fleet-stats-under-way-unmeasured')).toContain('1 more under way whose CPU tman cannot see');
+    expect([...host!.querySelectorAll('[data-testid="fleet-stats-now"]')].map((td) => td.textContent)).toEqual(['63%', 'unknown', '50%', '63%']);
   });
 
   it('says so when the answer carries no history (an older daemon)', async () => {
