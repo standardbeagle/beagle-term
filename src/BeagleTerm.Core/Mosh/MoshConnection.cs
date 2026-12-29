@@ -66,8 +66,8 @@ internal sealed class MoshConnection : IDisposable
 
     public int? RoundTrip { get { lock (_lock) return _session.RoundTrip; } }
 
-    /// <summary>Raised for each datagram of the host, after <see cref="LastHeard"/> has moved.</summary>
-    public event Action? Heard;
+    /// <summary>Called for each datagram of the host, after <see cref="LastHeard"/> has moved.</summary>
+    public Action? Heard { private get; init; }
 
     private long Now => (long)_time.GetElapsedTime(_start).TotalMilliseconds;
 

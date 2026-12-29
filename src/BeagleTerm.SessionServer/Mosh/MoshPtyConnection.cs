@@ -41,8 +41,11 @@ internal sealed class MoshPtyConnection : IPtyConnection, ITerminalWithState, IE
         HostLabel = hostLabel;
         _time = time;
         _started = time.GetUtcNow();
-        _mosh = new MoshConnection(start.Key, start.Hosts, cols, rows, Changed, time) { Accepts = () => Volatile.Read(ref _unread) < MaxUnread };
-        _mosh.Heard += Watch;
+        _mosh = new MoshConnection(start.Key, start.Hosts, cols, rows, Changed, time)
+        {
+            Accepts = () => Volatile.Read(ref _unread) < MaxUnread,
+            Heard = Watch,
+        };
         _state = NewState(silent: false);
         ReaderStream = new Reader(this);
         WriterStream = new Writer(this);
