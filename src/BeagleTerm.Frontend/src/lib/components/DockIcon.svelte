@@ -412,11 +412,13 @@
     text-align: center;
   }
 
+  /* Each line is as high as its own font says: a sign from another font (a title's ✳) must not make it higher. */
   .icon-lead {
     margin-top: 5px;
     font-size: var(--fs-meta);
     font-weight: 650;
     line-height: 1.25;
+    height: 1.25em;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-primary);
@@ -425,6 +427,7 @@
   .icon-about {
     font-size: var(--fs-label);
     line-height: 1.3;
+    height: 1.3em;
     white-space: nowrap;
     text-overflow: ellipsis;
     /* What tells one from the next of its project: read before the state under it. */
@@ -433,9 +436,17 @@
 
   .icon-about.branch::before { content: '⎇ '; }
 
+  /* With nothing to say there, its room stays, below the state: a name that comes or goes moves no icon under it. */
+  .dock-icon:not(:has(> .icon-about))::after {
+    content: '';
+    font-size: var(--fs-label);
+    height: 1.3em;
+  }
+
   .icon-state {
     font-size: var(--fs-label);
     line-height: 1.3;
+    height: 1.3em;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     text-overflow: ellipsis;

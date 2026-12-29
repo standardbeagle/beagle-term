@@ -317,6 +317,12 @@
     white-space: nowrap;
   }
 
+  /* Each line is as high as its own font says, and the middle one's room stays when it has nothing to say (as DockIcon). */
+  .dock-work[data-view='icon'] > .work-lead { height: 1.25em; }
+  .dock-work[data-view='icon'] > .work-about,
+  .dock-work[data-view='icon'] > .work-state { height: 1.3em; }
+  .dock-work[data-view='icon']:not(:has(> .work-about))::after { content: ''; font-size: var(--fs-label); height: 1.3em; }
+
   .work-lead { margin-top: 5px; font-size: var(--fs-meta); font-weight: 650; line-height: 1.25; color: var(--text-primary); }
   .work-about { font-size: var(--fs-label); line-height: 1.3; color: var(--text-primary); }
   .work-state { font-size: var(--fs-label); line-height: 1.3; font-variant-numeric: tabular-nums; color: var(--text-muted); }

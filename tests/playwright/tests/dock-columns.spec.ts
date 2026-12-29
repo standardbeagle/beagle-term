@@ -2,6 +2,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { clearBackgroundWork, leaveOneShell, resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { fixedTerminals, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
 
 /**
  * The dock's columns: a desktop's dock is a row of columns beside its tiles, each a preview
@@ -218,5 +219,87 @@ test.describe('Dock columns', () => {
     await textarea(page).press('Enter');
     await expect(icons).toHaveCount(0, { timeout: 30_000 });
     await expect.poll(widths).toEqual(empty);
+  });
+});
+
+/** What one icon did while it was watched: every box it had (its top left out, since icons above it may leave), and how often it was moving. */
+interface Watched { boxes: string[]; moving: number; scaled: number }
+
+/** Looks at every icon of the compact column on each frame, until `stopWatching`. */
+const watchIcons = (page: Page) => page.evaluate(() => {
+  const seen: Record<string, { boxes: string[]; moving: number; scaled: number }> = {};
+  const w = window as unknown as { __icons: typeof seen; __stop: boolean };
+  w.__icons = seen;
+  w.__stop = false;
+  const look = () => {
+    for (const el of document.querySelectorAll<HTMLElement>('.dock-column[data-column-type="compact"] .sortable-item')) {
+      const s = (seen[el.dataset.sortableId!] ??= { boxes: [], moving: 0, scaled: 0 });
+      const box = `${el.offsetLeft} ${el.offsetWidth}x${el.offsetHeight}`;
+      if (!s.boxes.includes(box)) s.boxes.push(box);
+      if (el.getAnimations().length) s.moving++;
+      const m = new DOMMatrix(getComputedStyle(el).transform);
+      if (Math.abs(m.a - 1) > 0.001 || Math.abs(m.d - 1) > 0.001) s.scaled++;
+    }
+    if (!w.__stop) requestAnimationFrame(look);
+  };
+  look();
+});
+const stopWatching = (page: Page) => page.evaluate(() => {
+  const w = window as unknown as { __icons: Record<string, unknown>; __stop: boolean };
+  w.__stop = true;
+  return w.__icons;
+}) as Promise<Record<string, Watched>>;
+
+test.describe('The Icons column holds still', () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  // The page's socket is answered from fixtures/fixed-desktop.ts: what each terminal says, and when, is the test's.
+  test('a name that goes, a state that changes and a scrollbar move no icon; one that needs you slides, unstretched', async ({ playwright, baseURL }) => {
+    // Playwright hides scrollbars, and one that takes room is half of what is looked at here.
+    const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+    const context = await browser.newContext({ baseURL, viewport: { width: 1500, height: 1600 } });
+    const page = await context.newPage();
+    const host: FixedHost = { terminals: fixedTerminals(Date.now()), seen: [], prefs: { 'sidebar.introSeen': 'true', 'dock.view': 'icons' } };
+    await routeFixedHost(page, host);
+    await page.goto('/');
+    const icons = dock(page).locator('.dock-column[data-column-type="compact"]').getByTestId('dock-card');
+    await expect(icons).toHaveCount(host.terminals.length, { timeout: 30_000 });
+    const about = icons.and(page.locator('[data-process-id="t-cdsp"]')).getByTestId('dock-icon-about');
+    await expect(about).toHaveText('WP hosting: rebuild');
+    const say = (id: string, over: Record<string, unknown>) =>
+      host.push!('process:activity', { processId: id, ...host.terminals.find((t) => t.id === id)!.activity, ...over });
+    // What moved while the page was still being filled is not what this looks at.
+    await page.waitForTimeout(1000);
+
+    await watchIcons(page);
+    // Named as its project, it has nothing to say under it.
+    await say('t-cdsp', { name: 'proj-manage' });
+    await expect(about).toHaveCount(0);
+    await say('t-cdsp', {});
+    await expect(about).toHaveCount(1);
+    // What a terminal's new size sets off: its program draws again, and is at work for a moment.
+    for (const state of ['working', 'idle', 'working', 'idle']) {
+      await say('t-idle', { state });
+      await page.waitForTimeout(100);
+    }
+    // Less room, for the terminals and the column: it scrolls now.
+    await page.setViewportSize({ width: 1300, height: 700 });
+    const body = dock(page).locator('.dock-column[data-column-type="compact"] .dock-column-body');
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    expect(await body.evaluate((el) => (el as HTMLElement).offsetWidth - el.clientWidth), 'the scrollbar takes room').toBeGreaterThan(0);
+    await page.waitForTimeout(400);
+    const still = await stopWatching(page);
+    expect(Object.keys(still)).toHaveLength(host.terminals.length);
+    expect(Object.entries(still).filter(([, s]) => s.moving > 0 || s.boxes.length > 1)).toEqual([]);
+
+    // An order that changes is shown: the icon slides to its new place, at its own size.
+    await watchIcons(page);
+    await say('t-idle', { state: 'needs-input' });
+    await expect(icons.nth(1)).toHaveAttribute('data-process-id', 't-idle');
+    await page.waitForTimeout(400);
+    const slid = await stopWatching(page);
+    expect(slid['t-idle'].moving).toBeGreaterThan(0);
+    expect(Object.entries(slid).filter(([, s]) => s.scaled > 0 || s.boxes.length > 1)).toEqual([]);
+    await browser.close();
   });
 });
