@@ -108,7 +108,7 @@ internal static class FleetRunStats
                 var d = DayOf(r.Hour);
                 if (perDay.TryGetValue(d, out var acc)) acc.Add(r);
                 foreach (var (hour, cpu) in r.CpuBefore ?? [])
-                    if (perDay.TryGetValue(DayOf(hour), out var earlier)) earlier.Used += cpu;
+                    if (perDay.TryGetValue(DayOf(hour), out var earlier)) earlier.Used = earlier.Used + cpu;
             }
             if (host is not null) perDay[today].AddUnderWay(host.UnderWay, g, MidnightOf(today, zone));
             var dayWires = new List<FleetRunDayWire>();
