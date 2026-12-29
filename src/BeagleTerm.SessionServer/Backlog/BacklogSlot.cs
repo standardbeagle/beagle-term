@@ -109,8 +109,8 @@ internal static class BacklogSlotRule
 internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished,
     bool Free = false, bool Asks = false, bool MidTurn = false)
 {
-    /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet.</summary>
-    internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(5);
+    /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet: two looks (<see cref="HostUse"/>).</summary>
+    internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(1);
     /// <summary>How long an agent that waits for the user keeps its slot, unless its turn is over and it posted the question.</summary>
     internal static readonly TimeSpan AnswerGrace = TimeSpan.FromMinutes(15);
 

@@ -70,15 +70,15 @@ public sealed class BacklogSlotRuleTests
         BacklogSlot.Next(BacklogSlot.Next(null, before ?? facts, T0, TimeSpan.FromMinutes(2)), facts, T0.AddMinutes(minutes), TimeSpan.FromMinutes(2))!;
 
     [Fact]
-    public void An_agent_that_waits_for_work_elsewhere_frees_its_slot_after_five_quiet_minutes_and_is_not_finished()
+    public void An_agent_that_waits_for_work_elsewhere_frees_its_slot_after_a_quiet_minute_and_is_not_finished()
     {
-        Assert.Equal((false, "idle, keeps its slot: it waits for “suite”"), (After(4.9, Quiet).Free, After(4.9, Quiet).Text));
-        var free = After(5, Quiet);
+        Assert.Equal((false, "idle, keeps its slot: it waits for “suite”"), (After(0.9, Quiet).Free, After(0.9, Quiet).Text));
+        var free = After(1, Quiet);
         Assert.Equal((true, false, "it waits for “suite”; its slot is free", T0), (free.Free, free.Finished, free.Text, free.Since));
-        Assert.True(After(5, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
+        Assert.True(After(1, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
     }
 
-    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
+    public static TheoryData<string> Keeps => ["busy", "quiet for half a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
 
     [Theory]
     [MemberData(nameof(Keeps))]
@@ -88,7 +88,7 @@ public sealed class BacklogSlotRuleTests
         var facts = which switch
         {
             "busy" => Quiet with { QuietSince = null },
-            "quiet for a minute" => Quiet with { QuietSince = late.AddMinutes(-1) },
+            "quiet for half a minute" => Quiet with { QuietSince = late.AddSeconds(-30) },
             "helpers" => Quiet with { Helpers = true },
             "subtask" => Done with { Subtasks = 1 },
             "auto-continue" => Done with { AutoContinue = true },
