@@ -88,6 +88,7 @@ describe('what a row says', () => {
 
   it('says how full a host is, and what planning used', () => {
     expect(hostWords(host('local', [], { paused: { global: true, projects: [] } }))).toBe('2 of 3 agents running, paused, so nothing new starts');
+    expect(hostWords(host('local', [], { limitSet: false, maxRunning: 16 }))).toBe('2 agents running');
     expect(usageWords({ tries: 2, seconds: 240, inputTokens: 100, cachedTokens: 0, outputTokens: 20, listCostUsd: 0.4 }, String, (n) => `$${n.toFixed(2)}`)).toBe('2 tries, 4 min, 120 tokens, about $0.40 at list prices');
     expect(usageWords({ tries: 1, seconds: 5, inputTokens: 0, cachedTokens: 0, outputTokens: 0, listCostUsd: null }, String, String)).toBe('1 try');
   });

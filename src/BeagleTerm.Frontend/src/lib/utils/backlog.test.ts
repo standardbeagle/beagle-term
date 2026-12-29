@@ -100,6 +100,8 @@ describe('parseBacklogHostState', () => {
     expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, finishedWaiting: 0, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
     const next = parseBacklogHostState({ running: 2 }, first);
     expect(next).toEqual({ ...first, running: 2 });
+    const open = parseBacklogHostState({ limitSet: false, maxRunning: 16 }, first);
+    expect([open.limitOpen, parseBacklogHostState({ running: 2 }, open).limitOpen, parseBacklogHostState({ limitSet: true }, open).limitOpen]).toEqual([true, true, undefined]);
   });
 });
 

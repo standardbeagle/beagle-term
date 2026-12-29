@@ -156,7 +156,7 @@ export function usageWords(u: PlanUsage, number: (n: number) => string, money: (
 
 /** "2 of 3 agents running", and what keeps others from starting. */
 export function hostWords(h: WorkHost): string {
-  const running = h.maxRunning > 0 ? `${h.running} of ${plural(h.maxRunning, 'agent', 'agents')} running` : `${plural(h.running, 'agent', 'agents')} running`;
+  const running = h.maxRunning > 0 && !h.limitOpen ? `${h.running} of ${plural(h.maxRunning, 'agent', 'agents')} running` : `${plural(h.running, 'agent', 'agents')} running`;
   return [
     running, h.threads ? `${h.threads} of them in chat threads` : null, h.finishedWaiting ? `${h.finishedWaiting} done and waiting for you` : null,
     h.paused.global ? 'paused, so nothing new starts' : null, h.capacity?.text ?? null

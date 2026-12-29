@@ -86,13 +86,14 @@ public sealed class LiveSettingsTests : IAsyncLifetime
     public void TheBacklogsSettingsCountWhileTheServerRuns()
     {
         var backlog = _daemon.BacklogForTests;
-        Assert.Equal((false, 2), (backlog.PlansFirst, backlog.MaxRunning));
+        Assert.Equal((false, false), (backlog.PlansFirst, backlog.IsLimitSet));
         Put(BacklogSettings.FileName, "plans \"on\"\nmax-running \"3\"");
         Assert.Equal((true, 3), (backlog.PlansFirst, backlog.MaxRunning));
         Put(BacklogSettings.FileName, "plans \"off\"\nmax-running \"many\"");
         Assert.Equal((true, 3), (backlog.PlansFirst, backlog.MaxRunning));
         Assert.Contains(BacklogSettings.FileName, backlog.SettingsFile!.Problem);
+        Assert.True(backlog.IsLimitSet);
         Put(BacklogSettings.FileName, "");
-        Assert.Equal((false, 2), (backlog.PlansFirst, backlog.MaxRunning));
+        Assert.Equal((false, false), (backlog.PlansFirst, backlog.IsLimitSet));
     }
 }

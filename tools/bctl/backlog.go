@@ -51,7 +51,8 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
   bctl backlog resume [--project P]    agents already running carry on
   bctl backlog limit N         At most N agents at once (1 to 64), from now on and after a restart; when
                                     there are fewer than now, none is ended and no new one starts until
-                                    enough have finished
+                                    enough have finished. With no limit set, the machine's room and
+                                    the AI accounts decide
   bctl backlog retry ID        Queue a failed or finished item again
   bctl backlog clear [--project P]     Forget finished and failed items (their terminals and
                                     worktrees are left alone)
@@ -327,6 +328,7 @@ type backlogListReply struct {
 	Items      []backlogItem `json:"items"`
 	Paused     backlogPaused `json:"paused"`
 	MaxRunning int           `json:"maxRunning"`
+	LimitSet   *bool         `json:"limitSet"` // nil: a daemon that does not say
 	Running    int           `json:"running"`
 	// SettingsProblem says why the host's settings file does not count.
 	SettingsProblem string `json:"settingsProblem"`
@@ -374,6 +376,9 @@ func (s backlogSlot) note() string {
 // the order the daemon listed them. Finished items are left out unless all.
 func printBacklog(out io.Writer, r backlogListReply, all bool) {
 	head := fmt.Sprintf("running %d/%d", r.Running, r.MaxRunning)
+	if r.LimitSet != nil && !*r.LimitSet {
+		head = fmt.Sprintf("running %d, no limit set (as the machine has room and the AI accounts last, up to %d)", r.Running, r.MaxRunning)
+	}
 	if r.FinishedWaiting > 0 {
 		head += fmt.Sprintf(", %d finished and waiting for you", r.FinishedWaiting)
 	}

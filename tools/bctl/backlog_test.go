@@ -286,6 +286,14 @@ func TestBacklogListNamesAnIdleAgentsSlot(t *testing.T) {
 	}
 }
 
+func TestBacklogListSaysThatNoLimitIsSet(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":16,"limitSet":false,"running":3}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if !strings.Contains(out, "running 3, no limit set") {
+		t.Errorf("no word of the open limit in\n%s", out)
+	}
+}
+
 func TestBacklogListJSONKeepsTheReplyButHidesFinished(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.list": {backlogListReplyJSON, backlogListReplyJSON}}}
 	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--json")
