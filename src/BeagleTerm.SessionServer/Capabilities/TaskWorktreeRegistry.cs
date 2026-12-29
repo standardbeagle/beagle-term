@@ -51,13 +51,6 @@ internal sealed class TaskWorktreeRegistry
         return true;
     }
 
-    public bool Unbind(string taskId)
-    {
-        var removed = _roots.TryRemove(taskId, out _);
-        if (removed) _file.Save();
-        return removed;
-    }
-
     /// <summary>Drops every task bound to this worktree, once it has been removed.</summary>
     public void UnbindRoot(string worktreeRoot)
     {

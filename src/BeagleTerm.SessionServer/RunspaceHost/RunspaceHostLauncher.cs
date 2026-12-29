@@ -405,27 +405,3 @@ internal sealed class RunspaceHostLauncher
 
 /// <summary>The daemon already runs as many runspace hosts as it may (<c>BEAGLE_PS_HOST_MAX</c>).</summary>
 internal sealed class RunspaceHostLimitException(string message) : Exception(message);
-
-/// <summary>
-/// A started runspace host that no session has adopted yet: the spare pool's item when runspaces live in
-/// hosts (§11.5). Disposing it ends the host.
-/// </summary>
-internal sealed class SpareRunspaceHost(HostedRunspace runspace) : IDisposable
-{
-    public HostedRunspace Runspace { get; } = runspace;
-
-    /// <summary>Adopted: the session owns the host now, and disposing this does nothing.</summary>
-    public HostedRunspace Adopt()
-    {
-        Interlocked.Exchange(ref _adopted, 1);
-        return Runspace;
-    }
-
-    private int _adopted;
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _adopted, 1) == 1) return;
-        _ = Runspace.StopAsync();
-    }
-}
