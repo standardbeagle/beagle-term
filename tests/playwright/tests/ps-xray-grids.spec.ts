@@ -1,4 +1,4 @@
-// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea } from '../fixtures';
 
@@ -31,17 +31,25 @@ test('a pipeline shows each stage with what it passed on', async ({ localPage: p
 });
 
 test('ticked rows become $sel and Pipe to… prefills the next command', async ({ localPage: page }) => {
-  const block = await run(page, '1..5 | ForEach-Object { [pscustomobject]@{ N = $_; Name = "row$_" } }');
+  // Processes: of PowerShell's own objects only they get this grid. Files get the file listing, and custom
+  // objects have no columns.
+  const block = await run(page, 'Get-Process | Sort-Object ProcessName -Unique | Select-Object -First 5');
   // A result opens in the Styled view; its header offers the grid.
   await block.getByRole('button', { name: 'Grid', exact: true }).click();
-  await block.locator('.grid-filter').fill('row2');
-  await expect(block.getByTestId('grid-count')).toContainText('1');
-  await block.locator('tbody .row-select').first().check();
-  await expect(block.getByTestId('grid-selection')).toContainText('1', { timeout: 10_000 });
+  const rows = block.locator('.object-grid [data-tree-row]');
+  await expect(rows).toHaveCount(5);
+  // The longest of five different names is part of no other, so it leaves one row.
+  const names = await rows.evaluateAll((all) => all.map((row) => row.querySelectorAll('.cell')[3].textContent!.trim()));
+  const name = names.reduce((a, b) => (b.length > a.length ? b : a));
+  await block.locator('.grid-filter').fill(`ProcessName:${name}`);
+  await expect(block.getByTestId('grid-count')).toHaveText('1 of 5');
+  await block.getByRole('checkbox', { name: 'Select row for $sel' }).check();
+  // "1 selected" is the page's own count; this is the session's answer that it has the row.
+  await expect(block.getByTestId('grid-selection')).toHaveText('1 in $sel', { timeout: 10_000 });
 
   await block.getByRole('button', { name: 'Pipe to…' }).click();
   await expect(textarea(page)).toHaveValue(/^\$sel \| $/);
 
   const check = await run(page, '$sel.Name');
-  await expect(check.locator('.content')).toContainText('row2', { timeout: 15_000 });
+  await expect(check.locator('.content')).toContainText(name, { timeout: 15_000 });
 });
