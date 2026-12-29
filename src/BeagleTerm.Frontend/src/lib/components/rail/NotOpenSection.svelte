@@ -173,7 +173,7 @@
           type="button"
           class="host-reconnect"
           data-act="clear-out"
-          aria-label={label ? `Shut down ${desktops.length} closed desktops on ${label}` : `Shut down ${desktops.length} closed desktops`}
+          aria-label={`Shut down closed desktops: ${desktops.length}${label ? ` on ${label}` : ''}`}
           title="Lists them and what each would end, then asks once"
           disabled={desktops.some((d) => desktopShutdowns.isBusy(d.id))}
           onclick={() => void desktopShutdowns.several(desktops)}
@@ -207,7 +207,7 @@
               type="button"
               class="host-reconnect"
               data-act="reconnect"
-              aria-label={`Reconnect ${g.label}`}
+              aria-label={`${view?.phase === 'reconnecting' ? 'Reconnecting' : 'Reconnect'} ${g.label}`}
               disabled={view?.phase === 'reconnecting'}
               onclick={() => reconnectHost(listing.key)}
             >{view?.phase === 'reconnecting' ? 'Reconnecting…' : 'Reconnect'}</button>
