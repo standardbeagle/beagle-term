@@ -260,8 +260,65 @@ public sealed class ProjectOfferTests : IDisposable
 
     private const string AppOrigin = "github.com/acme/app";
 
-    private static string OpenCloned(ProjectRegistry reg, string folder) =>
-        reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, folder, "main", false, AppOrigin), opened: true)!;
+    private static string OpenCloned(ProjectRegistry reg, string folder, string origin = AppOrigin, string? main = null) =>
+        reg.Record(folder, new RepoIdentity(RepoIdentityStates.Repo, folder, main ?? folder, "main", main is not null, origin), opened: true)!;
+
+    private const string RenamedOrigin = "github.com/acme/app-public";
+
+    [Fact]
+    public void A_repository_whose_origin_changes_is_offered_once_under_what_its_remote_says_now()
+    {
+        var reg = NewRegistry();
+        var folder = Folder(_home, "work/app");
+        var worktree = Folder(_home, "work/app-topic");
+        var old = OpenCloned(reg, folder);
+        OpenCloned(reg, worktree, main: folder);
+        // An agent's throwaway clone under the old origin says nothing about the project.
+        OpenCloned(reg, Folder(_home, ".cache/agent-work/app"));
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, folder, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal([renamed], reg.ListOffered().Select(e => e.Key));
+        Assert.Equal(renamed, reg.Find(folder).Entry?.Key);
+        Assert.Equal(renamed, reg.Find(worktree).Entry?.Key);
+        Assert.Equal(renamed, reg.Find("app").Entry?.Key);
+        Assert.Equal(renamed, reg.Find("app-public").Entry?.Key);
+
+        // The remote goes back: so does the project.
+        _time.Advance(ProjectRegistry.TouchInterval);
+        OpenCloned(reg, folder);
+        reg.Review();
+        Assert.Equal([old], reg.ListOffered().Select(e => e.Key));
+    }
+
+    [Fact]
+    public void An_origin_with_another_folder_of_its_own_stays_a_project_beside_the_one_that_took_the_first()
+    {
+        var reg = NewRegistry();
+        var (first, second) = (Folder(_home, "work/app"), Folder(_home, "work/app-2"));
+        var old = OpenCloned(reg, first);
+        OpenCloned(reg, second);
+        _time.Advance(ProjectRegistry.TouchInterval);
+        var renamed = OpenCloned(reg, first, RenamedOrigin);
+
+        reg.Review();
+
+        Assert.Equal(new[] { old, renamed }.Order(), reg.ListOffered().Select(e => e.Key).Order());
+        Assert.Equal(renamed, reg.Find(first).Entry?.Key);
+        Assert.Equal(old, reg.Find(second).Entry?.Key);
+    }
+
+    [Fact]
+    public void A_folder_an_agent_program_makes_beside_its_own_is_its_work_and_one_that_only_looks_like_it_is_not()
+    {
+        var places = new FolderPlaces([_tmp], _home);
+        Assert.All(new[] { ".claude-empty-VyTdYR/shell", ".claude-empty-VyTdYR", ".codex-work/app" },
+            f => Assert.Equal(FolderPlace.AgentWork, places.ByPath(Path.Combine(_home, f))));
+        Assert.All(new[] { "claude-empty-app/shell", ".claudette/shell", "work/.claude-empty-app/shell", ".dotfiles-mine", ".local-app/x" },
+            f => Assert.Equal(FolderPlace.Real, places.ByPath(Path.Combine(_home, f))));
+    }
 
     [Fact]
     public void A_repository_that_gains_an_origin_is_offered_once_and_what_is_filed_under_the_old_key_stays_listed()

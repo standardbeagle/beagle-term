@@ -147,6 +147,20 @@ public sealed partial class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_post_that_names_a_folder_is_filed_under_the_project_its_remote_says_now()
+    {
+        var rig = NewRig();
+        var folder = Repo("app");
+        void Remote(string origin) => File.WriteAllText(Path.Combine(folder, ".git", "config"), $"[remote \"origin\"]\n\turl = https://github.com/acme/{origin}.git\n");
+        async Task<string?> Post() => Result(await CallAsync(rig, rig.Agent, "post.post", new { project = folder, title = "Done" }))
+            .GetProperty("post").GetProperty("projectKey").GetString();
+        Remote("app-private");
+        Assert.Equal("origin:github.com/acme/app-private", await Post());
+        Remote("app");
+        Assert.Equal("origin:github.com/acme/app", await Post());
+    }
+
+    [Fact]
     public async Task A_terminal_nobody_knows_is_an_error_to_the_poster_and_nothing_is_posted()
     {
         var rig = NewRig();
