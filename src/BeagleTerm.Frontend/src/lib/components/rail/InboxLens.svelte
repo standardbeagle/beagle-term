@@ -774,8 +774,8 @@
 {/snippet}
 
 {#snippet lead(entry: InboxEntry, halo: boolean)}
+  {@const cli = consoleOf(entry)}
   <span class="lead" data-s={orbOf(entry)}>
-    {@const cli = consoleOf(entry)}
     {#if cli}
       <ConsoleIcon state={orbOf(entry)} connecting={consoleConnecting(cli)} />
     {:else}

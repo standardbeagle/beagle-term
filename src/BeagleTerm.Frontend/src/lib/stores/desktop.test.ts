@@ -142,9 +142,9 @@ describe('connectionStatus lifecycle', () => {
   });
 
   it('a console moved to a desktop that has one is an extra shell there, and the shell left behind takes over', () => {
-    emit('desktop:restored', { desktops: ['d1', 'd2'].map((id, i) => ({ id, name: id, sortOrder: i, isActive: i === 0, processes: [] })) });
     setupSessionManager('sm-1', 'local', null);
-    const [d1, d2] = desktopStore.desktops.slice(-2).map((d) => d.id);
+    const d1 = desktopStore.desktops[0].id;
+    const d2 = desktopStore.createDesktop();
     desktopStore.createPowerShellProcess(d1, 'sm-1');
     desktopStore.createPowerShellProcess(d1, 'sm-1');
     desktopStore.createPowerShellProcess(d2, 'sm-1');
