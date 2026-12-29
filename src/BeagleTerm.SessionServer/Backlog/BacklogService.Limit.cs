@@ -1,11 +1,12 @@
 using BeagleTerm.Acp;
+using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 using BeagleTerm.SessionServer.Capabilities.AiUsage;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// How many agents may run at once (docs/design/backlog/DESIGN.md §4). A number the user set is that number. Without one, two always may, and
-/// more while the machine says that it has room (<see cref="Capacity"/>) and the agent's own AI account lasts until it refills, never more
+/// more while the machine says that it has room (<see cref="Capacity"/>) and the agent's AI accounts here, together, last until one refills, never more
 /// than <see cref="SafetyCeiling"/>.
 /// </summary>
 internal sealed partial class BacklogService
@@ -16,8 +17,8 @@ internal sealed partial class BacklogService
 
     private int? _limitSet;
     private DateTime _accountsLookedAt;
-    /// <summary>The agents whose account would run out before it refills, as last told.</summary>
-    private volatile IReadOnlySet<string> _shortAgents = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>The agents whose accounts would all run out before one refills, as last told.</summary>
+    private volatile IReadOnlyDictionary<string, AccountShortage> _shortages = new Dictionary<string, AccountShortage>(StringComparer.Ordinal);
 
     /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says.</summary>
     public int MaxRunning
@@ -29,8 +30,8 @@ internal sealed partial class BacklogService
     /// <summary>The user set <see cref="MaxRunning"/>; else room and accounts decide.</summary>
     public bool IsLimitSet => _limitSet is not null;
 
-    /// <summary>Whether an agent's AI account would run out before it refills. Not known is no. Null: nothing here can tell.</summary>
-    public Func<string, CancellationToken, Task<bool>>? IsAgentShort { get; set; }
+    /// <summary>Asks whether an agent's AI accounts here would all run out before one refills; the answer null is no, or not known. Null: nothing here can tell.</summary>
+    public Func<string, CancellationToken, Task<AccountShortage?>>? AskShortage { get; set; }
 
     /// <summary>The accounts claude's agents start on. Null: nothing here can tell.</summary>
     public ClaudeAgentAccounts? Accounts { get; set; }
@@ -42,9 +43,22 @@ internal sealed partial class BacklogService
     private string? NoPlaceFor(string agent, int taken, int running, IReadOnlyList<BacklogItem> items) =>
         NoAccountFor(agent) is { } none ? none
         : taken >= MaxRunning ? RunningCapText(running, items)
-        : !IsLimitSet && taken >= DefaultMaxRunning && _shortAgents.Contains(agent)
-            ? $"{running} agents running, and the AI account of {agent} would run out before it refills, so no more of them start"
+        : !IsLimitSet && taken >= DefaultMaxRunning && _shortages.TryGetValue(agent, out var shortage)
+            ? $"{running} agents running. {ShortageText(agent, shortage)}"
         : null;
+
+    /// <summary>The time is to the hour: the estimate moves a little with every reading, and the text is told anew whenever it changes.</summary>
+    private string ShortageText(string agent, AccountShortage shortage)
+    {
+        string Clock(DateTimeOffset at) => Formats().DayClock(at, _time.GetUtcNow());
+        var many = shortage.Names.Count > 1;
+        var whose = $"The AI account{(many ? "s" : "")} of {agent} ({string.Join(", ", shortage.Names)})";
+        var refill = shortage.RefillsAt is { } at ? Clock(at) : null;
+        var why = shortage.LastsUntil is { } until
+            ? $"{whose} {(many ? "together last" : "lasts")} until about {Clock(until.AddTicks(-(until.Ticks % TimeSpan.TicksPerHour)))}, and {(refill is null ? "when it refills is not known" : $"the {(many ? "first " : "")}refill is {refill}")}"
+            : $"{whose} {(many ? "have" : "has")} nothing left{(refill is null ? "" : $" until {refill}")}";
+        return $"{why}, so no more of them start. You can press Start now on a ready item, set how many run (bctl backlog limit), or sign in to another {agent} account on this host";
+    }
 
     /// <summary>Whether an agent's program is found on this host, as a start would look for it. The first look asks the user's shell for its PATH.</summary>
     public Func<string, bool> HasAgent { get; set; } = agent => Path.IsPathRooted(AgentExecutableResolver.Resolve(BacklogAgents.Argv(agent, "").Command));
@@ -58,14 +72,14 @@ internal sealed partial class BacklogService
     private bool PicksAgents => _store.List().Any(i => i is { Agent: null, MayStart: true });
 
     /// <summary>
-    /// The agent an item without one starts now: the first installed one whose AI account lasts until it refills, else one that has an account, else the first installed.
+    /// The agent an item without one starts now: the first installed one whose AI accounts last until one refills, else one that has an account, else the first installed.
     /// Null: none is.
     /// </summary>
     private string? PickAgent()
     {
         var here = BacklogAgents.All.Where(_installed.Contains).ToList();
         var able = here.Where(a => NoAccountFor(a) is null).ToList();
-        return able.FirstOrDefault(a => !_shortAgents.Contains(a)) ?? able.FirstOrDefault() ?? here.FirstOrDefault();
+        return able.FirstOrDefault(a => !_shortages.ContainsKey(a)) ?? able.FirstOrDefault() ?? here.FirstOrDefault();
     }
 
     /// <summary>Which agents are installed, looked at while an item waits that names none. Outside <c>_gate</c>.</summary>
@@ -87,22 +101,22 @@ internal sealed partial class BacklogService
     private async Task LookAtAccountsAsync(CancellationToken ct)
     {
         if (Accounts is { } accounts) await accounts.LookAsync(ct).ConfigureAwait(false);
-        if (IsAgentShort is not { } ask || Now - _accountsLookedAt < AccountsLookedAtEvery || (IsLimitSet || MaxRunning <= DefaultMaxRunning) && !PicksAgents) return;
+        if (AskShortage is not { } ask || Now - _accountsLookedAt < AccountsLookedAtEvery || (IsLimitSet || MaxRunning <= DefaultMaxRunning) && !PicksAgents) return;
         _accountsLookedAt = Now;
-        var isShort = new HashSet<string>(StringComparer.Ordinal);
+        var shortages = new Dictionary<string, AccountShortage>(StringComparer.Ordinal);
         foreach (var agent in BacklogAgents.All)
         {
             try
             {
-                if (await ask(agent, ct).WaitAsync(AccountsAnswerWithin, ct).ConfigureAwait(false)) isShort.Add(agent);
+                if (await ask(agent, ct).WaitAsync(AccountsAnswerWithin, ct).ConfigureAwait(false) is { } shortage) shortages[agent] = shortage;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 // What it said last still stands.
-                if (_shortAgents.Contains(agent)) isShort.Add(agent);
-                ServerLog.Log($"backlog: what the AI account of {agent} has left could not be asked ({ex.GetType().Name})");
+                if (_shortages.TryGetValue(agent, out var before)) shortages[agent] = before;
+                ServerLog.Log($"backlog: what the AI accounts of {agent} have left could not be asked ({ex.GetType().Name})");
             }
         }
-        _shortAgents = isShort;
+        _shortages = shortages;
     }
 }
