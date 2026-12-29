@@ -11,6 +11,7 @@ namespace BeagleTerm.SessionServer.Branches;
 /// Pushed from here is what git itself wrote down when it did so (the reflog of the remote-tracking branch); a colleague's branch that was
 /// only fetched is not ours to settle.
 /// </para>
+/// <para>A branch that only keeps pictures, such as those a pull request shows, is left out: it can never be merged, and is no work.</para>
 /// </summary>
 internal sealed class BranchReader(BacklogMain main)
 {
@@ -30,6 +31,8 @@ internal sealed class BranchReader(BacklogMain main)
 
     /// <summary>How many commits of a tip are not on a main; for one pair of commits that never changes.</summary>
     private readonly ConcurrentDictionary<(string Tip, string Main), int> _counted = new();
+    /// <summary>Whether the branch at a tip only keeps pictures; for one pair of commits that never changes either.</summary>
+    private readonly ConcurrentDictionary<(string Tip, string Main), bool> _pictures = new();
     /// <summary>Whether a remote's branch was pushed from here, which stays so until it is at another commit.</summary>
     private readonly ConcurrentDictionary<(string Folder, string Name, string Tip), bool> _pushed = new();
 
@@ -79,13 +82,15 @@ internal sealed class BranchReader(BacklogMain main)
             {
                 var commits = Contained(f.At) ? 0 : await NotOnMainAsync(folder, f.At.Tip, reference, head, ct).ConfigureAwait(false);
                 var (files, changed) = f.Tree is { } t ? await UncommittedAsync(t.Path, ct).ConfigureAwait(false) : (0, null);
+                // Commits on no branch stay listed whatever they hold: nothing else names them.
+                if (commits > 0 && files == 0 && f.Tree is not { Branch: null } && await KeepsPicturesAsync(folder, f.At.Tip, head, ct).ConfigureAwait(false)) return null;
                 return new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, f.Tree?.Path, commits, files, changed > f.At.At ? changed.Value : f.At.At, f.At.By)
                     { Detached = f.Tree is { Branch: null } };
             }
             finally { room.Release(); }
         })).ConfigureAwait(false);
         // Main where nothing was left on it is no branch to list.
-        return new([.. read.Concat(plain).Where(b => b.Name != mainName || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
+        return new([.. read.OfType<BranchFacts>().Concat(plain).Where(b => b.Name != mainName || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
     }
 
     /// <summary>The commits up to <paramref name="tip"/> whose work is not on main; null when that cannot be told.</summary>
@@ -106,6 +111,26 @@ internal sealed class BranchReader(BacklogMain main)
         }
         if (_counted.Count > MaxKept) _counted.Clear();
         return _counted[(tip, head)] = count;
+    }
+
+    /// <summary>
+    /// Whether the branch at <paramref name="tip"/> shares no commit with main and every file any of its commits touched is a picture or a
+    /// video. False also when that cannot be told: then the branch stays listed.
+    /// </summary>
+    private async Task<bool> KeepsPicturesAsync(string folder, string tip, string head, CancellationToken ct)
+    {
+        if (_pictures.TryGetValue((tip, head), out var known)) return known;
+        if (await RepositoryGit.UnrelatedAsync(folder, tip, head, ct).ConfigureAwait(false) is not { } unrelated) return false;
+        var pictures = false;
+        if (unrelated)
+        {
+            // The first commit and merges too, which git may not show by itself.
+            if (await RepositoryGit.PathsAsync(folder, ["log", "--root", "-m", "--no-renames", "--format=", "--name-only", "-z", tip, "--"], ct).ConfigureAwait(false) is not { } files) return false;
+            pictures = files.Count > 0 && files.All(f => MimeTypeResolver.GetMimeType(f) is var type
+                && (type.StartsWith("image/", StringComparison.Ordinal) || type.StartsWith("video/", StringComparison.Ordinal)));
+        }
+        if (_pictures.Count > MaxKept) _pictures.Clear();
+        return _pictures[(tip, head)] = pictures;
     }
 
     /// <summary>
