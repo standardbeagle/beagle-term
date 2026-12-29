@@ -69,9 +69,6 @@ internal sealed class ReplyScope
         return new ReplyScope(_sender, Ids, ResultType, ErrorType, context);
     }
 
-    /// <summary>The same scope failing on another channel.</summary>
-    public ReplyScope WithErrorType(string errorType) => new(_sender, Ids, ResultType, errorType, _context);
-
     /// <summary>Sends <see cref="ResultType"/> with <paramref name="fields"/> plus the ids.</summary>
     public void Result(IDictionary<string, object?>? fields = null)
         => ResultAs(ResultType ?? throw new InvalidOperationException("This request has no default result type"), fields);

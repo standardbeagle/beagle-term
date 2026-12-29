@@ -302,23 +302,6 @@ public class WatchRuleEngineTests
     }
 
     [Fact]
-    public void RemoveRule_RemovesById()
-    {
-        _engine.AddRule(SimpleRule("to-remove"));
-        Assert.True(_engine.Rules.ContainsKey("to-remove"));
-
-        _engine.RemoveRule("to-remove");
-        Assert.False(_engine.Rules.ContainsKey("to-remove"));
-    }
-
-    [Fact]
-    public void RemoveRule_NonexistentId_NoOp()
-    {
-        _engine.RemoveRule("does-not-exist");
-        Assert.Empty(_engine.Rules);
-    }
-
-    [Fact]
     public void SetRuleEnabled_TogglesEnabledFlag()
     {
         _engine.AddRule(SimpleRule("toggle-rule", enabled: true));

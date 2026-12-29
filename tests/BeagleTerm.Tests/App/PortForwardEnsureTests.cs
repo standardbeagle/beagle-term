@@ -5,6 +5,7 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
@@ -14,8 +15,12 @@ namespace BeagleTerm.Tests.App;
 /// window opens a page a program on that host requested. A host that shares localhost answers with
 /// the same port and no forward; an SSH host gets a forward, and asking again reuses it.
 /// </summary>
-public sealed class PortForwardEnsureTests
+public sealed class PortForwardEnsureTests : IDisposable
 {
+    private readonly SessionStore _store = TempStore.Create();
+
+    public void Dispose() => _store.Dispose();
+
     private sealed class Transport : IMessageTransport
     {
         public ConcurrentQueue<JsonElement> Sent { get; } = new();
@@ -27,13 +32,13 @@ public sealed class PortForwardEnsureTests
         public Task StopAsync() => Task.CompletedTask;
     }
 
-    private static (PortForwardMessageHandler Handler, Dictionary<string, Func<JsonElement, Task>> Routes, Transport Transport) Rig(
+    private (PortForwardMessageHandler Handler, Dictionary<string, Func<JsonElement, Task>> Routes, Transport Transport) Rig(
         SessionTransportRegistry registry, WorkspaceConnectionManager manager)
     {
         var transport = new Transport();
         var handler = new PortForwardMessageHandler(
             new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            registry, manager, new InMemoryForwardPolicyStore());
+            registry, manager, new SessionStoreForwardPolicyStore(_store));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, fn) => routes[t] = fn);
         return (handler, routes, transport);

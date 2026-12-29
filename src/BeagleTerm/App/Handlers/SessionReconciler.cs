@@ -40,21 +40,6 @@ internal abstract record ReconcileVerdict
 }
 
 /// <summary>
-/// Which daemon-side registry an id lives in. The daemon has three, and a reconcile that asks one
-/// about another's ids gets "not found" for everything — which is exactly how the workspace
-/// reconcile came to mark live sessions lost.
-/// </summary>
-internal enum ReconcileIdSpace
-{
-    /// <summary><c>session.*</c> — <c>ManagedSession</c>, listed by <c>session.list</c>.</summary>
-    PtySession,
-    /// <summary><c>process.*</c> under one session manager — answered by <c>sm.reconcile</c>.</summary>
-    Process,
-    /// <summary>PowerShell session managers — listed by <c>session.list</c> as <c>type: "ps"</c>.</summary>
-    SessionManager,
-}
-
-/// <summary>
 /// The one place a daemon's reconcile answer becomes a <see cref="ReconcileVerdict"/>. Pure: the
 /// callers own the RPC and what to send the frontend; this owns what the answer MEANS.
 /// </summary>
@@ -87,7 +72,7 @@ internal static class SessionReconciler
     }
 
     /// <summary>
-    /// Verdicts for <paramref name="processIds"/> (<see cref="ReconcileIdSpace.Process"/>) from one
+    /// Verdicts for <paramref name="processIds"/> (<c>process.*</c> ids under one session manager) from one
     /// <c>sm.reconcile</c> reply. <paramref name="failure"/> is set when the RPC itself threw.
     /// <paramref name="recordedDaemonInstanceId"/> is the daemon the processes ran under, when the caller knows: a
     /// DIFFERENT one that holds the manager took it over (a live upgrade, a crash recovery), and a process it does not
@@ -143,8 +128,8 @@ internal static class SessionReconciler
 
     /// <summary>
     /// Verdicts for ids recorded against one host, from its <c>session.list</c> reply
-    /// (<see cref="ReconcileIdSpace.PtySession"/> and <see cref="ReconcileIdSpace.SessionManager"/>
-    /// both appear there). <paramref name="recordedDaemonInstanceId"/> is the daemon the ids were
+    /// (<c>session.*</c> terminals and PowerShell session managers both appear there; <c>process.*</c>
+    /// ids never do). <paramref name="recordedDaemonInstanceId"/> is the daemon the ids were
     /// last seen under; without it an id the list does not name is unverified, never lost.
     /// </summary>
     public static SessionListReconcile FromSessionList(JsonRpcResponse? response,
@@ -258,27 +243,6 @@ internal static class SessionReconciler
                 : ended.TryGetValue(v.Key, out var code) ? new ReconcileVerdict.Exited(code)
                 : lost.Contains(v.Key) ? new ReconcileVerdict.DaemonRestarted(daemon)
                 : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
-    }
-
-    /// <summary>
-    /// Restore's verification of recorded agent chats against an agent journal's list
-    /// (<c>acp.list</c>: <c>{ sessions: [{ sessionId, exited? }], daemonInstanceId? }</c>).
-    /// </summary>
-    public static IReadOnlyDictionary<string, ReconcileVerdict> FromAgentList(
-        JsonElement result, IReadOnlyCollection<RecordedSession> records, string? fallbackDaemonInstanceId = null)
-    {
-        var listed = new Dictionary<string, ListedState>(StringComparer.Ordinal);
-        if (result.ValueKind == JsonValueKind.Object
-            && result.TryGetProperty("sessions", out var sessions) && sessions.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var s in sessions.EnumerateArray())
-            {
-                if (s.ValueKind != JsonValueKind.Object || ReadString(s, "sessionId") is not { } id) continue;
-                var exited = s.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True;
-                listed[id] = new ListedState(!exited, null);
-            }
-        }
-        return ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
     }
 
     /// <summary>

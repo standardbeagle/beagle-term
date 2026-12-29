@@ -92,9 +92,6 @@ internal sealed class SessionRuntimeProxy
         CancellationToken ct = default)
         => CallAsync("sm.modules.remove", new { name, version, path }, ct);
 
-    public Task<SessionRuntimeResult> AddModulePathAsync(string path, CancellationToken ct = default)
-        => CallAsync("sm.modules.addPath", new { path }, ct);
-
     /// <summary>What one request of an upload carries (the daemon takes no more).</summary>
     internal const int PackageSliceBytes = 1024 * 1024;
 
