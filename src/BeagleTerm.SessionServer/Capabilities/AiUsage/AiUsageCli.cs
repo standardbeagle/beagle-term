@@ -8,12 +8,15 @@ internal sealed class AiUsageCli(Func<string, string?>? find = null, Func<string
 
     internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(90);
     /// <summary>What ai-usage ends with when it does not know an argument.</summary>
-    private const int UsageError = 2;
+    internal const int UsageError = 2;
 
     public bool Installed => _find("ai-usage") is not null;
 
     /// <summary><c>ai-usage pace --json</c>: the paced accounts and the one to use next; null when it is not here or did not answer.</summary>
     public async Task<string?> PaceAsync(CancellationToken ct) => (await RunAsync(ct, "pace", "--json").ConfigureAwait(false))?.Text;
+
+    /// <summary><c>ai-usage pace --agent</c>: the account a new agent starts on here (<see cref="ClaudeAgentAccounts"/> reads it).</summary>
+    public Task<HostToolOutput?> AgentPaceAsync(CancellationToken ct) => RunAsync(ct, "pace", "--agent", "--here", "--json");
 
     /// <summary>
     /// <c>ai-usage --json</c>: every account of every provider, with what was last read of those it cannot read now; null when

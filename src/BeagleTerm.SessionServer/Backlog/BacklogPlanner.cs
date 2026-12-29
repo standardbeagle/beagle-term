@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.SessionServer.Capabilities.AiUsage;
 using BeagleTerm.SessionServer.StateSummary;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -87,17 +88,17 @@ internal interface IPlanWriter
 }
 
 /// <summary>The user's own <c>claude</c> in print mode, with nothing but the tools that read files.</summary>
-internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? time = null) : IPlanWriter
+internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? time = null, ClaudeAgentAccounts? accounts = null) : IPlanWriter
 {
     internal static readonly TimeSpan Timeout = TimeSpan.FromMinutes(10);
     internal const string DefaultModel = "sonnet";
     internal const int MaxAnswer = 64 * 1024;
     /// <summary>Null, said once in the log, on a host without the CLI: plans are then written by whoever adds the item, or not at all.</summary>
-    internal static ClaudePlanWriter? Detect()
+    internal static ClaudePlanWriter? Detect(ClaudeAgentAccounts? accounts)
     {
         var (model, why) = ClaudeCliStateModel.Detect(DefaultModel, label: "backlog plan", timeout: Timeout, maxAnswer: MaxAnswer);
         ServerLog.Log($"backlog: plans are {(model is null ? "not written here" : "written")} ({why})");
-        return model is ClaudeCliStateModel cli ? new ClaudePlanWriter(cli) : null;
+        return model is ClaudeCliStateModel cli ? new ClaudePlanWriter(cli, accounts: accounts) : null;
     }
 
     private const int MaxBeside = 100, MaxPathsEach = 40;
@@ -140,7 +141,10 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
     {
         // Whoever can write to the project could otherwise have its settings run a command here, before anybody looked at the task.
         if (!await model.HasRestrictedAsync(ct).ConfigureAwait(false)) return (null, "The claude on this host can't be kept to reading the project; update it", null, false);
-        var answer = await model.AskInAsync(folder, "Read,Grep,Glob", system, question, ct, "json", restricted: true).ConfigureAwait(false);
+        // With an API key it is on no account.
+        var (account, none) = accounts is null || model.HasKey ? (null, null) : await accounts.PickAsync(ct).ConfigureAwait(false);
+        if (none is not null) return (null, none, null, false);
+        var answer = await model.AskInAsync(folder, "Read,Grep,Glob", system, question, ct, "json", restricted: true, account).ConfigureAwait(false);
         var (text, use) = answer is null ? (null, null) : Opened(answer);
         return (text, text is null ? "The planning agent gave no answer" : null, use, true);
     }

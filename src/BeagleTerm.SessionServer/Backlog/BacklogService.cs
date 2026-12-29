@@ -706,7 +706,7 @@ internal sealed partial class BacklogService : IDisposable
             // Who starts it, and why not now.
             string? AgentOf(BacklogItem i) => i.Agent ?? pick;
             (string Wait, string Text)? HeldBackBy(BacklogItem i) => AgentOf(i) is not { } its ? (BacklogWaits.NoAgent, NoAgentText)
-                : !i.MayPassLimit && noPlace.GetValueOrDefault(its) is { } full ? (BacklogWaits.RunningCap, full) : null;
+                : (NoAccountFor(its) ?? (i.MayPassLimit ? null : noPlace.GetValueOrDefault(its))) is { } full ? (BacklogWaits.RunningCap, full) : null;
             var candidate = BacklogOrder.Next(rested.Where(i => HeldBackBy(i) is null), HeldNow, _lastStart, now);
             // At the limit it is said also when nothing waits: an item added next reads why it does.
             var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;

@@ -15,15 +15,15 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     /// <summary>
-    /// Runs <paramref name="start"/>, which reports the process it started. For a thread the message is claimed first, so
+    /// Runs <paramref name="start"/>, which is given the account folder and reports the process it started. For a thread the message is claimed first, so
     /// two windows cannot start it twice, and goes back to its chat however the start ends without an agent.
     /// </summary>
     private async Task StartForThreadAsync(ServerClient client, JsonRpcRequest request,
-        Func<JsonRpcRequest, Action<ManagedProcess>?, Task> start, CancellationToken ct)
+        Func<JsonRpcRequest, Action<ManagedProcess>?, string?, Task> start, CancellationToken ct)
     {
         if (request.GetStringParam("threadOf") is not { Length: > 0 } chatId || request.GetStringParam("threadItem") is not { Length: > 0 } itemId)
         {
-            await start(request, null);
+            await start(request, null, null);
             return;
         }
         // The message is the chat's: only who may send into the chat may take it out.
@@ -38,11 +38,22 @@ internal sealed partial class ProcessRpcHandler
         }
 
         ManagedProcess? started = null;
-        try { await start(AsThread(request, chat, place), managed => started = managed); }
+        var back = ChatQueuePauses.ThreadNotStarted;
+        try
+        {
+            // An agent of its own: on the account picked for agents, not on its chat's.
+            var (account, none) = AgentAccounts is { } accounts ? await accounts.PickAsync(ct) : (null, null);
+            if (none is null) await start(AsThread(request, chat, place), managed => started = managed, account);
+            else
+            {
+                back = none;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, none, new { reason = "no-account" }, ct);
+            }
+        }
         finally
         {
             if (started is null || !IsClaudeChat(started))
-                await _chatQueue.ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted);
+                await _chatQueue.ReleaseThreadAsync(chatId, itemId, place, back);
             else if (!await _chatQueue.TakeThreadAsync(chatId, itemId, place, started.Id))
             {
                 // Undone while it started: an agent with nothing to do, that nobody asked for any more.

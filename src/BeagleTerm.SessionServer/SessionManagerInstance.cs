@@ -1971,6 +1971,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
                 foreach (var (k, v) in extraEnv) env[k] = v;
+            var account = extraEnv?.GetValueOrDefault(ClaudeConversationAccount.Variable)
+                ?? (Transcripts is { } kept ? await ClaudeConversationAccount.OfAsync(kept, [command, .. args ?? []], cancellationToken) : null);
+            if (account is not null) ClaudeConversationAccount.Apply(env, account);
             // A tmux pane to any program that asks (FakeTmuxEnvironment): after the spawner's
             // variables, before the command's own `env` prefix, which may still opt out.
             if (tmuxPane is not null)
@@ -1995,7 +1998,11 @@ internal sealed partial class SessionManagerInstance : IDisposable
             string[] spawnArgv = [program, .. (programArgs ?? Array.Empty<string>())];
             if (Transcripts is { } resumeStore && ResumePolicy.Allowed)
             {
-                void Save(ResumeCommand? c) => ProgramResumeStore.Save(resumeStore, processId, c);
+                void Save(ResumeCommand? c)
+                {
+                    ProgramResumeStore.Save(resumeStore, processId, c);
+                    ClaudeConversationAccount.Keep(resumeStore, c, account);
+                }
                 Func<bool> stopping = () => resumeStore.DaemonStopping;
                 if (usePty && ResumeInspector.Supported)
                 {

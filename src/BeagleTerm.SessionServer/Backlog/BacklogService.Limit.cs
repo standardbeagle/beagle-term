@@ -1,4 +1,5 @@
 using BeagleTerm.Acp;
+using BeagleTerm.SessionServer.Capabilities.AiUsage;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -31,9 +32,16 @@ internal sealed partial class BacklogService
     /// <summary>Whether an agent's AI account would run out before it refills. Not known is no. Null: nothing here can tell.</summary>
     public Func<string, CancellationToken, Task<bool>>? IsAgentShort { get; set; }
 
+    /// <summary>The accounts claude's agents start on. Null: nothing here can tell.</summary>
+    public ClaudeAgentAccounts? Accounts { get; set; }
+
+    /// <summary>Why no <paramref name="agent"/> at all may start, whatever the limit and the user's word; null: one may.</summary>
+    private string? NoAccountFor(string agent) => agent == BacklogAgents.Claude ? Accounts?.NoneBecause : null;
+
     /// <summary>Why one more of <paramref name="agent"/> may not start beside <paramref name="taken"/> that run or go first; null: it may. Under <c>_gate</c>.</summary>
     private string? NoPlaceFor(string agent, int taken, int running, IReadOnlyList<BacklogItem> items) =>
-        taken >= MaxRunning ? RunningCapText(running, items)
+        NoAccountFor(agent) is { } none ? none
+        : taken >= MaxRunning ? RunningCapText(running, items)
         : !IsLimitSet && taken >= DefaultMaxRunning && _shortAgents.Contains(agent)
             ? $"{running} agents running, and the AI account of {agent} would run out before it refills, so no more of them start"
         : null;
@@ -50,13 +58,14 @@ internal sealed partial class BacklogService
     private bool PicksAgents => _store.List().Any(i => i is { Agent: null, MayStart: true });
 
     /// <summary>
-    /// The agent an item without one starts now: the first installed one whose AI account lasts until it refills, else the first installed.
+    /// The agent an item without one starts now: the first installed one whose AI account lasts until it refills, else one that has an account, else the first installed.
     /// Null: none is.
     /// </summary>
     private string? PickAgent()
     {
         var here = BacklogAgents.All.Where(_installed.Contains).ToList();
-        return here.FirstOrDefault(a => !_shortAgents.Contains(a)) ?? here.FirstOrDefault();
+        var able = here.Where(a => NoAccountFor(a) is null).ToList();
+        return able.FirstOrDefault(a => !_shortAgents.Contains(a)) ?? able.FirstOrDefault() ?? here.FirstOrDefault();
     }
 
     /// <summary>Which agents are installed, looked at while an item waits that names none. Outside <c>_gate</c>.</summary>
@@ -74,9 +83,10 @@ internal sealed partial class BacklogService
         }
     }
 
-    /// <summary>Asked only where the answer decides: which agent an item without one gets, or, without a set number, how many a machine that can tell its room runs.</summary>
+    /// <summary>What an account has left is asked only where the answer decides: which agent an item without one gets, or, without a set number, how many a machine that can tell its room runs.</summary>
     private async Task LookAtAccountsAsync(CancellationToken ct)
     {
+        if (Accounts is { } accounts) await accounts.LookAsync(ct).ConfigureAwait(false);
         if (IsAgentShort is not { } ask || Now - _accountsLookedAt < AccountsLookedAtEvery || (IsLimitSet || MaxRunning <= DefaultMaxRunning) && !PicksAgents) return;
         _accountsLookedAt = Now;
         var isShort = new HashSet<string>(StringComparer.Ordinal);
