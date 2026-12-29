@@ -414,6 +414,9 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
         var item = Only(service, "T-1");
+        _fake.Reachable = false;
+        service.OnExited(item.ProcessId!, 0);
+        await sources.EndingsSettled();
         Assert.True(service.BeginCompleting(item.Id));
         Assert.Equal(BacklogService.Outcome.NotQueued, service.SetLanding(item.Id, BacklogLanding.GivenUp));
         service.CompletingOver(item.Id);
