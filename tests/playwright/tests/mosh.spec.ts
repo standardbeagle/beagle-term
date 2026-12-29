@@ -6,7 +6,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { test, expect, type Page } from '@playwright/test';
-import { checkSshFixturePort, closeAllSessions, gotoApp, openConnectionPicker, readXtermContent, sshFixtureSkipReason, typeInXterm } from '../fixtures';
+import { checkSshFixturePort, closeAllSessions, desktopSidebar, gotoApp, openConnectionPicker, readXtermContent, sshFixtureSkipReason, typeInXterm } from '../fixtures';
 
 const CONTAINER = 'beagleterm-ssh-mosh';
 const HOST = 'mosh://testuser@beagle-test-ssh-mosh';
@@ -94,5 +94,6 @@ test('where UDP does not come through the window says so and offers SSH', async 
   await expect(card).toContainText('UDP port 60010', { timeout: 60_000 });
   // The same host over SSH, on a desktop of its own.
   await card.getByTestId('host-setup-ssh').click();
-  await expect(card).toHaveCount(0);
+  await expect(desktopSidebar(page).getByRole('treeitem', { name: /^beagle-test-ssh-mosh,/, selected: true })).toBeVisible();
+  await expect(card).toBeHidden();
 });
