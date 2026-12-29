@@ -279,6 +279,24 @@ public sealed class BacklogBranchesTests : IDisposable
     }
 
     [Fact]
+    public async Task Work_that_is_left_holds_new_work_and_is_settled_once_when_the_project_gets_another_key()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        await End(s, item);
+        await Look(s);
+        var left = Assert.Single((await Look(s, ADay)).Leftovers);
+        var settler = Settler(s)!;
+        var next = Queue(s, "next");
+
+        s.MoveProject(Project, "origin:app", "app");
+
+        Assert.Equal(BacklogWaits.Leftovers, s.WaitOf(s.Store.Get(next)!).Wait);
+        // A look that began before finds the same branch under the old key.
+        Assert.Equal((BacklogService.Outcome.Duplicate, settler.Id), (s.SettleBranch(Project, "app", left, byUser: false) is var r ? r.Outcome : default, r.Item?.Id));
+    }
+
+    [Fact]
     public async Task A_branch_that_only_keeps_pictures_is_not_left_over_and_holds_no_new_work()
     {
         using var s = await NewService();

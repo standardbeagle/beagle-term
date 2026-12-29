@@ -57,6 +57,13 @@ internal sealed class ThreadJudgeModes
         return true;
     }
 
+    /// <summary>A project has another key now: its choice holds there too, unless that has one. Chats that are open still ask by the old key.</summary>
+    public void MoveProject(string from, string to)
+    {
+        var modes = _modes ?? LoadOnce();
+        if (modes.TryGetValue(from, out var mode) && !modes.ContainsKey(to)) Set(to, mode);
+    }
+
     private Dictionary<string, string> LoadOnce()
     {
         lock (_lock) return Load();
