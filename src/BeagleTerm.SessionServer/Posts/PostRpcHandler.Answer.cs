@@ -237,15 +237,7 @@ internal sealed partial class PostRpcHandler
             _ => No("queue-full", "The terminal that asked is not taking answers right now"),
         };
 
-        if (post.Round is not null)
-        {
-            if (a.Round?.Invoke(post, files) is not { } round) return (No("not-a-question", "This does not take an answer"), false);
-            if (round.Recorded is null)
-                return (round.Reason is null ? Unfit(round.Error) : No(round.Reason, round.Error ?? "Not answered"), false);
-            try { Delivery.Answered?.Invoke(poster); }
-            catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
-            return (new("protocol", round.Recorded), false);
-        }
+        if (post.Round is not null) return (AnswerARound(a, post, files, () => Delivery.Answered?.Invoke(poster)), false);
         if (post.Surface is { } surface)
         {
             // A program decides what its own page shows and which actions it takes, so only the one on screen now is answered.
@@ -313,6 +305,17 @@ internal sealed partial class PostRpcHandler
             return (No(Superseded, MailedSupersededMessage), false);
         }
         return (new("mailbox", answered), false);
+    }
+
+    /// <summary>A round is checked and recorded by who asked it (<see cref="AnswerRound"/>); here it is only told what became of it.</summary>
+    /// <param name="answered">Tells those who follow the asker that it was answered.</param>
+    private static AnswerResult AnswerARound(UserAnswer a, Post post, IReadOnlyList<AnswerFile> files, Action answered)
+    {
+        if (a.Round?.Invoke(post, files) is not { } round) return No("not-a-question", "This does not take an answer");
+        if (round.Recorded is null) return round.Reason is null ? Unfit(round.Error) : No(round.Reason, round.Error ?? "Not answered");
+        try { answered(); }
+        catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
+        return new("protocol", round.Recorded);
     }
 
     /// <summary>What a notice said, short enough to quote.</summary>

@@ -541,43 +541,8 @@ internal sealed class ProgramQuestionService : IDisposable
         if (RoundState.IsClosed(post)) return (null, "This round has closed", "answered");
         if (round.Protocol == PostRound.QuestionKind)
         {
-            if (request.GetParam("answers") is not { ValueKind: JsonValueKind.Object } raw)
-                return (null, "answers is {questionId: {choices, text}}", null);
-            var given = new Dictionary<string, QuestionAnswer>(StringComparer.Ordinal);
-            foreach (var q in raw.EnumerateObject())
-            {
-                if (q.Value.ValueKind != JsonValueKind.Object) return (null, "Each answer is {choices, text}", null);
-                var choices = new List<string>();
-                if (q.Value.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
-                {
-                    if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > QuestionRound.MaxOptions) return (null, "choices is a list of option ids", null);
-                    foreach (var el in c.EnumerateArray())
-                    {
-                        if (el.ValueKind != JsonValueKind.String) return (null, "choices is a list of option ids", null);
-                        choices.Add(el.GetString()!);
-                    }
-                }
-                string? text = null;
-                if (q.Value.TryGetProperty("text", out var t) && t.ValueKind != JsonValueKind.Null)
-                {
-                    if (t.ValueKind != JsonValueKind.String) return (null, "text is a string", null);
-                    text = t.GetString();
-                }
-                given[q.Name] = new QuestionAnswer(choices, text);
-            }
-            // The protocol knows choices and text only, so the files are lines of the text of the question they are on.
-            foreach (var on in files.GroupBy(f => f.Question ?? round.Questions?.FirstOrDefault()?.Id ?? ""))
-            {
-                var before = given.GetValueOrDefault(on.Key) ?? new QuestionAnswer([], null);
-                var lines = AnswerFiles.Lines([.. on.Select(f => f with { Question = null })]);
-                given[on.Key] = before with { Text = string.IsNullOrWhiteSpace(before.Text) ? lines : $"{before.Text.TrimEnd()}\n\n{lines}" };
-            }
-            if (files.Count > 0 && given.Values.Any(g => g.Text?.Length > QuestionRound.MaxAnswerTextChars))
-                return (null, $"Your words and the paths of the files are at most {QuestionRound.MaxAnswerTextChars} characters together. Shorten the words or take a file off", null);
-            var clean = QuestionRound.CheckAnswer(round.Questions ?? [], given, out var error);
-            if (clean is null) return (null, error, null);
-            var wire = clean.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text });
-            var values = JsonSerializer.SerializeToElement(wire);
+            if (QuestionRound.ReadAnswer(round.Questions ?? [], request.GetParam("answers"), files, out var error) is not { } clean) return (null, error, null);
+            var values = QuestionRound.AnswerWire(clean);
             var answer = new PostAnswer("answer", [], null, values, "protocol", Now);
             if (post.OfAgent && post.From.ProcessId is { } owner)
             {
