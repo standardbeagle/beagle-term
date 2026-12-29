@@ -23,6 +23,27 @@ nobody waits for it, and main never makes its plan wrong. An item it names in `d
 that word is refused, since it may be a mistake. If its agent changes a file all the same, the item holds that file like any other
 (statewalk model `tests/Statewalk/models/checked/backlog-changes-nothing.kdl`).
 
+## Questions
+
+What a plan asks is a question like any other: one round among the posts (`PostRound`, bound to the item), with a card per question, linked to its project
+and item by `Post.Work`. It stands in the panel, in the Inbox, on the phone and under "Needs you", and is answered there through `post:answer`. The project
+page shows the question and opens that round. It has no form and keeps no answer of its own.
+
+- The planner, or an agent that sends a plan, gives a question as a text or with options, a recommendation and one line that says why
+  (`WorkPlan.Choices`). The user can always write an answer of their own.
+- `BacklogPlanQuestions` keeps the item and its round in line. The item decides whether it asks (`BacklogService.AsksUser`) and what was answered. The round
+  is keyed by the item and the plan's revision, so a new plan asks in a round of its own.
+- An answer is on disk with the item before anybody is told that it counts, and the item is planned again at once. The two are in different files, so
+  the round is brought in line at every change of the item, at the start, after a live upgrade and at every look at the backlog.
+- A new plan, a changed task, or an item that is held, removed or finished withdraws the round. A late answer to it is refused with the reason, and what
+  was written stays in the card.
+- Closing the panel means "not now": the round stays open.
+- Only a window or a paired device answers. An agent cannot, nor can it take the question away by sending another plan.
+- Questions of an older build get a round at the first start, with what is still unanswered in it.
+
+The orders in which these can meet, and what must always hold, are the statewalk model
+[`plan-round`](../../states/plan-round.md).
+
 ## The rule
 
 `BacklogReadiness.Weigh` answers for one item against all others. In this order, an item is not ready when:
@@ -186,7 +207,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   for others count too, but only beside one that is ready or being planned: a project with nothing that could start has its next item planned, so it is never passed for ever. An item whose plan is out of date is looked at wherever it is in line, because it keeps its files from others until then. There is no limit per day. Planning nobody asked for stops while the AI accounts of this host would all run out before one refills, even at the slower pace measured
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
-- Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
+- Only a plan with an open question comes to the user, as described in [Questions](#questions). The answer goes to the planner, which plans the item again at once.
   Where a host has no planner, an agent may send the next plan (`backlog.setPlan`) once every question of the last one is answered. An answer counts for the plan that asked,
   not for a later one with the same words. A plan asks 20 questions at most.
 - What the planner asked, whoever added the item may settle with a plan of their own, as long as the user has answered none of it (`BacklogItem.MayReplaceQuestion`):

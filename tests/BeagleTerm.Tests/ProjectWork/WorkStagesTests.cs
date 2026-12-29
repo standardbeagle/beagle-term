@@ -3,6 +3,8 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using Xunit;
 
 namespace BeagleTerm.Tests.ProjectWork;
@@ -30,13 +32,17 @@ public sealed class WorkStagesTests
         BacklogItem[] items = item is null ? [] : [item];
         var pieces = WorkPieces.Build(github, new TrackedTasks("ok"),
             [.. live.Select(t => new PlacedTerminal(t, new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", branch)))], items, seen);
-        var (user, _) = NeedsYou.Decide(new([], [], [.. live.Select(t => new NeedsYou.Terminal(t, Web, PutAway: putAway))],
-            [.. items.Where(i => i.Plan is { Questions.Count: > 0 })]), []);
+        var (user, _) = NeedsYou.Decide(new([.. items.Where(i => i.Plan is { Questions.Count: > 0 }).Select(Asked)], [],
+            [.. live.Select(t => new NeedsYou.Terminal(t, Web, PutAway: putAway))]), []);
         var piece = Assert.Single(WorkStages.With(pieces, github, items, live, user, Ms(Now)));
         // The state says that the user is asked exactly when the list of what needs them says so.
         Assert.Equal(user.Any(i => piece.Terminals.Any(t => t.ProcessId == i.Owner?.ProcessId) || piece.Backlog.Any(b => b.Id == i.ItemId)), piece.Stage!.State == WorkStageStates.WaitsForUser);
         return piece.Stage;
     }
+
+    /// <summary>What a plan's questions are to the user: their round.</summary>
+    private static Post Asked(BacklogItem i) => new("n1", Web.Key, "web", "action", "info", null, "k", i.Plan!.Questions[0], null, null, [], new PostFrom(null, "BeagleTerm", null), i.Plan.WrittenAt, Now, null, null,
+        Round: new PostRound(PostRound.QuestionKind, "r", PostRound.BindItem, Questions: [])) { Work = new PostWork(i.Id) };
 
     private static BacklogItem Item(string state, string? processId = null) => new()
     {

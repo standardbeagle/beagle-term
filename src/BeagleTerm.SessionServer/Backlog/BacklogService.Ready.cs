@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.ProgramQuestion;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
@@ -125,22 +127,11 @@ internal sealed partial class BacklogService
         item.State != BacklogStates.Entered ? null : Weigh(item, Facts(all ?? _store.List()));
 
     /// <summary>
-    /// Nothing is asked of the user: the plan's questions are answered, and the plan that follows is still to be written. Where the
-    /// planner has gone, also after a last try of it that failed: an agent writes the next one.
+    /// Whether its plan's questions wait for the user (<see cref="BacklogPlanQuestions"/> puts them to them). Not of an item that is held back, nor of one that
+    /// is planned again: that plan may ask something else, or nothing. Where nobody is left to do that, the questions stand. What was answered is never asked again.
     /// </summary>
-    public bool WaitsForPlan(BacklogItem i) => i.PlanAnswered && (i.PlanAskedAt is not null || PlanWriter is null);
-
-    /// <summary>
-    /// The items that wait for the user to answer their plan's question. Not one the user put back, nor one that is planned
-    /// again: that plan may ask something else, or nothing. Where nobody is left to do that, the question stands.
-    /// </summary>
-    public IReadOnlyList<BacklogItem> AskingUser()
-    {
-        if (!PlansFirst) return [];
-        var all = _store.List();
-        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && !WaitsForPlan(i) && (i.PlanAskedAt is null || PlanWriter is null)
-            && NotReadyBecause(i, all)?.Why == NotReady.Question)];
-    }
+    public bool AsksUser(BacklogItem i) => PlansFirst
+        && i is { State: BacklogStates.Entered, HeldAt: null, UnassignedHost: false, Plan.Questions.Count: > 0, PlanAnswered: false } && (i.PlanAskedAt is null || PlanWriter is null);
 
     /// <summary>
     /// Brings every item's status in line with the rule: a ready one that no longer fits is Entered again, and entered ones
@@ -506,14 +497,17 @@ internal sealed partial class BacklogService
         if (plan.Touches.Count == 0 && !plan.ChangesNothing) return (null, "the plan names no file it changes; name them in touches, or say \"changesNothing\": true when the work changes nothing in the repository");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
         if (Math.Max(plan.DependsOn.Count, plan.RefactorFirst?.Serves.Count ?? 0) > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items; name only those it needs first");
-        plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
+        plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)], Choices = plan.Choices is { } all ? [.. all.DistinctBy(c => c.Question, StringComparer.Ordinal)] : null };
         // With more, it could never be answered in full.
         if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions; put some together");
         if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
+        if (plan.Questions.Any(q => q.Contains('\0'))) return (null, "a question of the plan holds a character that is no text");
+        if (plan.Choices?.Select(Wrong).FirstOrDefault(w => w is not null) is { } wrong) return (null, wrong);
         if (plan.Size is not null && !WorkPlan.Sizes.Contains(plan.Size)) return (null, "the plan's size is none of " + string.Join(", ", WorkPlan.Sizes));
         if (plan.IsMajor && string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) return (null, "a plan of size l or xl says which refactoring comes first, or why none is worth it");
         if (string.IsNullOrWhiteSpace(plan.RefactorFirst?.What)) plan = plan with { RefactorFirst = null };
-        if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + (plan.RefactorFirst?.What.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
+        if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + (plan.RefactorFirst?.What.Length ?? 0) + plan.Questions.Sum(q => q.Length)
+            + (plan.Choices?.Sum(c => (c.Why?.Length ?? 0) + c.Options.Sum(o => o.Label.Length + (o.Detail?.Length ?? 0))) ?? 0) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
         if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
@@ -523,6 +517,17 @@ internal sealed partial class BacklogService
         // Without git nothing tells one agent's changes from another's.
         if (plan.CheckedCommit == BacklogMain.NoGit) return (plan with { Touches = BacklogMain.Everything, ReliesOn = [], ChangedSince = [] }, null);
         return (plan with { Touches = Clean(plan.Touches), ReliesOn = Clean(plan.ReliesOn), ChangedSince = [] }, null);
+    }
+
+    /// <summary>What is wrong with what a plan gives beside a question; its round shows it as any other's (<see cref="QuestionRound"/>).</summary>
+    private static string? Wrong(PlanChoices asked)
+    {
+        static bool Fits(string? text, int most) => text is null || text.Length <= most && !text.Contains('\0');
+        if (asked.Options.Count > QuestionRound.MaxOptions) return $"a question of the plan has more than {QuestionRound.MaxOptions} options";
+        if (asked.Options.Any(o => o.Label.Length == 0 || o.Label.Any(char.IsControl) || !Fits(o.Label, QuestionRound.MaxLabelChars))) return $"an option of a question is a label of 1 to {QuestionRound.MaxLabelChars} characters in one line; put the rest in its detail";
+        if (asked.Options.DistinctBy(o => o.Label, StringComparer.Ordinal).Count() != asked.Options.Count) return "a question of the plan has the same option twice";
+        if (!asked.Options.All(o => Fits(o.Detail, QuestionRound.MaxDetailChars)) || !Fits(asked.Why, QuestionRound.MaxDetailChars)) return $"an option's detail and a question's why are at most {QuestionRound.MaxDetailChars} characters";
+        return asked.Recommended is { } label && asked.Options.All(o => o.Label != label) ? "a question of the plan recommends what is none of its options; give the label as it is there" : null;
     }
 
     /// <summary>Main moved in a repository: every plan there is compared with it, and those it reaches are Entered again.</summary>
@@ -613,7 +618,7 @@ internal sealed partial class BacklogService
         finally { Volatile.Write(ref _watching, 0); }
     }
 
-    private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
+    private string? FolderOf(BacklogItem item) => FolderOf(item, _store.List());
 
     /// <summary>
     /// Marks an item's work as landed when all of it is on main: what its record names, and nothing newer is there. That of an open
@@ -626,7 +631,7 @@ internal sealed partial class BacklogService
         if (item.IsActive && !RestsLongEnough(rest)) return;
         // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
         // merged and removed, only the last commit seen on one says what must be on main.
-        var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var tips = (item.BranchTips ?? new Dictionary<string, string>()).Where(t => MayBeOwn(item, t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
         var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
         var (moved, unknown) = (false, false);
         foreach (var branch in BranchesToRead(item))
@@ -665,7 +670,13 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    private IEnumerable<string> BranchesToRead(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
+    /// <summary>
+    /// Those that its agents were seen on and that can be its own. One that is only named for it (<see cref="Owns"/>) keeps its session open, and
+    /// is not among them: nothing was recorded of it.
+    /// </summary>
+    private IEnumerable<string> BranchesToRead(BacklogItem item) => SeenOn(item).Where(b => MayBeOwn(item, b));
+
+    private IEnumerable<string> SeenOn(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
 
     /// <summary>Uncommitted files in the folder it left behind, and commits newer than those looked at, are on nobody's main.</summary>
     private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
@@ -673,8 +684,8 @@ internal sealed partial class BacklogService
 
     /// <summary>The same in a folder its agent made itself, as last looked at.</summary>
     private bool HasOpenFilesElsewhere(BacklogItem item) =>
-        Branches?.Last(item.Project) is { } seen && OwnBranches(item) is var own
-        && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own.Contains(b.Facts.Name));
+        Branches?.Last(item.Project) is { } seen && Owns(item) is var own
+        && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own(b.Facts.Name));
 
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)

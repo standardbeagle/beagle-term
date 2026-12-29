@@ -56,13 +56,16 @@ public sealed class LocalServerShutdownReplyTests
             var request = await reader.ReadLineAsync(cts.Token);
             Assert.Contains("server.shutdown", request);
             foreach (var line in lines) await writer.WriteLineAsync(line.AsMemory(), cts.Token);
+            // The way the daemon ends a client (ServerClient): both ways, then the close.
+            client.Shutdown(SocketShutdown.Both);
         }, cts.Token);
 
         // Which line is the reply is the subject, not how soon the fake daemon gets a thread: under the full suite that
         // took longer than the product's 2 seconds.
-        var ack = await LocalServerDiscovery.RequestShutdownAsync(socketPath, "test", immediately: false, grace: null, budget: TestTimeouts.Hang)
-            .WaitAsync(TestTimeouts.Hang);
+        var asking = LocalServerDiscovery.RequestShutdownAsync(socketPath, "test", immediately: false, grace: null, budget: TestTimeouts.Hang);
+        // Whichever ends first: a side that fails tells its own error, instead of the other one waiting in vain for it.
+        await await Task.WhenAny(server, asking).WaitAsync(TestTimeouts.Hang);
         await server.WaitAsync(TestTimeouts.Hang);
-        return ack;
+        return await asking.WaitAsync(TestTimeouts.Hang);
     }
 }

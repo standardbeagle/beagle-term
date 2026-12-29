@@ -24,6 +24,7 @@
   {@const d = answer.draft(q.id)}
   <fieldset class="q" data-testid="post-round-question" data-question={q.id} data-kind={q.kind} disabled={!takesAnswer || answer.sending}>
     {#if q.prompt || !q.required}<legend class="prompt">{q.prompt ?? ''}{#if !q.required}{' '}<OptionalMark />{/if}</legend>{/if}
+    {#if q.why}<p class="muted hint" data-testid="post-round-why">{q.why}</p>{/if}
     {#if !takesAnswer && post.answer}
       <p class="answered" data-testid="post-round-answer">{answeredWords(post, q.id) ?? 'Left empty'}</p>
       {#if answer.unsentWords(q.id)}<p class="muted unsent" data-testid="post-round-unsent">You wrote, and it was not sent: {answer.unsentWords(q.id)}</p>{/if}
@@ -34,7 +35,7 @@
           <button type="button" class="option" class:picked role={q.kind === 'multi' ? 'checkbox' : 'radio'}
             aria-checked={picked ? 'true' : 'false'} data-testid="post-round-option" data-option={o.id}
             onclick={() => answer.set(q.id, toggleChoice(q, d, o.id))}>
-            <span class="label">{o.label}{#if q.recommended.includes(o.id)}<span class="rec" title="The program's recommendation">{' · recommended'}</span>{/if}</span>
+            <span class="label">{o.label}{#if q.recommended.includes(o.id)}<span class="rec" title="Recommended by whoever asks">{' · recommended'}</span>{/if}</span>
             {#if o.detail}<span class="detail">{o.detail}</span>{/if}
           </button>
         {/each}

@@ -1331,7 +1331,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(cards[1].children).toHaveLength(1);
   });
 
-  it('opens the backlog item whose plan asks, and says why when it cannot', async () => {
+  it('opens the backlog item whose plan asks on an older host, and says why when it cannot', async () => {
     const item = { ...waiting('question', 'Which store?', { itemId: 'b1' }), hostKey: 'local', hostLabel: 'this PC' };
     const key = 'listed:local:b1';
     const items = vi.spyOn(questionsStore(), 'items', 'get').mockReturnValue(
@@ -1341,7 +1341,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
       noticeColumn.openOther(key);
       await settle();
       const go = column()!.querySelector<HTMLButtonElement>('[data-testid="notice-column-go"]')!;
-      expect(go.textContent?.trim()).toBe('Answer');
+      expect(go.textContent?.trim()).toBe('See the question');
       go.click();
       await settle();
       expect(planItems).toEqual([item]);

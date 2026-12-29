@@ -17,8 +17,6 @@ function createWorkActs() {
   let busy = $state<Record<string, true>>({});
   /** What was refused, by the item or the host's act it is about. Only the next act on the same, or the user, takes it away. */
   let refused = $state.raw<Record<string, string>>({});
-  /** Answers being written, by item and the plan they answer. They outlive the detail: its host can go away for a moment. */
-  let drafts = $state.raw<Record<string, { hostKey: string; id: string; revision: number; answers: Record<string, string> }>>({});
 
   function say(about: string, text: string | null) {
     const { [about]: _before, ...rest } = refused;
@@ -43,7 +41,6 @@ function createWorkActs() {
     if (why) say(key, `Couldn't ${what} on ${hostInText(hostLabelOf(hostKey))}: ${why.replace(/\.$/, '')}.`);
   }
   const revision = (i: BacklogItem) => i.planning?.revision ?? 0;
-  const draftOf = (r: WorkRow) => (drafts[r.key]?.revision === revision(r.item) ? drafts[r.key].answers : {});
 
   return {
     isBusy: (key: string): boolean => busy[key] === true,
@@ -51,34 +48,15 @@ function createWorkActs() {
     /** Says why an act was not even asked for. */
     refuse,
     putAway(about: string) { say(about, null); },
-    /** Tests only: forgets what is asked, refused and written. */
-    reset() { busy = {}; refused = {}; drafts = {}; },
-    /** What is written of the answers to the plan that is shown, by question. */
-    draftOf,
-    /** An answer is half written that can still be sent, or whose host is away. */
-    get hasDrafts() {
-      return Object.values(drafts).some((d) => {
-        const host = backlogStore.host(d.hostKey);
-        return (!host || host.items[d.id]?.planning?.revision === d.revision) && Object.values(d.answers).some((a) => a.trim());
-      });
-    },
-    write(r: WorkRow, question: string, answer: string) {
-      drafts = { ...drafts, [r.key]: { hostKey: r.hostKey, id: r.item.id, revision: revision(r.item), answers: { ...draftOf(r), [question]: answer } } };
-    },
+    /** Tests only: forgets what is asked and refused. */
+    reset() { busy = {}; refused = {}; },
 
     async terminal(r: WorkRow) { say(r.key, r.item.processId ? await planShell.openTerminal(r.item.processId) : `"${r.item.title}" has no terminal.`); },
     start: (r: WorkRow) => run(r, 'start', () => backlogStore.startNow(r.hostKey, r.item.id, revision(r.item))),
     plan: (r: WorkRow) => run(r, 'plan', () => backlogStore.planNow(r.hostKey, r.item.id)),
     hold: (r: WorkRow, held: boolean) => run(r, held ? 'put back' : 'let go on', () => backlogStore.hold(r.hostKey, r.item.id, held)),
-    async answer(r: WorkRow, answers: { question: string; answer: string }[]): Promise<boolean> {
-      const answered = revision(r.item);
-      if (!await run(r, 'answer for', () => backlogStore.answerPlan(r.hostKey, r.item.id, answered, answers))) return false;
-      if (drafts[r.key]?.revision === answered) {
-        const { [r.key]: _sent, ...rest } = drafts;
-        drafts = rest;
-      }
-      return true;
-    },
+    /** A plan's question is a question like any other: it opens where those are answered. */
+    async answer(r: WorkRow) { say(r.key, await planShell.openPlanQuestion(r.hostKey, r.item.id)); },
     /** Among the items of its project that have no time a preview could show. */
     reorder: (r: WorkRow, to: ReorderTarget) => run(r, 'move', () => backlogStore.reorder(r.hostKey, r.item.id, to)),
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
@@ -111,9 +89,9 @@ function createWorkActs() {
       return onHost(hostKey, `pause ${project ?? ''}`, `${paused ? 'resume' : 'pause'} ${name}`, paused ? backlogStore.resume(hostKey, project) : backlogStore.pause(hostKey, project));
     },
     clearEnded: (hostKey: string, project?: string) => onHost(hostKey, `clear ${project ?? ''}`, 'clear the finished items', backlogStore.clearEnded(hostKey, project)),
-    /** Every act a row offers. `see-plan` and `answer` open its detail, which is the page's. */
+    /** Every act a row offers. `see-plan` opens its detail, which is the page's. */
     act(r: WorkRow, act: WorkAct, open: (r: WorkRow) => void): void {
-      if (act === 'see-plan' || act === 'answer') open(r);
+      if (act === 'see-plan') open(r);
       else if (act === 'go-on') void this.hold(r, false);
       else void this[act](r);
     }

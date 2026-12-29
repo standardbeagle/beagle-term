@@ -36,7 +36,7 @@ public sealed class AgentStartGateTests
         Assert.True(DeviceGate.MaySend("backlog:add:error"));
         // Beside starting an agent: running again, or stopping, a program the user already hooked up (addon:switch), and
         // what concerns work that waits: its order, its plan and its start.
-        Assert.Equal(["addon:switch", "backlog:add", "backlog:answerPlan", "backlog:hold", "backlog:planNow", "backlog:start", "plan:move", "service:restart", "service:start", "service:stop"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
+        Assert.Equal(["addon:switch", "backlog:add", "backlog:hold", "backlog:planNow", "backlog:start", "plan:move", "service:restart", "service:start", "service:stop"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -155,7 +155,6 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:planNow")]
     [InlineData("backlog:start")]
     [InlineData("backlog:hold")]
-    [InlineData("backlog:answerPlan")]
     public void PlanningAndStartingWhatIsInTheBacklog_IsTheSameScopes(string type)
     {
         var payload = P(new { sessionManagerId = Route, id = "bl_1", revision = 1, correlationId = "c" });

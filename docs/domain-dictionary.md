@@ -41,6 +41,10 @@ The code calls it a session manager (`sm.*`, `SessionManagerInstance`).
 Replacing a **session server** by a newer build while its terminals go on running.
 - Avoid: hot reload, restart (a restart ends what runs).
 
+**Compressed output**
+Terminal output a **session server** made smaller before it sends it to a **window** that asked for it. Each terminal has a stream of its own.
+- Avoid: compressed connection (requests and replies stay as they are), zipped output.
+
 **Instance**
 One separate set of BeagleTerm data and **session servers** under a name, such as the installed app beside a development build.
 - Avoid: installation. The id a session server gets at each start (`InstanceId`) is another thing.
@@ -128,7 +132,7 @@ Something a program or agent told the person that stays until they have dealt wi
 - Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
 
 **Question**
-A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked.
+A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked. What a **plan** of a backlog item asks is one too.
 - Avoid: prompt (what a person tells an agent), dialog.
 
 **Interview**

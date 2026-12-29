@@ -40,10 +40,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "records that the user added the item, from the phone too"),
         [Ss + "Backlog/BacklogRpcHandler.Branches.cs::var by = client.IsWindow ? \"the user\" : caller is null ? \"a program\" : NameOfTerminal(caller) ?? \"an agent\";"] =
             (Needs.Any, "backlog.dropBranch: only the name that goes on record with the drop; it allows nothing, and DeviceGate refuses a phone"),
-        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null)"] =
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.WritesNextPlan(asks))"] =
             (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
-        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
-            (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision, client.IsWindow)), ct);"] =

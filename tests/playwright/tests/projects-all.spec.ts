@@ -84,7 +84,7 @@ if (SCENE_FILE) {
   }
 
   for (const size of SIZES) {
-    test(`a plan's question waits under "Needs you" and is answered in its item: ${size.name}`, async ({ browser, baseURL }) => {
+    test(`a plan's question waits under "Needs you" and is answered in the question panel: ${size.name}`, async ({ browser, baseURL }) => {
       await open(browser, baseURL, size, scenes.readyWork(), async (w) => {
         await w.openPage();
         const ask = w.frame().getByTestId('plan-waits').filter({ hasText: 'Should the new palette be the one everybody gets at first?' });
@@ -96,8 +96,11 @@ if (SCENE_FILE) {
         }
         expect(await overflowing(w.frame())).toEqual([]);
         await w.press(ask.getByRole('button'));
-        await expect(w.frame().getByTestId('work-answer-form')).toBeInViewport();
-        await expect(w.frame().getByTestId('work-detail')).toContainText('Colours for people who mix up red and green');
+        const panel = w.page.getByTestId('notice-column');
+        await expect(panel.getByTestId('post-round')).toBeInViewport();
+        await expect(panel).toContainText('Colours for people who mix up red and green');
+        await expect(panel.getByTestId('post-round-option')).toHaveCount(2);
+        await expect(w.frame()).toHaveCount(0);
         await picture(w.page, `plan-asked-${size.name}`);
       });
     });

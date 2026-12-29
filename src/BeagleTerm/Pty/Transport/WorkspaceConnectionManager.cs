@@ -725,9 +725,12 @@ public sealed class WorkspaceConnectionManager
 
     protected override string BuildKey(WorkspaceTransportConfig config) => config.ConnectionKey!;
 
+    /// <summary>One for all SSH hosts: the setting is the window's.</summary>
+    internal CompressedOutputWish CompressedOutput { get; } = new();
+
     protected override WorkspaceConnection CreateConnection(string key, WorkspaceTransportConfig config)
     {
-        var connection = new WorkspaceConnection(config);
+        var connection = new WorkspaceConnection(config) { CompressedOutput = CompressedOutput };
         connection.ReplacementConfirmer = EffectiveReplacementConfirmer;
         var provider = PasswordProviderFor?.Invoke(new CredentialHost(key, config.HostLabel));
         connection.CancellablePasswordProvider = provider is null

@@ -10,6 +10,13 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
 const rpcCalls = vi.hoisted(() => [] as { method: string; payload: unknown }[]);
 vi.mock('$lib/stores/rpc', () => ({
   tryRequest: (method: string, payload: unknown) => {
@@ -19,7 +26,8 @@ vi.mock('$lib/stores/rpc', () => ({
   request: () => Promise.resolve({})
 }));
 
-import { mount, unmount, tick } from 'svelte';
+import { flushSync, mount, unmount, tick } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import DesktopRow from './DesktopRow.svelte';
 import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
 
@@ -38,7 +46,8 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
   document.body.appendChild(host);
   mounted = mount(DesktopRow, {
     target: host,
-    props: {
+    // Defined, not spread: a prop given as a getter stays one, as a parent's markup hands it.
+    props: Object.defineProperties({
       desktop: { id: 'd1', name: 'Desktop 1', processes: [{ id: 'p1' }] },
       isActive: false,
       canClose: true,
@@ -46,9 +55,8 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
       executing: false,
       onActivate: () => {},
       onClose: () => {},
-      onRename: () => {},
-      ...props
-    }
+      onRename: () => {}
+    }, Object.getOwnPropertyDescriptors(props))
   } as never) as Record<string, unknown>;
   await tick();
   return host.querySelector<HTMLElement>('.tab')!;
@@ -294,6 +302,32 @@ describe('a desktop row leads with the project its terminals work in', () => {
     const row = await rowFor({ aggregate: agg({ total: 1, lost: 1 }) });
     expect(line(row)).toEqual(['1 lost']);
     expect(row.querySelector('.m .sg')!.classList).toContain('err');
+  });
+
+  /**
+   * The project goes missing while the row is redrawn: after its `{#if}` let the markup in, before the markup has read
+   * all of it. Svelte 5.63 does that when stores call `flushSync` during an update (a docked program that closes). Here
+   * the markup's first read of the lead takes it away.
+   */
+  it.each([
+    ['beside the name', 'buildhost2'],
+    ['said by the name', 'agnt releases']
+  ])('draws on when the project goes missing between two reads of the markup: %s', async (_where, name) => {
+    const lead = { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project', name: 'agnt', more: 1 };
+    const leads = new SvelteMap<string, object>([['d1', lead]]);
+    const row = await rowFor({ desktop: { ...desktop, name }, get project() { return leads.get('d1'); } });
+    let taken = false;
+    flushSync(() => leads.set('d1', {
+      ...lead, text: 'agnt +2', more: 2,
+      get title() {
+        // A derived may not write state, so one that reads the title first is let through: only the markup takes it.
+        if (!taken) try { leads.delete('d1'); taken = true; } catch { /* read by a derived */ }
+        return 'agnt, beagle-term, track';
+      }
+    }));
+    await tick();
+    expect(taken).toBe(true);
+    expect(title(row)).toEqual([name]);
   });
 
   it('has no lead when nothing names a project or folder', async () => {

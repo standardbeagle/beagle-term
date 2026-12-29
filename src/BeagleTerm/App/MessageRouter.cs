@@ -690,6 +690,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         var credentialPrompt = new CredentialPromptService(
             _dispatcher.Sender, CredentialPromptState.Shared);
         WorkspaceConnectionManager.Default.PasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
+        WorkspaceConnectionManager.Default.CompressedOutput.Setting =
+            () => _services.SessionStore.GetUiPreference(CompressedOutputWish.PreferenceKey) != "0";
         // "Remember this password" on an SSH login prompt keeps it in this computer's vault, so a
         // window that has no local vault of its own (a remote window) offers nothing to remember.
         if (!_options.RemoteWindow)

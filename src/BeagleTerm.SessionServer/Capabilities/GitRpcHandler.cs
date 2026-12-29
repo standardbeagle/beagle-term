@@ -39,6 +39,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly HistoryDraftStore _drafts;
     /// <summary>Set by the daemon, which has the terminals they run in; null where there are none.</summary>
     internal HistoryTests.HistoryTestRuns? Tests { get; set; }
+    /// <summary>The terminals of this daemon, one of which may work in a worktree that is removed; null where there are none.</summary>
+    internal ProcessRpcHandler? Terminals { get; set; }
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -172,6 +174,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
                     return;
                 }
             }
+            if (request.Method == GitCapabilityMethods.WorktreeRemove && request.GetStringParam("workerProcessId") is { Length: > 0 } worker
+                && Terminals is not null && await Terminals.RefuseEndingWorkerAsync(client, request, worker, ct).ConfigureAwait(false))
+                return;
             // Who proposes or asks is what the token proves, never what the request says.
             var asker = request.Method is GitCapabilityMethods.HistoryPropose or GitCapabilityMethods.HistoryRequestApply or GitCapabilityMethods.HistoryRequestTest
                 && CallerIdentity.Of(client, request).ProcessId is { } process
@@ -311,7 +316,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     private async Task<object?> WorktreeRemove(GitWorktreeRemoveRequest p, CancellationToken ct)
     {
-        var result = await Worktree(() => _worktrees.RemoveAsync(p.Cwd, p.Cwd, p.Path, p.Acknowledge, ct)).ConfigureAwait(false);
+        Func<Task<bool>>? endWorker = Terminals is { } terminals && p.WorkerProcessId is { Length: > 0 } worker
+            ? () => terminals.EndWorkerAsync(worker, ct) : null;
+        var result = await Worktree(() => _worktrees.RemoveAsync(p.Cwd, p.Cwd, p.Path, p.Acknowledge, endWorker, ct)).ConfigureAwait(false);
         if (IsSuccess(result)) _taskWorktrees.UnbindRoot(p.Path);
         return result;
     }

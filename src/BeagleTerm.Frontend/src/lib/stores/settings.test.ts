@@ -136,6 +136,19 @@ describe('settingsStore initial load', () => {
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
   });
 
+  it('asks SSH hosts for compressed output until it is switched off', async () => {
+    settingsStore.initialize();
+    expect(settingsStore.compressOutput).toBe(true);
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.console.compressOutput' ? '0' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.compressOutput).toBe(false);
+
+    settingsStore.setCompressOutput(true);
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.console.compressOutput', value: '1' });
+  });
+
   it('defaults the smart cd to on, loads a stored mode, ignores junk, and persists a change', async () => {
     settingsStore.initialize();
     expect(settingsStore.smartCd).toBe('on');

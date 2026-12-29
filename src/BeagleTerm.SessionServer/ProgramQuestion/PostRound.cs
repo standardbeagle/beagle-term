@@ -11,7 +11,8 @@ namespace BeagleTerm.SessionServer.ProgramQuestion;
 /// </summary>
 /// <param name="Protocol"><see cref="QuestionKind"/>, <see cref="EditKind"/> (an edit request) or <see cref="OfferKind"/> (<c>edit.open</c>).</param>
 /// <param name="RoundId">The protocol id (<c>q_…</c> / <c>e_…</c>): ≥96 random bits, what the program names.</param>
-/// <param name="Bind"><c>connection</c> or <c>process</c>.</param>
+/// <param name="Bind"><c>connection</c> or <c>process</c>; or <c>item</c>: BeagleTerm asks it for a backlog item's plan (<see cref="Backlog.BacklogPlanQuestions"/>),
+/// so it stands without any terminal or connection.</param>
 /// <param name="Key">The program's <c>key</c>: it replaces the SAME OWNER's open round, never another's, so it is not
 /// the post's <see cref="Post.Key"/> (which de-duplicates per project).</param>
 /// <param name="Pid">The OS pid a <c>process</c>-bound round follows, with its start time when the host can tell.</param>
@@ -45,6 +46,7 @@ internal sealed record PostRound(
 
     internal const string BindConnection = "connection";
     internal const string BindProcess = "process";
+    internal const string BindItem = "item";
 
     /// <summary>Why a round closed that a post has no state for (<see cref="PostResolved.Reason"/>).</summary>
     internal const string ExpiredReason = "expired";
@@ -145,6 +147,7 @@ internal static class RoundState
                 prompt = q.Prompt,
                 options = q.Options.Select(o => new { id = o.Id, label = o.Label, detail = o.Detail }).ToArray(),
                 recommended = q.Recommended,
+                why = q.Why,
                 freeText = q.FreeText,
                 multiline = q.Multiline,
                 min = q.Min,

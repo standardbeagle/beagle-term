@@ -4,7 +4,7 @@
   import { BACKLOG_PRIORITIES, canRetry, type BacklogStart, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { formatBytes } from '$lib/utils/format-bytes';
   import { moveChoices } from '$lib/utils/plan-days';
-  import { capitalized } from '$lib/utils/plan-words';
+  import { capitalized, plural } from '$lib/utils/plan-words';
   import { needsWords, partOf, placeBeside, rowNote, rowWhen, runsWith, usageWords, type WorkRow } from '$lib/utils/work-list';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { planShell } from '$lib/stores/plan-shell';
@@ -35,9 +35,7 @@
   const when = $derived(rowWhen(row, now));
   const busy = $derived(workActs.isBusy(row.key));
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
-  const asked = $derived(planning?.why?.code === 'question' && !planning.waits ? (plan?.questions ?? []) : []);
-  /** Its host has an answer to all that is asked: only the plan made from it is missing. */
-  const isKept = $derived(asked.length > 0 && !!planning?.answered);
+  const asked = $derived(planning?.asks ? (plan?.questions ?? []) : []);
   const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !item.unassignedHost && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
   const places = $derived(row.planned?.place != null && (part === 'ready' || part === 'queued')
     ? moveChoices(projectPlanStore.lines.find((l) => l.hostKey === row.hostKey)?.plan.items ?? [], row.planned) : []);
@@ -54,12 +52,6 @@
     if (move.isMoving(row.key)) onClose();
   }
 
-  const answers = $derived(workActs.draftOf(row));
-  const answered = $derived(asked.length > 0 && asked.every((q) => answers[q]?.trim()));
-  async function answer(e: SubmitEvent) {
-    e.preventDefault();
-    if (answered) await workActs.answer(row, asked.map((question) => ({ question, answer: answers[question].trim() })));
-  }
   /** Closes this one once `act` is done; the user can have opened another by then. */
   async function thenClose(act: Promise<boolean>) {
     const { id } = item;
@@ -104,14 +96,11 @@
     {#if when}<WhenDone words={when} keepBasis />{/if}
 
     {#if asked.length > 0}
-      <form class="ask" onsubmit={answer} data-testid="work-answer-form">
-        {#if planning?.problem}<p data-tone="trouble">The last try at a new plan gave none: {planning.problem}.{isKept ? ' Your answer is kept, so it can be planned again without a new one.' : ''}</p>{/if}
-        {#each asked as q (q)}
-          <label><span>{q}</span><textarea rows="2" maxlength="2000" readonly={!may.start} value={answers[q] ?? ''} oninput={(e) => workActs.write(row, q, e.currentTarget.value)}></textarea></label>
-        {/each}
-        {#if may.start}<button type="submit" class="plan-btn primary" disabled={!answered || busy}>{busy ? 'Sending' : 'Send'}</button>
-        {:else}<p class="quiet">This device may not start agents, so it cannot answer for one.</p>{/if}
-      </form>
+      <div class="ask" data-testid="work-question">
+        <h4>{plural(asked.length, 'question', 'questions')} for you</h4>
+        <ul>{#each asked as q (q)}<li>{q}</li>{/each}</ul>
+        <button type="button" class="plan-btn primary" onclick={() => workActs.answer(row)}>Answer</button>
+      </div>
     {/if}
 
     <div class="acts">
@@ -220,9 +209,8 @@
   .hosts li { display: grid; gap: 3px; justify-items: start; }
   .hosts span { color: var(--text-muted); font-size: 0.86em; }
   .ask { display: grid; gap: 10px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--plan-need); border-radius: 8px; }
-  .ask label { display: grid; gap: 4px; }
-  .ask .plan-btn { justify-self: start; }
-  textarea { width: 100%; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-base); color: inherit; font: inherit; resize: vertical; }
+  .ask h4 { margin: 0; }
+  .ask ul { display: grid; gap: 6px; margin: 0; padding-left: 1.2em; overflow-wrap: anywhere; }
   .quiet, small { color: var(--text-muted); font-size: 0.86em; }
   dl { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 6px 12px; margin: 16px 0 0; }
   dt { color: var(--text-muted); }

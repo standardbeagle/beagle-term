@@ -1,0 +1,172 @@
+// The questions of a backlog plan are one round among the posts (BacklogPlanQuestions; docs/design/backlog/READY.md, "Questions").
+//
+// A plan that needs something only the user knows asks for it. The item is in backlog.db, the round in posts.db, and nothing writes both
+// at once: the daemon can stop between the two. Meanwhile the user answers on any surface, closes the panel, or the item moves on: it gets
+// another plan or another task, is held, removed or finished. So the item is right about whether it asks and what was answered, and every
+// look brings the round in line with it.
+//
+// Safety: at rest a round is open exactly while the item asks (`asks-in-a-round`, `asks-no-longer`), never two for one plan (`asked-once`).
+// One answer counts (`answered-once`), only for the plan that asked (`answers-its-own-plan`), and what the user said is on record also when
+// the daemon stopped after the item had it, or the next plan came first (`said-is-kept`).
+// Each variant leaves one protection out.
+//
+// Checked only: BacklogPlanQuestionsTests drives these orders over the two stores, crashes and restarts included, and that only a window answers.
+model "plan-round"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Item" {
+    state "Asks" initial=#true terminal=#true observe="planning.asks" description="Its plan has a question nobody answered."
+    state "Answered" terminal=#true observe="planning.answered" description="It has the answer, and is planned again."
+    state "Moved" terminal=#true observe="another plan or task, held, removed or finished" description="The plan that asked counts no more."
+    instance "i"
+
+    action "move" environment=#true description="a new plan, an edit, a hold, a removal or the end of the work" {
+        move from="Asks" to="Moved"
+        move from="Answered" to="Moved"
+        roles "user" "daemon"
+        requires "d is Up"
+        effect instance="s" from="InLine" to="Due"
+    }
+}
+
+machine "Round" {
+    state "None" initial=#true terminal=#true observe="no post for this plan" description="Not asked yet."
+    state "Open" terminal=#true observe="state open" description="It waits in the panel, the Inbox and on the phone."
+    state "Answered" terminal=#true observe="state answered" description="The record of what the user said."
+    state "Withdrawn" terminal=#true observe="state withdrawn" description="The plan moved on before anybody answered."
+    state "Twice" terminal=#true observe="two open posts for one plan" description="The user is asked the same again."
+    instance "r"
+
+    action "ask" environment=#true description="a look finds an item that asks and has no round" {
+        move from="None" to="Open"
+        roles "daemon"
+        requires "d is Up and i is Asks"
+        effect instance="s" from="Due" to="InLine"
+    }
+    action "record" environment=#true description="the round takes over what the item says was answered to it" {
+        move from="Open" to="Answered"
+        roles "daemon"
+        requires "d is Up and w is Counted"
+        effect instance="s" from="Due" to="InLine"
+    }
+    action "withdraw" environment=#true description="a look finds the round of a plan that moved on unanswered" {
+        move from="Open" to="Withdrawn"
+        roles "daemon"
+        requires "d is Up and i is Moved and w is Nothing"
+        effect instance="s" from="Due" to="InLine"
+    }
+}
+
+machine "Word" {
+    state "Nothing" initial=#true terminal=#true observe="no answer accepted" description="The user has not answered."
+    state "Counted" terminal=#true observe="post:answer accepted" description="Said, and the item has it on disk."
+    state "Misplaced" terminal=#true observe="an answer accepted for a plan that had moved on" description="Counted for a plan that did not ask."
+    state "Twice" terminal=#true observe="two answers accepted" description="A second answer replaced the first."
+    instance "w"
+
+    action "answer" description="the user answers, in the panel, the Inbox or on the phone; it is on disk with the item first" {
+        move from="Nothing" to="Counted"
+        roles "user"
+        requires "d is Up and r is Open and i is Asks"
+        effect instance="i" from="Asks" to="Answered"
+        effect instance="s" from="InLine" to="Due"
+    }
+}
+
+machine "Panel" {
+    state "Shown" initial=#true terminal=#true observe="the post is unread" description="The question stands in the panel."
+    state "Away" terminal=#true observe="the post is read and cleared" description="Not now."
+    instance "p"
+
+    action "close" description="the user closes the question" {
+        move from="Shown" to="Away"
+        roles "user"
+        requires "d is Up and r is Open"
+    }
+    action "reopen" description="the user opens it from the project page or Needs you" {
+        move from="Away" to="Shown"
+        roles "user"
+        requires "d is Up and r is Open"
+    }
+}
+
+machine "Daemon" {
+    state "Up" initial=#true terminal=#true observe="it answers" description="It serves the backlog and the posts."
+    state "Down" observe="it does not answer" description="It stopped, whatever it was writing."
+    instance "d"
+
+    action "stop" environment=#true description="a crash, a restart or a live upgrade" {
+        move from="Up" to="Down"
+        roles "daemon"
+        effect instance="s" from="InLine" to="Due"
+    }
+    action "start" environment=#true description="it reads both files" {
+        move from="Down" to="Up"
+        roles "daemon"
+    }
+}
+
+machine "Look" {
+    state "Due" initial=#true observe="something moved since the last look" description="The two may differ."
+    state "InLine" terminal=#true observe="a look has ended" description="The round says what the item says."
+    instance "s"
+
+    action "nothing" environment=#true description="a look finds the two in line" {
+        move from="Due" to="InLine"
+        roles "daemon"
+        requires "d is Up and not (i is Asks and r is None) and not (r is Open and not (i is Asks))"
+    }
+}
+
+invariant "asks-in-a-round" "(s is InLine and i is Asks) => r is Open"
+invariant "asks-no-longer" "(s is InLine and not (i is Asks)) => not (r is Open)"
+invariant "asked-once" "not (r is Twice)"
+invariant "answered-once" "not (w is Twice)"
+invariant "answers-its-own-plan" "not (w is Misplaced)"
+invariant "said-is-kept" "(s is InLine and w is Counted) => r is Answered"
+
+variant "no-look-after-a-crash" expect="asks-in-a-round asks-no-longer said-is-kept" description="the two files are taken to agree" {
+    change "Look.nothing" "requires" from="d is Up and not (i is Asks and r is None) and not (r is Open and not (i is Asks))" to="d is Up"
+}
+variant "asks-without-looking" expect="asked-once" description="a start asks for every item that asks, whether or not its round is there" {
+    add "Round" {
+        action "askAgain" environment=#true description="a second round for the same plan" {
+            move from="Open" to="Twice"
+            roles "daemon"
+            requires "d is Up and i is Asks and s is Due"
+        }
+    }
+}
+variant "the-round-decides" expect="answered-once" description="an answer counts while the round is open, although the item has one" {
+    add "Word" {
+        action "answerAgain" description="another window answers before the round is recorded" {
+            move from="Counted" to="Twice"
+            roles "user"
+            requires "d is Up and r is Open and i is Answered"
+        }
+    }
+}
+variant "any-plan" expect="answers-its-own-plan" description="an answer is not matched with the plan that asked" {
+    add "Word" {
+        action "answerLate" description="the answer overtakes the withdrawal" {
+            move from="Nothing" to="Misplaced"
+            roles "user"
+            requires "d is Up and r is Open and i is Moved"
+        }
+    }
+}
+variant "withdraws-what-was-answered" expect="said-is-kept" description="the next plan came before the round's record, and only the item's state is looked at" {
+    change "Round.withdraw" "requires" from="d is Up and i is Moved and w is Nothing" to="d is Up and i is Moved"
+}
+variant "close-ends-it" expect="asks-in-a-round" description="closing the panel dismisses the post, as it does a notice" {
+    add "Panel" {
+        action "dismiss" description="the user closes the question" {
+            move from="Shown" to="Away"
+            roles "user"
+            requires "d is Up and r is Open"
+            effect instance="r" from="Open" to="Withdrawn"
+        }
+    }
+}

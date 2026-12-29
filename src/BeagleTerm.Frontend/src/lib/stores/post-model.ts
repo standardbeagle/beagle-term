@@ -211,6 +211,8 @@ export interface Post {
   awaitsResume: boolean;
   /** The same, and an answer given now goes on to its backlog item, or to a new one in its project. */
   handsOn?: true;
+  /** The backlog item it was asked for: the one its terminal runs, or the one whose plan asks ({@link planRoundOf}). */
+  itemId?: string;
   /** The backlog item that carries its answer on, since its agent had ended. */
   handed?: { itemId: string; title: string };
   /** The user answered it, and no agent and no backlog item has taken the answer yet. */
@@ -302,6 +304,13 @@ function parseErrand(v: unknown): PostErrand | null {
   };
 }
 
+/** Whether BeagleTerm asks it for the plan of a backlog item. A terminal's round names the item that runs in it. */
+export const asksForPlan = (p: Pick<Post, 'round' | 'from' | 'itemId'>): boolean => p.round !== null && p.from.processId === null && p.itemId !== undefined;
+
+/** The open round with the questions of an item's plan, also one that the user closed for now. */
+export const planRoundOf = (all: readonly Post[], hostKey: string, itemId: string): Post | undefined =>
+  all.find((p) => p.itemId === itemId && p.hostKey === hostKey && p.state === 'open' && asksForPlan(p));
+
 /** A wire record made safe to hold, or null. */
 export function parsePost(raw: unknown, hostKey: string, sessionManagerId: string): Post | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -367,6 +376,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     waits: WAITS.has(r.waits as PostWait) ? (r.waits as PostWait) : waitOfOldDaemon(r),
     awaitsResume: r.awaitsResume === true,
     ...(r.handsOn === true ? { handsOn: true as const } : {}),
+    ...(typeof r.itemId === 'string' ? { itemId: r.itemId } : {}),
     ...parseHanded(r.handed),
     ...(r.untaken === true ? { untaken: true as const } : {}),
     cwd: str(r.cwd),
