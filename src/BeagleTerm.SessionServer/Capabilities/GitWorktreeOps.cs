@@ -74,6 +74,9 @@ internal sealed class GitWorktreeOps
     /// <summary>Everything that would be lost, or at risk, if this worktree were removed or abandoned.</summary>
     internal async Task<object> StatusAsync(string cwd, string path, CancellationToken ct)
     {
+        // Git forgets a worktree only when its folder is gone (RemoveAsync), or when somebody removed it by hand.
+        if (await FindAsync(cwd, path, ct).ConfigureAwait(false) is null && !System.IO.Path.Exists(Normalize(path)))
+            return new { path = Normalize(path), branch = (string?)null, missing = true };
         var wt = await RequireRegisteredAsync(cwd, path, ct).ConfigureAwait(false);
         if (!Directory.Exists(wt.Path))
             return new { path = wt.Path, branch = wt.Branch, missing = true };
@@ -100,6 +103,8 @@ internal sealed class GitWorktreeOps
         var counts = ParseStatusCounts(st.Stdout);
         if (gitDir is not null && File.Exists(System.IO.Path.Combine(gitDir, RemovingMarker)))
             counts.Dirty -= DeletedOnly(st.Stdout);
+        // Cut off, and untracked files come last: what was not read is not "nothing".
+        if (st.StdoutTruncated) (counts.Dirty, counts.Untracked) = (Math.Max(counts.Dirty, 1), Math.Max(counts.Untracked, 1));
         int dirty = counts.Dirty, untracked = counts.Untracked, ahead = counts.Ahead ?? 0, behind = counts.Behind ?? 0;
 
         var stash = await _git.RunGitAsync(["stash", "list"], dir, ct).ConfigureAwait(false);
@@ -196,54 +201,62 @@ internal sealed class GitWorktreeOps
     internal async Task<object> RemoveAsync(string cwd, string cwdRoot, string path, IReadOnlyList<string>? acknowledge,
         Func<Task<bool>>? endWorker, CancellationToken ct)
     {
+        // Done already, and the answer did not arrive: nothing is left to delete, and git has nothing to forget.
+        if (await FindAsync(cwd, path, ct).ConfigureAwait(false) is null && !System.IO.Path.Exists(Normalize(path)))
+            return endWorker is null || await endWorker().ConfigureAwait(false) ? new { success = true } : InUse();
+
         var wt = await RequireRegisteredAsync(cwd, path, ct).ConfigureAwait(false);
         if (wt.IsMain) return Refused("main-worktree", []);
         if (string.Equals(wt.Path, cwdRoot, PathComparison)) return Refused("current-worktree", []);
-        if (wt.Locked) return new { success = false, error = PublicGitError };
+        if (wt.Locked) return Failed();
 
-        string? entry = null;
-        if (Directory.Exists(wt.Path) && !IsCleared(wt.Path))
-        {
-            entry = await EntryOfAsync(cwd, wt.Path, ct).ConfigureAwait(false);
-            if (entry is null) return new { success = false, error = PublicGitError };
-        }
-        if (await RefusedForLossAsync(wt.Path, acknowledge, ct).ConfigureAwait(false) is { } refused) return refused;
-        // Here git would stop too: a submodule's own commits may be nowhere else.
-        if (acknowledge is not { Count: > 0 } && Directory.Exists(wt.Path) && await HoldsSubmoduleAsync(wt.Path, ct).ConfigureAwait(false))
-            return new { success = false, error = PublicGitError };
-
+        if (await RefusedAsync(cwd, wt.Path, acknowledge, ct).ConfigureAwait(false) is { } refused) return refused;
         if (endWorker is not null)
         {
             if (!await endWorker().ConfigureAwait(false)) return InUse();
             // It may have written until it ended.
-            if (await RefusedForLossAsync(wt.Path, acknowledge, ct).ConfigureAwait(false) is { } late) return late;
+            if (await RefusedAsync(cwd, wt.Path, acknowledge, ct).ConfigureAwait(false) is { } late) return late;
         }
 
-        if (Directory.Exists(wt.Path))
+        if (Directory.Exists(wt.Path) && !IsCleared(wt.Path))
         {
-            if (entry is not null)
-                await File.WriteAllTextAsync(System.IO.Path.Combine(entry, RemovingMarker), "", ct).ConfigureAwait(false);
-            if (!await DeleteFolderAsync(wt.Path, ct).ConfigureAwait(false)) return InUse();
+            if (await EntryOfAsync(cwd, wt.Path, ct).ConfigureAwait(false) is not { } entry) return Failed();
+            await File.WriteAllTextAsync(System.IO.Path.Combine(entry, RemovingMarker), "", ct).ConfigureAwait(false);
+        }
+        for (var attempt = 0; Directory.Exists(wt.Path) && !TryDeleteFolder(wt.Path); attempt++)
+        {
+            if (attempt >= DeleteRetries) return InUse();
+            await Task.Delay(DeleteRetryDelay, ct).ConfigureAwait(false);
+            // The program that holds the folder may have saved something in it.
+            if (await RefusedAsync(cwd, wt.Path, acknowledge, ct).ConfigureAwait(false) is { } since) return since;
         }
         var r = await _git.RunGitAsync(["worktree", "remove", "--", wt.Path], cwd, ct).ConfigureAwait(false);
-        return new { success = r.ExitCode == 0, error = r.ExitCode == 0 ? null : PublicGitError };
+        return r.ExitCode == 0 ? new { success = true } : Failed();
     }
 
-    private async Task<object?> RefusedForLossAsync(string dir, IReadOnlyList<string>? acknowledge, CancellationToken ct)
+    /// <summary>Why the folder may not be deleted as it is now, or null.</summary>
+    private async Task<object?> RefusedAsync(string cwd, string dir, IReadOnlyList<string>? acknowledge, CancellationToken ct)
     {
         var lose = new List<string>();
-        if (Directory.Exists(dir))
+        var begun = false;
+        if (Directory.Exists(dir) && !IsCleared(dir))
         {
+            if (await EntryOfAsync(cwd, dir, ct).ConfigureAwait(false) is not { } entry) return Failed();
+            begun = File.Exists(System.IO.Path.Combine(entry, RemovingMarker));
             var s = await Inspect(dir, ct).ConfigureAwait(false);
             if (s.Dirty > 0) lose.Add("dirty");
             if (s.Untracked > 0) lose.Add("untracked");
             if (s.InProgress is not null) lose.Add("inProgress");
+            // Here git would stop too: a submodule's own commits may be nowhere else. A removal that has begun was past this.
+            if (acknowledge is not { Count: > 0 } && lose.Count == 0 && !begun
+                && (Directory.Exists(System.IO.Path.Combine(entry, "modules")) || await HoldsSubmoduleAsync(dir, ct).ConfigureAwait(false)))
+                return Failed();
         }
         var acked = new HashSet<string>(acknowledge ?? [], StringComparer.Ordinal);
         // "Exactly what will be lost": an acknowledgement that names more or fewer kinds is a different
-        // statement from the one the user was shown.
-        if (lose.Count > 0 && !acked.SetEquals(lose)) return Refused("unsaved", lose);
-        return lose.Count == 0 && acked.Count > 0 ? Refused("acknowledgement-mismatch", []) : null;
+        // statement from the one the user was shown. Once the deletion has begun, some of what was named is gone.
+        if (begun ? acked.IsSupersetOf(lose) : acked.SetEquals(lose)) return null;
+        return lose.Count > 0 ? Refused("unsaved", lose) : Refused("acknowledgement-mismatch", []);
     }
 
     private async Task<bool> HoldsSubmoduleAsync(string dir, CancellationToken ct)
@@ -264,10 +277,10 @@ internal sealed class GitWorktreeOps
     {
         if (IsReparsePoint(dir)) return null;
         var own = await _git.RunGitAsync(["rev-parse", "--absolute-git-dir"], dir, ct).ConfigureAwait(false);
-        var common = await _git.RunGitAsync(["rev-parse", "--git-common-dir"], cwd, ct).ConfigureAwait(false);
+        var common = await _git.RunGitAsync(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, ct).ConfigureAwait(false);
         if (own.ExitCode != 0 || common.ExitCode != 0) return null;
         var entry = Normalize(own.Stdout.Trim());
-        var entries = System.IO.Path.Combine(Normalize(System.IO.Path.Combine(cwd, common.Stdout.Trim())), "worktrees");
+        var entries = System.IO.Path.Combine(Normalize(System.IO.Path.Combine(cwd, common.Stdout.Trim().Split('\n')[^1])), "worktrees");
         if (!string.Equals(System.IO.Path.GetDirectoryName(entry), entries, PathComparison)) return null;
         var link = System.IO.Path.Combine(entry, "gitdir");
         if (!File.Exists(link)) return null;
@@ -279,24 +292,18 @@ internal sealed class GitWorktreeOps
     /// <summary>An empty folder, without even its <c>.git</c>: all that is left when a program had the folder itself open.</summary>
     private static bool IsCleared(string dir) => !IsReparsePoint(dir) && !Directory.EnumerateFileSystemEntries(dir).Any();
 
-    private async Task<bool> DeleteFolderAsync(string dir, CancellationToken ct)
-    {
-        for (var attempt = 0; !TryDeleteFolder(dir); attempt++)
-        {
-            if (attempt >= DeleteRetries) return false;
-            await Task.Delay(DeleteRetryDelay, ct).ConfigureAwait(false);
-        }
-        return true;
-    }
-
-    /// <summary>Deletes the folder, its <c>.git</c> last: while anything is left in it, git can still say what.</summary>
+    /// <summary>
+    /// Deletes the folder. The <c>.gitignore</c> files go after everything else and <c>.git</c> last: while anything is left,
+    /// git can still say what it is, and does not take an ignored file for the user's work.
+    /// </summary>
     private static bool TryDeleteFolder(string dir)
     {
         try
         {
             if (IsReparsePoint(dir)) return false;
-            foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
-                if (entry.Name != ".git") Delete(entry);
+            foreach (var keepIgnores in new[] { true, false })
+                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                    if (entry.Name != ".git") Delete(entry, keepIgnores);
             File.Delete(System.IO.Path.Combine(dir, ".git"));
             Directory.Delete(dir);
             return true;
@@ -304,16 +311,25 @@ internal sealed class GitWorktreeOps
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return !Directory.Exists(dir); }
     }
 
-    private static void Delete(FileSystemInfo entry)
+    /// <summary>False when it stays because of a <c>.gitignore</c> that is kept.</summary>
+    private static bool Delete(FileSystemInfo entry, bool keepIgnores)
     {
         var isLink = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+        if (entry is DirectoryInfo folder && !isLink)
+        {
+            var emptied = true;
+            foreach (var child in folder.EnumerateFileSystemInfos()) emptied &= Delete(child, keepIgnores);
+            if (!emptied) return false;
+        }
+        else if (keepIgnores && entry.Name == ".gitignore") return false;
         // Windows deletes nothing that is read-only. Of a link, only the link goes.
         if (OperatingSystem.IsWindows() && !isLink && (entry.Attributes & FileAttributes.ReadOnly) != 0)
             entry.Attributes &= ~FileAttributes.ReadOnly;
-        if (entry is DirectoryInfo folder && !isLink)
-            foreach (var child in folder.EnumerateFileSystemInfos()) Delete(child);
         entry.Delete();
+        return true;
     }
+
+    private static object Failed() => new { success = false, error = PublicGitError };
 
     /// <summary>Not an error of git: a program holds the folder, and the removal can be asked for again.</summary>
     private static object InUse() => new { success = false, reason = "in-use" };
@@ -352,18 +368,21 @@ internal sealed class GitWorktreeOps
     private static object Refused(string reason, IReadOnlyList<string> wouldLose)
         => new { success = false, refused = true, reason, wouldLose };
 
-    private async Task<Worktree> RequireRegisteredAsync(string cwd, string path, CancellationToken ct)
+    private async Task<Worktree> RequireRegisteredAsync(string cwd, string path, CancellationToken ct) =>
+        // Only a path git itself lists is a worktree: this is what stops "remove" being an arbitrary
+        // directory delete with a git-shaped name.
+        await FindAsync(cwd, path, ct).ConfigureAwait(false)
+        ?? throw new ArgumentException("'path' is not a worktree of this repository");
+
+    private async Task<Worktree?> FindAsync(string cwd, string path, CancellationToken ct)
     {
         string full;
         try { full = Normalize(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         { throw new ArgumentException("'path' is not a valid path", ex); }
 
-        // Only a path git itself lists is a worktree: this is what stops "remove" being an arbitrary
-        // directory delete with a git-shaped name.
-        var found = (await ListAsync(cwd, ct).ConfigureAwait(false))
+        return (await ListAsync(cwd, ct).ConfigureAwait(false))
             .FirstOrDefault(w => string.Equals(w.Path, full, PathComparison));
-        return found ?? throw new ArgumentException("'path' is not a worktree of this repository");
     }
 
     internal static string Normalize(string path)

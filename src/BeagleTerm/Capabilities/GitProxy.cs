@@ -13,7 +13,8 @@ internal sealed class GitProxy
     /// <c>git fetch</c> to an unreachable remote never ends. This is a hard per-operation
     /// deadline on the GUI side, independent of the heartbeat. Operations that write commits one
     /// after another have none: the session server lets them finish (<c>GitServiceBase.TimeoutFor</c>),
-    /// and "timed out" here would be said of a rebase that is still running.
+    /// and "timed out" here would be said of a rebase that is still running. Nor has the removal of a worktree, which
+    /// waits for its worker to end and deletes a folder of any size.
     /// </summary>
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
@@ -22,7 +23,7 @@ internal sealed class GitProxy
         GitCapabilityMethods.Fetch, GitCapabilityMethods.Push, GitCapabilityMethods.Pull,
     };
 
-    private static readonly HashSet<string> ReplayMethods = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> UnlimitedMethods = new(StringComparer.Ordinal)
     {
         GitCapabilityMethods.Rebase, GitCapabilityMethods.RebaseContinue,
         GitCapabilityMethods.RebaseSkip, GitCapabilityMethods.RebaseAbort,
@@ -31,6 +32,7 @@ internal sealed class GitProxy
         GitCapabilityMethods.HistoryApply, GitCapabilityMethods.HistoryGoBack,
         // The session server has its limit; giving up first would leave the user without the answer.
         GitCapabilityMethods.HistoryPush,
+        GitCapabilityMethods.WorktreeRemove,
     };
 
     private readonly ISessionBridge _bridge;
@@ -47,7 +49,7 @@ internal sealed class GitProxy
     /// <summary>The deadline for a request, or null for none.</summary>
     internal TimeSpan? TimeoutFor(string method, JsonElement payload = default)
     {
-        if (ReplayMethods.Contains(method) || (method == GitCapabilityMethods.Pull && AsksForRebase(payload)))
+        if (UnlimitedMethods.Contains(method) || (method == GitCapabilityMethods.Pull && AsksForRebase(payload)))
             return null;
         return _requestTimeout ?? (NetworkMethods.Contains(method) ? NetworkTimeout : DefaultTimeout);
     }

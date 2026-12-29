@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Utilities;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Tests.Helpers;
@@ -50,23 +51,26 @@ public sealed partial class GitWorktreeRpcTests
         Assert.False(Listed(a));
     }
 
-    /// <summary>A real program that runs in the worktree for ten more seconds. Only Windows keeps its folder from being deleted.</summary>
+    /// <summary>A program that takes ten seconds to end. Only Windows keeps the folder it runs in from being deleted.</summary>
     [SkippableFact]
     [Trait("Category", "Integration")]
-    public async Task AProgramThatHoldsTheFolderForTenSeconds_IsWaitedFor_OnWindows()
+    public async Task ARemovalWhileAProgramHoldsTheFolder_WorksOnceItHasEnded_OnWindows()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "only Windows keeps the folder a program runs in");
-        var a = await Worktree("ten");
-        using var worker = Process.Start(new ProcessStartInfo("ping", "-n 11 127.0.0.1")
+        var a = Wt("ten");
+        await Ok(GitCapabilityMethods.WorktreeAdd, new { cwd = _main, path = a, branch = "task/ten" });
+        using var program = Process.Start(new ProcessStartInfo(LaunchDirectory.Program("ping"), "-n 11 127.0.0.1")
             { WorkingDirectory = a, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
 
-        // While it runs, the folder can't go, and git still lists it.
-        Assert.Equal("in-use", Reason(await Remove(a)));
-        Assert.True(Listed(a));
+        var held = await Call(GitCapabilityMethods.WorktreeRemove, new { cwd = _main, path = a });
+        Assert.False(held.TryGetProperty("result", out var first) && first.GetProperty("success").GetBoolean(), held.ToString());
+        Assert.True(Directory.Exists(a));
 
-        Assert.True(Success(await Remove(a, async () => { await worker.WaitForExitAsync().WaitAsync(TestTimeouts.Hang); return true; })));
+        await program.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        var again = await Call(GitCapabilityMethods.WorktreeRemove, new { cwd = _main, path = a });
+        Assert.True(again.TryGetProperty("result", out var second) && second.GetProperty("success").GetBoolean(), again.ToString());
         Assert.False(Directory.Exists(a));
-        Assert.False(Listed(a));
+        Assert.DoesNotContain("task/ten", Git(_main, "worktree", "list"));
     }
 
     [Fact]
@@ -110,16 +114,20 @@ public sealed partial class GitWorktreeRpcTests
         Skip.If(!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess, "root deletes from a read-only folder");
         Directory.CreateDirectory(Path.Combine(_main, "held"));
         File.WriteAllText(Path.Combine(_main, "held", "h.txt"), "h\n");
+        File.WriteAllText(Path.Combine(_main, ".gitignore"), "zz-built/\n");
         for (var i = 0; i < 20; i++) File.WriteAllText(Path.Combine(_main, $"f{i}.txt"), "x\n");
         Git(_main, "add", "."); Git(_main, "commit", "-q", "-m", "held");
         var a = await Worktree("half");
+        Directory.CreateDirectory(Path.Combine(a, "zz-built"));
+        File.WriteAllText(Path.Combine(a, "zz-built", "h.txt"), "built\n");
 
+        using (Hold(Path.Combine(a, "zz-built")))
         using (Hold(Path.Combine(a, "held")))
         {
             Assert.Equal("in-use", Reason(await Remove(a)));
             Assert.True(File.Exists(Path.Combine(a, "held", "h.txt")));
             Assert.True(Listed(a));
-            // The files the removal deleted are not work of the user's.
+            // Neither the files the removal deleted nor what git ignored is work of the user's.
             Assert.True((await Ok(GitCapabilityMethods.WorktreeStatus, new { cwd = _main, path = a })).GetProperty("clean").GetBoolean());
         }
 
@@ -204,6 +212,51 @@ public sealed partial class GitWorktreeRpcTests
         Assert.False(Success(await Remove(a, () => throw new InvalidOperationException("the worker was ended"))));
         Assert.True(File.Exists(Path.Combine(a, "a.txt")));
         Assert.True(Listed(a));
+    }
+
+    [Fact]
+    public async Task CommitsOfASubmoduleThatTheBranchNoLongerHas_AreNotDeleted()
+    {
+        var a = await Worktree("gone-sub");
+        // Where git keeps the repository of a submodule that was used in this worktree.
+        var kept = Directory.CreateDirectory(Path.Combine(Git(a, "rev-parse", "--absolute-git-dir").Trim(), "modules", "sub")).FullName;
+        Assert.False(Success(await Remove(a)));
+        Assert.True(Directory.Exists(kept));
+        Assert.True(File.Exists(Path.Combine(a, "a.txt")));
+    }
+
+    [SkippableFact]
+    public async Task WhatIsSavedBetweenTwoAttempts_IsAskedAbout()
+    {
+        Skip.If(!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess, "root deletes from a read-only folder");
+        var a = await Worktree("saved");
+        var ops = new GitWorktreeOps(new GitService()) { DeleteRetries = 40 };
+        Directory.CreateDirectory(Path.Combine(a, "held"));
+        File.WriteAllText(Path.Combine(a, "held", "h.txt"), "h\n");
+        Git(a, "add", "."); Git(a, "commit", "-q", "-m", "held");
+        using var held = Hold(Path.Combine(a, "held"));
+        var marker = Path.Combine(Git(a, "rev-parse", "--absolute-git-dir").Trim(), GitWorktreeOps.RemovingMarker);
+        var removal = ops.RemoveAsync(_main, _main, a, null, null, CancellationToken.None);
+        while (!File.Exists(marker) && !removal.IsCompleted) await Task.Delay(10);
+        await Task.Delay(200); // the first attempt is over, and the next is 500 ms after it
+        File.WriteAllText(Path.Combine(a, "saved.txt"), "x");
+
+        Assert.Equal(["untracked"], WouldLose(JsonSerializer.SerializeToElement(await removal)));
+        Assert.True(File.Exists(Path.Combine(a, "saved.txt")));
+    }
+
+    [Fact]
+    public async Task ARemovalWhoseAnswerWasLost_IsDoneWhenAskedAgain_AndAForeignFolderStillIsNot()
+    {
+        var a = await Worktree("answered");
+        Assert.True(Success(await Remove(a)));
+        Assert.True((await Ok(GitCapabilityMethods.WorktreeStatus, new { cwd = _main, path = a })).GetProperty("missing").GetBoolean());
+        Assert.True(Success(await Remove(a)));
+
+        Directory.CreateDirectory(a);
+        File.WriteAllText(Path.Combine(a, "keep"), "x");
+        await Assert.ThrowsAsync<ArgumentException>(() => Remove(a));
+        Assert.True(File.Exists(Path.Combine(a, "keep")));
     }
 
     /// <summary>
