@@ -18,6 +18,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
 payloads="$work/session-server"
+mkdir -p "$pkg"
 BEAGLE_COMMIT_DATE="$(git -C "$repo" log -1 --format=%cI)"
 export BEAGLE_COMMIT_DATE
 
