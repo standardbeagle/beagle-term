@@ -29,7 +29,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
-/// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too) → <c>{item}</c>;
+/// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too), <c>backlog.stayOpen {id, minutes}</c> (its terminal does not close by itself for so long, or until its next turn; 0 takes that back) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true only from the user's
@@ -111,6 +111,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.start", HandleStart);
         On("backlog.hold", HandleHold);
         On("backlog.finish", HandleFinish);
+        On("backlog.stayOpen", HandleStayOpen);
         On("backlog.planSettings", HandlePlanSettings);
         On("backlog.choseHost", HandleChoseHost);
         On("backlog.branches", HandleBranches);
@@ -203,6 +204,10 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // A running item whose agent is not working: whether it still counts towards the running cap, whether it
             // is done, since when it is idle, and the words to show (DESIGN.md §5.2). Null while it works.
             slot = slot is null ? null : new { held = !slot.Free, finished = slot.Finished, idleSince = slot.Since, text = slot.Text },
+            // What becomes of the session of one that is finished, in words to show: what keeps it open, or that it closed itself (§5.4).
+            close = i.Close is { } c ? new { step = Camel(c.Step.ToString()), reason = c.Keeps is { } k ? Camel(k.By.ToString()) : null, text = c.Text, at = c.At } : null,
+            stayOpenUntil = i.StayOpen?.Until,
+            lastMessage = i.LastMessage,
             attempts = i.Attempts,
             createdAt = i.CreatedAt,
             startedAt = i.StartedAt,
@@ -217,6 +222,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             host = Service.Host,
         };
     }
+
+    private static string Camel(string name) => char.ToLowerInvariant(name[0]) + name[1..];
 
     private static string PermissionsText(bool? skipped) => skipped switch
     {

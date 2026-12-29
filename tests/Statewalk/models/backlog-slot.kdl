@@ -22,6 +22,8 @@
 // An agent that never says how its turn ended keeps its slot until all it did is on main or was given up (`landed`): nothing of the
 // item is left to do then. Should it go on after all, or its folder change, it counts again. How that is read from git: checked/backlog-ready.kdl.
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
+// A finished agent's session is closed by the daemon once nothing of it is left, and never before its slot is free (`closes`): what that takes
+// is its own model, backlog-close. Its item is over then, and the slot stays free.
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree. `helper-loses-slot` takes a wait with a helper at work for a wait alone: stopWithHelper. `returning-held-back`
 // lets an agent go on only when its old place is still free: stopWaiting, runEndsNoPlace.
@@ -41,6 +43,7 @@ machine "Turn" {
     state "WaitsForRun" observe="its turn is over, and all that is alive behind it waits for a booked run"
     state "WaitsInTurn" observe="its turn is open, and sits in a command that waits for a booked run"
     state "HelperWorks" observe="its turn is over; a helper agent of its works beside the wait"
+    state "Closed" observe="it was finished, and the daemon ended its terminal: the item is over"
     instance "turn"
 
     action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
@@ -111,6 +114,11 @@ machine "Turn" {
     action "answered" environment=#true description="the user answers; the turn is still under way" {
         move from="AsksAndBuilds" to="Working"
         roles "agent"
+    }
+    action "closes" environment=#true description="nothing of the finished agent is left, and the daemon closes its session" {
+        move from="Done" to="Closed"
+        roles "agent"
+        requires "slot is Free" bound=#true
     }
     action "stopUnsaid" environment=#true description="Stop without background_tasks, session_crons or a closing message" {
         move from="Working" to="Unsaid"
@@ -209,15 +217,20 @@ machine "Next" {
     }
 }
 
-invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or turn is WaitsForRun or turn is WaitsInTurn or work is OnMain)"
+invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or turn is WaitsForRun or turn is WaitsInTurn or turn is Closed or work is OnMain)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
 invariant "an-agent-that-only-waits-holds-no-slot" "(turn is WaitsForRun or turn is WaitsInTurn) => slot is Free"
 invariant "a-returning-agent-goes-on" "(turn is WaitsForRun or turn is WaitsInTurn) => run is Goes"
 invariant "an-agent-at-work-is-counted" "turn is Working => slot is Held"
+invariant "a-session-closes-only-once-its-slot-is-free" "turn is Closed => slot is Free"
 
 variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {
     change "Slot.minutesPassFree" "requires" from="turn is Done or turn is Elsewhere" to="turn is Done or turn is Elsewhere or turn is Behind or turn is Unsaid"
     change "Slot.minutesPassHeld" "requires" from="turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds or turn is HelperWorks" to="turn is Working or turn is AsksAndBuilds or turn is HelperWorks"
+}
+
+variant "closes-at-the-first-look" expect="a-session-closes-only-once-its-slot-is-free" description="a session closes on the first look at an ended turn, while its agent may still go on" {
+    remove "Turn.closes" "requires"
 }
 
 variant "helper-loses-slot" expect="only-an-agent-at-rest-gives-its-slot-up" description="a wait counts for the whole of what is behind the agent, so a helper that works beside it loses the slot" {

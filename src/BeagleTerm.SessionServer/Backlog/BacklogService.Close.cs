@@ -1,0 +1,194 @@
+using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.SessionServer.Capabilities;
+
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// The session of a finished item closes itself once nothing needs it (docs/design/backlog/DESIGN.md §5.4; statewalk models
+/// <c>backlog-close</c>, <c>backlog-close-race</c>). Whether its agent is finished is the slot's to say (<see cref="BacklogSlot"/>), what is
+/// cheap to know <see cref="BacklogCloseRule"/>'s, and what its work is the <see cref="BranchLedger"/>'s. The step moves in
+/// <see cref="BacklogClose.Next"/> alone.
+/// </summary>
+internal sealed partial class BacklogService
+{
+    /// <summary>How often git and GitHub are asked about the work of one finished item.</summary>
+    internal static readonly TimeSpan CloseLookEvery = TimeSpan.FromMinutes(1);
+
+    /// <summary>What a terminal shows of itself that could keep it open; null: it is gone, or can't be read. Unset: nothing closes itself.</summary>
+    public Func<string, BacklogTerminalFacts?>? CloseFactsOf { get; set; }
+
+    /// <summary>Ends a terminal, if it is still as its mark says; false: somebody has turned to it, and it goes on.</summary>
+    public Func<string, string, Task<bool>>? CloseTerminal { get; set; }
+
+    private readonly SemaphoreSlim _closes = new(1, 1);
+    /// <summary>When git was last asked about a finished item, and what it said. Only under <see cref="_closes"/>.</summary>
+    private readonly Dictionary<string, (DateTime At, BacklogKept? Keeps)> _workLooks = new(StringComparer.Ordinal);
+
+    /// <summary>Closes what may close, on the thread pool: git takes its time, and no tick waits for it. A hand-over waits for it.</summary>
+    private void CloseFinishedSoon()
+    {
+        if (CloseFactsOf is null || Volatile.Read(ref _disposed) != 0 || !NudgeOnChange || _closes.CurrentCount == 0) return;
+        lock (_cleanups)
+        {
+            if (IsFrozen) return;
+            _cleanups.RemoveAll(t => t.IsCompleted);
+            _cleanups.Add(Task.Run(async () =>
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token, FreezeToken);
+                try { await CloseFinishedAsync(cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+                catch (Exception ex) { ServerLog.Log($"backlog: closing finished sessions failed ({ex.GetType().Name}: {ex.Message})"); }
+            }));
+        }
+    }
+
+    /// <summary>One look at every running item: each says what keeps it open, or closes. Asked for during one, it does nothing.</summary>
+    public async Task CloseFinishedAsync(CancellationToken ct)
+    {
+        if (Branches is null || CloseFactsOf is null || CloseTerminal is null || IsFrozen || !await _closes.WaitAsync(0, ct).ConfigureAwait(false)) return;
+        try
+        {
+            var running = _store.List().Where(i => i.State == BacklogStates.Running && i.ProcessId is not null).ToList();
+            foreach (var gone in _workLooks.Keys.Except(running.Select(i => i.Id), StringComparer.Ordinal).ToList()) _workLooks.Remove(gone);
+            foreach (var item in running)
+            {
+                ct.ThrowIfCancellationRequested();
+                try { await LookToCloseAsync(item.Id, item.ProcessId!, ct).ConfigureAwait(false); }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    ServerLog.Log($"backlog: whether {item.Id}'s session can close was not told ({ex.GetType().Name}: {ex.Message})");
+                }
+            }
+        }
+        finally { _closes.Release(); }
+    }
+
+    private async Task LookToCloseAsync(string id, string pid, CancellationToken ct)
+    {
+        if (Cheap(id, pid) is not { } first)
+        {
+            _workLooks.Remove(id);
+            Move(id, pid, BacklogCloseEvent.Works);
+            return;
+        }
+        KeepLastMessage(id, pid, first.Facts.Said);
+        if (first.Keeps is { } known)
+        {
+            _workLooks.Remove(id);
+            Move(id, pid, BacklogCloseEvent.Looked, known);
+            return;
+        }
+        // What git said a moment ago stands: an answer against closing is not asked for again at every tick.
+        if (_workLooks.TryGetValue(id, out var last) && last.Keeps is not null && IsWithin(last.At, CloseLookEvery)) return;
+        var keeps = await WorkKeepsAsync(first.Item, ct).ConfigureAwait(false);
+        _workLooks[id] = (Now, keeps);
+        if (keeps is not null)
+        {
+            Move(id, pid, BacklogCloseEvent.Looked, keeps);
+            return;
+        }
+        // Git took its time: everything else is read once more, and the terminal must be as it was before git was asked.
+        RefreshSlots();
+        if (Cheap(id, pid) is not { } again)
+        {
+            Move(id, pid, BacklogCloseEvent.Works);
+            return;
+        }
+        if (again.Keeps is null && again.Facts.Mark != first.Facts.Mark) return; // the next look begins anew
+        if (again.Keeps is not null)
+        {
+            Move(id, pid, BacklogCloseEvent.Looked, again.Keeps);
+            return;
+        }
+        ct.ThrowIfCancellationRequested();
+        // On disk first: an end that nobody of this daemon saw would count as work that was cut off, and be done again.
+        if (Move(id, pid, BacklogCloseEvent.Looked) is not { Close.Step: BacklogCloseStep.Closing }) return;
+        ServerLog.Log($"backlog: {id}'s work is finished and nothing is open; its session closes");
+        if (!await CloseTerminal!(pid, again.Facts.Mark).ConfigureAwait(false))
+            Move(id, pid, BacklogCloseEvent.Looked, new(BacklogKeepsOpen.Typing, "somebody has just turned to its terminal"));
+    }
+
+    /// <summary>The item with what is known without git; null: its agent is not finished, or its terminal can't be read.</summary>
+    private (BacklogItem Item, BacklogTerminalFacts Facts, BacklogKept? Keeps)? Cheap(string id, string pid)
+    {
+        if (_store.Get(id) is not { State: BacklogStates.Running } item || item.ProcessId != pid || SlotOf(item) is not { Finished: true }) return null;
+        if (CloseFactsOf!(pid) is not { } facts) return null;
+        return (item, facts, BacklogCloseRule.Decide(item, facts, Now, UntilText));
+    }
+
+    private string UntilText(DateTime until) => Formats().Clock(new DateTimeOffset(DateTime.SpecifyKind(until, DateTimeKind.Utc)), _time.GetUtcNow());
+
+    /// <summary>
+    /// Moves the item's close on, on disk. Null: it is not in that terminal any more, or could not be saved. A terminal that is gone leaves the step
+    /// as it is: its end is told once its last output is read, and without <see cref="BacklogCloseStep.Closing"/> that end would count as a cut.
+    /// </summary>
+    private BacklogItem? Move(string id, string pid, BacklogCloseEvent what, BacklogKept? keeps = null)
+    {
+        if (CloseFactsOf!(pid) is null) return null;
+        var saved = true;
+        var moved = Touch(id, i => i.State != BacklogStates.Running || i.ProcessId != pid || BacklogClose.Next(i.Close, what, Now, keeps) is var next && next == i.Close
+            ? i : i with { Close = BacklogClose.Next(i.Close, what, Now, keeps) }, put: next => saved = _store.Commit(put: [next]));
+        return saved && moved is { State: BacklogStates.Running } && moved.ProcessId == pid ? moved : null;
+    }
+
+    /// <summary>On the item once its agent is finished, so that it can be read when the terminal is gone.</summary>
+    private void KeepLastMessage(string id, string pid, string? said)
+    {
+        if (said is not null) Touch(id, i => i.ProcessId != pid || i.LastMessage == said ? i : i with { LastMessage = said });
+    }
+
+    /// <summary>What git and GitHub say of the item's work that keeps its session open; what they can't tell does too.</summary>
+    private async Task<BacklogKept?> WorkKeepsAsync(BacklogItem item, CancellationToken ct)
+    {
+        var ledger = Branches!;
+        string?[] places = [item.RanIn, item.Worktree?.Checkout, item.Checkout, ProjectRoot(item.Project)];
+        var there = places.OfType<string>().Where(Directory.Exists).ToList();
+        if (there.Count == 0) return Untold("its folder is gone");
+        if (there.Select(f => RepoIdentityResolver.Locate(f)?.Root).FirstOrDefault(r => r is not null) is not { } folder)
+            // A folder without git has no main its work could be missing from. One that had a worktree is not such a folder.
+            return item.Worktree is null ? null : Untold("its repository is gone");
+        // Compared with main as it is there now: what was merged a minute ago is on it.
+        if (Main is null) return Untold("main can't be read");
+        if ((await Main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) return Untold(stale);
+        var names = OwnBranches(item);
+        // It may have made a branch in its folder that nobody has seen it on.
+        if (await BranchReader.StandsOnAsync(folder, ct).ConfigureAwait(false) is not { } stands) return Untold("git can't tell what its folder stands on");
+        names.Add(stands);
+        var (left, problem) = await ledger.LeftAsync(folder, names, ct).ConfigureAwait(false);
+        if (problem is not null) return Untold(problem);
+        var (open, unheard) = await ledger.OpenRequestAsync(item.Project, names, ct).ConfigureAwait(false);
+        if (open is not null)
+            return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
+        if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on main");
+        if (item.SettlesBranches && (ledger.Last(item.Project) is not { } seen || seen.Unread || seen.Leftovers.Any()))
+            return new(BacklogKeepsOpen.Work, "work is still left on the project's branches");
+        return unheard ? Untold("GitHub did not say which pull requests are open") : null;
+
+        static BacklogKept Untold(string why) => new(BacklogKeepsOpen.Untold, "whether its work is on main can't be told: " + why);
+    }
+
+    /// <summary>
+    /// Keeps an item's terminal open until <paramref name="stay"/> has passed, or its agent goes on; zero takes that back. The agent itself
+    /// says so within its turn, and then it holds for the rest that follows.
+    /// </summary>
+    public Outcome StayOpen(string id, TimeSpan stay)
+    {
+        if (stay < TimeSpan.Zero || stay > BacklogStayOpen.Most) return Outcome.Refused;
+        var saved = true;
+        var updated = Touch(id, i => i.State != BacklogStates.Running ? i : i with { StayOpen = stay == TimeSpan.Zero ? null : new(Now + stay, Now) },
+            put: next => saved = _store.Commit(put: [next]));
+        if (!saved) return Outcome.NotSaved;
+        if (updated is null) return Outcome.NotFound;
+        if (updated.State != BacklogStates.Running) return Outcome.NotQueued;
+        Nudge();
+        return Outcome.Done;
+    }
+
+    /// <summary>When the slots were last read: what was asked for after it belongs to the turn that is under way. Under <c>_gate</c>.</summary>
+    private DateTime _slotsReadAt;
+
+    /// <summary>The item without its word to stay open, when its agent has begun another turn since that was given. Under <c>_gate</c>.</summary>
+    private BacklogItem? WithoutOldStay(BacklogItem? item, BacklogSlot? was, BacklogSlot? now) =>
+        item is { StayOpen: { } stay } && was is { MidTurn: false } && (now is null || now.Since > was.Since) && stay.At <= _slotsReadAt
+            ? item with { StayOpen = null } : null;
+}

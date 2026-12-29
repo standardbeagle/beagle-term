@@ -207,6 +207,12 @@ internal sealed record BacklogItem
     public string? LandingSaid { get; init; }
     /// <summary>Its agent or the user said that it ends without solving its task. Whatever its exit code, that task is not done.</summary>
     public bool Unsolved { get; init; }
+    /// <summary>What becomes of its session once its agent is finished; null while that works. Moved by <see cref="BacklogClose.Next"/> alone.</summary>
+    public BacklogClose? Close { get; init; }
+    /// <summary>Its terminal is to stay open when its agent is finished; until a time, or its next turn.</summary>
+    public BacklogStayOpen? StayOpen { get; init; }
+    /// <summary>What its agent said last when it was finished, or the end of it: to be read when its terminal is gone.</summary>
+    public string? LastMessage { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
     public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
@@ -247,7 +253,7 @@ internal sealed record BacklogItem
 
     /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
     [JsonIgnore]
-    public bool Succeeded => State == BacklogStates.Finished && ExitCode == 0 && !Unsolved;
+    public bool Succeeded => State == BacklogStates.Finished && !Unsolved && (ExitCode == 0 || Close is { Step: BacklogCloseStep.Closed });
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]

@@ -36,6 +36,15 @@ internal sealed class BranchReader(BacklogMain main)
     /// <summary>Whether a remote's branch was pushed from here, which stays so until it is at another commit.</summary>
     private readonly ConcurrentDictionary<(string Folder, string Name, string Tip), bool> _pushed = new();
 
+    /// <summary>What a folder has checked out, by the name <see cref="ReadAsync"/> gives it: a branch, or a commit. Null: git did not say.</summary>
+    public static async Task<string?> StandsOnAsync(string folder, CancellationToken ct)
+    {
+        var branch = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"], ct).ConfigureAwait(false);
+        if (branch is { ExitCode: 0, TimedOut: false } && branch.Stdout.Trim() is { Length: > 0 } name) return name;
+        if (branch.TimedOut || branch.ExitCode != 1) return null;
+        return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
+    }
+
     /// <param name="only">Those to read, by name; null: all of them.</param>
     public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
     {

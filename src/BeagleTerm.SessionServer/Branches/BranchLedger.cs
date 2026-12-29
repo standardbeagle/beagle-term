@@ -155,9 +155,23 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         if (work is null || work.State != GitHubWorkStates.Ok) return (null, work?.State == GitHubWorkStates.NotGitHub);
         var name = NameThere(facts);
         if (work.PullRequests.FirstOrDefault(p => !p.FromFork && p.Branch == name) is { } open)
-            return (new(open.Number, "open", open.Url, DateTimeOffset.FromUnixTimeMilliseconds(open.UpdatedAt).UtcDateTime), true);
+            return (AsOpen(open), true);
         if (work.Merged.FirstOrDefault(p => p.Branch == name) is { } merged) return (new(merged.Number, "merged", null, null), true);
         return (null, !work.Partial && work.PullRequestsTotal <= work.PullRequests.Count);
+    }
+
+    private static BranchRequest AsOpen(GitHubPullRequest p) =>
+        new(p.Number, "open", p.Url, DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt).UtcDateTime, p.Draft);
+
+    /// <summary>
+    /// The open request, a draft too, for one of these branches. <c>Unheard</c>: GitHub may answer later. A host without GitHub, or without a
+    /// login for it, never will; there the commits alone say whether the work is on main.
+    /// </summary>
+    public async Task<(BranchRequest? Open, bool Unheard)> OpenRequestAsync(string project, IReadOnlySet<string> names, CancellationToken ct)
+    {
+        var work = await RequestsOf(project, ct).ConfigureAwait(false);
+        if (work is null or { State: GitHubWorkStates.Error or GitHubWorkStates.RateLimited }) return (null, true);
+        return (work.PullRequests?.FirstOrDefault(p => !p.FromFork && names.Contains(p.Branch)) is { } open ? AsOpen(open) : null, false);
     }
 
     // ---- the two ways a branch goes -----------------------------------------------------------------------------------

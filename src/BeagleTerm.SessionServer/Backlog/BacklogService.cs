@@ -417,6 +417,7 @@ internal sealed partial class BacklogService : IDisposable
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             }
             BroadcastWaits();
+            CloseFinishedSoon();
         }
         finally { _tick.Release(); }
     }
@@ -633,7 +634,8 @@ internal sealed partial class BacklogService : IDisposable
                     State = BacklogStates.Finished,
                     EndedAt = now,
                     Landing = LandingAtEnd(i),
-                    Reason = foreign ? "interrupted: the session server restarted and its terminal ended with it" : i.Reason,
+                    Close = BacklogClose.Next(i.Close, BacklogCloseEvent.Ended, now),
+                    Reason = i.Close is { Step: BacklogCloseStep.Closing } ? null : foreign ? "interrupted: the session server restarted and its terminal ended with it" : i.Reason,
                 };
                 ended.Add(done);
             }
@@ -643,7 +645,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             Changed?.Invoke(e);
             CleanUpWorktree(e);
-            EndLease(e, false, e.Reason ?? "its terminal is gone");
+            EndLease(e, e.Succeeded, e.Reason ?? (e.Succeeded ? "its session was closed" : "its terminal is gone"));
         }
         if (ended.Count > 0) TrimEnded();
         // Also of one queued again by a restart before its agent came to work there: its next start needs the place.
@@ -1198,16 +1200,19 @@ internal sealed partial class BacklogService : IDisposable
             if (item is not null)
             {
                 item = AtEnd(item);
-                done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item) };
+                done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item), Close = BacklogClose.Next(item.Close, BacklogCloseEvent.Ended, at) };
+                // How the program took being ended says nothing of the work.
+                if (done.Close is not null) done = done with { ExitCode = null };
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
-                if (done.Succeeded) Measure(item, at);
+                // One whose session was closed was measured when it finished.
+                if (done.Succeeded && done.Close is null) Measure(item, at);
             }
         }
         if (done is null) return;
         Changed?.Invoke(done);
         CleanUpWorktree(done);
-        EndLease(done, done.Succeeded, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
+        EndLease(done, done.Succeeded, done.Close is not null ? "its session was closed" : exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
         FollowSoon();
@@ -1235,18 +1240,29 @@ internal sealed partial class BacklogService : IDisposable
         }
     }
 
+    /// <summary>How often git gave no answer about an ended item's worktree, in this daemon's life. Under <see cref="_cleanups"/>.</summary>
+    private readonly Dictionary<string, int> _unreadCleanups = new(StringComparer.Ordinal);
+    private const int MaxUnreadCleanups = 5;
+
+    /// <summary>One nobody has looked at yet, or whose look got no answer from git: that one is asked again, a few times.</summary>
+    private bool IsToBeCleanedUp(BacklogItem item)
+    {
+        if (item.WorktreeState != GitBacklogWorktrees.BranchUnread) return item.WorktreeState == "active";
+        lock (_cleanups) return _unreadCleanups.GetValueOrDefault(item.Id) < MaxUnreadCleanups;
+    }
+
     /// <summary>
     /// An item's worktree after the item ended, off the caller's thread: removed when nothing in it would be lost, kept
     /// (and the item says why) when it holds work that is not on main.
     /// </summary>
     private void CleanUpWorktree(BacklogItem item)
     {
-        if (item.Worktree is not { } wt || item.WorktreeState != "active" || Worktrees is not { } worktrees) return;
+        if (item.Worktree is not { } wt || !IsToBeCleanedUp(item) || Worktrees is not { } worktrees) return;
         lock (_cleanups)
         {
             if (IsFrozen) return; // whoever serves next cleans up what is left (ResumeAfterHandover)
             // Not by what the caller knew: it may be done, or the item at work again, in another worktree.
-            if (_store.Get(item.Id) is { } known && (known.IsActive || known.WorktreeState != "active" || known.Worktree?.Path != wt.Path)) return;
+            if (_store.Get(item.Id) is { } known && (known.IsActive || !IsToBeCleanedUp(known) || known.Worktree?.Path != wt.Path)) return;
             if (!_cleaning.Add(item.Id)) return; // under way
             var task = Task.Run(async () =>
             {
@@ -1265,7 +1281,12 @@ internal sealed partial class BacklogService : IDisposable
                         _store.Put(updated);
                     }
                 }
-                lock (_cleanups) _cleaning.Remove(item.Id);
+                lock (_cleanups)
+                {
+                    _cleaning.Remove(item.Id);
+                    if (state == GitBacklogWorktrees.BranchUnread) _unreadCleanups[item.Id] = _unreadCleanups.GetValueOrDefault(item.Id) + 1;
+                    else _unreadCleanups.Remove(item.Id);
+                }
                 if (updated is not null) Changed?.Invoke(updated);
                 Nudge(); // it may be queued again and next
             });
@@ -1765,7 +1786,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -2060,6 +2081,7 @@ internal sealed partial class BacklogService : IDisposable
                     _store.Put(said);
                     done.Add(said);
                 }
+                if (!_displaced && WithoutOldStay(_store.Get(id), was, slot) is { } mayClose) _store.Put(mayClose);
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
@@ -2067,13 +2089,14 @@ internal sealed partial class BacklogService : IDisposable
                     // A daemon that took over a finished agent's terminal waits out the grace again; the agent did not work then.
                     var free = slot.Since + IdleGrace;
                     if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
-                    ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
+                    ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free");
                 }
                 else if (slot is { Free: true } && was is not { Free: true })
                     ServerLog.Log($"backlog: {id}'s agent only waits; its slot is free until it goes on");
                 else if (slot is not { Free: true } && was is { Free: true })
                     ServerLog.Log($"backlog: {id}'s agent {(slot is null ? "went on" : "needs its slot")}; it holds a slot again");
             }
+            _slotsReadAt = now;
         }
     }
 

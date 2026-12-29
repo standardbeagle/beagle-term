@@ -59,6 +59,8 @@ says the same thing:
 - `slot` is there while a running item's agent idles: `{held, finished, idleSince, text}`. `held: false` does not count towards
   the cap: the agent is `finished` and waits for the user, or it only waits for something that uses nothing here. `text` says
   which, and why an idle agent keeps its slot (§5.2). An older window shows every `held: false` as finished.
+- `close` is there once a finished agent's terminal was looked at (§5.4): `{step, reason, text, at}`, with `step` `keptOpen`, `closing` or `closed`.
+  `stayOpenUntil` is there while somebody asked for it to stay, and `lastMessage` is what its agent said last (at most 4000 characters, redacted), also after the close.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -263,14 +265,14 @@ keeps naming the earlier one in `keptWorktrees`. Where git had made the branch b
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
-### 5.2 An agent that uses nothing here gives its slot up; its terminal stays
+### 5.2 An agent that uses nothing here gives its slot up
 
 An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
 until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
 
 **The rule** (`BacklogSlotRule`, decided by the service on every tick): an agent that is done, and stays so for
 `BacklogService.IdleGrace` (2 minutes), stops counting towards the running cap. The item stays `running` and is
-shown as **"finished, waiting for you"**. Its terminal is never closed, and it keeps its worktree or checkout: the
+shown as **"finished, waiting for you"**. Its terminal goes on until nothing needs it (§5.4), and until then it keeps its worktree or checkout: the
 user may still have a word for it, so a new item of the same project gets a worktree (§5.1). An
 item that names no folder is placed against the project's main checkout, never in such an agent's worktree.
 
@@ -392,6 +394,36 @@ A source can be set to start agy with `--dangerously-skip-permissions`. It is of
   beside the choice.
 - agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
   item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
+
+### 5.4 A finished session closes itself
+
+A terminal whose agent was finished stayed until somebody closed it, and its worktree with it. Now the daemon closes it
+(`BacklogService.CloseFinishedAsync`, once a minute) when nothing needs it any more. It looks only at an agent that is finished by §5.2:
+an open question, a running shell, a fleet run or a wake-up of its own keep it from being that, and `slot.text` says which.
+
+What keeps a finished one open is on the item (`close.reason`), and every client shows `close.text` as it is:
+
+| Reason | What it is |
+|---|---|
+| `unsolved` | it was said that its task is not solved |
+| `stay` | somebody asked for it, until a time |
+| `mail` | a message it has not read |
+| `typing`, `window` | the user has begun a line in it, or a window holds it |
+| `conversation` | its conversation is not known, so it could not be opened again |
+| `request` | an open pull request of its branch, a draft too |
+| `work` | commits of its branches that are not on main, or files nobody committed |
+| `untold` | git or GitHub gave no answer; it is asked again |
+
+- **When it can't tell, it stays open.** Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
+- **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to
+  the terminal in between keeps it open. A daemon that ends in between finds the item `closing` and counts its end as the close it was.
+- **What stays.** The item is `finished` without an exit code, since the program was ended from outside, and its task is done. It keeps its last message, its
+  conversation, its agent and the folder it ran in. The conversation itself stays on disk. The worktree is cleaned up as after any end (§5.1).
+- **To keep one open:** `backlog.stayOpen {id, minutes}` (`bctl backlog stay-open`, `backlog_stay_open`), at most 1440 minutes. It ends with its time or
+  with the agent's next turn; 0 takes it back.
+- **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs: a git that gave no answer says
+  nothing of the worktree.
+- The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
 
 ## 6. Pause
 

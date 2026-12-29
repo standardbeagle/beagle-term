@@ -20,7 +20,8 @@ internal enum BranchStanding
 
 /// <summary>The request for a branch as the host of the repository tells it.</summary>
 /// <param name="State"><c>open</c>, <c>merged</c> or <c>closed</c>.</param>
-internal sealed record BranchRequest(int Number, string State, string? Url, DateTime? UpdatedAt);
+/// <param name="Draft">It is open, and its author does not offer it for merging yet.</param>
+internal sealed record BranchRequest(int Number, string State, string? Url, DateTime? UpdatedAt, bool Draft = false);
 
 /// <summary>What git says of one branch, or of a worktree without one. Null in a number: that could not be told.</summary>
 /// <param name="Name">The branch, without <c>refs/heads/</c>; of a worktree on no branch: the commit it stands on.</param>

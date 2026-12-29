@@ -299,6 +299,32 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_is_kept_open_for_a_bounded_time_and_says_what_keeps_it_open()
+    {
+        var peer = NewPeer();
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Equal("not-running", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 30 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 24 * 60 + 1 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = -1 })));
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.stayOpen", new { id = "bl_none", minutes = 5 })));
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        _handler.Service.Store.Put(_handler.Service.Store.Get(id)! with
+        {
+            State = BacklogStates.Running, ProcessId = "p-a", LastMessage = "Done.",
+            Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, now, new BacklogKept(BacklogKeepsOpen.Request, "pull request #7 is a draft")),
+        });
+        var item = (await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 30 })).GetProperty("result").GetProperty("item");
+        Assert.Equal(now.AddMinutes(30), item.GetProperty("stayOpenUntil").GetDateTime().ToUniversalTime());
+        Assert.Equal("Done.", item.GetProperty("lastMessage").GetString());
+        Assert.Equal(("keptOpen", "request", "finished, stays open: pull request #7 is a draft"), (item.GetProperty("close").GetProperty("step").GetString(),
+            item.GetProperty("close").GetProperty("reason").GetString(), item.GetProperty("close").GetProperty("text").GetString()));
+        item = (await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 0 })).GetProperty("result").GetProperty("item");
+        Assert.False(item.TryGetProperty("stayOpenUntil", out _));
+    }
+
+    [Fact]
     public async Task List_says_which_idle_agent_holds_a_slot_and_which_gave_it_up()
     {
         var peer = NewPeer();

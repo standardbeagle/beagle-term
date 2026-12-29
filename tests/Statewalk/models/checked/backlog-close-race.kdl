@@ -1,0 +1,104 @@
+// The steps between the daemon's look at a finished item and the end of its program (BacklogService.CloseFinishedAsync,
+// ProcessRpcHandler.CloseFinishedAsync; docs/design/backlog §5.4). Asking git takes seconds, and the user or another agent may turn up
+// meanwhile. The rule itself, with every reason that keeps a session open: backlog-close.
+//
+// The look finds nothing against closing and asks git. Then what is cheap to know is read once more, the item is marked as closing on disk,
+// and the terminal is ended only if it is still as that second reading found it: no key, no write by anybody else, no newer Stop, no window
+// and no unread message. Otherwise the item stays open and the next look begins anew.
+// The mark is on disk before the program is told to end, so that an end nobody of this daemon saw (it was killed in between) counts as the
+// close it was, and not as work that was cut off: its task would go back to the tracker, and another agent would do it again.
+// A program is gone before its end is told (its last output is read first): a look in between leaves the mark alone.
+// Checked only: driven by BacklogCloseTests and BacklogTerminalStartTests.
+model "backlog-close-race"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Item" {
+    state "Finished" initial=#true observe="its agent is finished, its terminal open"
+    state "Asking" observe="git is being asked about its work"
+    state "Closing" observe="marked as closing, on disk"
+    state "Done" terminal=#true observe="finished, its task completed"
+    state "Again" observe="finished as if it was cut off: its task goes back"
+    instance "item"
+
+    action "look" description="nothing cheap to know keeps it open" {
+        move from="Finished" to="Asking"
+        roles "daemon"
+        requires "program is Runs and user is Away" bound=#true
+    }
+    action "mark" description="git shows nothing left, and nobody has come" {
+        move from="Asking" to="Closing"
+        roles "daemon"
+        requires "program is Runs and user is Away" bound=#true
+    }
+    action "leave" description="somebody came while git was asked" {
+        move from="Asking" to="Finished"
+        roles "daemon"
+        requires "program is Runs and user is There" bound=#true
+    }
+    action "refuse" description="somebody came after the mark: the terminal is not ended" {
+        move from="Closing" to="Finished"
+        roles "daemon"
+        requires "program is Runs and user is There" bound=#true
+    }
+    action "seenClosed" description="the end is told, or found by the next daemon, on an item marked as closing" {
+        move from="Closing" to="Done"
+        roles "daemon"
+        requires "program is Ended" bound=#true
+    }
+    action "seenCutOff" description="the end is found on an item without the mark" {
+        move from="Finished" to="Again"
+        move from="Asking" to="Again"
+        roles "daemon"
+        requires "program is Ended" bound=#true
+    }
+}
+
+machine "Program" {
+    state "Runs" initial=#true observe="the agent's program runs"
+    state "Ended" terminal=#true observe="the daemon has ended it"
+    instance "program"
+
+    action "end" description="the daemon ends it, as it was when it was marked" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+        requires "item is Closing and user is Away" bound=#true
+    }
+}
+
+machine "User" {
+    state "Away" initial=#true terminal=#true observe="nobody is at the terminal"
+    state "There" observe="a key, a message or a window came in"
+    state "Lost" observe="what they did went with the terminal"
+    instance "user"
+
+    action "come" environment=#true description="a key, a message or a window comes in" {
+        move from="Away" to="There"
+        roles "user"
+        requires "program is Runs" bound=#true
+    }
+    action "go" environment=#true description="answered, or the window let go" {
+        move from="There" to="Away"
+        roles "user"
+        requires "program is Runs" bound=#true
+    }
+    action "losesIt" environment=#true description="the program ended under them" {
+        move from="There" to="Lost"
+        roles "user"
+        requires "program is Ended" bound=#true
+    }
+}
+
+invariant "nobody-loses-what-they-typed" "not (user is Lost)"
+invariant "a-close-is-never-taken-for-a-cut" "not (item is Again)"
+
+variant "ends-on-the-first-look" expect="nobody-loses-what-they-typed" description="the terminal is ended on what the look saw before git was asked" {
+    change "Program.end" "requires" from="item is Closing and user is Away" to="item is Closing"
+}
+variant "ends-before-the-mark" expect="a-close-is-never-taken-for-a-cut" description="the program is told to end before the item says why" {
+    change "Program.end" "requires" from="item is Closing and user is Away" to="(item is Closing or item is Asking) and user is Away"
+}
+variant "forgets-the-mark" expect="a-close-is-never-taken-for-a-cut" description="a look between the program's end and the report of it finds no terminal, and takes the mark away" {
+    change "Item.refuse" "requires" from="program is Runs and user is There" to="program is Ended or user is There"
+}

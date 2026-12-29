@@ -365,7 +365,8 @@ internal sealed class BacklogStore
             ["state"] = item.State, ["reason"] = item.Reason, ["processId"] = item.ProcessId, ["attempts"] = item.Attempts,
             ["notBefore"] = item.NotBefore, ["startedAt"] = item.StartedAt, ["endedAt"] = item.EndedAt, ["exitCode"] = item.ExitCode,
             ["ranIn"] = item.RanIn, ["mayBeRunning"] = item.MayBeRunning, ["worktreeState"] = item.WorktreeState,
-            ["conversation"] = item.Conversation,
+            ["conversation"] = item.Conversation, ["lastMessage"] = item.LastMessage,
+            ["close"] = item.Close is null ? null : JsonSerializer.SerializeToNode(item.Close, WithNulls),
         };
         // Claimed for a start that had no terminal on record yet: whoever serves the path renews it, or gives it back.
         if (startedAt is null && item.Lease is { } lease) run["lease"] = JsonSerializer.SerializeToNode(lease, WithNulls);
@@ -446,6 +447,7 @@ internal sealed class BacklogStore
         Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartAskedByUser = there.StartAskedByUser, StartedAt = there.StartedAt,
         EndedAt = there.EndedAt, ExitCode = there.ExitCode, MayBeRunning = there.MayBeRunning, Checkout = there.Checkout, RanIn = there.RanIn,
         PermissionsSkipped = there.PermissionsSkipped, Agent = there.Agent, AgentPicked = there.AgentPicked, Conversation = there.Conversation,
+        Close = there.Close, StayOpen = there.StayOpen, LastMessage = there.LastMessage,
         Worktree = there.Worktree, WorktreeState = there.WorktreeState, KeptWorktrees = there.KeptWorktrees,
         // Taken by the daemon that started it; from then on the one that serves the path renews it.
         Lease = mine is { State: BacklogStates.Running, Lease: { } renewed } ? renewed : there.Lease,
