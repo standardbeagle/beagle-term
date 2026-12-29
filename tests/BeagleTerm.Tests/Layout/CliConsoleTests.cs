@@ -249,6 +249,60 @@ public sealed class CliConsoleTests
         Assert.Equal(CliRoles.ExtraShell, RoleOf(layout, d, "same"));
     }
 
+    // -- One machine under two keys ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("u@home", "u@home:22")]
+    [InlineData("u@home:22", "u@home")]
+    public void TheHomeMachine_IsRecognised_WithAndWithoutTheDefaultPort(string home, string asked)
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+
+        var added = layout.AddMachineShell("cli", home, asked, Proc("dup", d));
+
+        Assert.False(added.Created);
+        Assert.Null(added.Host.ProcessId);
+        Assert.Equal(home, added.Settings.Target);
+        Assert.Equal(home, layout.SetConsoleTarget("cli", home, asked, null).Settings.Target);
+        Assert.Equal(home, layout.AcceptConsoleCommand("cli", home, "r1", asked, "ls", ConsolePlaces.Inline).Entry.HostKey);
+        Assert.Equal("home-machine", Assert.Throws<ConsoleOpException>(() => layout.CloseMachineShell("cli", asked)).Reason);
+        // Another port is another machine.
+        Assert.True(layout.AddMachineShell("cli", home, "u@home:2222", Proc("other", d)).Created);
+    }
+
+    [Fact]
+    public void TheHomeMachine_IsRecognised_ByTheKeyItConnectedUnder()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.EnsureConsole("cli", "u@alias");
+
+        // The port came from the ssh config, so only the connect told it.
+        Assert.False(layout.AddMachineShell("cli", "u@alias:2222", "u@alias:2222", Proc("dup", d)).Created);
+    }
+
+    [Fact]
+    public void AMachineAnOlderBuildStoredTwice_KeepsBothItsShells_EachUnderItsOwnKey()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddMachineShell("cli", "u@home", "u@other:22", Proc("dup", d));
+        store.UpsertDesktopProcess(store.GetDesktopProcess("cli")! with
+        {
+            Console = new ConsoleSettings([new("u@home", 1), new("u@home:22", 2, "dup")], "u@home:22", ConsoleSettings.PsBash),
+        });
+        var loaded = new LayoutService(store);
+
+        Assert.Equal("u@home", loaded.SetConsoleTarget("cli", "u@home:22", "u@home", null).Settings.Target);
+        Assert.Equal("u@home:22", loaded.AcceptConsoleCommand("cli", "u@home:22", "r1", "u@home:22", "ls", ConsolePlaces.Inline).Entry.HostKey);
+        Assert.Equal("dup", loaded.CloseMachineShell("cli", "u@home:22").Removed!.Id);
+        Assert.Equal(1, loaded.AddMachineShell("cli", "u@home:22", "u@home:22", Proc("again", d)).Host.Number);
+    }
+
     // -- The accepted-command order -----------------------------------------------------------------
 
     [Fact]
