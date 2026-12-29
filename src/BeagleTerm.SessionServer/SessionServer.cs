@@ -3623,6 +3623,7 @@ internal sealed class ServerClient : IAsyncDisposable
     internal void MarkReadLoopEnded()
     {
         Interlocked.Exchange(ref _readLoopEnded, 1);
+        _turns?.End(); // it will not say any more what it received, and its terminals must be free for the next window
         _readLoopOver.TrySetResult();
     }
 
@@ -3988,24 +3989,27 @@ internal sealed class ServerClient : IAsyncDisposable
     /// written in the order they were made. The caller keeps <paramref name="output"/> until the task completes; as with
     /// <see cref="WriteUtf8Async"/>, <see cref="IsFaulted"/> says afterwards whether it was sent.
     /// </summary>
-    internal async Task WriteOutputAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number)
+    /// <param name="stop">Cancelled when the terminal's reader is to end: its output then waits for no turn (<see cref="OutputTurns"/>).</param>
+    internal async Task WriteOutputAsync(OutputNotificationFrame frame, ReadOnlyMemory<byte> output, long? number, CancellationToken stop = default)
     {
         if (_turns is not { } turns)
         {
             await WriteOutputNowAsync(frame, output, number);
             return;
         }
-        var inTurn = await turns.Take(frame.Id);
+        var inTurn = await turns.TakeAsync(frame.Id, output.Length, stop);
         try { await WriteOutputNowAsync(frame, output, number); }
         finally { if (inTurn) turns.Written(); }
     }
 
     private volatile OutputTurns? _turns;
+    internal OutputTurns? Turns => _turns;
 
     /// <summary>A window that offers to say what it receives is told to, once, and its terminals take turns from then on.</summary>
     internal async Task OfferTurnsAsync(JsonRpcRequest request)
     {
-        if (_turns is not null || request.GetParam(OutputTurns.Param) is not { ValueKind: System.Text.Json.JsonValueKind.True }) return;
+        if (request.GetParam(OutputTurns.Param) is not { ValueKind: System.Text.Json.JsonValueKind.True }
+            || Interlocked.Exchange(ref _turnsOffered, 1) == 1) return;
         var turns = new OutputTurns(Time);
         // Under the write lock, so that both sides count from the same line on.
         await WriteCoreAsync(null, null, default, () => CountReceivedLine, 0, CancellationToken.None, written: () =>
@@ -4013,8 +4017,10 @@ internal sealed class ServerClient : IAsyncDisposable
             turns.Start();
             _turns = turns;
         });
-        if (IsFaulted) turns.End();
+        if (IsFaulted || Volatile.Read(ref _readLoopEnded) == 1) turns.End();
     }
+
+    private int _turnsOffered;
 
     private static readonly ReadOnlyMemory<byte> CountReceivedLine =
         Encoding.UTF8.GetBytes(JsonRpcProtocol.SerializeNotification(OutputTurns.CountMethod, new { }) + "\n");

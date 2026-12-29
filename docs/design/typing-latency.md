@@ -85,15 +85,19 @@ twice the CPU time; remembering 1 MB sends no less and takes about four times th
 
 ### 2. The terminal typed in goes first
 
-`OutputTurns` and `LinkWindow` in the session server, one of each per connection. The terminal the user typed in last writes at once, and so
-do replies and notifications. The other terminals take turns, one piece of output each, and only while the link has room: what it carried
+`OutputTurns` and `LinkWindow` in the session server, one of each per connection. The terminal the user typed in last writes its
+answer to a key at once, up to 16 KB for each key, and so do replies and notifications. All other output takes turns, one piece for each
+terminal, and only while the link has room: what it carried
 lately times its shortest round trip, plus 15 ms, and never less than 16 KB. A terminal that has no turn is not read, so its program waits
-instead of losing output. The terminal typed in is held too once twice that much is on its way, so that its own flood does not stand in
-front of its echo.
+instead of losing output. The limit for each key is there because a build started in the terminal typed in last would otherwise keep all others
+waiting. A terminal whose reader is to end, for a live upgrade, waits for no turn.
+
+What the link carries is learnt only from round trips in which it was full. A full round trip in which no queue stood shows that it carries
+more, and the next may then have a quarter more on its way.
 
 The window says what it has received (`$/received`). It offers that at its health request (`countReceived`), over SSH only, and begins when
 the session server asks (`$/countReceived`), so an older window or an older session server works as before. A window that says nothing for
-10 seconds while output waits is not waited for again on that connection.
+10 seconds while output waits is not waited for until it speaks again.
 
 `TypingLatencyProbe` keeps it so: the real `OutputTurns` on a calculated link and a calculated clock, at 5, 50, 150 and 300 ms, with and
 without 1 % loss. It has the same result on every machine.
