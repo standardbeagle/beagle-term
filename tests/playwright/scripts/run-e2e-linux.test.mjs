@@ -1,7 +1,7 @@
 // node --test tests/playwright/scripts/run-e2e-linux.test.mjs     (Fast Checks; needs pwsh, no install)
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -77,4 +77,60 @@ test('a windows spec beside a linux one is left out by name, and the linux one g
   const r = start(t, { anyTier: '', args: [`tests/${ofTier('windows')}`, `tests/${ofTier('linux')}`] });
   assert.match(r.out, /1 selected spec\(s\) run only on Windows and are left out here/);
   assert.match(r.out, /another E2E stack still holds this machine/);
+});
+
+// Starts the script with a home where the named locks are taken: a folder stands in their place, which nobody can open, with
+// whose it is beside it. A run that gets its locks ends at `pnpm`, a stand-in that fails, before it starts anything.
+function startWithTaken(t, taken, specs, instance) {
+  mkdirSync(scratch, { recursive: true });
+  const home = mkdtempSync(join(scratch, 'e2e-linux-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const state = join(home, '.local/state/beagle-e2e');
+  const bin = join(home, 'bin');
+  mkdirSync(state, { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  for (const name of taken) {
+    mkdirSync(join(state, `${name}.lock`));
+    writeFileSync(join(state, `${name}.lock.owner`), `the owner of ${name}`);
+  }
+  const before = new Set(existsSync(runs) ? readdirSync(runs) : []);
+  const env = { ...process.env, HOME: home, PATH: `${bin}${delimiter}${process.env.PATH}`, BEAGLE_E2E_ANY_TIER: '', BEAGLE_E2E_SPECS: '',
+    BEAGLE_E2E_WORKERS: '', BEAGLE_E2E_PREBUILT: '1', BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_INSTANCE: instance };
+  const r = spawnSync('pwsh', ['-NoProfile', '-File', script, ...specs.map((s) => `tests/${s}`)], { encoding: 'utf8', env, timeout: 60_000 });
+  const made = existsSync(runs) ? readdirSync(runs).filter((d) => !before.has(d) && existsSync(join(runs, d, 'run.json'))) : [];
+  t.after(() => made.forEach((d) => rmSync(join(runs, d), { recursive: true, force: true })));
+  assert.equal(made.length, 1, `one run is in the journal: ${r.stdout}${r.stderr}`);
+  return { exit: r.status, out: r.stdout, run: JSON.parse(readFileSync(join(runs, made[0], 'run.json'), 'utf8')) };
+}
+const runs = join(scratch, 'e2e');
+const needsFixtures = (f) => /checkSshFixture|beagle-test-ssh|ssh:\/\//.test(readFileSync(join(specsDir, f), 'utf8'));
+const linux = readdirSync(specsDir).filter((f) => f.endsWith('.spec.ts') && readFileSync(join(specsDir, f), 'utf8').startsWith('// e2e: linux'));
+const plain = 'smoke.spec.ts';
+const withFixtures = linux.find(needsFixtures);
+
+test('a run that did not get the machine is in the journal, as one that judged nothing', (t) => {
+  const r = startWithTaken(t, ['linux-stack-e2e-test'], [plain], 'e2e-test');
+  assert.equal(r.exit, 2, r.out);
+  assert.equal(r.run.notJudged, true);
+  assert.equal(r.run.exit, 2);
+  assert.match(r.run.reason, /still holds this machine after 0 min \(the owner of linux-stack-e2e-test\)/);
+});
+
+test('a run with an instance of its own does not wait for another one\'s, nor for the fixtures it does not need', (t) => {
+  const r = startWithTaken(t, ['linux-stack', 'linux-fixtures'], [plain], 'e2e-test');
+  assert.match(r.run.reason, /pnpm install in \S+ failed \(exit 9\)/, r.out);
+  assert.equal(r.run.notJudged, false);
+});
+
+test('while another run has the fixtures, only the specs that need them are left out, by name', (t) => {
+  const r = startWithTaken(t, ['linux-fixtures'], [plain, withFixtures], 'e2e-test');
+  assert.match(r.out, /another E2E run with the Docker fixtures still holds this machine/);
+  assert.match(r.run.reason, /pnpm install/, r.out);
+  assert.deepEqual(r.run.notRun, [withFixtures]);
+
+  const alone = startWithTaken(t, ['linux-fixtures'], [withFixtures], 'e2e-test');
+  assert.equal(alone.exit, 2, alone.out);
+  assert.equal(alone.run.notJudged, true);
+  assert.match(alone.run.reason, new RegExp(`the owner of linux-fixtures\\); not run: ${withFixtures}`));
 });
