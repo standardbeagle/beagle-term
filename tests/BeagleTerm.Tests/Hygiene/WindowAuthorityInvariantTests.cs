@@ -36,7 +36,7 @@ public class WindowAuthorityInvariantTests
     {
         [Ss + "Backlog/BacklogItem.cs::&& !caller.IsWindow && (caller.ProcessId ?? ByProgram) == (AddedBy ?? (SourceId is null ? null : ByProgram));"] =
             (Needs.Any, "a window is the user, who needs no leave to replace a plan's question; the phone may too"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles));"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost));"] =
             (Needs.Any, "records that the user added the item, from the phone too"),
         [Ss + "Backlog/BacklogRpcHandler.Branches.cs::var by = client.IsWindow ? \"the user\" : caller is null ? \"a program\" : NameOfTerminal(caller) ?? \"an agent\";"] =
             (Needs.Any, "backlog.dropBranch: only the name that goes on record with the drop; it allows nothing, and DeviceGate refuses a phone"),
@@ -58,7 +58,7 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
         [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers,"] =
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow, changesStart ? StartsOn : null);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         [Ss + "Backlog/BacklogRpcHandler.cs::if (skip && !client.IsWindow)"] =
             (Needs.Any, "backlog.add: letting agy run without permission questions is the user's to choose, from the desktop or a phone, as an /acp chat's Allow all is"),
