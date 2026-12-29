@@ -195,6 +195,116 @@ public class ScreenSnapshotReattachTests
         Assert.Equal(0, h.Process.BufferedChunkCount);
     }
 
+    /// <summary>
+    /// Blanks at the end of a row that show something (a status bar's colour, an underline) come back, each on
+    /// its own cells and nowhere else.
+    /// </summary>
+    [Theory]
+    [InlineData("\u001b[44m status\u001b[K\u001b[0m\r\nplain")]                                  // erased with a colour
+    [InlineData("\u001b[48;2;10;20;30m\u001b[2K\u001b[0m\r\nplain")]                            // nothing but colour
+    [InlineData("a\u001b[41m   \u001b[0m\r\nplain")]                                           // typed, short of the margin
+    [InlineData("a\u001b[41m  \u001b[0m  \u001b[42m  \u001b[43m\u001b[K\u001b[0m\r\nplain")]       // several, with a gap
+    [InlineData("a\u001b[7m    \u001b[0m\r\n\u001b[4mb   \u001b[0m\r\n\u001b[9m  \u001b[0m\r\n\u001b[53m  \u001b[0m")]
+    [InlineData("\u001b[44m\u4e2d  \u001b[0m  \u001b[42m  \u001b[0m\r\nplain")]                      // after a wide character
+    [InlineData("a\u001b[4m  \u001b[0;45m\u001b[K\u001b[0m")]                                    // styled, then coloured
+    [InlineData("\u001b[24;1H\u001b[46mbottom\u001b[K\u001b[0m\u001b[H")]                       // full-width last row
+    [InlineData("\u001b[?1049h\u001b[24;1H\u001b[7m\u001b[80X bar\u001b[44m\u001b[K\u001b[0m")]     // full-screen program
+    public async Task Reattach_KeepsWhatBlanksAtTheEndOfARowShow(string output)
+    {
+        var (original, repainted, _) = await ReattachedScreens(output);
+        AssertSameLook(original, repainted);
+    }
+
+    /// <summary>
+    /// xterm.js fills a row it scrolls in with the active background, so a line break is never sent while one is
+    /// active. (The emulator here does not fill, so the bytes are checked.)
+    /// </summary>
+    [Fact]
+    public async Task Reattach_AColouredRowEnd_DoesNotColourTheRowsThatScrollIn()
+    {
+        var (original, repainted, painted) = await ReattachedScreens(
+            string.Concat(Enumerable.Range(0, 40).Select(i => $"\u001b[44mrow {i}\u001b[K\u001b[0m\r\nplain {i}\r\n")));
+
+        AssertSameLook(original, repainted);
+        foreach (var before in painted.Split("\r\n")[..^1])
+        {
+            var lastSgr = System.Text.RegularExpressions.Regex.Matches(before, "\u001b\\[([0-9;:]*)m").LastOrDefault();
+            Assert.True(lastSgr is null || lastSgr.Groups[1].Value == "0", $"a line break follows {lastSgr}");
+        }
+    }
+
+    /// <summary>A row the receiver enters by wrapping is filled the same way, by its first cell's colour: the rest is erased.</summary>
+    [Fact]
+    public async Task Reattach_AWrappedColouredText_DoesNotColourTheRestOfItsLastRow()
+    {
+        var (original, repainted, painted) = await ReattachedScreens($"\u001b[41m{new string('x', 83)}\u001b[0m\r\nplain");
+
+        AssertSameLook(original, repainted);
+        Assert.Contains("xxx\u001b[0m\u001b[77X", painted, StringComparison.Ordinal);
+    }
+
+    /// <summary>A wrapped row of blanks alone must still make the receiver wrap, or everything below moves up one row.</summary>
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("\u001b[42m \u001b[K\u001b[0m")]
+    public async Task Reattach_AWrappedRowOfBlanks_KeepsItsPlace(string wrapped)
+    {
+        var (original, repainted, _) = await ReattachedScreens(new string('x', 80) + wrapped + "\r\nplain");
+        AssertSameLook(original, repainted);
+    }
+
+    /// <summary>
+    /// Coloured blanks come back as erased cells, not as spaces: a terminal made narrower wraps spaces and drops erased
+    /// cells, so a full-width bar sent as spaces would take two rows in the window and one here.
+    /// </summary>
+    [Fact]
+    public async Task Reattach_SendsColouredBlanksAsAnErase()
+    {
+        var (_, _, painted) = await ReattachedScreens("\u001b[44mbar\u001b[K\u001b[0m");
+        Assert.Contains("bar\u001b[77X", painted, StringComparison.Ordinal);
+    }
+
+    /// <summary>The screen <paramref name="output"/> makes, the one a reattach paints from it, and the bytes of that paint.</summary>
+    private static async Task<(XTerm.Terminal Original, XTerm.Terminal Repainted, string Painted)> ReattachedScreens(string output)
+    {
+        using var h = Harness.Create();
+        Assert.True(h.Process.Detach());
+        h.Pty.Reader.Emit(Bytes(output));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await Settle(h);
+        Assert.True(await h.Process.AttachAsync(h.Client, cols: null, rows: null));
+        await Settle(h);
+
+        var painted = string.Concat(h.Delivered);
+        return (Screen(output), Screen(painted), painted);
+
+        static XTerm.Terminal Screen(string written)
+        {
+            var t = new XTerm.Terminal(new XTerm.Options.TerminalOptions { Scrollback = 500 });
+            t.Resize(80, 24);
+            new XTerm.TerminalByteFeed(t).Write(Bytes(written));
+            return t;
+        }
+    }
+
+    /// <summary>Same characters, and on every blank the same visible styling. A blank's text colour shows nothing.</summary>
+    private static void AssertSameLook(XTerm.Terminal expected, XTerm.Terminal actual)
+    {
+        for (var row = 0; row < 24; row++)
+            Assert.Equal(Look(expected, row), Look(actual, row));
+
+        static string Look(XTerm.Terminal t, int row)
+        {
+            var line = t.Buffer.Lines[t.Buffer.YBase + row]!;
+            return string.Join('|', Enumerable.Range(0, 80).Select(col =>
+            {
+                var a = line[col].Attributes;
+                return $"{line[col].Content}{a.GetBgColorMode()}:{a.GetBgColor()}"
+                       + (a.IsInverse() ? "i" : "") + (a.IsStrikethrough() ? "s" : "") + (a.IsOverline() ? "o" : "") + a.GetUnderlineStyle();
+            }));
+        }
+    }
+
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
     /// <summary>Waits until the delivered-payload count stops changing.</summary>

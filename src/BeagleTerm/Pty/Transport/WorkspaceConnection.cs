@@ -674,48 +674,33 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             // begins, and handed to the prompter so any credential prompt — raised during ssh:auth
             // by the key pre-analysis, or during ssh:connect by Tmds.Ssh's config-path password
             // auth — stops it for as long as the person is answering.
-            using var sshConnectDeadline = new ConnectDeadline(TimeSpan.FromMilliseconds(SshAuthTimeoutMs));
-            var sshConnectClockHeld = sshConnectDeadline.Suspend();
+            using var dialer = NewDialer();
+            var sshConnectClockHeld = dialer.MachineClock.Suspend();
             // BOTH clocks the prompt sits inside: this stage's ssh:connect budget and the
             // manager's whole-connect budget. Suspending only the stage still failed the connect
             // on the outer 120s deadline while the dialog was up, which made the 180s prompt
             // budget unreachable on this path.
             // An attach-only connect never asks anyone: a key that needs a passphrase, or a host that
             // wants a password, fails the auth (AuthFailed) instead of putting a question anywhere.
-            var prompter = AttachOnly ? null : CredentialPrompter.Create(
-                PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
-                sshConnectDeadline, ConnectDeadline);
-            // A remembered login password (SshLoginPasswords): offered on the password prompt only
-            // when the dialog can say whether it was ticked, and saved only after the login works.
-            var loginPasswords = prompter is not null && QuestionProvider is not null
-                ? SshLoginPasswords.SessionFor(_config.ConnectionKey)
-                : null;
-            if (prompter is not null)
-            {
-                prompter.QuestionProvider = QuestionProvider;
-                prompter.LoginPasswords = loginPasswords;
-            }
-            // The TCP connect's own, shorter clock, nested inside ssh:connect. It never contains a
-            // credential prompt — every prompt comes after the socket is up — so nothing suspends it.
-            using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
+            if (!AttachOnly)
+                dialer.AskThrough(PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
+                    QuestionProvider, ConnectDeadline);
 
             phase = "ssh:auth";
             Log($"Phase: Resolving SSH keys for {Host}");
             progress?.Report(new ConnectionProgress("ssh:auth", "Resolving SSH keys..."));
             _client = await RunWithStageTimeoutAsync(ct, SshAuthStageCeilingMs, "ssh:auth",
-                c => CreateSshClientAsync(prompter, c, tcpWatch));
+                dialer.CreateClientAsync);
 
             phase = "ssh:connect";
             Log($"Phase: SSH connecting to {Host}");
             progress?.Report(new ConnectionProgress("ssh:connect", $"Connecting to {Host}..."));
             sshConnectClockHeld.Dispose();
-            await RunWithStageDeadlineAsync(ct, sshConnectDeadline, "ssh:connect",
-                c => ConnectWithinTcpBudgetAsync(_client.ConnectAsync, tcpWatch,
-                    $"{_config.Hostname}:{_config.Port}", Host, c));
+            await RunWithStageDeadlineAsync(ct, dialer.MachineClock, "ssh:connect",
+                c => dialer.ConnectAsync(_client, Host, c));
             Log($"Phase: SSH connected to {Host}");
             // Logged in: the password the person asked to remember was the one that worked.
-            if (loginPasswords is not null)
-                await loginPasswords.CommitAsync(ct).ConfigureAwait(false);
+            await dialer.KeepLoginPasswordAsync(ct).ConfigureAwait(false);
 
             phase = "bootstrap";
             await RunBootstrapSequenceAsync(progress, ct);
@@ -972,16 +957,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     }
 
     /// <summary>Test seam: an SSH client built exactly as a connect builds one (no prompter).</summary>
-    internal Task<SshClient> CreateSshClientForTestAsync(CancellationToken ct) => CreateSshClientAsync(null, ct);
-
-    private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct,
-        SshTcpConnectWatch? tcpWatch = null)
+    internal async Task<SshClient> CreateSshClientForTestAsync(CancellationToken ct)
     {
-        _hostKeyGate = SshSettingsBuilder.HostKeyGateFor(_config);
-        return SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch, _hostKeyGate);
+        using var dialer = NewDialer();
+        return await dialer.CreateClientAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>The host-key decision of the latest client built; names a refused key in the failure.</summary>
+    /// <summary>The sign-in of one connect; its client is <see cref="SshSettingsBuilder.CreateClientAsync"/>'s.</summary>
+    private SshClientDialer NewDialer()
+    {
+        var dialer = new SshClientDialer(_config, SshAuthTimeoutMs, TcpConnectTimeoutMs);
+        _hostKeyGate = dialer.HostKeyGate;
+        return dialer;
+    }
+
+    /// <summary>The host-key decision of the latest sign-in; names a refused key in the failure.</summary>
     private HostKeyGate? _hostKeyGate;
 
     /// <summary>What a failure adds after its reason: the login outcome with advice, or the refused host key.</summary>

@@ -273,5 +273,12 @@ a fix that disappears on the next sync and never reaches upstream.
   it. It now drops those lines (`TerminalBuffer.ClearScrollback`) and leaves the screen, as xterm does. `CircularList.TrimStart`
   lets go of what it drops. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
 
+- **A snapshot keeps what blanks at the end of a row show** (2026-12-28, fix). `TerminalSerializer` stopped at the last cell with a
+  glyph, so status bars and block pictures came back without their colour. A background is now sent as an erase
+  (`EraseTrailingBlanks`), an underlined or inverse blank as a space (`WrittenLength`); `BufferLine.GetTrimmedLength`, which
+  reflow uses, is unchanged. No line break is sent while a background is active, because xterm.js fills the row that scrolls in
+  with it, and a wrapped row of blanks no longer disappears. `SerializePastRows` is unchanged. Covered by
+  `tests/BeagleTerm.Tests/SessionServer/ScreenSnapshotReattachTests.cs`.
+
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).
