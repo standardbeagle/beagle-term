@@ -19,6 +19,7 @@ vi.mock('svelte/reactivity', async () => {
 import { mount, unmount, tick } from 'svelte';
 import CommandInput from './CommandInput.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { connectionStore } from '$lib/stores/connection.svelte';
 
 /**
  * The hint that names the way back to the entry lies over the entry, in a short one over its middle. It is text, not a control
@@ -33,6 +34,8 @@ const wrapper = () => host.querySelector<HTMLElement>('.input-wrapper')!;
 
 beforeEach(async () => {
   vi.spyOn(desktopStore, 'isSessionReady', 'get').mockReturnValue(true);
+  // While the link is down the bar says that instead of the hints.
+  vi.spyOn(connectionStore, 'bridgeStatus', 'get').mockReturnValue('connected');
   host = document.createElement('div');
   document.body.appendChild(host);
   const overlay = { activeOverlay: null, openOverlay: vi.fn(), closeOverlay: vi.fn() };
