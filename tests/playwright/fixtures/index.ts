@@ -1309,7 +1309,12 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
     const confirm = page.getByTestId("shutdown-desktop-confirm");
     const deadline = Date.now() + 15_000;
     while ((await items.count()) >= count) {
-      if (Date.now() > deadline) return;
+      if (Date.now() > deadline) {
+        console.log(`[resetAppState] a detached desktop would not shut down in 15 s: ${(await items.first().textContent().catch(() => ""))?.trim()}`
+          + ` | dialogs: ${JSON.stringify(await page.locator('[role="dialog"]:visible').allTextContents())}`
+          + ` | toasts: ${JSON.stringify(await page.locator('[role="alert"]:visible').allTextContents())}`);
+        return;
+      }
       if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 2_000 }).catch(() => {});
       else await page.waitForTimeout(100);
     }

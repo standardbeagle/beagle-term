@@ -21,6 +21,8 @@ test('a selection from inside one finished terminal into the next copies just wh
   await runCommand(page, 'git --version');
   const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   await expect(blocks).toHaveCount(2, { timeout: 30_000 });
+  // The list folds a finished block once a newer command starts, and folded text is in no selection.
+  await blocks.nth(0).getByRole('button', { name: 'Expand the output' }).click();
   for (const block of [blocks.nth(0), blocks.nth(1)]) {
     await expect(block.locator('.inline-pty.exited .pty-text')).toContainText('git version', { timeout: 30_000 });
     // The canvas is kept at its size behind the text, so the swap moves nothing.

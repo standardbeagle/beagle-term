@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
-import { clearQuestions, showQuestion, questionQueue as queue } from '../fixtures/questions';
+import { clearQuestions, dismissQuestions, showQuestion, questionQueue as queue } from '../fixtures/questions';
 import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
@@ -267,6 +267,15 @@ async function grip(row: Locator): Promise<{ x: number; y: number }> {
   const box = (await head.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
+
+// The panel closes by itself after its last question. Here it does so while its × is being pressed.
+test('dismissQuestions copes with a panel that closes by itself', async ({ page }) => {
+  test.setTimeout(30_000);
+  await page.setContent('<aside data-testid="notice-column">Caught up <button data-testid="notice-column-close" disabled>×</button></aside>');
+  await page.evaluate(() => { setTimeout(() => document.querySelector('aside')!.remove(), 1_000); });
+  await dismissQuestions(page);
+  await expect(queue(page)).toBeHidden();
+});
 
 test.describe('question panels on the phone', () => {
   test.setTimeout(240_000);

@@ -3,6 +3,7 @@ import { execSync } from 'node:child_process';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
+  closeAllSessions,
   waitForSession,
   runCommand,
   resetAppState,
@@ -62,6 +63,8 @@ test.describe('slash commands from workspace session (SSH + server)', () => {
 
   test.afterAll(async () => {
     await sshContext?.close();
+    // Its desktop stays with the server: the local page below would restore it, and look for claude on the SSH host.
+    if (workspaceConnected) await closeAllSessions();
   });
 
   test.beforeEach(async () => {

@@ -55,6 +55,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     /// </summary>
     private readonly AgentSurface _surface;
     private readonly ConcurrentDictionary<string, byte> _creating = new();
+    /// <summary>
+    /// The new chat of the latest <c>acp.create</c> under way that takes over from an old one, by the old chat's id (its
+    /// queue) and its conversation's (its continuation). Retry starts a second agent; a first one that comes up after that
+    /// is closed by the window, and must not have taken either (chat-queue-retry.kdl).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _latestRestarts = new(StringComparer.Ordinal);
 
     /// <summary>The sender's id for the prompt being handed to the agent on this flow of control; null for any other prompt.</summary>
     private readonly AsyncLocal<string?> _sendingPromptId = new();
@@ -677,18 +683,6 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, AcpAgentRegistry.ClaudeNotAnAcpAgent, ct);
             return;
         }
-        // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
-        // Taken now (once: the record is this chat's), sent only after the agent has PROVEN it took the
-        // conversation (session/load answered) — a fresh session told to "continue what you were doing" has
-        // nothing to continue — and never when the user turned auto-continue off (`autoContinue: false`).
-        var continuation = string.IsNullOrWhiteSpace(initialPrompt)
-            ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, request.GetStringParam("resumeAgentSessionId"))
-            : null;
-        if (continuation is not null && request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False })
-        {
-            ServerLog.Log("ACP continuation not sent: auto-continue is off for this window");
-            continuation = null;
-        }
         string? continued = null;
 
         // Required, like sessionId. Only the caller knows which session this agent belongs to, so
@@ -760,6 +754,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         var resumeAgentSessionId = resumeId;
         var created = false;
 
+        var adoptFrom = request.GetStringParam("adoptQueueOf");
+        var conversation = request.GetStringParam("resumeAgentSessionId");
+        string[] restarts = [.. new[] { adoptFrom, conversation }.OfType<string>().Where(id => id.Length > 0)];
+        bool IsLatestRestartOf([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? old) => !string.IsNullOrEmpty(old)
+            && _latestRestarts.TryGetValue(old, out var latest) && latest == sessionId;
+
         try
         {
             registration = _journal.ReserveCreate(sessionId, client.Id, command, cwd, out previous);
@@ -769,6 +769,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                     "ACP session already exists or is being created", ct);
                 return;
             }
+            foreach (var old in restarts) _latestRestarts[old] = sessionId;
             _surface.BeginCreate(sessionId, correlationId);
             if (!string.IsNullOrEmpty(sessionManagerId)) _chatSessionManagers[sessionId] = sessionManagerId;
             if (CreateReservedForTest is { } reserved) await reserved();
@@ -794,9 +795,18 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
 
             // null: nothing was asked to resume. false: a fresh conversation in place of the one asked for.
             var contextRestored = string.IsNullOrEmpty(resumeAgentSessionId) ? (bool?)null : _acp.ContextRestoredOf(sessionId) == true;
+            // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
+            // Taken once (the record is this chat's), sent only when the agent has PROVEN it took the conversation
+            // (session/load answered) — a fresh session told to "continue what you were doing" has nothing to
+            // continue — and never when the user turned auto-continue off (`autoContinue: false`).
+            var continuation = string.IsNullOrWhiteSpace(initialPrompt) && IsLatestRestartOf(conversation)
+                ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, conversation)
+                : null;
             if (continuation is not null)
             {
-                if (contextRestored == true) initialPrompt = continued = continuation;
+                if (request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False })
+                    ServerLog.Log("ACP continuation not sent: auto-continue is off for this window");
+                else if (contextRestored == true) initialPrompt = continued = continuation;
                 else ServerLog.Log($"ACP continuation not sent: the agent did not resume the conversation (session {sessionId})");
             }
 
@@ -855,7 +865,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // A restart of a recovered chat takes over that chat's prompt queue. After the initial prompt, so a
             // queue that drains at once cannot take the turn a continuation was about to begin. Only a chat whose
             // agent is gone gives its queue up: a live one's queue is still its own.
-            if (request.GetStringParam("adoptQueueOf") is { Length: > 0 } adoptFrom && adoptFrom != sessionId
+            if (IsLatestRestartOf(adoptFrom) && adoptFrom != sessionId
                 && (!_journal.TryGet(adoptFrom, out var donor) || donor.Recovered || donor.Summarize().Exited))
             {
                 await _queue.AdoptAsync(sessionId, adoptFrom, _acp.ContextRestoredOf(sessionId) == true);
@@ -908,7 +918,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // that goes to the log, and the client gets the allowlisted opaque error.
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.create", ex, ct);
         }
-        finally { _creating.TryRemove(sessionId, out _); }
+        finally
+        {
+            foreach (var old in restarts) _latestRestarts.TryRemove(new(old, sessionId));
+            _creating.TryRemove(sessionId, out _);
+        }
     }
 
     /// <summary>
@@ -1237,9 +1251,13 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         RefreshPlaceInBackground(sessionId);
     }
 
-    /// <summary>Whether a recovered chat comes back by itself, as the server knows it now.</summary>
+    /// <summary>
+    /// Whether a recovered chat comes back by itself, as the server knows it now. Null while a restart of it is under way:
+    /// a window that reloads then must not start a second agent by itself.
+    /// </summary>
     private object? ContinuableOf(string sessionId)
     {
+        if (_latestRestarts.ContainsKey(sessionId)) return null;
         var id = Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId);
         return Ledger?.Wire([id])?.GetValueOrDefault(id);
     }

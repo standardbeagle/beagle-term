@@ -45,5 +45,7 @@ test('a stock host without ICU gets a working session, unchanged, and the doctor
     expect(packages(), 'connecting must not change what the host has installed').toBe(before);
   } finally {
     await context.close();
+    // Its desktop stays with the server, and the next spec's local page would restore it.
+    await closeAllSessions();
   }
 });
