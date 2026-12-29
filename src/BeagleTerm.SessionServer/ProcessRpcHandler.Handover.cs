@@ -92,6 +92,7 @@ internal sealed partial class ProcessRpcHandler
             AgentSlot = Allocations?.AgentSlotFor(id),
             Program = managed.DescribeProgramState(),
             Activity = managed.DescribeActivity(),
+            Rest = DescribeRest(id),
             Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
             Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
             HeldResume = managed.HeldResume?.Hand(),
@@ -164,6 +165,7 @@ internal sealed partial class ProcessRpcHandler
         // Before the index: a window that lists it is told the turn it is in, not that it has none.
         RestoreTurn?.Invoke(id, handed.Turn, ActivityClock.GetUtcNow().UtcDateTime, managed.AnswersRead);
         if (handed.WindowHeld) managed.Pump.KeepForWindow();
+        RestoreRest(id, handed.Rest); // before the index: its first look here is measured from the donor's last
         _processIndex[id] = managed;
         WireIndexed(managed);
         // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon

@@ -13,7 +13,7 @@ internal sealed partial class BacklogService
 
     private BacklogSlot? RestOf(BacklogItem item)
     {
-        lock (_gate) return item.State == BacklogStates.Running ? _slots.GetValueOrDefault(item.Id) : null;
+        lock (_gate) return item.State == BacklogStates.Running ? KnownSlot(item) : null;
     }
 
     /// <summary>
@@ -55,7 +55,7 @@ internal sealed partial class BacklogService
     {
         if (item.Landing == BacklogLanding.Waiting) return true;
         if (!PlansFirst || item is not { State: BacklogStates.Running, Landing: null }) return false;
-        lock (_gate) return !_displaced && MayBeFreed(_slots.GetValueOrDefault(item.Id));
+        lock (_gate) return !_displaced && MayBeFreed(KnownSlot(item));
     }
 
     /// <summary>

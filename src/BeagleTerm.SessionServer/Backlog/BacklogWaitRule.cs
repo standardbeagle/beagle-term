@@ -32,7 +32,7 @@ internal static class BacklogWaitRule
     /// <param name="Waits">It only waits now; else it holds something not recognised.</param>
     /// <param name="Used">The CPU it has used so far, in clock ticks, without what the runs it waits for now used.</param>
     /// <param name="Awaited">Those runs, and the CPU of each.</param>
-    internal sealed record Command(int Pid, bool Waits, long Used, IReadOnlyList<(int Pid, long Used)> Awaited);
+    internal sealed record Command(int Pid, bool Waits, long Used, IReadOnlyList<BacklogWaitWatch.AwaitedUse> Awaited);
 
     /// <summary>What runs under a terminal's process <paramref name="root"/>. Null: this host's table doesn't say (no command lines, which it has where it has CPU times, or no such process).</summary>
     internal static Reading? Read(int root, IReadOnlyList<ProcInfo> table, IReadOnlyList<KnownWait> known)
@@ -44,7 +44,7 @@ internal static class BacklogWaitRule
         List<Command> commands = [];
         List<int> helpers = [];
         var used = 0L;
-        List<(int Pid, long Used)> awaited = [];
+        List<BacklogWaitWatch.AwaitedUse> awaited = [];
         var left = ProcessesReadAtMost;
 
         if (agent is null) Sort(top);
@@ -79,7 +79,7 @@ internal static class BacklogWaitRule
             if (known.FirstOrDefault(k => k.Is(words)) is { } wait)
             {
                 what ??= wait.What;
-                awaited.Add((p.Pid, CpuOf([p.Pid], table) ?? 0));
+                awaited.Add(new(p.Pid, CpuOf([p.Pid], table) ?? 0));
                 return Kind.Waits;
             }
             var children = childrenOf[p.Pid].ToList();

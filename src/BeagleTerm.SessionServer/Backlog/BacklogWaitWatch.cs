@@ -24,7 +24,7 @@ internal sealed class BacklogWaitWatch
     internal static readonly TimeSpan PollUse = TimeSpan.FromSeconds(1);
 
     private readonly HostUse _beside = new();
-    private readonly ConcurrentDictionary<string, (string? What, IReadOnlyList<int> Commands, DateTime At)> _waited = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Wait> _waited = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<int, CommandUse>> _uses = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IReadOnlyList<int>> _letGo = new(StringComparer.Ordinal);
     private volatile IReadOnlyList<KnownWait> _known = BacklogWaitRule.Everywhere;
@@ -33,7 +33,35 @@ internal sealed class BacklogWaitWatch
     internal void Add(params IEnumerable<KnownWait> waits) => _known = [.. _known, .. waits];
 
     /// <summary>What a command had used at a look, and whether it was more than asking takes.</summary>
-    private readonly record struct CommandUse(long Used, DateTime At, bool Works, IReadOnlyList<(int Pid, long Used)> Awaited);
+    internal sealed record CommandUse(long Used, DateTime At, bool Works, IReadOnlyList<AwaitedUse> Awaited);
+
+    /// <summary>A run a command waited for, and what it had used.</summary>
+    internal readonly record struct AwaitedUse(int Pid, long Used);
+
+    /// <summary>What the agent was last seen to wait for, and in which commands.</summary>
+    internal sealed record Wait(string? What, IReadOnlyList<int> Commands, DateTime At);
+
+    /// <summary>All that is known of one agent, for the daemon that takes its terminal over.</summary>
+    internal sealed record Seen(HostUse.Look? Beside, IReadOnlyList<int>? LetGo, IReadOnlyDictionary<int, CommandUse>? Uses, Wait? Waited);
+
+    /// <summary>What was seen of this agent so far; null when it was not looked at.</summary>
+    internal Seen? Hand(string id)
+    {
+        Dictionary<int, CommandUse>? uses;
+        lock (_gate) uses = _uses.GetValueOrDefault(id);
+        var seen = new Seen(_beside.Hand(id), _letGo.GetValueOrDefault(id), uses, _waited.GetValueOrDefault(id));
+        return seen is { Beside: null, LetGo: null, Uses: null, Waited: null } ? null : seen;
+    }
+
+    /// <summary>The other side of <see cref="Hand"/>: the first look here goes on from the last one there.</summary>
+    internal void TakeOver(string id, Seen? seen)
+    {
+        if (seen is null) return;
+        _beside.TakeOver(id, seen.Beside);
+        if (seen.LetGo is { } letGo) _letGo[id] = letGo;
+        if (seen.Uses is { } uses) lock (_gate) _uses[id] = new Dictionary<int, CommandUse>(uses);
+        if (seen.Waited is { } waited) _waited[id] = waited;
+    }
 
     /// <summary>Test seam: the terminal a process was started in, from its environment; null: none, or it cannot be read.</summary>
     internal Func<int, string?> TerminalOf { get; init; } = ReadTerminal;
@@ -84,7 +112,7 @@ internal sealed class BacklogWaitWatch
         var restless = read.Skip(1).Any(r => r.Commands.Count == 0);
         if (unknown.Count == 0 && !restless && (read.Select(r => r.What).FirstOrDefault(w => w is not null) ?? timer) is { } what)
         {
-            _waited[id] = (what, [.. commands.Select(c => c.Pid)], now);
+            _waited[id] = new Wait(what, [.. commands.Select(c => c.Pid)], now);
             return what;
         }
         return unknown.Count > 0 && _waited.TryGetValue(id, out var was) && now - was.At <= PollGrace && unknown.All(was.Commands.Contains) ? was.What : null;
