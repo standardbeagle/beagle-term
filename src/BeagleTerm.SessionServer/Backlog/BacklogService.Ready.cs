@@ -642,7 +642,9 @@ internal sealed partial class BacklogService
             // Its terminal has ended and its folder is gone: nothing there can be newer than what was said of it.
             if (!before.IsActive && !Directory.Exists(wt.Path))
             {
-                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && WordOn(i) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
+                // A plan's word says nothing of a branch its agent made itself, which outlives the folder: git is asked about that one.
+                var ownBranch = BranchesToRead(before).Any();
+                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : WordOn(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
                 Settle();
             }
             return;
