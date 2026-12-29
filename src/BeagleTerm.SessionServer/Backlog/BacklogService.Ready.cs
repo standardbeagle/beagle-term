@@ -267,10 +267,11 @@ internal sealed partial class BacklogService
         && look.Revision == plan.Revision && look.Commit == plan.CheckedCommit && Weigh(item, items.Select(AsPlanned)).IsReady;
 
     /// <summary>
-    /// "Start now": a ready item goes first. It still waits for room and for a pause to end. <paramref name="revision"/> is the plan the
-    /// user saw: one written since is not started unseen.
+    /// "Start now": a ready item goes first. It still waits for the machine to have room and for a pause to end. <paramref name="revision"/> is
+    /// the plan the user saw: one written since is not started unseen.
     /// </summary>
-    public (Outcome Outcome, BacklogItem? Item) StartNext(string id, int revision)
+    /// <param name="byUser">Asked in a window: it starts also when as many agents run as may (<see cref="BacklogItem.MayPassLimit"/>).</param>
+    public (Outcome Outcome, BacklogItem? Item) StartNext(string id, int revision, bool byUser = false)
     {
         BacklogItem updated;
         lock (_gate)
@@ -279,7 +280,7 @@ internal sealed partial class BacklogService
             if (item.State == BacklogStates.Entered) return (Outcome.NotReady, item);
             if (item.State != BacklogStates.Ready) return (Outcome.NotQueued, item);
             if (item.PlanRevision != revision) return (Outcome.Changed, item);
-            updated = item with { StartAskedAt = item.StartAskedAt ?? Now, NotBefore = null };
+            updated = item with { StartAskedAt = item.StartAskedAt ?? Now, StartAskedByUser = byUser || item.MayPassLimit, NotBefore = null };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);

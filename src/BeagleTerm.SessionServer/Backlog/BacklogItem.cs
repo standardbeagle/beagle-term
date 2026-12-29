@@ -151,6 +151,8 @@ internal sealed record BacklogItem
     public BacklogArrival? Arrival { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
     public DateTime? StartAskedAt { get; init; }
+    /// <summary>They did so in a window (<see cref="MayPassLimit"/>). Says nothing without <see cref="StartAskedAt"/>.</summary>
+    public bool StartAskedByUser { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
     public string? PlanProblem { get; init; }
     /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
@@ -181,6 +183,10 @@ internal sealed record BacklogItem
     /// <summary>Ready, and Entered again when an urgent item needs its files.</summary>
     [JsonIgnore]
     public bool GivesWay => State == BacklogStates.Ready && Priority != BacklogPriority.Urgent && StartAskedAt is null;
+
+    /// <summary>It starts although as many agents run as may. Only the user's own word does that, never an agent's.</summary>
+    [JsonIgnore]
+    public bool MayPassLimit => StartAskedAt is not null && StartAskedByUser;
 
     /// <summary>Of those that wait, one the backlog may start.</summary>
     [JsonIgnore]

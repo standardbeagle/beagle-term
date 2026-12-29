@@ -442,7 +442,7 @@ internal sealed class BacklogStore
     private static BacklogItem WithRunOf(BacklogItem mine, BacklogItem there) => mine with
     {
         State = there.State, Reason = there.Reason, ProcessId = there.ProcessId, DaemonInstanceId = there.DaemonInstanceId, Owner = there.Owner,
-        Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartedAt = there.StartedAt,
+        Attempts = there.Attempts, NotBefore = there.NotBefore, StartAskedAt = there.StartAskedAt, StartAskedByUser = there.StartAskedByUser, StartedAt = there.StartedAt,
         EndedAt = there.EndedAt, ExitCode = there.ExitCode, MayBeRunning = there.MayBeRunning, Checkout = there.Checkout, RanIn = there.RanIn,
         PermissionsSkipped = there.PermissionsSkipped,
         Worktree = there.Worktree, WorktreeState = there.WorktreeState, KeptWorktrees = there.KeptWorktrees,

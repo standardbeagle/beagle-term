@@ -64,6 +64,10 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id = two, revision = 1 })));
         Assert.Equal("changed", Reason(await CallAsync("backlog.start", new { id, revision = 0 })));
         Assert.True(Item(await CallAsync("backlog.start", new { id, revision = 1 })).GetProperty("planning").GetProperty("startAsked").GetBoolean());
+        // An agent's word puts it first; only a window's lets it pass the limit.
+        Assert.False(_service.Store.Get(id!)!.MayPassLimit);
+        await CallAsync("backlog.start", new { id, revision = 1, window = true });
+        Assert.True(_service.Store.Get(id!)!.MayPassLimit);
     }
 
     [Fact]
