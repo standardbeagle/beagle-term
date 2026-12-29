@@ -20,7 +20,9 @@ Usage:
                                     Every branch with work that is not on main: what is on it, its pull
                                     request, and whether somebody works on it. One that nobody has
                                     touched for a day is left over: no new item of the project starts
-                                    until it is merged or dropped
+                                    until it is merged or dropped. A branch that only keeps
+                                    pictures or videos and shares no commit with main (those a pull
+                                    request shows) is not listed and holds nothing up
   bctl branches merge BRANCH [--project P]
                                     Queue an agent, before all others, that brings it to main
   bctl branches drop BRANCH --reason WHY [--tip COMMIT] [--project P]

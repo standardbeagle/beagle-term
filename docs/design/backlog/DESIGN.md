@@ -730,6 +730,8 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
   title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
   branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **Pictures are no work**: a branch that shares no commit with main, has nothing uncommitted, and whose commits touch only pictures and
+  videos (those a pull request shows) can never be merged. It is not listed and holds nothing up, whatever its name. One with any other file is a branch like any other.
 - **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
   (`backlog.kdl`, default 24): since its last change, and since the last agent left it. One that only came to settle it doesn't count. An open pull request counts as touched when it was last updated, so one that is green and that
   nobody merges is left over as well.

@@ -33,7 +33,7 @@ func branchesMCPTools() []mcpTool {
 			Name: "branch_list",
 			Description: "The branches of a project whose work is not on main: commits, files not committed, pull request, who made it, and standing: " +
 				"leftover (untouched for a day, so no new item of the project starts until it is merged or dropped), proposed, at-work or untold. " +
-				"Dropped ones with their reason too.",
+				"Dropped ones with their reason too. A branch that only keeps pictures or videos and shares no commit with main is left out.",
 			InputSchema: schema(map[string]map[string]any{"project": project}),
 			Annotations: readOnly,
 			handler:     run("list"),
