@@ -19,6 +19,7 @@ export function kindIcon(kind: string): string {
     case 'wsl': return 'WSL';
     case 'ssh': return 'SSH';
     case 'workspace': return 'WS';
+    case 'mosh': return 'MOSH';
     case 'docker': return 'DKR';
     case 'windows': return 'WIN';
     default: return kind;

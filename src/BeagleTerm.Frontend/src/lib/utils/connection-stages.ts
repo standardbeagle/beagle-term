@@ -37,6 +37,8 @@ export function stageLabel(stage: string): string {
   const known: Record<string, string> = {
     'ssh:auth': 'Resolving keys',
     'ssh:connect': 'SSH handshake',
+    'mosh:start': 'Starting mosh-server',
+    'mosh:connect': 'Connecting over UDP',
     'wsl:start': 'Starting distro',
     'wsl:probe': 'Probing environment',
     'wsl:deploy': 'Deploying server',

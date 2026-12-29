@@ -85,6 +85,8 @@ export interface HostSetup {
   opens?: string | null;
   /** With kind `windowshost`: the same computer over PowerShell remoting; `terminal` is then plain `ssh` to it. */
   psRemoteUri?: string | null;
+  /** For Mosh: the same host over SSH, which needs nothing more there. */
+  sshUri?: string | null;
   /** With kind `firstinstall`: the megabytes a yes would send there. `terminal` is then plain `ssh` to it too. */
   sizeMb?: number | null;
 }

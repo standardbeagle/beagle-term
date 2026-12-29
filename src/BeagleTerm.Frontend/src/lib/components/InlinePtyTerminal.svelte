@@ -69,6 +69,8 @@
   import { listenForTyping, typingQueues, type InputRefusal } from '$lib/stores/typing-queues.svelte';
   import { saidByTerminal } from '$lib/terminal/typing-queue';
   import TypingAtCursor from './TypingAtCursor.svelte';
+  import { echoAheadOf } from '$lib/terminal/echo-ahead.svelte';
+  import { getConnectionKind } from '$lib/utils/source';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -295,6 +297,13 @@
     return text ? { text, link: link.link } : null;
   });
   let focused = $state(false);
+
+  /** Letters drawn before their echo, on a Mosh host: it answers late or not at all for a while, and the terminal goes on. */
+  const echoAhead = $derived(boundTerminal && getConnectionKind(routeManager(processId)) === 'mosh' ? echoAheadOf(boundTerminal) : null);
+  $effect(() => {
+    const echo = echoAhead;
+    return () => echo?.dispose();
+  });
 
   /**
    * `live` / `ended` for a read-only terminal (the daemon's word, readonly-terminals.svelte.ts). Its
@@ -1829,6 +1838,7 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
+        if (focused && isUserTyping()) echoAhead?.typed(data);
         sendTyped(processId, data, answers);
       });
 
@@ -2067,7 +2077,7 @@
     <div class="pty-files" data-testid="pty-files"><ChatAttachmentList attachments={terminalFiles.of(filesTerminal)} /></div>
   {/if}
   {#if processId && boundTerminal && !exited}
-    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
+    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} ahead={echoAhead?.letters ?? null} />
   {/if}
   {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
     <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.

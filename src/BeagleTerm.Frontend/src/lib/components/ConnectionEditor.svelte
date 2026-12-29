@@ -70,6 +70,8 @@
     const query = (p.authMethod as string | undefined) ?? '';
     return `psremote://${user}${p.hostname}${port}${query ? `?${query}` : ''}`;
   });
+  /** Mosh starts with an SSH sign-in, so its profile has SSH's fields. */
+  const signsInOverSsh = $derived(formKind === 'ssh' || formKind === 'mosh');
   const psInsecure = $derived(formKind === 'psremote' && psOpts.transport !== 'ssh' && skipsCertificateChecks(psOpts));
 
   const colorSwatches = [
@@ -83,18 +85,19 @@
     wsl: 'WSL',
     docker: 'Docker',
     local: 'Local',
+    mosh: 'Mosh',
     psremote: 'PowerShell Remoting'
   };
 
   /** Kinds listed in the sidebar — every kind a stored profile can have. */
-  const kindOrder: TransportKind[] = ['ssh', 'wsl', 'psremote', 'docker'];
+  const kindOrder: TransportKind[] = ['ssh', 'mosh', 'wsl', 'psremote', 'docker'];
 
   /**
    * Kinds a profile can be created as. Docker is not one of them: a container has no BeagleTerm
    * session server, so a saved container profile cannot connect (the backend refuses it with
    * the reason). It used to be offered and saved, and every connect then failed.
    */
-  const creatableKinds: TransportKind[] = ['ssh', 'wsl', 'psremote'];
+  const creatableKinds: TransportKind[] = ['ssh', 'mosh', 'wsl', 'psremote'];
 
   const profilesByKind = $derived(() => {
     const result: { kind: TransportKind; label: string; profiles: ConnectionProfile[] }[] = [];
@@ -209,7 +212,7 @@
    */
   function handleKindChange() {
     if (formKind === 'psremote' && formPort === 22) formPort = 0;
-    else if (formKind === 'ssh' && formPort === 0) formPort = 22;
+    else if (signsInOverSsh && formPort === 0) formPort = 22;
     markDirty();
   }
 
@@ -222,7 +225,7 @@
    */
   function validate(): string | null {
     if (!formName.trim()) return 'Name is required';
-    if (formKind === 'ssh') {
+    if (signsInOverSsh) {
       if (!formHostname.trim()) {
         return 'Hostname is required (a host name, an address, or a Host alias from ~/.ssh/config)';
       }
@@ -249,7 +252,7 @@
       color: formColor || undefined,
       icon: formIcon || undefined
     };
-    if (formKind === 'ssh') {
+    if (signsInOverSsh) {
       base.hostname = formHostname.trim() || undefined;
       base.port = formPort;
       base.username = formUsername.trim() || undefined;
@@ -551,7 +554,13 @@
             {/each}
           </select>
 
-          {#if formKind === 'ssh'}
+          {#if formKind === 'mosh'}
+            <div class="form-notice" data-testid="mosh-about">
+              Signs in over SSH, then keeps a terminal open through sleep, a changed network and packet loss. The host needs
+              mosh and open UDP ports 60000-61000. It sends the current screen, so not everything that scrolls by is kept.
+            </div>
+          {/if}
+          {#if signsInOverSsh}
             <label class="form-label" for="ce-hostname">Hostname</label>
             <input
               id="ce-hostname"

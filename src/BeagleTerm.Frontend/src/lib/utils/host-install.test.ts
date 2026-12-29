@@ -33,6 +33,15 @@ describe('Install it for me', () => {
   });
 });
 
+describe('a host without Mosh', () => {
+  it('opens the same host over SSH', () => {
+    vi.clearAllMocks();
+    openWindowsHost('ssh', 'devbox', { sshUri: 'workspace://dev@devbox', terminal: ['ssh', '-t', 'devbox'] });
+    expect(h.createAndConnectProcess).toHaveBeenCalledWith('d9', 'ssh', 'workspace://dev@devbox', 'devbox', { byUser: true });
+    expect(h.createPtyProcess).not.toHaveBeenCalled();
+  });
+});
+
 describe('a Windows computer', () => {
   beforeEach(() => vi.clearAllMocks());
   const setup = { terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://dev@winbox' };
