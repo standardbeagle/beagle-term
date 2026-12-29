@@ -346,7 +346,8 @@ public sealed class BacklogServiceTests : IDisposable
         var s = NewService(Db, maxRunning: 1);
         var item = Add(s, "a");
         await s.TickAsync(CancellationToken.None);
-        s.FactsOf = _ => Away();
+        var away = Away();
+        s.FactsOf = _ => away;
         await s.TickAsync(CancellationToken.None);
         _time.Advance(BacklogSlot.QuietGrace);
         await s.TickAsync(CancellationToken.None);
@@ -354,7 +355,7 @@ public sealed class BacklogServiceTests : IDisposable
 
         _live.Clear();
         var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
-        next.FactsOf = pid => _live.Contains(pid) ? Away() : null;
+        next.FactsOf = pid => _live.Contains(pid) ? away : null;
         await next.TickAsync(CancellationToken.None);
         Assert.Equal((BacklogStates.Running, 1), (next.Store.Get(item.Id)!.State, next.RunningCount));
         _live.Add("p-" + item.Id);
@@ -369,7 +370,8 @@ public sealed class BacklogServiceTests : IDisposable
         var s = NewService(Db, maxRunning: 1);
         var item = Add(s, "a");
         await s.TickAsync(CancellationToken.None);
-        s.FactsOf = _ => Away();
+        var away = Away();
+        s.FactsOf = _ => away;
         await s.TickAsync(CancellationToken.None);
         _time.Advance(BacklogSlot.QuietGrace);
         await s.TickAsync(CancellationToken.None);
