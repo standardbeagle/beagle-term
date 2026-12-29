@@ -14,6 +14,8 @@ import { formatBytes } from '$lib/utils/format-bytes';
 export interface RemoteLink {
   host: string;
   link: 'up' | 'silent' | 'lost';
+  /** `mosh`: the terminal waits for its host however long it is silent, and is never lost by that. */
+  via?: string | null;
   /** Since when the other computer has not answered. */
   silentSince?: string | null;
   silentBecause?: string | null;
@@ -40,6 +42,10 @@ export function remoteLinkText(link: RemoteLink, now: number): string | null {
   if (link.link === 'lost') return [`The terminal on ${link.host} was lost.`, link.reason, missing].filter(Boolean).join(' ');
   if (link.link === 'silent') {
     const at = link.silentSince ? Date.parse(link.silentSince) : NaN;
+    if (link.via === 'mosh') {
+      const heard = Number.isNaN(at) ? 'a while ago' : `at ${clock(at, now)}`;
+      return `${link.host} was last heard from ${heard}. The terminal goes on by itself when it answers; what you type is kept until then.`;
+    }
     const since = Number.isNaN(at) ? '' : ` since ${clock(at, now)}`;
     return [`No answer from ${link.host}${since}.`, link.silentBecause,
       link.signInRefused ? 'Connect this tab again to sign in. After more than a minute the terminal may be lost.'

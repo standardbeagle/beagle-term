@@ -116,6 +116,7 @@ describe('stageLabel', () => {
     expect(stageLabel('ssh:auth')).toBe('Resolving keys');
     expect(stageLabel('bootstrap:upload')).toBe('Uploading server');
     expect(stageLabel('bridge:verify')).toBe('Verifying');
+    expect(stageLabel('mosh:connect')).toBe('Connecting over UDP');
   });
 
   it('humanizes an unknown stage instead of dropping it', () => {

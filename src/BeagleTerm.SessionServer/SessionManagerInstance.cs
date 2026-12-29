@@ -889,6 +889,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
         bool bashMode = false,
         string? historyLine = null)
     {
+        RefuseWithoutShell();
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
             throw new InvalidOperationException(
@@ -1005,7 +1006,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     private void BindHistoryList()
     {
-        if (_historyListBound || _remote is not null) return;
+        if (_historyListBound || IsElsewhere) return;
         _historyListBound = true;
         try { _host.SetVariable(PsBash.Core.BashHistoryList.VariableName, CommandHistory.List); }
         catch (Exception ex) { ServerLog.Log($"history list bind failed for {Id}: {ex.GetType().Name}"); }
@@ -1206,7 +1207,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     internal object? WarmCompletionsIfIdle(TimeSpan budget)
     {
-        if (_hosted is not null || _remote is not null || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return null;
+        if (_hosted is not null || IsElsewhere || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return null;
         try { return _host.WarmCompletions(budget); }
         finally { _execGate.Release(); }
     }
@@ -1340,6 +1341,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
         TimeSpan wait,
         CancellationToken cancellationToken = default)
     {
+        RefuseWithoutShell();
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
             throw new InvalidOperationException(
@@ -1373,6 +1375,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
         => _remote is { } remote ? RouteThere(remote, command)
+            : _mosh is not null ? RouteOverMosh(command)
             : _hosted is { } hosted ? hosted.ResolveCommandForPty(command, ct)
             : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
@@ -1406,7 +1409,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
     {
         // This computer's variables, home and folders say nothing about a line for another one: the words stand as typed.
-        if (_remote is not null) return null;
+        if (IsElsewhere) return null;
         if (_hosted is { } hosted)
         {
             // The host falls back to word expansion alone when its runspace is busy, as below.
@@ -1531,6 +1534,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                 ShellVersion = ShellConfig.ShellVersion
             };
         }
+        if (_mosh is { } there) return EnvironmentOverMosh(there);
         var cwd = Cwd;
         var user = Environment.UserName;
         var hostname = Environment.MachineName;
@@ -1913,6 +1917,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
                     string.Join(' ', [command, .. args ?? []]), _remote.Config.HostLabel, explicitTerminal: true,
                     _remote.TerminalBlock)!);
 
+        if (_mosh is { } mosh) throw new RemoteTerminals.RemoteTerminalRefusedException("OnlyHere", mosh.HostWorkRefusal!);
+
         // Counted from admission to the end, under the admission lock, so the stop rule sees it
         // (TryCloseAdmissionUnlessSpawning) for the whole time the child may come to exist.
         lock (_processAdmission)
@@ -2277,6 +2283,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                             if (_hosted is { } hosted) await hosted.StopAsync().ConfigureAwait(false);
                             else
                             {
+                                DropFirstTerminal();
                                 if (_remote is not null) _remote.Dispose();
                                 else _host.Dispose();
                                 _jobManager.Dispose();
@@ -2624,7 +2631,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     private void RereadCwdIfIdle()
     {
-        if (_hosted is not null || _remote is not null || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return;
+        if (_hosted is not null || IsElsewhere || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return;
         try { RereadCwd(); }
         finally { _execGate.Release(); }
     }
@@ -2652,7 +2659,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// </summary>
     private void NoteVisit(string? old, string? now)
     {
-        if (_remote is not null || string.IsNullOrEmpty(now) || string.Equals(old, now, StringComparison.Ordinal)) return;
+        if (IsElsewhere || string.IsNullOrEmpty(now) || string.Equals(old, now, StringComparison.Ordinal)) return;
         SmartCd.SmartCdEngine.Current?.NoteVisit(now);
     }
 
@@ -2716,6 +2723,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
                         DisposeStep("runspace host", () => hosted.StopAsync().GetAwaiter().GetResult());
                     else
                     {
+                        DisposeStep("first terminal", DropFirstTerminal);
                         if (_remote is not null) DisposeStep("remote", _remote.Dispose);
                         else DisposeStep("host", _host.Dispose);
                         DisposeStep("jobs", _jobManager.Dispose);

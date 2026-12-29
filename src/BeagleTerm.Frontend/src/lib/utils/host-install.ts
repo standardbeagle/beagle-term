@@ -30,6 +30,11 @@ export function openPlainSsh(label: string, terminal: readonly string[]): void {
   desktopStore.createPtyProcess(desktopStore.createDesktop(label), program, args, undefined, { name: label });
 }
 
+/** Where Mosh can't be had: the same host as an ordinary SSH connection, on a desktop of its own. */
+export function openOverSsh(label: string, sshUri: string): void {
+  desktopStore.createAndConnectProcess(desktopStore.createDesktop(label), 'ssh', sshUri, label, { byUser: true });
+}
+
 /**
  * What works on a Windows computer, on a desktop of its own: its login shell through `ssh`, as a terminal of THIS
  * computer (so closing the window does not end it), or a PowerShell remoting session.

@@ -1077,6 +1077,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // This host is up for the page: what a stop or replace cut off on a detached desktop there comes back too.
       void detachedRestart.hostUp(recordedHostKey(p.source),
         sessionManagerStore.getSessionManager(result.sessionManagerId)?.daemonInstanceId);
+      // A tile whose terminal never started (its first connect failed): it gets that terminal, not a console.
+      if (p.type === 'pty' && !p.daemonProcessId && Array.isArray(p.args) && !hasTileTerminal(p.id)) {
+        exec.createDesktopPtyTerminal(p.id, { command: p.command, args: p.args }, { sessionManagerId: result.sessionManagerId });
+        flushSync();
+        return result.sessionManagerId;
+      }
       // A correlated request: only THIS window's answer is applied (process-session.ts). A
       // second window restoring the same layout sends its own open for the same process ids.
       deps.openSession(p.id, {
@@ -2783,7 +2789,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const connecting = connectStarted(processId);
     const born = lifetime;
     let connected = false;
-    void trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    void trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(p.connectionProfileId, byUser)).then((result) => {
       if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;
@@ -2865,7 +2871,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const connecting = connectStarted(processId);
     const born = lifetime;
     let connected = false;
-    return trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    return trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(p.connectionProfileId, byUser)).then((result) => {
       if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;

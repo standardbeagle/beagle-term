@@ -352,19 +352,4 @@ internal sealed class RemotePtyConnection : IPtyConnection, ITerminalWithState
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => owner.WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => owner.WriteAsync(buffer, ct);
     }
-
-    private abstract class OneWayStream(bool reads) : Stream
-    {
-        public override bool CanRead => reads;
-        public override bool CanWrite => !reads;
-        public override bool CanSeek => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-    }
 }

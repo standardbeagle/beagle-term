@@ -181,6 +181,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         set => _connect.DeadBridgeReconnectWait = value;
     }
 
+    /// <summary>See <see cref="SmConnectHandler.StartMosh"/>.</summary>
+    internal Func<MoshTransportConfig, string?, IProgress<ConnectionProgress>?, CancellationToken, Task<BeagleTerm.Mosh.MoshStart>> StartMosh { set => _connect.StartMosh = value; }
+
     /// <summary>See <see cref="SmConnectHandler.AskAgainEvery"/>.</summary>
     internal TimeSpan AskAgainEvery { set => _connect.AskAgainEvery = value; }
 

@@ -54,6 +54,18 @@ public class RedactorTests
     }
 
     [Theory]
+    [InlineData("MOSH CONNECT 60001 4NeCCgvZFe2RnPgrcU1PQw")]
+    [InlineData("mosh failed: MOSH CONNECT 60001 4NeCCgvZFe2RnPgrcU1PQw (exit 1)")]
+    [InlineData("""{"remote":{"mosh":{"port":60001,"addresses":["10.0.0.7"],"key":"4NeCCgvZFe2RnPgrcU1PQw=="}}}""")]
+    [InlineData("MOSH_KEY=4NeCCgvZFe2RnPgrcU1PQw mosh-client 10.0.0.7 60001")]
+    public void AMoshSessionsKey_IsRedacted(string line)
+    {
+        var s = Win().Redact(line);
+        Assert.DoesNotContain("4NeCC", s);
+        Assert.Contains("60001", s);
+    }
+
+    [Theory]
     [InlineData("ghp_abcdefghijklmnopqrstuvwxyz0123456789")]
     [InlineData("github_pat_11ABCDEFG0abcdefghijklmnop_qrstuvwxyz")]
     [InlineData("sk-abcdefghijklmnopqrstuvwxyz0123")]

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Capabilities;
+using BeagleTerm.Mosh;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Pty.Transport.Mosh;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -41,6 +43,9 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         _wire = wire;
         _credentials = new CredentialPromptService(sender);
     }
+
+    /// <summary>Starts a mosh-server on a host. A test names its own.</summary>
+    internal Func<MoshTransportConfig, string?, IProgress<ConnectionProgress>?, CancellationToken, Task<MoshStart>> StartMosh { get; set; } = MoshStarter.StartAsync;
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
         => register("sm:connect", HandleSmConnectAsync);
@@ -354,6 +359,31 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
             }
         }
 
+        // A Mosh session that is not open yet: the daemon says it needs a mosh-server, and only this window can sign in to start one.
+        if (response.Error?.Code == JsonRpcProtocol.MoshStartRequired && transportConfig is MoshTransportConfig mosh)
+        {
+            try
+            {
+                using var start = await StartMosh(mosh, null, new SyncProgress<ConnectionProgress>(p => SendConnecting(p.Stage, p.Message)), CancellationToken.None);
+                SendConnecting("mosh:connect", $"Waiting for {mosh.HostLabel} over UDP");
+                rpcParams[MoshStart.Param] = start.ToParams();
+                response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+            }
+            catch (IOException)
+            {
+                scope.Error("The session server went away while connecting; try again");
+                return;
+            }
+            catch (Exception ex) when (ex is ConnectionFailedException or OperationCanceledException)
+            {
+                DiagnosticLog.Log($"[SmHandler] mosh start failed: {(ex as ConnectionFailedException)?.Detail ?? ex.GetType().Name}");
+                scope.WithErrorContext("setup", (ex as ConnectionFailedException)?.Setup?.ForClient()).Error(ex is ConnectionFailedException
+                    ? ErrorSanitizer.ForClient(ex) : $"Connecting to {mosh.HostLabel} was cancelled");
+                return;
+            }
+            finally { rpcParams.Remove(MoshStart.Param); } // the key goes with the one request
+        }
+
         if (response.IsError)
         {
             // A live holder is "held elsewhere": the shell is alive in another window, and the
@@ -457,6 +487,7 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         LocalTransportConfig.LocalKind => "local",
         "wsl" => "wsl",
         "workspace" or "ssh" => "ssh",
+        MoshTransportConfig.Scheme => "mosh",
         _ => "other",
     };
 

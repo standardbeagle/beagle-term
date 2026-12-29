@@ -16,6 +16,8 @@ export function connectionKindFromString(kind: string): ConnectionKind {
       return 'docker';
     case 'psremote':
       return 'psremote';
+    case 'mosh':
+      return 'mosh';
     case 'local':
     default:
       return 'local';

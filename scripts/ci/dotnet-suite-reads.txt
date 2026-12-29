@@ -18,7 +18,7 @@ read src/BeagleTerm.Frontend/src/lib/utils/claude-pty.ts Chat/ClaudeTerminalToCh
 read src/BeagleTerm.Frontend/terminal-identity.json SessionServer/TerminalIdentityTests.cs
 read src/BeagleTerm.Frontend/src/lib/utils/command-line-roundtrip.json PowerShell/BashAliasExpansionTests.cs
 read tests/playwright/fixtures/mock-claude.js Chat/ClaudeChatQueueIntegrationTests.cs Chat/ClaudeResumeFromListTests.cs Chat/ClaudeTerminalHandoverIntegrationTests.cs
-read tests/playwright/fixtures/ssh/ Integration/PsRemoteSshIntegrationTests.cs Integration/PsRemoteSetupContainerTests.cs
+read tests/playwright/fixtures/ssh/ Integration/PsRemoteSshIntegrationTests.cs Integration/PsRemoteSetupContainerTests.cs Mosh/MoshHostContainer.cs
 
 scan Hygiene/CoreFleetBoundaryInvariantTests.cs CoreFleetBoundaryInvariantTests
 scan Hygiene/E2ePwshProfileInvariantTests.cs E2ePwshProfileInvariantTests

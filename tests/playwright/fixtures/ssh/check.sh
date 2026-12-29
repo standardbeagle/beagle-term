@@ -35,6 +35,7 @@ CONTAINERS=(
     "beagleterm-ssh-nodotnet:2229:RSA key (no .NET, SC binary)"
     "beagleterm-ssh-stock:2230:RSA key (stock Ubuntu 26.04, no server)"
     "beagleterm-ssh-away:2231:RSA key (taken off the network by one spec)"
+    "beagleterm-ssh-mosh:2233:RSA key (stock mosh-server)"
 )
 
 running=0

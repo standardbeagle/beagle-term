@@ -33,6 +33,16 @@ public class HostInputResolverTests
         Assert.Equal("10.0.0.7", r.SuggestedName);
     }
 
+    [Theory]
+    [InlineData("mosh://beagle@10.0.0.7:2222", "mosh://beagle@10.0.0.7:2222", "10.0.0.7", 2222)]
+    [InlineData("MOSH://build4", "mosh://build4", "10.0.0.4", 2204)]
+    public void AMoshAddressIsReadAsSshIs(string text, string uri, string host, int port)
+    {
+        var r = R(text);
+        Assert.Null(r.Error);
+        Assert.Equal(("mosh", uri, host, port), (r.Kind, r.Uri, r.Host, r.Port));
+    }
+
     [Fact]
     public void UserAtHostColonPortIsReadWhole()
     {

@@ -10,6 +10,9 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+const h = vi.hoisted(() => ({ openOverSsh: vi.fn(), installOnHost: vi.fn() }));
+vi.mock('$lib/utils/host-install', () => h);
+
 import { flushSync, mount, unmount } from 'svelte';
 import HostSetupCard from './HostSetupCard.svelte';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
@@ -43,6 +46,13 @@ describe('a tab whose host needs setup', () => {
     expect([...card.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Try again', 'Copy command']);
     card.querySelector<HTMLButtonElement>('[data-testid="host-setup-retry"]')!.click();
     expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it('offers SSH where Mosh cannot be had', () => {
+    const card = show({ kind: 'moshudpblocked', reason: 'nothing came back', advice: 'Open UDP.', sshUri: 'workspace://dev@srv01' });
+    expect([...card.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Try again', 'Connect over SSH']);
+    card.querySelector<HTMLButtonElement>('[data-testid="host-setup-ssh"]')!.click();
+    expect(h.openOverSsh).toHaveBeenCalledWith('srv01', 'workspace://dev@srv01');
   });
 
   it('gives the advice when no command fixes it', () => {

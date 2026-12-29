@@ -5,7 +5,7 @@
 import type { HostSetup } from '$lib/stores/connection.svelte';
 import type { RepoIdentity } from './terminal';
 
-export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker' | 'psremote';
+export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker' | 'psremote' | 'mosh';
 
 /**
  * `retired`: its daemon was replaced (`sm:retired`), so its id reaches nothing and never will again. The model stays

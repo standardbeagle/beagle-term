@@ -14,6 +14,7 @@
 #   beagleterm-ssh-nodotnet   (port 2229) — RSA key auth, NO .NET, workspace server (SC)
 #   beagleterm-ssh-stock      (port 2230) — RSA key auth, stock Ubuntu 26.04: no .NET, no ICU, NO workspace server
 #   beagleterm-ssh-away       (port 2231) — RSA key auth, workspace server (FD); answer-away-host.spec.ts takes it off the network
+#   beagleterm-ssh-mosh       (port 2233, UDP 60001-60010) — RSA key auth, stock mosh-server, NO workspace server
 #
 # Lifecycle (../lifecycle.sh): the containers belong to the run in TMAN_RUN_ID, carry the label
 # tman.run=<id>, and are removed by teardown.sh when that run ends (tman removes them if the run
@@ -141,6 +142,7 @@ CONTAINERS=(
     "beagleterm-ssh-nodotnet:2229"
     "beagleterm-ssh-stock:2230"
     "beagleterm-ssh-away:2231"
+    "beagleterm-ssh-mosh:2233"
 )
 CONTAINER_NAMES=()
 for entry in "${CONTAINERS[@]}"; do CONTAINER_NAMES+=("${entry%%:*}"); done
@@ -416,6 +418,16 @@ Host beagle-test-ssh-away
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts
 
+# RSA key auth, a stock host with mosh-server
+Host beagle-test-ssh-mosh
+  HostKeyAlias beagle-test-ssh-mosh
+  HostName 127.0.0.1
+  Port 2233
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
 # Reached only through another host: the name is the container's on the fixtures' own network. The jump names an address, not an
 # alias: the SSH library reads the config for the address, so an alias's own IdentityFile is not used for the jump. 127.1 is
 # 127.0.0.1 written so that this block matches the jump and no other fixture. Not localhost: Windows tries ::1 first, and with WSL's
@@ -461,7 +473,7 @@ write_ssh_config_block "$SSH_CONFIG_WINDOWS" \
 # cannot collide with a real [127.0.0.1]:2232 host in either direction, whichever file it lands in.
 HOST_PUBLIC_KEY="$(cut -d' ' -f1-2 "$SCRIPT_DIR/ssh_host_ed25519_key.pub")"
 : > "$KNOWN_HOSTS"
-for host_alias in beagle-test-ssh beagle-test-ssh-password beagle-test-ssh-multiauth                   beagle-test-ssh-noserver beagle-test-ssh-ed25519 beagle-test-ssh-ecdsa                   beagle-test-ssh-passphrase beagle-test-ssh-nodotnet beagle-test-ssh-stock beagle-test-ssh-away beagle-test-ssh-behind; do
+for host_alias in beagle-test-ssh beagle-test-ssh-mosh beagle-test-ssh-password beagle-test-ssh-multiauth                   beagle-test-ssh-noserver beagle-test-ssh-ed25519 beagle-test-ssh-ecdsa                   beagle-test-ssh-passphrase beagle-test-ssh-nodotnet beagle-test-ssh-stock beagle-test-ssh-away beagle-test-ssh-behind; do
     printf '%s %s
 ' "$host_alias" "$HOST_PUBLIC_KEY" >> "$KNOWN_HOSTS"
 done
@@ -482,6 +494,7 @@ echo "    beagle-test-ssh-passphrase→ :2228 (passphrase key: testphrase, works
 echo "    beagle-test-ssh-nodotnet  → :2229 (RSA key, no .NET, workspace server SC)"
 echo "    beagle-test-ssh-stock     → :2230 (RSA key, stock Ubuntu 26.04: no .NET, no ICU, no workspace server)"
 echo "    beagle-test-ssh-away      → :2231 (RSA key, workspace server FD; one spec takes it off the network)"
+echo "    beagle-test-ssh-mosh      → :2233 (RSA key, stock mosh-server, no workspace server)"
 echo "    beagle-test-ssh-behind    → multiauth, reached through beagle-test-ssh (ProxyJump)"
 echo ""
 echo "==> Test connections:"
