@@ -95,6 +95,9 @@ waiting. A terminal whose reader is to end, for a live upgrade, waits for no tur
 What the link carries is learnt only from round trips in which it was full. A full round trip in which no queue stood shows that it carries
 more, and the next may then have a quarter more on its way.
 
+Once in 10 seconds the queue is let run empty, to measure the delay without it: otherwise a link that became slower would look longer, and
+get a longer queue. On a link of 300 ms, the second in which this happens carries about half as much.
+
 The window says what it has received (`$/received`). It offers that at its health request (`countReceived`), over SSH only, and begins when
 the session server asks (`$/countReceived`), so an older window or an older session server works as before. A window that says nothing for
 10 seconds while output waits is not waited for until it speaks again.
@@ -106,10 +109,10 @@ Calculated there: key press to echo with four other terminals that never stop wr
 
 | Round trip | Without turns, median | Median | 95th percentile | With 1 % loss, 95th percentile |
 |---|---|---|---|---|
-| 5 ms | 374 | 21 | 21 | 25 |
-| 50 ms | 396 | 66 | 66 | 117 |
-| 150 ms | 446 | 166 | 166 | 342 |
-| 300 ms | 521 | 316 | 316 | 653 |
+| 5 ms | 374 | 21 | 21 | 24 |
+| 50 ms | 396 | 66 | 66 | 127 |
+| 150 ms | 446 | 166 | 166 | 371 |
+| 300 ms | 521 | 315 | 316 | 674 |
 
 An echo cannot be quicker than the round trip, and a lost packet in front of it costs one more: past 50 ms, and with loss, the target needs
 the next step.

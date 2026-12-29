@@ -186,9 +186,12 @@ public class TypingLatencyProbe(ITestOutputHelper output)
         output.WriteLine($"{roundTrip} ms, a key every {keyEvery} ms: {Shown(shares)}");
         foreach (var second in shares.Skip(3))
         {
-            Assert.True(second[1] > 0.2 && second[2] > 0.2, $"the others got {second[1]:P0} and {second[2]:P0}");
-            Assert.True(second[0] > 0.2);
+            Assert.True(Math.Min(second[1], second[2]) > 0.8 * second[0], $"the others got {second[1]:P0} and {second[2]:P0}, it {second[0]:P0}");
+            Assert.True(second[0] > 0.8 * Math.Max(second[1], second[2]), $"it got {second[0]:P0}, the others {second[1]:P0} and {second[2]:P0}");
+            // The second in which the delay is measured without a queue carries less, the more so the longer the round trip.
+            Assert.True(second.Sum() > 0.5, $"{second.Sum():P0} of the link used");
         }
+        Assert.True(shares.Skip(3).Average(second => second.Sum()) > 0.9);
     }
 
     [Theory]
