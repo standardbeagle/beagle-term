@@ -1,6 +1,6 @@
 // node --test tests/playwright/scripts/run-e2e-linux.test.mjs     (Fast Checks; needs pwsh, no install)
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -94,11 +94,13 @@ function startWithTaken(t, taken, specs, instance) {
     mkdirSync(join(state, `${name}.lock`));
     writeFileSync(join(state, `${name}.lock.owner`), `the owner of ${name}`);
   }
-  const before = new Set(existsSync(runs) ? readdirSync(runs) : []);
+  const began = Date.now();
   const env = { ...process.env, HOME: home, PATH: `${bin}${delimiter}${process.env.PATH}`, BEAGLE_E2E_ANY_TIER: '', BEAGLE_E2E_SPECS: '',
     BEAGLE_E2E_WORKERS: '', BEAGLE_E2E_PREBUILT: '1', BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_INSTANCE: instance };
   const r = spawnSync('pwsh', ['-NoProfile', '-File', script, ...specs.map((s) => `tests/${s}`)], { encoding: 'utf8', env, timeout: 60_000 });
-  const made = existsSync(runs) ? readdirSync(runs).filter((d) => !before.has(d) && existsSync(join(runs, d, 'run.json'))) : [];
+  // By when it was written: a run is named by the second, so this one can have the name of the test's before it.
+  const written = (d) => statSync(join(runs, d, 'run.json'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const made = existsSync(runs) ? readdirSync(runs).filter((d) => written(d) >= began) : [];
   t.after(() => made.forEach((d) => rmSync(join(runs, d), { recursive: true, force: true })));
   assert.equal(made.length, 1, `one run is in the journal: ${r.stdout}${r.stderr}`);
   return { exit: r.status, out: r.stdout, run: JSON.parse(readFileSync(join(runs, made[0], 'run.json'), 'utf8')) };
