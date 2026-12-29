@@ -147,13 +147,15 @@ public sealed class ProjectPlanMoveTests : IDisposable
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default) =>
             CallAsync(backlog, method, JsonSerializer.Serialize(@params), ct);
 
-        public static async Task<JsonRpcResponse> CallAsync(BacklogRpcHandler backlog, string method, string args, CancellationToken ct)
+        public static Task<JsonRpcResponse> CallAsync(BacklogRpcHandler backlog, string method, string args, CancellationToken ct) => CallAsync(backlog.HandleAsync, method, args, ct);
+
+        public static async Task<JsonRpcResponse> CallAsync(Func<string, ServerClient, JsonRpcRequest, CancellationToken, Task> daemon, string method, string args, CancellationToken ct)
         {
             using var output = new MemoryStream();
             var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
             client.TryDeclareWindow(); // as the window's bridge does when it subscribes
             var request = JsonRpcProtocol.TryParseRequest($"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{args}}}")!;
-            await backlog.HandleAsync(method, client, request, ct);
+            await daemon(method, client, request, ct);
             var reply = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(l => JsonDocument.Parse(l).RootElement).First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
             return reply.TryGetProperty("error", out var e)
