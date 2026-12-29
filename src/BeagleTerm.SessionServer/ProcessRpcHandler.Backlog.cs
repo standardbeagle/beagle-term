@@ -235,8 +235,10 @@ internal sealed partial class ProcessRpcHandler
             if (none is not null) return BacklogStartResult.Waiting(BacklogWaits.RunningCap, none);
         }
         var env = ClaudeConversationAccount.EnvironmentFor(account);
-        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort,
-            ownFolder: item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null,
+        var ownFolder = item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null;
+        if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
+            await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
+        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
             skipPermissions: item.PermissionsSkipped == true);
         ManagedProcess managed;
         int? pane = null;

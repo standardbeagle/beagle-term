@@ -34,8 +34,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too), <c>backlog.stayOpen {id, minutes}</c> (its terminal does not close by itself for so long, or until its next turn; 0 takes that back) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
-/// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true only from the user's
-/// window); <c>backlog.updateSource {id, …}</c> changes those of them it names, null for the default, for what is imported from then
+/// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true unless said; once false, true only from
+/// the user's window, and so is removing the source); <c>backlog.updateSource {id, …}</c> changes those of them it names, null for the default, for what is imported from then
 /// on → <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
 /// <c>backlog.sources {sources}</c> when they or their status change.</item>
 /// </list>
@@ -180,8 +180,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             unassignedHost = i.UnassignedHost,
             model = i.Model,
             effort = i.Effort,
-            // Only for an item that is to run without permission questions: whether its last start did, in words to show.
-            permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
+            // Only for an item that is to run without permission questions: whether its last start did, in words to show. One that
+            // started without a word on it asks, whatever would be so now.
+            permissions = i.PermissionsSkipped is not null || i.IsWaiting && Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
+            // Told to ask, for a move to another host. `permissions` can't say it: a host from before 2026-12-29 has none where nobody chose.
+            asksPermissions = i.AsksPermissions ? true : (bool?)null,
             prompt = i.Prompt,
             title = i.Title,
             files = i.Files?.Select(FileWire).ToArray(),
@@ -232,7 +235,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     private static string PermissionsText(bool? skipped) => skipped switch
     {
         true => "Antigravity runs without permission questions, in a worktree of its own",
-        false => "Antigravity asks for permission: no worktree of its own could be made",
+        false => "Antigravity asks for permission: it has no worktree of its own",
         null => "Antigravity will run without permission questions if it can have a worktree of its own",
     };
 
@@ -398,13 +401,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         client.TryDeclareWindow(request);
-        // Only the user turns it on; a move takes along what they turned on for the item's source.
-        var skip = agent == BacklogAgents.Agy && request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.True };
-        if (skip && !client.IsWindow)
-        {
-            await RefuseAsync(client, request, "Only the user can let agents run without permission questions, in the window", "window-only", ct);
-            return;
-        }
+        // A move takes along that the item was told to ask.
+        var asks = request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.False };
         var agentsHold = moved && request.GetParam("heldByUser") is { ValueKind: JsonValueKind.False };
         // What the user answered where the item was before. Nobody else speaks for them.
         IReadOnlyList<PlanReply>? answers = null;
@@ -433,7 +431,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         using var _ = attached;
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(key, name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
-            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
+            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, asks,
             client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost,
             Id: attached.ItemId, Files: attached.Files));
         if (outcome == BacklogService.Outcome.Done) attached.Keep();
@@ -591,7 +589,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             model = src.Model,
             effort = src.Effort,
             rules = src.Rules.Select(r => new { tag = r.Tag, agent = r.Agent, model = r.Model, effort = r.Effort }).ToArray(),
-            skipPermissions = src.SkipPermissions,
+            skipPermissions = !src.AsksPermissions,
             createdAt = src.CreatedAt,
             dismissed = src.Dismissed.Count,
             status = new
@@ -666,7 +664,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
                 await RefuseAsync(client, request, "No such project on this host", "unknown-project", ct);
             return;
         }
-        var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, start(new SourceStart()));
+        var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, start(new SourceStart()), client.IsWindow);
         if (outcome.Source is not { } added)
         {
             await RefuseAsync(client, request, outcome.Message ?? "The source was refused", outcome.Reason ?? "bad-request", ct);
@@ -704,12 +702,6 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
         var skip = request.GetParam("skipPermissions");
         client.TryDeclareWindow(request);
-        // An agent must not be able to free the next ones from being asked. Taking it back is anyone's.
-        if (skip is { ValueKind: JsonValueKind.True } && !client.IsWindow)
-        {
-            await RefuseAsync(client, request, "Only the user can let agents run without permission questions, in the window", "window-only", ct);
-            return null;
-        }
         return now =>
         {
             var agent = setsAgent is { } a ? NotEmpty(a.GetString()) : now.Agent;
@@ -718,7 +710,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
                 setsModel is { } m ? NotEmpty(m.GetString()) : kept ? now.Model : null,
                 setsEffort is { } e ? NotEmpty(e.GetString()) : kept ? now.Effort : null,
                 rules is null ? now.Rules : read,
-                skip is { ValueKind: JsonValueKind.True or JsonValueKind.False } s ? s.GetBoolean() : now.SkipPermissions);
+                skip is { ValueKind: JsonValueKind.True or JsonValueKind.False } s ? !s.GetBoolean() : now.AsksPermissions);
         };
 
         static bool Text(JsonElement? e) => e is null || e.Value.ValueKind == JsonValueKind.Null || e.Value.ValueKind == JsonValueKind.String && e.Value.GetString()!.Length <= 64;
@@ -748,11 +740,13 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "This host keeps no backlog sources", "unsupported", ct);
             return;
         }
-        var outcome = sources.Remove(id);
+        client.TryDeclareWindow(request);
+        var outcome = sources.Remove(id, client.IsWindow);
         if (outcome.Removed) await client.ReplyAsync(request, new { id, removed = true, dropped = outcome.Dropped }, ct);
         else if (outcome.Reason == "source-busy")
             await RefuseAsync(client, request, "An item of that source is running; remove the source once it ends (pause the project meanwhile)",
                 "source-busy", ct);
+        else if (outcome.Reason == "window-only") await RefuseAsync(client, request, BacklogSources.OnlyUserEndsAsking, "window-only", ct);
         else if (outcome.Reason == "not-saved") await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotSaved, ct);
         else await RefuseAsync(client, request, "No such source", "not-found", ct);
     }

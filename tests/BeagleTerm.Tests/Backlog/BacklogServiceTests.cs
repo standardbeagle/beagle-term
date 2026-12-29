@@ -1286,41 +1286,39 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal([second.Id], worktrees.Created);
     }
 
-    private BacklogItem AddAgy(BacklogService s, bool skip = true) =>
+    private BacklogItem AddAgy(BacklogService s, bool asks = false) =>
         s.Add(new BacklogService.AddRequest("a", "A", BacklogAgents.Agy, "do it", null, null, BacklogPriority.Normal, null, null, null,
-            Model: "gemini-helium-high", SkipPermissions: skip)).Item!;
+            Model: "gemini-helium-high", AsksPermissions: asks)).Item!;
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task An_agent_that_is_not_asked_for_permission_always_gets_its_own_worktree(bool skip)
+    public async Task Agy_asks_nothing_and_gets_its_own_worktree_unless_it_is_to_ask(bool asks)
     {
         var s = NewService();
         s.Worktrees = new FakeWorktrees(_root);
-        var item = AddAgy(s, skip);
+        var item = AddAgy(s, asks);
 
         await s.TickAsync(CancellationToken.None);
 
         var now = s.Store.Get(item.Id)!;
-        Assert.Equal(skip ? now.Worktree!.Path : Checkout("a"), _ranIn[item.Id]);
-        Assert.Equal(skip ? true : null, now.PermissionsSkipped);
+        Assert.Equal(asks ? Checkout("a") : now.Worktree!.Path, _ranIn[item.Id]);
+        Assert.Equal(asks ? null : true, now.PermissionsSkipped);
     }
 
     [Fact]
-    public async Task An_agent_that_writes_another_task_for_it_has_it_asked_again()
+    public async Task An_item_that_is_to_ask_asks_whoever_writes_its_task_anew()
     {
         var s = NewService();
         s.Worktrees = new FakeWorktrees(_root);
-        var (byUser, byAgent) = (AddAgy(s), AddAgy(s));
-        s.Update(byUser.Id, null, null, "do that", byUser: true);
-        s.Update(byAgent.Id, BacklogPriority.High, null, null, byUser: false);
-        Assert.True(s.Store.Get(byAgent.Id)!.SkipPermissions);
-        s.Update(byAgent.Id, null, null, "do that", byUser: false);
+        var item = AddAgy(s, asks: true);
+        s.Update(item.Id, null, null, "do that", byUser: false, starts: _ => new(BacklogAgents.Claude, null, null));
+        s.Update(item.Id, null, null, "do this", byUser: false, starts: _ => new(BacklogAgents.Agy, null, null));
 
         await s.TickAsync(CancellationToken.None);
 
-        Assert.Null(s.Store.Get(byAgent.Id)!.PermissionsSkipped);
-        Assert.True(s.Store.Get(byUser.Id)!.SkipPermissions);
+        var now = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Running, null, true), (now.State, now.PermissionsSkipped, now.AsksPermissions));
     }
 
     [Theory]
@@ -1361,10 +1359,10 @@ public sealed class BacklogServiceTests : IDisposable
     {
         var old = System.Text.Json.JsonSerializer.Serialize(new { Id = "bl_1", Project = "a", ProjectName = "A", Agent = "agy", Prompt = "do it", Title = "t" });
         var item = System.Text.Json.JsonSerializer.Deserialize<BacklogItem>(old)!;
-        Assert.Equal((null, null, false, null), (item.Model, item.Effort, item.SkipPermissions, item.PermissionsSkipped));
-        var source = System.Text.Json.JsonSerializer.Deserialize<BacklogSourceConfig>("""{"Id":"src_1","Kind":"fake","Project":"a","ProjectName":"A","Agent":"agy"}""")!;
+        Assert.Equal((null, null, false, null), (item.Model, item.Effort, item.AsksPermissions, item.PermissionsSkipped));
+        var source = System.Text.Json.JsonSerializer.Deserialize<BacklogSourceConfig>("""{"Id":"src_1","Kind":"fake","Project":"a","ProjectName":"A","Agent":"agy","SkipPermissions":false}""")!;
         Assert.Equal(("agy", null, null), source.StartFor(["helium"]));
-        Assert.False(source.SkipPermissions);
+        Assert.False(source.AsksPermissions); // stored when agy asked unless the user said otherwise
     }
 
     [Fact]

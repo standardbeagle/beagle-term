@@ -33,7 +33,7 @@ Where things live follows the tmux model and "core owns decisions":
 | host | Otherwise implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI accounts last until one refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
-| `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
+| `permissions` | Null, or `{skipped, text}` for an item of agy that is not told to ask (§5.3): whether it runs without permission questions, in words. Null too for one that started before there was such a word: it asks. `asksPermissions` is true for an item told to ask, for a move to another host. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
 | `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
@@ -392,17 +392,20 @@ says that its turn is over`.
 
 ### 5.3 agy without permission questions
 
-A source can be set to start agy with `--dangerously-skip-permissions`. It is off unless the user turns it on.
+Every item of agy, from a source or not, starts with `--dangerously-skip-permissions` in a worktree of its own (the user's
+decision of 2026-12-29; before, only a source's items did, once the user had turned it on).
 
-- **Only a window can turn it on** (`window-only`): an agent that could would free the next agents from being asked. `bctl` and
-  MCP show it and can turn it off. While it is on, only a window changes which tasks the source gives to agy (its agent and the
-  tags and agents of its rules), and an item whose task an agent rewrites is asked again.
-- **Taken back, it is taken back for all**: what the source imported before and has not started asks too.
-- Who can write the tracker's tasks decides what such an agent does. Turn it on for a tracker whose writers you trust.
 - **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
-  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client.
-- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user. The window says that
-  beside the choice.
+  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client. So does one that settles
+  a branch in that branch's own folder, which the daemon did not make for it.
+- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user, also outside it. The
+  window says that beside the choice.
+- **Whoever can write a task decides what such an agent does**: the writers of a connected tracker, and any agent that can add an
+  item, rewrite a waiting one or change a source.
+- **A source can have its agy ask** (`skipPermissions: false`, kept as `AsksPermissions`; the checkbox in the window,
+  `--ask-permissions` in `bctl`). It counts at once for what the source imported before and has not started. Anyone may turn it
+  on. Only a window ends it (`window-only`), and only a window removes such a source; one that an agent adds of the same kind in
+  that project asks too. It covers the source's items, not one an agent adds itself with the same task.
 - agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
   item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
 
@@ -441,6 +444,20 @@ What keeps a finished one open is on the item (`close.reason`), and every client
   nothing of the worktree.
 - The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
 
+### 5.5 Claude's trust in its worktree
+
+Claude Code asks whether it may trust a repository it has not seen, and has no option to say so for one session. Its documentation
+names the record: `projects["<path>"].hasTrustDialogAccepted` in `.claude.json`, of the account it starts on.
+
+- Before Claude starts in a worktree the daemon made for the item, the daemon sets that one value for that one folder
+  (`ClaudeWorktreeTrust`). The repository's main checkout is not trusted by it, and is asked about as before (tried with 2.1.358).
+- Running sessions write the same file. The daemon takes Claude's own lock (`.claude.json.lock`), reads the file under it and
+  replaces it whole. A file it does not understand, or whose lock stays held for 15 seconds, is left as it is: Claude asks.
+- **A question can remain.** Where the repository's own Claude settings allow tools or add folders beforehand, Claude wants the
+  main checkout trusted, whatever the worktree's record says. Only the user gives that. A project's `.mcp.json` servers are asked
+  about too, as in any folder.
+- Claude's permission questions are its own setting's, in a worktree as elsewhere.
+
 ## 6. Pause
 
 | State | Effect |
@@ -476,7 +493,8 @@ The backlog adds no second channel.
 - The row then shows what is asked, from `why`, and its button reads "Open its terminal". The button
   shows the terminal wherever it is: a terminal no desktop shows goes on the desktop in front.
 - The Inbox lists a waiting terminal that no desktop shows, so a backlog agent stopped at a start-up
-  question ("trust this folder") is raised there as well. The backlog never answers it.
+  question ("trust this folder") is raised there as well. The backlog never answers one; it only spares an agent the question
+  about the worktree made for it (§5.3, §5.5).
 
 ## 8. Source adapters: integrations (phase 2: the interface and worktrack built)
 
