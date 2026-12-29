@@ -265,4 +265,23 @@ public sealed class BacklogWaitRuleTests
         Assert.Null(Waits(new AgentProcessDetector.ProcTableReader(dir.Path).Walk()));
         Assert.Null(Waits(new AgentProcessDetector.ProcTableReader(dir.Path).Walk(), "the time it set itself"));
     }
+
+    /// <summary>Known at the first look: the helpers were seen idle by the daemon before, and what worked between its waits still does.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheNextDaemonGoesOnFromWhatWasSeen(bool loopWorks)
+    {
+        var table = Table(Command(20), P(21, 20, "sleep", "30"));
+        var before = Watch();
+        before.WaitsFor([("p", Terminal)], table, mayWait: true, null, T0);
+        if (loopWorks) table = [.. table.Select(p => p.Pid == 20 ? p with { CpuTicks = 100_000 } : p)];
+        Assert.Equal(loopWorks ? null : "a timer", before.WaitsFor([("p", Terminal)], table, mayWait: true, null, T0.AddSeconds(30)));
+
+        var handed = System.Text.Json.JsonSerializer.Deserialize<BacklogWaitWatch.Seen>(System.Text.Json.JsonSerializer.Serialize(before.Hand("p")));
+        var next = Watch();
+        next.TakeOver("p", handed);
+        Assert.Equal(loopWorks ? null : "a timer", next.WaitsFor([("p", Terminal)], table, mayWait: true, null, T0.AddSeconds(35)));
+        Assert.Null(Watch().WaitsFor([("p", Terminal)], table, mayWait: true, null, T0.AddSeconds(35)));
+    }
 }

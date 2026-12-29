@@ -224,7 +224,7 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// When output last arrived changes with every chunk and the next server learns it from the replay; when it last needed
-    /// input moves with every tick of a wait: neither is a reason to write.
+    /// input moves with every tick of a wait, what an agent at rest has used with every look: none is a reason to write.
     /// </summary>
     private static CrashNote WithoutOutputTime(CrashNote note) => note.Process is not { } p ? note
         : note with
@@ -237,6 +237,7 @@ public sealed partial class SessionServer
                     Arrow = activity.Arrow is { } arrow ? arrow with { OutputAt = null } : null,
                     Answer = activity.Answer is { } answer ? answer with { OutputAt = null } : null,
                 } : null,
+                Rest = p.Rest?.WithoutLooks(),
                 Turn = p.Turn is { } turn ? turn with { LastNeedsInputAt = null } : null,
                 PipeState = p.PipeState is { } pipe ? pipe with { LastOutputAt = null } : null,
             },

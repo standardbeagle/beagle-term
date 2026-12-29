@@ -188,6 +188,8 @@ internal sealed record HandedProcess
     public HandedProgramState? Program { get; init; }
     /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
     public HandedActivity? Activity { get; init; }
+    /// <summary>What the donor measured of its agent's rest (<see cref="HandedRest"/>); absent when nothing, and from an older donor.</summary>
+    public HandedRest? Rest { get; init; }
     /// <summary>
     /// What the activity tick kept about the terminal's turns (<see cref="HandedTurn"/>). Always written, so its absence
     /// means an older donor: the adopter then says the times are unknown instead of taking the upgrade's.
@@ -254,6 +256,19 @@ internal sealed record HandedShellResume
             ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? "-"} is not kept");
         return null;
     }
+}
+
+/// <summary>
+/// What the processes behind an agent had used of this host, and what it was seen to wait for. It takes two looks to tell a quiet
+/// agent, so without the donor's last one every agent that only waits took its slot again after an upgrade.
+/// The slot itself is in <c>backlog.db</c> (<see cref="Backlog.RestingAgent"/>).
+/// </summary>
+internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWaitWatch.Seen? Waits)
+{
+    /// <summary>Only since when it is quiet: every look moves the rest, and a look alone is no reason to write a crash note.</summary>
+    internal HandedRest WithoutLooks() => new(Quiet(Host), new(Quiet(Waits?.Beside), null, null, null));
+
+    private static Backlog.HostUse.Look? Quiet(Backlog.HostUse.Look? look) => look is null ? null : new(TimeSpan.Zero, default, look.QuietSince);
 }
 
 /// <summary>

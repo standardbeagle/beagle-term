@@ -69,6 +69,21 @@ public sealed class HostUseTests
     }
 
     [Fact]
+    public void The_next_daemon_goes_on_from_the_last_look()
+    {
+        _use.QuietSince("p", [1], _now);
+        Look(0.004);
+        var next = new HostUse { CpuOverride = _ => _cpu };
+        next.TakeOver("p", _use.Hand("p"));
+        _now = _now.AddSeconds(5);
+        Assert.Equal(T0, next.QuietSince("p", [1], _now));
+        _now = _now.AddSeconds(30);
+        _cpu += TimeSpan.FromSeconds(20); // it worked while they changed over
+        Assert.Null(next.QuietSince("p", [1], _now));
+        Assert.Null(next.Hand("q"));
+    }
+
+    [Fact]
     public void The_cpu_of_several_trees_counts_each_process_once_with_its_ended_children()
     {
         var host = new ProcessTreeProbe.HostSnapshot
