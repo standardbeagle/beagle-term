@@ -58,16 +58,21 @@ public sealed class BacklogSettingsTests : IDisposable
     [InlineData("leftover-after \"0\"")]
     [InlineData("leftover-after \"1000\"")]
     [InlineData("max-running 3")]
+    [InlineData("free-waits \"never\"")]
     [InlineData("max-running \"-1\"\nplans \"off\"")]
     public void AFileNobodyUnderstandsStartsNothingWithoutAPlan(string file)
     {
-        Assert.Equal(new BacklogSettings(true, 2), Read(file));
+        Assert.Equal(new BacklogSettings(true, 2) { FreeWaitsAtOnce = false }, Read(file));
         Assert.Contains(BacklogSettings.FileName, Assert.Single(_log));
     }
 
     [Fact]
     public void ABranchIsLeftOverAfterADayOrWhatTheFileSays() =>
         Assert.Equal((TimeSpan.FromHours(24), TimeSpan.FromHours(6)), (Read(null).LeftoverAfter, Read("leftover-after \"6\"").LeftoverAfter));
+
+    [Fact]
+    public void AnAgentThatOnlyWaitsFreesItsSlotAtOnce_UnlessTheFileSaysWhenQuiet() =>
+        Assert.Equal((true, true, false), (Read(null).FreeWaitsAtOnce, Read("free-waits \"at-once\"").FreeWaitsAtOnce, Read("free-waits \"when-quiet\"").FreeWaitsAtOnce));
 
     [Fact]
     public void AFolderThatIsNotThereIsNoSetting() =>

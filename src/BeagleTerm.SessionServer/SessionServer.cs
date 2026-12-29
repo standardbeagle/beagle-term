@@ -1708,7 +1708,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
-        allocations?.StartRestCheck(RestFactsOf, pid => _processHandler.TryGetLiveProcess(pid, out _));
+        allocations?.StartRestCheck(RestFactsOf, pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.OnlyWaits);
     }
 
     /// <summary>
@@ -1773,6 +1773,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();
+        // Read by every count of agents: the backlog's, the chat threads' and the one behind the capacity provider.
+        _processHandler.FreeWaitsAtOnce = () => settings.Now.FreeWaitsAtOnce;
         settings.Changed = () =>
         {
             FindPlanWriters();

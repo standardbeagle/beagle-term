@@ -78,6 +78,31 @@ public sealed class BacklogSlotRuleTests
         Assert.True(After(1, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
     }
 
+    [Fact]
+    public void An_agent_that_is_known_to_only_wait_frees_its_slot_at_once_also_within_its_turn()
+    {
+        var behind = After(0, Quiet with { QuietSince = null, OnlyWaitsFor = "a fleet run" });
+        Assert.Equal((true, false, false, "it waits for “suite”; its slot is free"), (behind.Free, behind.Finished, behind.MidTurn, behind.Text));
+        var inTurn = After(0, Done with { Activity = "working", TurnEnded = false, Subtasks = 1, OnlyWaitsFor = "a fleet run" });
+        Assert.Equal((true, false, true, "it waits for a fleet run; its slot is free"), (inTurn.Free, inTurn.Finished, inTurn.MidTurn, inTurn.Text));
+        Assert.True(After(0, Done with { WakeUps = 1, OnlyWaitsFor = "the time it set itself" }).Free);
+        Assert.True(After(0, Done with { Children = 1, Behind = true, OnlyWaitsFor = "a tman run" }).Free);
+
+        // It goes on: it counts from that look, whatever the count is. And a job that turns out to be work here is judged by the older rule.
+        Assert.Null(BacklogSlot.Next(inTurn, Done with { Activity = "working" }, T0.AddSeconds(5), TimeSpan.FromMinutes(2)));
+        Assert.False(BacklogSlot.Next(behind, Quiet with { QuietSince = null }, T0.AddSeconds(5), TimeSpan.FromMinutes(2))!.Free);
+    }
+
+    [Fact]
+    public void A_working_helper_a_restart_or_a_question_outweighs_a_known_wait()
+    {
+        var waits = Quiet with { OnlyWaitsFor = "a fleet run" };
+        Assert.False(After(12 * 60, waits with { Helpers = true }).Free);
+        Assert.False(After(12 * 60, waits with { AutoContinue = true }).Free);
+        var asked = Done with { Asked = true, Behind = true, OnlyWaitsFor = "a fleet run" };
+        Assert.Equal((false, true), (After(14.9, asked).Free, After(15, asked).Free));
+    }
+
     public static TheoryData<string> Keeps => ["busy", "quiet for half a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
 
     [Theory]
