@@ -31,6 +31,7 @@ internal sealed partial class BacklogRpcHandler
                 summary = p.Summary,
                 touches = p.Touches.Take(MaxWirePaths).ToArray(),
                 touchesTotal = p.Touches.Count,
+                changesNothing = p.ChangesNothing,
                 reliesOn = p.ReliesOn.Take(MaxWirePaths).ToArray(),
                 reliesOnTotal = p.ReliesOn.Count,
                 changedSince = changed.Take(MaxWirePaths).ToArray(),

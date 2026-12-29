@@ -106,8 +106,9 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         "Find out which files and folders the work will change, and which ones it relies on without changing them. " +
         "Name files where you can and folders only where the work really spreads over them: other agents work beside this one, and two pieces that name the same path must wait for each other. " +
         "Answer with one JSON object and nothing else: " +
-        "{\"summary\":text,\"touches\":[path],\"reliesOn\":[path],\"testedBy\":text,\"needs\":{\"cores\":number|null,\"memMb\":number|null,\"kind\":\"linux\"|\"windows\"|null},\"dependsOn\":[id],\"size\":\"s\"|\"m\"|\"l\"|\"xl\",\"refactorFirst\":{\"what\":text,\"serves\":[id]}|null,\"questions\":[text]}. " +
+        "{\"summary\":text,\"touches\":[path],\"changesNothing\":true|false,\"reliesOn\":[path],\"testedBy\":text,\"needs\":{\"cores\":number|null,\"memMb\":number|null,\"kind\":\"linux\"|\"windows\"|null},\"dependsOn\":[id],\"size\":\"s\"|\"m\"|\"l\"|\"xl\",\"refactorFirst\":{\"what\":text,\"serves\":[id]}|null,\"questions\":[text]}. " +
         "Paths are relative to the repository's root, without wildcards. The summary says in a few plain sentences what will change and how. " +
+        "changesNothing is true only for work that leaves every file of the repository as it is, such as a report kept elsewhere; touches is then empty. " +
         "dependsOn names other items, by the ids you are given, whose work must be on main first. " +
         "Work that spreads over several areas is l or xl. Such work begins with refactoring, as a pull request of its own that changes no behaviour and leaves the existing tests as they are: " +
         "refactorFirst says what, and by their ids which of the items it serves, this one included. Choose the smallest change of concepts, and only what an item you were given needs. " +
@@ -209,7 +210,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
             if (o.TryGetProperty("refactorFirst", out var r) && r.ValueKind == JsonValueKind.Object) first = BacklogOverview.ReadRefactoring(r);
             return (new WorkPlan
             {
-                Revision = 0, Summary = Text("summary") ?? "", Touches = List("touches"), ReliesOn = List("reliesOn"), TestedBy = Text("testedBy"), Needs = needs,
+                Revision = 0, Summary = Text("summary") ?? "", Touches = List("touches"), ChangesNothing = o.TryGetProperty("changesNothing", out var nothing) && nothing.ValueKind == JsonValueKind.True, ReliesOn = List("reliesOn"), TestedBy = Text("testedBy"), Needs = needs,
                 DependsOn = List("dependsOn"), Size = Text("size"), RefactorFirst = first, Questions = List("questions"), CheckedCommit = commit, CheckedAt = now, WrittenBy = by, WrittenAt = now,
             }, null);
         }

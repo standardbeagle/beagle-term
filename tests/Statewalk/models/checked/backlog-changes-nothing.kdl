@@ -1,0 +1,81 @@
+// Checked only: a backlog item whose plan says that it changes nothing in the repository (WorkPlan.ChangesNothing,
+// docs/design/backlog/READY.md). It waits for nobody's files and nobody waits for it, so it may start beside any item.
+//
+// Its plan may be wrong. The daemon looks at what an agent really changed, whatever its plan says: from the moment it has seen a changed file,
+// the item holds that file like any other, until its work is on main. An item that had started before that can't be called back: both
+// work, each in its own copy ("Beside"). What has changed and was not seen yet stands for a moment ("Wrote"), as with every item that
+// changes files its plan did not name.
+//
+// Safety: nothing starts on a file that such an item was seen to change (`what-it-changed-is-held`).
+// The variant leaves the protection out: the plan's word is taken, and what was changed is not counted (`word-taken`).
+// Checked only: BacklogReadinessTests and BacklogMainTests drive the same cases against the rule and git.
+model "backlog-changes-nothing"
+fixture "a-report-and-an-item-that-changes-files"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "host" role="host"
+
+machine "Report" {
+    state "Entered" initial=#true terminal=#true observe="its plan says that it changes nothing"
+    state "Running" terminal=#true observe="its agent works and has changed no file"
+    state "Wrote" observe="its agent has changed a file of the other item, and the daemon has not seen it"
+    state "Holds" terminal=#true observe="the daemon has seen the change: the item holds that file"
+    state "Beside" terminal=#true observe="seen after the other item had started: both work, each in its own copy"
+    state "Over" terminal=#true observe="its agent is done, and what it did is on main, or it did nothing"
+    instance "r"
+
+    action "start" description="whatever else runs" {
+        move from="Entered" to="Running"
+        roles "daemon"
+    }
+    action "write" environment=#true description="its agent changes a file after all" {
+        move from="Running" to="Wrote"
+        roles "agent"
+    }
+    action "see-it" description="the daemon looks at its copy" {
+        move from="Wrote" to="Holds"
+        roles "daemon"
+        requires "not (o is Working)" bound=#true
+    }
+    action "see-it-too-late" description="the same, after the other item has started" {
+        move from="Wrote" to="Beside"
+        roles "daemon"
+        requires "o is Working" bound=#true
+    }
+    action "end" environment=#true description="its agent ends with nothing changed: there is nothing to land" {
+        move from="Running" to="Over"
+        roles "agent"
+    }
+    action "land" environment=#true description="what it changed lands, or is given up" {
+        move from="Holds" to="Over"
+        roles "host"
+    }
+    action "land-beside" environment=#true description="the same, beside the other item" {
+        move from="Beside" to="Over"
+        roles "host"
+    }
+}
+
+machine "Other" {
+    state "Waits" initial=#true terminal=#true observe="an item that changes the file"
+    state "Working" observe="its agent works, or its work has not landed"
+    state "Landed" terminal=#true observe="its work is on main, or was given up"
+    instance "o"
+
+    action "start-other" description="the report is in nobody's way, unless it was seen to change the file" {
+        move from="Waits" to="Working"
+        roles "daemon"
+        requires "not (r is Holds)" bound=#true
+    }
+    action "land-other" environment=#true description="its work lands, or is given up" {
+        move from="Working" to="Landed"
+        roles "host"
+    }
+}
+
+invariant "what-it-changed-is-held" "r is Holds => not (o is Working)"
+
+variant "word-taken" expect="what-it-changed-is-held" description="the plan's word is taken, whatever its agent changed" {
+    change "Other.start-other" "requires" from="not (r is Holds)" to="o is Waits"
+}

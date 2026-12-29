@@ -64,6 +64,14 @@ func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
 	}
 }
 
+func TestBacklogShowSaysThatNothingChanges(t *testing.T) {
+	list := strings.Replace(readyListJSON, `"touches":["src/login"]`, `"touches":[],"changesNothing":true`, 1)
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	if code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a"); code != 0 || !strings.Contains(out, "Changes: nothing in the repository\n") {
+		t.Errorf("exit %d, %q", code, out)
+	}
+}
+
 func TestBacklogPlansProposesDocumentsToShare(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true,` +
 		`"proposedShared":[{"path":"v2/DESIGN.md","merge":"Keep both changes.","changes":36,"days":7}]}}`}}}
