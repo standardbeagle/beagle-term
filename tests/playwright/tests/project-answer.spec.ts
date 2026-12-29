@@ -16,7 +16,13 @@ import { resetAppState, closeDockedProcesses, isWindows } from '../fixtures/inde
 
 const FAKE = resolve(__dirname, '../fixtures/fake-claude-menu.js');
 
+interface Unplaced { processId: string; sessionManagerId: string }
+let started: Unplaced | undefined;
+
 test.afterEach(async ({ localPage }) => {
+  // On no desktop, so no reset ends it; while it runs, Windows keeps the folder it stands in.
+  if (started) await end(localPage, started);
+  started = undefined;
   await localPage.emulateMedia({ colorScheme: null });
   // An open page covers everything the reset has to click.
   const close = localPage.getByTestId('plan-frame').getByRole('button', { name: 'Close', exact: true });
@@ -35,7 +41,7 @@ function makeFake(dir: string): string {
 }
 
 /** Starts it in `cwd` on no desktop, as the backlog starts an agent. */
-async function spawnUnplaced(page: Page, command: string, cwd: string): Promise<string> {
+async function spawnUnplaced(page: Page, command: string, cwd: string): Promise<Unplaced> {
   return page.evaluate(async ({ command, cwd }) => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
       desktopStore: { activeDesktop: { processes: Array<{ sessionManagerId?: string }> } | null };
@@ -47,8 +53,15 @@ async function spawnUnplaced(page: Page, command: string, cwd: string): Promise<
     if (!sessionManagerId) throw new Error('no session manager on the active desktop');
     const spawned = await request('process:spawn', { sessionManagerId, command, args: [], cwd, cols: 100, rows: 30, usePty: true },
       { resultTypes: ['process:spawned'], timeoutMs: 30_000 });
-    return String(spawned.processId ?? spawned.sessionId);
+    return { processId: String(spawned.processId ?? spawned.sessionId), sessionManagerId };
   }, { command, cwd });
+}
+
+async function end(page: Page, unplaced: Unplaced): Promise<void> {
+  await page.evaluate(async (unplaced) => {
+    const { send } = (await import('/src/lib/stores/messages.ts' as string)) as { send(type: string, payload: unknown): void };
+    send('process:kill', unplaced);
+  }, unplaced);
 }
 
 async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
@@ -65,7 +78,8 @@ test('the page offers the menu’s own choices, sends the pressed one, and nothi
   execFileSync('git', ['init', '-q', repo]);
   const dir = tempDir.file('bin');
   const heard = () => (existsSync(join(dir, 'heard.txt')) ? readFileSync(join(dir, 'heard.txt'), 'utf8').trim().split('\n') : []);
-  const pid = await spawnUnplaced(page, makeFake(dir), repo);
+  started = await spawnUnplaced(page, makeFake(dir), repo);
+  const pid = started.processId;
 
   await page.getByRole('tab', { name: /^Projects/ }).click();
   const line = page.locator('[data-testid="dock-project-line"]').filter({ hasText: repo.split(/[\\/]/).pop()! }).first();

@@ -22,9 +22,9 @@ describe('bufferText', () => {
 let root: HTMLElement | null = null;
 afterEach(() => { root?.remove(); root = null; });
 
-function block(id: string, command: string, body: string): string {
+function block(id: string, command: string, body: string, card = ''): string {
   return `<div data-execution-id="${id}">
-    <div data-block-header><button class="collapse-toggle">▾</button><span class="prompt">$</span><span class="command">${command}</span><span class="badge">✓</span><button>Fullscreen</button></div>
+    <div data-block-header><button class="collapse-toggle">▾</button><span class="prompt">$</span><span class="command"><span class="command-text">${command}</span> ${card}</span><span class="badge">✓</span><button>Fullscreen</button></div>
     <div class="content">${body}</div></div>`;
 }
 
@@ -57,6 +57,14 @@ describe('composeBlockCopy', () => {
       '$ acmectl approve anthropic --ttl 5h\ngranted anthropic\nvars: ANTHROPIC_API_KEY\n' +
       '$ acmectl approve runpod --ttl 5h\nvars: RUNPOD_API_KEY',
     );
+  });
+
+  it('leaves out the help card open on a command', () => {
+    const el = mountBlocks(
+      block('a', 'echo hi', '<pre>hi</pre>', '<div class="help-card">Reading help…</div>') + block('b', 'pwd', '<pre>/home</pre>'),
+    );
+    const blocks = el.querySelectorAll('[data-execution-id]');
+    expect(composeBlockCopy(rangeOver(blocks[0], blocks[1]), el)).toBe('$ echo hi\nhi\n$ pwd\n/home');
   });
 
   it('takes the selected part of plain output at the edges of the selection', () => {

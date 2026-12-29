@@ -9,7 +9,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { reachPage } from './browser-open';
 import { notificationStore } from './notifications.svelte';
-import { getOverlayManager } from './overlay-manager.svelte';
+import { windowOverlayManager } from './overlay-manager.svelte';
 import { serveStore, SERVE_LISTEN_WAIT_MS, type ServeDetection } from './serve.svelte';
 import { createServedHtml } from './served-html';
 import { servedPageLinks } from './served-page-links.svelte';
@@ -17,8 +17,8 @@ import { servedPageLinks } from './served-page-links.svelte';
 servedPageLinks.configure({
   killTile: (desktopId, tileId) => desktopStore.killProcess(desktopId, tileId),
   viewSource: (link) => {
-    const overlays = getOverlayManager();
-    overlays.openEditor(overlays.getOrCreateOverlay(link.desktopId), link.path, { ownerProcessId: link.owner });
+    const overlays = windowOverlayManager();
+    overlays?.openEditor(overlays.getOrCreateOverlay(link.desktopId), link.path, { ownerProcessId: link.owner });
   }
 });
 
