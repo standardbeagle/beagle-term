@@ -387,15 +387,19 @@ internal sealed partial class BacklogService
     private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
     {
         // Before a copy is made and the planner asked: without what the task says to read first, a plan would be a guess.
-        var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item));
+        var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item), item.Files);
         if (named.MissingFirst.Count > 0) return (PlanNamedFiles.Problem(named.MissingFirst), null);
+        PlanPictures? copied;
+        try { copied = await PlanPictures.CopyAsync(named.Pictures, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ("The attached pictures can't be read on this host", null); }
+        using var pictures = copied;
         PlanUse? used = null;
         var said = await InCopyAsync(item, async (folder, main) =>
         {
             var shared = SharedIn(RepositoryOf(item));
             var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
             begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named), folder, main.Head!, ct).ConfigureAwait(false);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named, pictures), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";

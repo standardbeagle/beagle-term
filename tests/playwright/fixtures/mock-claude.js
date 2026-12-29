@@ -72,6 +72,9 @@ const interactive = !process.argv.includes('--input-format') && !process.argv.in
   && !process.argv.includes('-p') && process.stdin.isTTY;
 if (interactive) {
   process.stdout.write(`Mock Claude interactive, conversation ${sessionId}${resumedId ? ' (resumed)' : ''}\r\n> `);
+  // A backlog item starts with its task as the last argument. Of that, only the lines that name its files.
+  const task = process.argv[process.argv.length - 1];
+  for (const file of task.split('\n').filter((l) => l.startsWith('- /') && task.includes('Attached files:'))) process.stdout.write(`Got file: ${file}\r\n> `);
   let line = '';
   process.stdin.setRawMode && process.stdin.setRawMode(false);
   process.stdin.setEncoding('utf8');

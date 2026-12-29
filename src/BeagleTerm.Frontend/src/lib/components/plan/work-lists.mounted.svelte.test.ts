@@ -130,7 +130,7 @@ async function choose(el: HTMLSelectElement, value: string) {
 }
 
 beforeEach(() => {
-  mockSend.mockClear();
+  mockSend.mockReset();
   openTerminalOf.mockClear();
   backlogStore.reset();
   projectRegistry.reset();
@@ -148,6 +148,7 @@ afterEach(async () => {
   for (const m of mounted.splice(0)) await unmount(m);
   addWork.close();
   addWork.prompt = '';
+  addWork.files.clear();
   workActs.reset();
   planView.close();
   planAccess.reset();
@@ -159,14 +160,14 @@ afterEach(async () => {
 });
 
 /** A second host with the same project. */
-async function secondHost(id = 'sm2', key = 'me@box:22') {
+async function secondHost(id = 'sm2', key = 'me@box:22', over: Record<string, unknown> = {}) {
   sessionManagerStore.adoptSessionManager({
     id, connectionKind: 'ssh', connectionKey: key, connectionUri: `workspace://${key}`, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
   } as never);
   projectRegistry.changed({ sessionManagerId: id, project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
   const listed = backlogStore.refresh(id);
   await settle();
-  await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
+  await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true, ...over });
   await listed;
   await settle();
 }
@@ -929,7 +930,7 @@ describe('adding work', () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });
     await click(field('submit'));
-    expect(words(field('error'))).toBe('Write what the agent should do.');
+    expect(words(field('error'))).toBe('Write what the agent should do, or attach files that say it.');
     expect(sent('backlog:add')).toEqual([]);
     await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
     field('prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
@@ -978,8 +979,135 @@ describe('adding work', () => {
     expect([addWork.prompt, addWork.error]).toEqual(['Fix it', '“Fix it” was not added: The backlog is full']);
   });
 
+  /** The host takes every upload at once. */
+  function takeUploads() {
+    let ids = 0;
+    mockSend.mockImplementation((type: string, payload: Record<string, unknown>) => {
+      if (!type.startsWith('files:upload')) return;
+      const value = type === 'files:uploadBegin' ? { uploadId: `u${++ids}`, forAnswer: true } : type === 'files:uploadEnd' ? { path: `/h/${payload.uploadId}`, bytes: 2 } : {};
+      queueMicrotask(() => emit(`${type}:result`, { correlationId: payload.correlationId, ...value }));
+    });
+  }
+  async function attach(name: string) {
+    const input = one<HTMLInputElement>('question-attach-input')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['ab'], name)] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  }
+  const states = () => [...document.querySelectorAll<HTMLElement>('[data-testid="chat-attachment"]')].map((e) => e.dataset.state);
+  const arrived = (n: number) => vi.waitFor(async () => { await settle(); expect(states()).toEqual(Array(n).fill('complete')); });
+
+  it('adds files alone, which are the work, by the ids of their uploads', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('shot.png');
+    await arrived(1);
+    expect(sent('files:uploadBegin').at(-1)).toMatchObject({ sessionManagerId: 'sm1', name: 'shot.png', for: 'backlog:add' });
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ project: APP, files: [{ uploadId: 'u1' }] });
+    await answer('backlog:add', { item: wire('new') });
+    expect([addWork.isOpen, addWork.files.items.length]).toEqual([false, 0]);
+    expect(sent('files:uploadAbort')).toEqual([]);
+  });
+
+  it('keeps files when it is closed or refused, and sends them to another host once that is chosen', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await secondHost('sm2', 'me@box:22', { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('a.txt');
+    await arrived(1);
+    addWork.close();
+    addWork.open();
+    expect(addWork.files.items.map((i) => i.name)).toEqual(['a.txt']);
+    addWork.choose({ hostKey: 'me@box:22', project: APP });
+    await arrived(1);
+    expect(sent('files:uploadAbort').at(-1)).toMatchObject({ sessionManagerId: 'sm1', uploadId: 'u1' });
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ sessionManagerId: 'sm2', files: [{ uploadId: 'u2' }] });
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await settle();
+    expect(addWork.files.uploads()).toEqual(['u2']);
+  });
+
+  it('gives no upload up while the item that names it is being added, whatever is chosen meanwhile', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await secondHost('sm2', 'me@box:22', { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('a.txt');
+    await arrived(1);
+    await click(field('submit'));
+    addWork.choose({ hostKey: 'me@box:22', project: APP });
+    await settle();
+    expect(sent('files:uploadAbort')).toEqual([]);
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await arrived(1);
+    expect(sent('files:uploadAbort').at(-1)).toMatchObject({ sessionManagerId: 'sm1', uploadId: 'u1' });
+    expect(sent('files:uploadBegin').at(-1)).toMatchObject({ sessionManagerId: 'sm2' });
+  });
+
+  it('keeps a file that came while the item was being added, and says that it did not go', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('a.txt');
+    await arrived(1);
+    await click(field('submit'));
+    addWork.files.add([new File(['ab'], 'b.txt')]);
+    await answer('backlog:add', { item: wire('n1') });
+    expect(addWork.isOpen).toBe(true);
+    expect(addWork.files.items.map((i) => i.name)).toEqual(['b.txt']);
+    expect(words(one('add-work-told'))).toContain('What the form says now was not.');
+  });
+
+  it('waits for a file on its way, and says so', async () => {
+    await seed([], { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await type(field<HTMLTextAreaElement>('prompt'), 'Look');
+    await attach('a.txt');
+    await click(field('submit'));
+    expect(sent('backlog:add')).toEqual([]);
+    expect(words(one('chat-attachment-note'))).toBe('Waiting for a file to arrive.');
+  });
+
+  it('offers no files where they would be lost, and adds nothing without those that are there', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await secondHost();
+    await open({ hostKey: 'me@box:22', project: APP });
+    expect(one('question-attach')).toBeNull();
+    addWork.choose({ hostKey: 'local', project: APP });
+    await settle();
+    await attach('a.txt');
+    await arrived(1);
+    addWork.choose({ hostKey: 'me@box:22', project: APP });
+    await arrived(1);
+    await click(field('submit'));
+    expect(sent('backlog:add')).toEqual([]);
+    expect(words(field('error'))).toContain('is older and takes no files with work');
+  });
+
+  it('attaches nothing from a device that may not send files', async () => {
+    await seed([], { takesFiles: true });
+    planAccess.ofDevice(true, true);
+    await open({ hostKey: 'local', project: APP });
+    expect(one('question-attach')).toBeNull();
+    planAccess.ofDevice(true, true, true);
+    await settle();
+    expect(one('question-attach')).not.toBeNull();
+  });
+
+  it('shows what is attached with the item', async () => {
+    await seed([entered('e1', 'no-plan', 'No plan yet', {}, { files: [{ name: 'shot.png', path: '/h/shot.png', bytes: 2048 }] })]);
+    await render();
+    await click(titleOf('e1'));
+    expect(words(one('work-files'))).toMatch(/^shot\.png 2/);
+  });
+
   it('has no fault a screen reader would meet', async () => {
-    await seed([]);
+    await seed([], { takesFiles: true });
     await open({ hostKey: 'local', project: APP });
     const r = await axe.run(one('add-work')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
     expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);

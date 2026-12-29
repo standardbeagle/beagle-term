@@ -282,3 +282,18 @@ describe('sources', () => {
       .toEqual([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: '' }] }]);
   });
 });
+
+describe('files of an item', () => {
+  it('are read by name and size, and an item without any has no list', () => {
+    const wire = { id: 'bl_1', project: 'p' };
+    expect(parseBacklogItem({ ...wire, files: [{ name: 'a.png', path: '/h/a.png', bytes: 3 }, { bytes: 1 }, null] })?.files).toEqual([{ name: 'a.png', bytes: 3 }]);
+    expect(parseBacklogItem({ ...wire, files: [] })).not.toHaveProperty('files');
+  });
+
+  it('are taken by a host until its list says otherwise', () => {
+    const newer = parseBacklogHostState({ takesFiles: true });
+    expect(newer.takesFiles).toBe(true);
+    expect(parseBacklogHostState({ running: 1 }, newer).takesFiles).toBe(true);
+    expect(parseBacklogHostState({ takesFiles: false }, newer).takesFiles).toBeUndefined();
+  });
+});

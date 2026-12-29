@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The files that go with an answer: the list and the button that adds some. Pasting and dropping belong to the card around it
+   * The files that go with an answer, or with new work: the list and the button that adds some. Pasting and dropping belong to the card around it
    * (`file-intake.svelte.ts`), which says here when files are being dragged over it.
    */
   import type { ChatAttachments } from '$lib/stores/chat-attachments.svelte';
@@ -13,8 +13,10 @@
     dropping?: boolean;
     /** On the phone: a thumb's size, and nothing about pasting or dropping. */
     touch?: boolean;
+    /** What a drop here attaches them to. */
+    to?: string;
   }
-  let { files, disabled = false, dropping = false, touch = false }: Props = $props();
+  let { files, disabled = false, dropping = false, touch = false, to = 'your answer' }: Props = $props();
 
   let picker: HTMLInputElement;
 </script>
@@ -25,10 +27,10 @@
       <p class="asked" data-testid="question-files-asked">Asks for a file{files.kinds.length ? `: ${kindWords(files.kinds)}` : ''}</p>
     {/if}
     <ChatAttachmentList attachments={files} />
-    <input bind:this={picker} type="file" multiple hidden accept={files.kinds?.join(',') || undefined} data-testid="question-attach-input"
+    <input bind:this={picker} type="file" multiple hidden aria-label="Attach files" accept={files.kinds?.join(',') || undefined} data-testid="question-attach-input"
       onchange={() => { files.add([...(picker.files ?? [])]); picker.value = ''; }} />
     <button type="button" class="attach" data-testid="question-attach" title={touch ? undefined : 'Attach files, or paste or drop them here'}
-      onclick={() => picker.click()}>{dropping ? 'Drop to attach to your answer' : 'Attach files'}</button>
+      onclick={() => picker.click()}>{dropping ? `Drop to attach to ${to}` : 'Attach files'}</button>
   </fieldset>
 </div>
 

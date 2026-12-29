@@ -71,6 +71,9 @@ export interface BacklogClose {
   text: string;
 }
 
+/** A file attached to an item. Where it lies is its host's matter. */
+export interface BacklogFile { name: string; bytes: number }
+
 export interface BacklogItem {
   id: string;
   /** The daemon's project key (`origin:…`, `repo:…`, `folder:…`). */
@@ -80,6 +83,8 @@ export interface BacklogItem {
   agent: BacklogAgent | string | null;
   /** No host was chosen: it waits here until a connected host takes it. */
   unassignedHost: boolean;
+  /** Absent: none. */
+  files?: BacklogFile[];
   model: string | null;
   effort: string | null;
   /** The daemon's words on an agent that is to run without permission questions. Null: it asks as ever. */
@@ -234,6 +239,8 @@ export interface BacklogHostState {
   agents?: BacklogAgentTakes[];
   /** It keeps items that no agent or no host was chosen for. Absent: an older daemon, which would start those on Claude, there. */
   takesUnassigned?: boolean;
+  /** Files can be attached to an item. Absent: an older daemon, which would add it without them. */
+  takesFiles?: boolean;
   /** What the host does about plans. Absent: it starts items without one. */
   plans?: BacklogPlans;
   /** The projects with work that is not on main. Absent: a daemon that does not follow branches. */
@@ -280,6 +287,11 @@ function parseClose(raw: unknown): BacklogClose | null {
 }
 
 /** A wire item made safe to hold, or null when it is not one. */
+function parseFiles(raw: unknown): { files?: BacklogFile[] } {
+  const files = (Array.isArray(raw) ? raw : []).flatMap((f) => (str(f?.name) ? [{ name: str(f.name)!, bytes: num(f.bytes, 0) }] : []));
+  return files.length ? { files } : {};
+}
+
 export function parseBacklogItem(raw: unknown): BacklogItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -297,6 +309,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     // Every daemon that cannot leave it open names one.
     agent: str(r.agent),
     unassignedHost: r.unassignedHost === true,
+    ...parseFiles(r.files),
     permissionsText: str((r.permissions as { text?: unknown } | null | undefined)?.text),
     prompt,
     title: str(r.title) ?? (prompt.split('\n')[0].slice(0, 60) || id),
@@ -535,6 +548,8 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   const agents = parseAgents(r.agents) ?? prior?.agents;
   const takesUnassigned = r.takesUnassigned === true || prior?.takesUnassigned;
+  // Said with every list: the session server behind a connection can be replaced by an older one.
+  const takesFiles = typeof r.takesFiles === 'boolean' ? r.takesFiles : prior?.takesFiles;
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
   const limitOpen = typeof r.limitSet === 'boolean' ? !r.limitSet : prior?.limitOpen;
   const branches = parseBranchCounts(r.branches) ?? prior?.branches;
@@ -552,6 +567,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     ...(choices ? { choices } : {}),
     ...(agents ? { agents } : {}),
     ...(takesUnassigned ? { takesUnassigned } : {}),
+    ...(takesFiles ? { takesFiles } : {}),
     ...(plans ? { plans } : {}),
     ...(branches ? { branches } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))

@@ -1742,6 +1742,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             owner: Backlog.BacklogOwner.ThisProcess())
         {
             SettingsFile = settings,
+            Files = new Backlog.BacklogFiles(Path.Combine(dir, "backlog-files")),
             Main = main,
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
@@ -1812,6 +1813,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,
+            Uploads = _capabilities.Paste,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
@@ -1945,6 +1947,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _ = _projectHandler.Registry.ReviewIfDue();
         // Not while a terminal may still come from another daemon: every file would be held and marked, after each upgrade again.
         if (KnowsWhatRuns) _capabilities.Paste.SweepFiles();
+        _backlogHandler.Service.SweepFiles();
     }
 
     /// <summary>
