@@ -30,7 +30,7 @@ public sealed class BacklogRpcTests : IDisposable
         _projects.Record("/w/bt", Repo("/w/bt", "github.com/acme/beagle-term"), opened: false);
         _projects.Record("/w/one/app", Repo("/w/one/app", "github.com/acme/app"), opened: false);
         _projects.Record("/w/two/app", Repo("/w/two/app", "github.com/jdoe/app"), opened: false);
-        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false };
+        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true };
         _handler = new BacklogRpcHandler(service, _projects);
     }
 
@@ -218,7 +218,7 @@ public sealed class BacklogRpcTests : IDisposable
             cmd.CommandText = "PRAGMA user_version = 99";
             cmd.ExecuteNonQuery();
         }
-        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false };
+        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true };
         var handler = new BacklogRpcHandler(service, _projects);
         var peer = NewPeer();
         foreach (var (method, args) in new (string, object)[]
@@ -439,7 +439,7 @@ public sealed class BacklogRpcTests : IDisposable
     public async Task The_limit_is_kept_in_the_hosts_file_and_a_mistake_there_is_not_written_over()
     {
         var file = BacklogSettings.In(_root, _ => null, _ => { });
-        using var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, SettingsFile = file };
+        using var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, SettingsFile = file, HasAgent = _ => true };
         file.Changed = () => service.Configure(file.Now);
         var handler = new BacklogRpcHandler(service, _projects);
         var peer = NewPeer();
