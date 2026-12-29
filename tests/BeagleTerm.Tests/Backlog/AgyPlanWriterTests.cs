@@ -45,7 +45,7 @@ public sealed class AgyPlanWriterTests : IDisposable
     }
 
     private Task<PlanAnswer> Ask(AgyPlanWriter writer, string? copy = null) =>
-        writer.WriteAsync(new PlanRequest(Item, [], SharedFiles.For([])), copy ?? _copy, Head, CancellationToken.None);
+        writer.WriteAsync(new PlanRequest(Item, [], SharedFiles.For([]), new PlanNamedFiles([new("~/BRIEF.md", "the brief", false)], [], [], [])), copy ?? _copy, Head, CancellationToken.None);
 
     private string Seen(string file) => File.ReadAllText(Path.Combine(_seen, file));
 
@@ -65,6 +65,7 @@ public sealed class AgyPlanWriterTests : IDisposable
         Assert.Equal(new PlanUse(1, 2.5, 1, 3, 2, null), answer.Use);
         Assert.Equal("src/a.cs\n", Seen("files.txt"));
         Assert.Contains("the secret plan", Seen("question.txt"));
+        Assert.Contains("the brief", Seen("question.txt"));
         var agent = Seen(AgyPlanWriter.AgentName + ".md");
         Assert.StartsWith("---\nname: beagle-planner\n", agent);
         Assert.Contains("\ntools: [read_file]\nexcludeDefaultComponents: true\ninheritCustomizations: false\n---\n", agent);
