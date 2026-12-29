@@ -82,7 +82,7 @@ internal sealed class TestRemoteHolder : IAsyncDisposable
         // With no terminal and no session server it ends by itself, also when none ever came.
         _awaited.Served = true;
         (Target.Hold, Target.Broken) = (null, false);
-        foreach (var id in Target.Terminals.Keys.ToList()) await Target.KillAsync(id, CancellationToken.None);
+        foreach (var id in Target.Ids) await Target.KillAsync(id, CancellationToken.None);
         if (_running.IsValueCreated && await ConnectWhileItRunsAsync() is { } last)
             await using (last)
             {

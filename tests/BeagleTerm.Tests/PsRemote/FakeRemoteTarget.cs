@@ -48,6 +48,8 @@ internal sealed class FakeRemoteTarget : IRemoteTarget
     public bool IsOpen => !Broken;
 
     public Terminal Only { get { lock (_lock) return Terminals.Values.Single(); } }
+    /// <summary>The terminals there are now; a server that shuts down may forget one meanwhile.</summary>
+    public string[] Ids { get { lock (_lock) return [.. Terminals.Keys]; } }
 
     public Task<RemoteTargetInfo> OpenAsync(CancellationToken ct)
     {
