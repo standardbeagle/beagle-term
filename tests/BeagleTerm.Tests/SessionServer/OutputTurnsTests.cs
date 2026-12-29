@@ -1,9 +1,10 @@
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
-namespace BeagleTerm.Tests.SessionServer;
+namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>A terminal that waits for its turn (<see cref="OutputTurns"/>) holds up neither its own end nor the next window.</summary>
 public class OutputTurnsTests
