@@ -27,8 +27,12 @@
  * `view().pieces`.
  */
 
-/** Not shown by the program this long: the user is told. */
+/** Not shown by the program this long: the user is told. On a link that always takes long, later ({@link MAX_SHOW_MS}). */
 export const SHOW_MS = 250;
+/** However slow the link is, the user is told by then. */
+export const MAX_SHOW_MS = 1_000;
+/** So many answers are looked at for what the link takes when nothing holds it up: the quickest of them. */
+const ANSWERS_KEPT = 8;
 /** Shown at least this long after the last key was answered, so a link that comes and goes does not flicker. */
 export const LINGER_MS = 400;
 /** Not shown this long: what is typed next stays here, where it can still be taken back. */
@@ -218,6 +222,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let wasAway = false;
   let meantFor: string | null = null;
   let late = false;
+  /** How long the last answers took. */
+  let took: number[] = [];
+  /** Twice what the link takes anyway: a far host is not late with every key. */
+  const lateAfter = () => (took.length ? Math.min(MAX_SHOW_MS, Math.max(SHOW_MS, 2 * Math.min(...took))) : SHOW_MS);
   let lingerUntil = 0;
 
   function put(pieces: Piece[], guard: string | null): boolean {
@@ -321,6 +329,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     }
     numbered = true;
     if (answer.run !== run) return;
+    const it = sent.find((s) => s.seq === answer.through);
+    if (it && !it.again) took = [...took, deps.now() - it.sentAt].slice(-ANSWERS_KEPT);
     arrived(answer.through);
     stands(answer);
     if (!linkUp || goAgain()) pump();
@@ -624,13 +634,16 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (!may) for (const p of asItWas) p.asked = false;
   }
 
+  /** What a letter typed now would show, as far as that is known: `unknown` too while a key that acts has not been answered. */
+  const nextShows = (): Shows => (elsewhere || shows === 'hidden' ? 'hidden' : pending().some(starts) ? 'unknown' : shows);
+
   const pending = () => [...taken, ...sent].flatMap((s) => s.pieces).concat(waiting);
 
   function view(): TypingQueueView {
     const now = deps.now();
     const all = pending();
     const since = all.length ? all[0].at : null;
-    if (why || (since !== null && now - since >= SHOW_MS)) late = true;
+    if (why || (since !== null && now - since >= lateAfter())) late = true;
     else if (late && since === null) {
       late = false;
       lingerUntil = now + LINGER_MS;
@@ -638,7 +651,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     const open = (p: Piece) => p.open && !p.secret && shows !== 'hidden';
     const mayAsk = revealable();
     const asked = (p: Piece) => p.asked && mayAsk;
-    const programLate = linkUp && taken.length > 0 && !(sent.length && now - sent[0].sentAt >= SHOW_MS);
+    const programLate = linkUp && taken.length > 0 && !(sent.length && now - sent[0].sentAt >= lateAfter());
     return {
       visible: late || now < lingerUntil || thrown.length > 0,
       state: why ? 'asking' : waiting.length ? 'waiting' : taken.length && programLate ? 'taken' : sent.length ? 'sent' : taken.length ? 'taken' : 'idle',
@@ -660,7 +673,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, heldAgain, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, heldAgain, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, nextShows, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };

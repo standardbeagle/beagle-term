@@ -36,7 +36,7 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     written: string[] = [];
     disposed = false;
     unicode = { activeVersion: '' };
-    buffer = { active: { baseY: 0, cursorY: 0, length: 0, getLine: () => undefined } };
+    buffer = { active: { baseY: 0, cursorX: 0, cursorY: 0, length: 0, getLine: () => undefined }, onBufferChange: () => ({ dispose() {} }) };
     // measureCellDimensions reads the renderer's cell size before falling back to a canvas,
     // which happy-dom cannot measure.
     _core: { _renderService: { dimensions: unknown } } =
@@ -71,6 +71,8 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       }
       FakeTerminal.instances.push(this);
     }
+    onWriteParsed() { return { dispose() {} }; }
+    onResize() { return { dispose() {} }; }
     onRender(listener: () => void) {
       this.renderListeners.add(listener);
       return { dispose: () => { this.renderListeners.delete(listener); } };

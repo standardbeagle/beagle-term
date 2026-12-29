@@ -158,4 +158,29 @@ describe('EchoPrediction', () => {
     echo.typed('x'.repeat(40), host, 200);
     expect(echo.letters(host)!.text.length).toBe(host.cols - 1 - host.col);
   });
+
+  it('draws the first letter at once where the session server says that typing is shown', () => {
+    for (const shows of ['shown', 'box'] as const) {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200, shows);
+      echo.typed('x', host, 210, 'unknown');
+      expect(echo.letters(host)).toBeNull();
+      host.say('\n$ ');
+      echo.drawn(host, 300);
+      echo.typed('b', host, 400, shows);
+      expect(echo.letters(host)).toEqual({ row: 1, col: 2, text: 'b' });
+    }
+  });
+
+  it('takes away what is drawn once typing is hidden, and draws nothing more', () => {
+    for (const shows of ['hidden', 'other'] as const) {
+      const { host, echo } = echoing();
+      echo.typed('b', host, 200, 'shown');
+      expect(echo.letters(host)).not.toBeNull();
+      expect(echo.closed(shows)).toBe(true);
+      expect(echo.letters(host)).toBeNull();
+      echo.typed('c', host, 210, shows);
+      expect(echo.letters(host)).toBeNull();
+    }
+  });
 });

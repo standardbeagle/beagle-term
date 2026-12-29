@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_EDITED, MAX_SENT, MAX_SHOWN, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
+  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_EDITED, MAX_SENT, MAX_SHOW_MS, MAX_SHOWN, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
 } from './typing-queue';
 
 /** Longer than anything here was once allowed to be. */
@@ -121,6 +121,52 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
 }
 
 describe('typing queue', () => {
+  it('a link that always takes long is not late with every key, and one that stalls is', () => {
+    let now = 1_000_000;
+    let typed: TypedNumber = { run: 0, seq: 0 };
+    const queue = createTypingQueue({ now: () => now, send: (_, t) => { typed = t; return true; } });
+    const key = (ms: number) => {
+      queue.type('a');
+      now += ms;
+      const { visible } = queue.view();
+      queue.answered({ run: typed.run, through: typed.seq, shows: 'shown', place: 'shell' });
+      queue.shown({ run: typed.run, through: typed.seq, shows: 'shown', place: 'shell' });
+      now += LINGER_MS + 1;
+      queue.view();
+      now += LINGER_MS + 1;
+      return visible;
+    };
+    expect(key(300)).toBe(true); // nothing is known of the link yet
+    expect(key(300)).toBe(false);
+    expect(key(620)).toBe(true);
+    expect(key(300)).toBe(false);
+    // Quick once: it is a quick link, and slow answers are late again.
+    expect(key(20)).toBe(false);
+    expect(key(300)).toBe(true);
+    // However slow it is, the user is told in the end.
+    for (let i = 0; i < 8; i++) key(1_900);
+    expect(key(MAX_SHOW_MS)).toBe(true);
+  });
+
+  it('says what the next letter would show, and believes no word from before an Enter', () => {
+    let run = 0;
+    const queue = createTypingQueue({ now: () => 1_000_000, send: (_, typed) => { run = typed.run; return true; } });
+    expect(queue.nextShows()).toBe('unknown');
+    queue.standsAt({ shows: 'shown', place: 'shell' });
+    expect(queue.nextShows()).toBe('shown');
+    queue.type('a');
+    queue.type('\r');
+    expect(queue.nextShows()).toBe('unknown');
+    queue.answered({ run, through: 1, shows: 'shown', place: 'shell' });
+    expect(queue.nextShows()).toBe('unknown');
+    queue.shown({ run, through: 2, shows: 'hidden', place: 'sudo' });
+    expect(queue.nextShows()).toBe('hidden');
+    queue.shown({ run, through: 2, shows: 'shown', place: 'shell' });
+    expect(queue.nextShows()).toBe('shown');
+    queue.unheld();
+    expect(queue.nextShows()).toBe('hidden');
+  });
+
   it('at normal speed every key goes at once, by itself, and nothing shows', () => {
     const t = rig();
     for (const key of 'git status') {

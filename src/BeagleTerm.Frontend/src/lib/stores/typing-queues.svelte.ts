@@ -14,7 +14,7 @@ import { processStore } from '$lib/stores/process.svelte';
 import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
 import { readAttention } from '$lib/utils/ask-attention';
 import {
-  createTypingQueue, type LeftOver, type TypedAnswer, type TypedNumber, type TypedShown, type TypingQueue, type TypingQueueView, type TypingStand
+  createTypingQueue, type LeftOver, type Shows, type TypedAnswer, type TypedNumber, type TypedShown, type TypingQueue, type TypingQueueView, type TypingStand
 } from '$lib/terminal/typing-queue';
 
 const TICK_MS = 100;
@@ -190,6 +190,9 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
   return {
     /** What there is to say about this terminal; undefined at normal speed. */
     viewOf: (processId: string | null | undefined) => (processId ? views.get(processId) : undefined),
+
+    /** What a letter typed now would show ({@link TypingQueue.nextShows}). Not reactive: asked when something is typed or drawn. */
+    nextShows: (processId: string): Shows => entries.get(processId)?.queue.nextShows() ?? 'unknown',
 
     /** A block shows this terminal. Returns the unbind; what waits stays. */
     bind(processId: string, block: TypingBlock): () => void {

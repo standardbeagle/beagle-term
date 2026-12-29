@@ -4,7 +4,7 @@
    * never written into it, so the program's own drawing simply takes their place. Nothing is drawn where the place is not certain
    * (terminal/typing-spot.ts); the note in the header says it all, also to a screen reader.
    *
-   * With `ahead` (a Mosh terminal) letters are drawn at once instead, where terminal/echo-prediction.ts expects them.
+   * With `ahead` (an echo that takes long) letters are drawn at once instead, where terminal/echo-prediction.ts expects them.
    */
   import type { Terminal } from '@xterm/xterm';
   import type { EchoLetters } from '$lib/terminal/echo-prediction';

@@ -100,5 +100,11 @@ the next step.
 
 ### 3. Letters before the echo
 
-Planned. The prediction that Mosh terminals have ([remote terminals](../features/remote-terminals.md)) for every remote terminal, never
-where the program does not echo.
+`EchoPrediction` draws a letter at the cursor as it is typed. It was made for Mosh terminals and now works in every terminal whose echo is
+measured to take longer than 40 ms, whatever the connection. The session server decides whether typing is shown
+(`process.typed`, `shows`), and the window's typing queue says whether that word still holds for the next letter: after an Enter only a word
+said since then counts. With no word, a letter is drawn only after the program has shown one behind the same Enter. Nothing is drawn while
+typing is hidden, and a letter that comes out differently is taken away. The rule is the model `echo-prediction`.
+
+A letter drawn ahead counts as on the screen in the window's own measurement (`input-latency.ts`), which writes to the debug log when p95 is
+over 120 ms.

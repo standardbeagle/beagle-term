@@ -70,7 +70,6 @@
   import { saidByTerminal } from '$lib/terminal/typing-queue';
   import TypingAtCursor from './TypingAtCursor.svelte';
   import { echoAheadOf } from '$lib/terminal/echo-ahead.svelte';
-  import { getConnectionKind } from '$lib/utils/source';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -314,8 +313,8 @@
   });
   let focused = $state(false);
 
-  /** Letters drawn before their echo, on a Mosh host: it answers late or not at all for a while, and the terminal goes on. */
-  const echoAhead = $derived(boundTerminal && getConnectionKind(routeManager(processId)) === 'mosh' ? echoAheadOf(boundTerminal) : null);
+  /** Letters drawn before their echo, where that takes long (echo-prediction.ts measures it, on every terminal). */
+  const echoAhead = $derived(boundTerminal ? echoAheadOf(boundTerminal, () => (processId ? typingQueues.nextShows(processId) : 'unknown')) : null);
   $effect(() => {
     const echo = echoAhead;
     return () => echo?.dispose();
@@ -1861,7 +1860,8 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        if (focused && isUserTyping()) echoAhead?.typed(data);
+        // A letter drawn ahead is on the screen now: that is what the user waited for.
+        if (focused && isUserTyping() && echoAhead?.typed(data)) inputLatency.outputParsed(processId);
         sendTyped(processId, data, answers);
       });
 
