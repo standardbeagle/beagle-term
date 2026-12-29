@@ -49,18 +49,15 @@ async function talk(p: Page, text: string) {
   await expect(messages(p)).toContainText(`Echo: ${text}`, { timeout: 20_000 });
 }
 
-/** Ends the chat in front with its CLI: Ctrl held, C twice. */
+/** Ends the chat in front with its CLI: Ctrl+C twice, Ctrl let go between the two. */
 async function endChat(p: Page) {
   const before = await agentTabs(p).count();
   const input = front(p).locator('.input-area textarea');
   await expect(front(p).getByTestId('chat-stop'), 'its turn is over: Ctrl+C would only stop it').toHaveCount(0, { timeout: 10_000 });
   await input.focus();
-  // Held: Ctrl pressed anew would take the first press back.
-  await p.keyboard.down('Control');
-  await p.keyboard.press('c');
+  await p.keyboard.press('Control+c');
   await expect(front(p).getByTestId('chat-ctrl-c-hint')).toBeVisible();
-  await p.keyboard.press('c');
-  await p.keyboard.up('Control');
+  await p.keyboard.press('Control+c');
   await expect(agentTabs(p), 'the chat did not end').toHaveCount(before - 1, { timeout: 15_000 });
 }
 
