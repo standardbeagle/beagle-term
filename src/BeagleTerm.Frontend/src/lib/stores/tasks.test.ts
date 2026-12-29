@@ -362,6 +362,30 @@ describe('finish and the worker', () => {
     }
   });
 
+  it('pressed before the worker has a block, waits for it too', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = (await taskStore.start(D, target, 'Fix', 'main', 'p1'))!;
+      calls = [];
+      let checked!: () => void;
+      const launch = taskStore.launchWorker(t.id, async () => {
+        await new Promise<void>((r) => (checked = r));
+        taskStore.setWorker(t.id, 'exec-9', 'proc-new');
+      });
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toEqual([]);
+
+      checked();
+      await launch;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await pending).toEqual({ done: true });
+      expect(removals()[0].params.workerProcessId).toBe('proc-new');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a worker that never got a process does not hold Finish up', async () => {
     const t = await seed();
     taskStore.setWorkerStarting(() => false);

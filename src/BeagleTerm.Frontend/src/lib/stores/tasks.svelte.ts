@@ -332,6 +332,19 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   /** Whether a worker's block still waits for its process (desktop store, via TaskPanel). */
   let workerStarting: ((workerId: string) => boolean) | null = null;
 
+  /** Tasks whose worker is on its way but has no block yet. */
+  const launching = new Set<string>();
+
+  /** Runs `start`, which ends with the task's worker set or without one; Finish waits for it. */
+  async function launchWorker<T>(taskId: string, start: () => Promise<T>): Promise<T> {
+    launching.add(taskId);
+    try {
+      return await start();
+    } finally {
+      launching.delete(taskId);
+    }
+  }
+
   /** Writes a worker key, bumping the generation only when the key actually changes. */
   function applyWorkerKey(t: Task, workerKey: string | null): boolean {
     if (t.workerKey === workerKey) return false;
@@ -437,9 +450,13 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // Unbound: the only session to ask is another host's, so nothing is asked.
     const asked = find(taskId)?.task;
     if (!asked || !isBound(asked)) return { done: false };
+    const starting = () => {
+      const workerId = find(taskId)?.task.workerId;
+      return launching.has(taskId) || (!!workerId && !!workerStarting?.(workerId));
+    };
     // Pressed while the worker starts: it has no process to name yet, and would open in a folder that is being removed.
     // A start that is never answered ends by itself (INLINE_SPAWN_SILENCE_MS).
-    while (asked.workerId && workerStarting?.(asked.workerId)) await new Promise((r) => setTimeout(r, WORKER_START_POLL_MS));
+    while (starting()) await new Promise((r) => setTimeout(r, WORKER_START_POLL_MS));
     const hit = find(taskId);
     if (!hit || !isBound(hit.task)) return { done: false };
     const { task, desktopId } = hit;
@@ -613,7 +630,7 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
   return {
     /** Every desktop's tasks, replaced whole on each write. The rail's tasks splitter reads it (§2.5). */
     get byDesktop(): Readonly<Record<string, readonly Task[]>> { return byDesktop; },
-    tasksFor, start, startFromCwd, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
+    tasksFor, start, startFromCwd, launchWorker, setWorker, workerBound, refresh, changes, patch, finish, dismiss, restore, bindOwner,
     reset, forgetDesktop,
     isBound,
     setGitCall: (g: GitCall) => (call = g),

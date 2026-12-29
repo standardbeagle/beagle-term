@@ -108,7 +108,7 @@
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
-  import { taskStore } from '$lib/stores/tasks.svelte';
+  import { taskStore, type Task } from '$lib/stores/tasks.svelte';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
 import type { Execution } from '$lib/types';
   import type { EnhanceKey, ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
@@ -784,23 +784,27 @@ import type { Execution } from '$lib/types';
       desktopStore.addCommandError(command, started.error, target);
       return;
     }
+    await taskStore.launchWorker(started.task.id, () => startWorker(command, task, target, started.task));
+  }
+
+  async function startWorker(command: string, task: TaskCommand, target: ExecutionTarget, started: Task): Promise<void> {
     // Expanded where it will run: the worktree is the directory a glob in it means.
-    const run = await launchFrom(target, task.line, started.task.worktreePath);
+    const run = await launchFrom(target, task.line, started.worktreePath);
     if ('error' in run) {
       // The worktree exists by now: running /task again would cut a second one.
       desktopStore.addCommandError(command,
-        `The task's worktree is ready at ${started.task.worktreePath}, but its command was not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs.`, target);
+        `The task's worktree is ready at ${started.worktreePath}, but its command was not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs.`, target);
       return;
     }
     const executionId = createInlinePtyExecution(
       command,
-      { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.task.worktreePath },
+      { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.worktreePath },
       target
     );
     // The block id is this page's only; the durable worker key is its daemon process, written here
     // if the spawn already answered and otherwise when it does (`taskStore.workerBound`).
     if (executionId) {
-      taskStore.setWorker(started.task.id, executionId, desktopStore.getLiveInlinePtySession(executionId));
+      taskStore.setWorker(started.id, executionId, desktopStore.getLiveInlinePtySession(executionId));
     }
   }
 
