@@ -100,6 +100,8 @@ test.describe('Projects lens with a host down', () => {
 
   test.beforeAll(async () => {
     sshReady = (await checkSshFixture()) && (await checkWorkspaceServer());
+    // A desktop another spec left on the SSH host would take this one's terminal, and be gone with its host.
+    if (sshReady) await closeAllSessions();
   });
 
   test.afterAll(async () => {
