@@ -73,8 +73,8 @@ func messagingMCPTools() []mcpTool {
 				"the recipient is shown that, and the result says redacted=true: have the recipient use bctl secret run instead). Reply with reply_to (to may then be omitted: it goes to the original " +
 				"sender, on whatever host it is). Never type into another agent's prompt to talk to it: mailbox messages " +
 				"reach a Claude Code agent through the beagleterm plugin's hooks. " +
-				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
-				"(or becomes idle) makes the daemon type one line `[beagleterm] 1 unread message from … : read it with message_read` " +
+				"Each recipient's result says delivered or why not, and for an agent that is idle a note of what happens now. A mailbox message to an agent whose turn is over " +
+				"(now or later; a background job it left running does not count) makes the daemon type one line `[beagleterm] 1 unread message from … : read it with message_read` " +
 				"into its terminal, once per batch; no_ping=true leaves the message unannounced. " +
 				"when_ready=true (typed) has the session server hold the line until the target is next idle or needs-input " +
 				"with no unsent text of the user's, then type it and confirm its Enter (pressed again while the agent's input " +
