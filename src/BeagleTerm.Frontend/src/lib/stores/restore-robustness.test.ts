@@ -661,27 +661,31 @@ describe('createReconnectTracker', () => {
 describe('needsRebindAfterRecovery', () => {
   it('rebinds a session that was connected before the link was lost', () => {
     expect(needsRebindAfterRecovery(
-      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 100 }, 200)).toBe(true);
+      { hasSession: true, hasFailedConnect: false, connecting: false, sessionConnectedAt: 100 }, 200)).toBe(true);
   });
 
   it('leaves a session alone when it connected after the loss', () => {
     // Its connect already ran on the recovered link; re-running it swallowed the next command.
     expect(needsRebindAfterRecovery(
-      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 300 }, 200)).toBe(false);
+      { hasSession: true, hasFailedConnect: false, connecting: false, sessionConnectedAt: 300 }, 200)).toBe(false);
   });
 
   it('leaves a process whose first connect is still in flight to that connect', () => {
-    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: false }, 200)).toBe(false);
+    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: false, connecting: true }, 200)).toBe(false);
+  });
+
+  it('connects a process that has no session and no connect out', () => {
+    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: false, connecting: false }, 200)).toBe(true);
   });
 
   it('re-runs a connect that failed', () => {
-    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: true }, 200)).toBe(true);
+    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: true, connecting: false }, 200)).toBe(true);
   });
 
   it('rebinds when it cannot tell (an adopted session, or no recorded loss)', () => {
-    expect(needsRebindAfterRecovery({ hasSession: true, hasFailedConnect: false }, 200)).toBe(true);
+    expect(needsRebindAfterRecovery({ hasSession: true, hasFailedConnect: false, connecting: false }, 200)).toBe(true);
     expect(needsRebindAfterRecovery(
-      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 300 }, undefined)).toBe(true);
+      { hasSession: true, hasFailedConnect: false, connecting: false, sessionConnectedAt: 300 }, undefined)).toBe(true);
   });
 
   it('the tracker reports when the loss behind a recovery began', () => {
