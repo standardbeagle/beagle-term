@@ -132,36 +132,24 @@ public sealed class SshPtyTransport : IPtyTransport
 
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
-        var destination = SshDestinationBuilder.Build(_config);
-
         // Two clocks. The machine clock (AuthTimeoutMs) bounds TCP + handshake + key auth and is
         // SUSPENDED while a credential prompt is up; the prompt clock (CredentialPromptTimeoutMs)
         // bounds the person. Before this the two shared one 15s budget: the prompt used to be
         // unbounded (a dismissed-but-not-cancelled dialog left the PTY pending forever), and the
         // fix for that bounded it with the machine figure — so a password typed at second 16 was
         // abandoned while the dialog stayed on screen.
-        using var machine = new ConnectDeadline(TimeSpan.FromMilliseconds(AuthTimeoutMs));
-        using var authCts = CancellationTokenSource.CreateLinkedTokenSource(ct, machine.Token);
-        var prompter = CredentialPrompter.Create(
-            PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs, machine);
-        // The TCP connect's own shorter clock, as on the workspace:// path — an unanswered SYN is
-        // "host not responding" in seconds, not the whole machine budget.
-        using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
+        using var dialer = new SshClientDialer(_config, AuthTimeoutMs, TcpConnectTimeoutMs);
+        dialer.AskThrough(PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs);
+        using var authCts = CancellationTokenSource.CreateLinkedTokenSource(ct, dialer.MachineClock.Token);
         try
         {
-            var explicitSettings = await SshSettingsBuilder
-                .BuildExplicitClientSettingsIfNeededAsync(_config, prompter, authCts.Token)
-                .ConfigureAwait(false);
+            _client = await dialer.CreateClientAsync(authCts.Token).ConfigureAwait(false);
             if (ConnectOverride is not null)
             {
                 await ConnectOverride(authCts.Token).ConfigureAwait(false);
                 throw new InvalidOperationException("ConnectOverride completed; it exists only to exercise the failure paths");
             }
-            _client = explicitSettings is not null
-                ? new SshClient(explicitSettings, tcpWatch)
-                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter), tcpWatch);
-            await WorkspaceConnection.ConnectWithinTcpBudgetAsync(
-                _client.ConnectAsync, tcpWatch, $"{_config.Hostname}:{_config.Port}", Host, authCts.Token);
+            await dialer.ConnectAsync(_client, Host, authCts.Token).ConfigureAwait(false);
         }
         catch (CredentialPromptTimeoutException ex) when (!ct.IsCancellationRequested)
         {
@@ -175,7 +163,7 @@ public sealed class SshPtyTransport : IPtyTransport
                 $"SSH host {Host} is not responding: no answer to the TCP connect within " +
                 $"{TcpConnectTimeoutMs / 1000.0:0.#}s (host unreachable)", ex);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && machine.IsExpired)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && dialer.MachineClock.IsExpired)
         {
             throw new TimeoutException(
                 $"SSH authentication to {Host} did not complete within {AuthTimeoutMs / 1000}s " +
@@ -516,19 +504,17 @@ internal static class SshSettingsBuilder
     /// Builds SshConfigSettings with optional credential overrides.
     /// </summary>
     public static SshConfigSettings Build(SshTransportConfig config, CredentialPrompter? prompter)
-    {
-        var display = config.Username != null
-            ? $"{config.Username}@{config.Hostname}"
-            : config.Hostname;
-
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
-            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
-    }
+        => Build((SshEndpointConfig)config, prompter);
 
     /// <summary>
     /// Builds SshConfigSettings for workspace connections.
     /// </summary>
     public static SshConfigSettings Build(WorkspaceTransportConfig config, CredentialPrompter? prompter,
+        HostKeyGate? hostKeyGate = null)
+        => Build((SshEndpointConfig)config, prompter, hostKeyGate);
+
+    /// <summary>Builds SshConfigSettings for any host signed in to over SSH.</summary>
+    public static SshConfigSettings Build(SshEndpointConfig config, CredentialPrompter? prompter,
         HostKeyGate? hostKeyGate = null)
     {
         var display = config.Username != null
@@ -545,8 +531,8 @@ internal static class SshSettingsBuilder
         return settings;
     }
 
-    /// <summary>The gate a workspace connect decides its host key with (<see cref="HostKeyGate"/>).</summary>
-    public static HostKeyGate HostKeyGateFor(WorkspaceTransportConfig config)
+    /// <summary>The gate a connect decides its host key with (<see cref="HostKeyGate"/>).</summary>
+    public static HostKeyGate HostKeyGateFor(SshEndpointConfig config)
         => new(config.Hostname, config.Port, config.AskBeforeTrustingNewHostKey);
 
     /// <summary>
@@ -570,7 +556,7 @@ internal static class SshSettingsBuilder
     }
 
     /// <summary>
-    /// The SSH client a workspace (session-server) connection uses: the ONE place it is built.
+    /// The SSH client a connection signs in with: the ONE place it is built.
     /// Keys that need a passphrase go through explicit settings (asked up front through
     /// <paramref name="prompter"/>); everything else through <c>~/.ssh/config</c> as
     /// <see cref="SshConfigPreprocessor"/> prepares it — HostName, Port, User, ProxyJump,
@@ -582,7 +568,7 @@ internal static class SshSettingsBuilder
     /// it was diagnosing.</para>
     /// </summary>
     public static async Task<SshClient> CreateClientAsync(
-        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct,
+        SshEndpointConfig config, CredentialPrompter? prompter, CancellationToken ct,
         SshTcpConnectWatch? tcpWatch = null, HostKeyGate? hostKeyGate = null)
     {
         var gate = hostKeyGate ?? HostKeyGateFor(config);
@@ -601,35 +587,13 @@ internal static class SshSettingsBuilder
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
     public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
-        SshTransportConfig config,
-        Func<string, Task<string>>? passwordProvider,
-        CancellationToken ct = default)
-        => BuildExplicitClientSettingsIfNeededAsync(config, CredentialPrompter.FromLegacy(passwordProvider), ct);
-
-    /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
-    public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
-        WorkspaceTransportConfig config,
+        SshEndpointConfig config,
         Func<string, Task<string>>? passwordProvider,
         CancellationToken ct = default)
         => BuildExplicitClientSettingsIfNeededAsync(config, CredentialPrompter.FromLegacy(passwordProvider), ct);
 
     public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
-        SshTransportConfig config,
-        CredentialPrompter? prompter,
-        CancellationToken ct = default)
-    {
-        return BuildExplicitClientSettingsIfNeededAsync(
-            config.AuthMethod,
-            config.IdentityFiles,
-            prompter,
-            config.Hostname,
-            config.Port,
-            config.Username,
-            ct);
-    }
-
-    public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
-        WorkspaceTransportConfig config,
+        SshEndpointConfig config,
         CredentialPrompter? prompter,
         CancellationToken ct = default)
     {
@@ -934,7 +898,7 @@ internal static class SshSettingsBuilder
 /// <para>
 /// OpenSSH's order: a port that was named — in the URI, or by the alias's <c>Host</c> block as
 /// <see cref="TransportConfig.Parse(string?)"/> read it — is given, and wins (as <c>ssh -p</c>
-/// does). A port nothing named (<see cref="WorkspaceTransportConfig.PortIsDefaulted"/>) is left
+/// does). A port nothing named (<see cref="SshEndpointConfig.PortIsDefaulted"/>) is left
 /// out, so the client takes it from its own evaluation of the config — <c>Match</c> (with
 /// <c>exec</c> decided by <see cref="SshConfigPreprocessor"/>), <c>Include</c> — else 22.
 /// </para>
@@ -944,7 +908,7 @@ internal static class SshSettingsBuilder
 /// overridden by 22 on every connect, though the client had read it.
 /// </para>
 /// <para>
-/// The host stays <see cref="WorkspaceTransportConfig.Hostname"/> — the alias already resolved
+/// The host stays <see cref="SshEndpointConfig.Hostname"/> — the alias already resolved
 /// through its HostName — so the client does not apply the alias's own <c>Host</c> block itself.
 /// That is deliberate: Tmds.Ssh throws on directives it does not implement (<c>HostKeyAlias</c>,
 /// <c>ProxyCommand</c>, <c>SetEnv</c>, <c>AddressFamily</c> …), and handing it the alias would make every such
@@ -954,10 +918,7 @@ internal static class SshSettingsBuilder
 /// </summary>
 internal static class SshDestinationBuilder
 {
-    public static string Build(SshTransportConfig config)
-        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
-
-    public static string Build(WorkspaceTransportConfig config)
+    public static string Build(SshEndpointConfig config)
         => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
 
     // An IPv6 literal is bracketed: Tmds.Ssh takes the LAST colon as the port separator, so a bare

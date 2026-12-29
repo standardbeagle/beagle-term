@@ -306,7 +306,7 @@ public abstract record TransportConfig
     /// <para>
     /// <see cref="SshConfigReader"/> reads the <c>Host</c> blocks of one file — no <c>Include</c>,
     /// no <c>Match</c> — so a port it does not find is not proof the config has none. Such a port
-    /// stays <see cref="WorkspaceTransportConfig.PortIsDefaulted"/>, and the connect leaves it to
+    /// stays <see cref="SshEndpointConfig.PortIsDefaulted"/>, and the connect leaves it to
     /// the SSH client's own reading of the whole config instead of pinning 22.
     /// </para>
     /// </summary>
@@ -319,34 +319,30 @@ public abstract record TransportConfig
 
         bool portIsDefault = parsedPort is null;
 
-        return config switch
+        if (config is not SshEndpointConfig endpoint)
+            return config;
+
+        var filled = endpoint with
         {
-            SshTransportConfig ssh => ssh with
-            {
-                Hostname = resolved.HostName ?? ssh.Hostname,
-                Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ssh.Port,
-                PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
-                Username = ssh.Username ?? resolved.User,
-                // A URI carries no auth policy, so the block's is the one there is.
-                AuthMethod = SshHostConfig.ImpliedAuthMethod,
-                IdentityFiles = ssh.IdentityFiles ?? resolved.IdentityFiles
-            },
-            WorkspaceTransportConfig ws => ws with
-            {
-                Hostname = resolved.HostName ?? ws.Hostname,
-                // The name the user gave, kept beside the address it resolved to: the connect
-                // evaluates `Match originalhost` against it, as `ssh <alias>` does.
-                HostAlias = resolved.HostName is { } hn
-                    && !string.Equals(hn, ws.Hostname, StringComparison.OrdinalIgnoreCase)
-                    ? ws.Hostname : ws.HostAlias,
-                Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
-                PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
-                Username = ws.Username ?? resolved.User,
-                AuthMethod = SshHostConfig.ImpliedAuthMethod,
-                IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles,
-                ProxyJump = ws.ProxyJump ?? resolved.ProxyJump
-            },
-            _ => config
+            Hostname = resolved.HostName ?? endpoint.Hostname,
+            Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : endpoint.Port,
+            PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
+            Username = endpoint.Username ?? resolved.User,
+            // A URI carries no auth policy, so the block's is the one there is.
+            AuthMethod = SshHostConfig.ImpliedAuthMethod,
+            IdentityFiles = endpoint.IdentityFiles ?? resolved.IdentityFiles
+        };
+        if (endpoint is SshTransportConfig)
+            return filled;
+
+        return filled with
+        {
+            // The name the user gave, kept beside the address it resolved to: the connect
+            // evaluates `Match originalhost` against it, as `ssh <alias>` does.
+            HostAlias = resolved.HostName is { } hn
+                && !string.Equals(hn, endpoint.Hostname, StringComparison.OrdinalIgnoreCase)
+                ? endpoint.Hostname : endpoint.HostAlias,
+            ProxyJump = endpoint.ProxyJump ?? resolved.ProxyJump
         };
     }
 
@@ -448,25 +444,11 @@ public abstract record TransportConfig
     }
 }
 
-/// <summary>SSH transport configuration.</summary>
-public sealed record SshTransportConfig : TransportConfig
-{
-    public required string Hostname { get; init; }
-    /// <summary>See <see cref="WorkspaceTransportConfig.Port"/>.</summary>
-    public int Port { get; init; } = 22;
-    /// <summary>See <see cref="WorkspaceTransportConfig.PortIsDefaulted"/>.</summary>
-    public bool PortIsDefaulted { get; init; }
-    public string? Username { get; init; }
-    public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
-    public IReadOnlyList<string>? IdentityFiles { get; init; }
-
-    public override string Kind => "ssh";
-    public override string? Uri => SshStyleUri("ssh", Username, Hostname, PortIsDefaulted ? null : Port);
-    public override string HostLabel => Hostname;
-}
-
-/// <summary>Remote workspace transport configuration (SSH-based dev server).</summary>
-public sealed record WorkspaceTransportConfig : TransportConfig
+/// <summary>
+/// A host reached by signing in over SSH: where it is, who signs in and how. What every config the SSH client dials
+/// has in common, whatever it then opens there, so the dial (<c>SshClientDialer</c>) asks for this and not for a kind.
+/// </summary>
+public abstract record SshEndpointConfig : TransportConfig
 {
     public required string Hostname { get; init; }
 
@@ -490,7 +472,6 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public string? Username { get; init; }
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
-    public string? ServerVersion { get; init; }
 
     /// <summary>
     /// The <c>~/.ssh/config</c> alias this destination was named by, when it was named by one
@@ -499,7 +480,7 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// the host was given directly.
     ///
     /// <para>
-    /// It is provenance, not identity: <see cref="ConnectionKey"/> and <see cref="Uri"/> stay on
+    /// It is provenance, not identity: <see cref="TransportConfig.ConnectionKey"/> and <see cref="TransportConfig.Uri"/> stay on
     /// the resolved host, and the destination the SSH client is handed stays
     /// <see cref="Hostname"/> (see <c>SshDestinationBuilder</c> for why the alias is never given to
     /// the client). What it is for is the config evaluation OpenSSH would run against the alias:
@@ -511,6 +492,13 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public string? HostAlias { get; init; }
 
     /// <summary>
+    /// The alias's <c>ProxyJump</c>, as its <c>Host</c> block names it. The connect is handed the
+    /// resolved <see cref="Hostname"/>, so the alias's own block never applies to it and the jump
+    /// would be skipped; it is carried here and given to the client explicitly.
+    /// </summary>
+    public string? ProxyJump { get; init; }
+
+    /// <summary>
     /// True for a host typed by hand: no <c>~/.ssh/config</c> Host block names it (by alias, or
     /// by its address and port — <see cref="HostInputResolver.BlockNaming"/>). Its first host key
     /// is then shown to the person and trusted only when they say so, instead of on sight; a
@@ -518,6 +506,23 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// false (the old behaviour) for a config built any other way.
     /// </summary>
     public bool AskBeforeTrustingNewHostKey { get; init; }
+}
+
+/// <summary>
+/// SSH transport configuration: a raw shell channel. A parse leaves <see cref="SshEndpointConfig.HostAlias"/>,
+/// <see cref="SshEndpointConfig.ProxyJump"/> and <see cref="SshEndpointConfig.AskBeforeTrustingNewHostKey"/> unset for it.
+/// </summary>
+public sealed record SshTransportConfig : SshEndpointConfig
+{
+    public override string Kind => "ssh";
+    public override string? Uri => SshStyleUri("ssh", Username, Hostname, PortIsDefaulted ? null : Port);
+    public override string HostLabel => Hostname;
+}
+
+/// <summary>Remote workspace transport configuration (SSH-based dev server).</summary>
+public sealed record WorkspaceTransportConfig : SshEndpointConfig
+{
+    public string? ServerVersion { get; init; }
 
     public override string Kind => "workspace";
 
@@ -556,13 +561,6 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public override string? DialedHost => Hostname;
     public override string? EndpointAt(string address) => $"{Username ?? Environment.UserName}@{address.ToLowerInvariant()}:{Port}";
     public override string? Uri => SshStyleUri("workspace", Username, HostAlias ?? Hostname, PortIsDefaulted ? null : Port);
-
-    /// <summary>
-    /// The alias's <c>ProxyJump</c>, as its <c>Host</c> block names it. The connect is handed the
-    /// resolved <see cref="Hostname"/>, so the alias's own block never applies to it and the jump
-    /// would be skipped; it is carried here and given to the client explicitly.
-    /// </summary>
-    public string? ProxyJump { get; init; }
 
     /// <summary>
     /// The <c>~/.ssh/config</c> alias whose <c>HostName</c> is <see cref="Hostname"/>, for a host
