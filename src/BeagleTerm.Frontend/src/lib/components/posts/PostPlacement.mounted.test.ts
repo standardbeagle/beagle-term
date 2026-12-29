@@ -146,7 +146,7 @@ describe('where a post may show', () => {
   it('says nothing of a terminal for a question no terminal asked', async () => {
     await listed([post('plan', '', { from: { processId: null, name: 'BeagleTerm', agent: null } })]);
     render(NoticeColumn, {});
-    noticeColumn.open({ hostKey: 'local', noticeId: 'plan' });
+    noticeColumn.open(notices.find('local', 'plan')!);
     await settle();
     const asker = document.querySelector('[data-testid="notice-column"] [data-testid="post-asker"]')!;
     expect(asker.textContent).toContain('BeagleTerm');
