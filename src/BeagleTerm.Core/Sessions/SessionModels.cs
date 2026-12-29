@@ -13,7 +13,22 @@ public enum ConnectionKind
     /// A PowerShell console whose runspace is on another host, held open over PSRP by this daemon
     /// (<c>psremote://</c>; <c>PsRemoteTransportConfig</c>).
     /// </summary>
-    PsRemote
+    PsRemote,
+    /// <summary>Terminals on a host with a stock <c>mosh-server</c>, and nothing else there (<c>mosh://</c>; <c>MoshTransportConfig</c>).</summary>
+    Mosh
+}
+
+public static class ConnectionKinds
+{
+    /// <summary>
+    /// The session is this daemon's, and what it works on is another computer: its folder, its terminals and its shell are not
+    /// here. (A WSL or SSH host has a daemon of its own, for which its sessions are local.)
+    /// </summary>
+    public static bool IsOnAnotherComputer(this ConnectionKind kind) => kind is ConnectionKind.PsRemote or ConnectionKind.Mosh;
+
+    /// <summary>The same of a kind as a record spells it.</summary>
+    public static bool IsOnAnotherComputer(string? kind) =>
+        Enum.TryParse<ConnectionKind>(kind, ignoreCase: true, out var known) && known.IsOnAnotherComputer();
 }
 
 /// <summary>

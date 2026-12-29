@@ -158,6 +158,7 @@ public abstract record TransportConfig
     ///   "ssh://user@host:port"          -> SshTransportConfig (enriched by SSH config)
     ///   "user@host"                     -> SshTransportConfig (enriched by SSH config)
     ///   "workspace://user@host:port"    -> WorkspaceTransportConfig (enriched by SSH config)
+    ///   "mosh://user@host:port"         -> MoshTransportConfig (enriched by SSH config)
     ///   "docker://container"            -> DockerTransportConfig
     ///   "wsl://distro"                  -> WslTransportConfig
     /// </remarks>
@@ -202,6 +203,22 @@ public abstract record TransportConfig
             return WithKnownAs(ApplySshConfig(config, hostname, port, sshConfigPath), sshConfigPath);
         }
 
+        // Mosh: mosh://user@host:port, where the port is SSH's
+        if (hostUri.StartsWith(MoshTransportConfig.Scheme + "://", StringComparison.OrdinalIgnoreCase))
+        {
+            var (hostname, port, username) = ParseHostUri(hostUri[(MoshTransportConfig.Scheme.Length + 3)..].TrimEnd('/'));
+            var config = new MoshTransportConfig
+            {
+                Hostname = hostname,
+                Port = port ?? 22,
+                PortIsDefaulted = port is null,
+                Username = username,
+                AskBeforeTrustingNewHostKey =
+                    HostInputResolver.BlockNaming(hostname, port, ListSshHostsOrNone(sshConfigPath)) is null
+            };
+            return ApplySshConfig(config, hostname, port, sshConfigPath);
+        }
+
         // Docker: docker://container
         if (hostUri.StartsWith("docker://", StringComparison.OrdinalIgnoreCase))
         {
@@ -229,7 +246,7 @@ public abstract record TransportConfig
         // `Host *` block would otherwise accept "ftp://server" as an SSH alias.
         if (hostUri.Contains("://", StringComparison.Ordinal))
             throw new ArgumentException(
-                "Unsupported host URI scheme. Use ssh://, workspace://, wsl://, docker:// or psremote://.");
+                "Unsupported host URI scheme. Use ssh://, workspace://, mosh://, wsl://, docker:// or psremote://.");
 
         // Bare user@host format -> SSH
         if (hostUri.Contains('@'))
