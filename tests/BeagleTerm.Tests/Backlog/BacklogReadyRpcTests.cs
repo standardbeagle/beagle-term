@@ -238,7 +238,14 @@ public sealed class BacklogReadyRpcTests : IDisposable
             (await CallAsync("backlog.fit", new { project, agent = "claude" })).GetProperty("result").Deserialize<BacklogFit>()!;
         _service.ProjectRoot = _ => "/w/app";
         _handler.HasAgent = _ => true;
-        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running"), await Fit());
+        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running", IsFree: true), await Fit());
+        // Two of its own that are ready go before one that no host was chosen for.
+        var own = new List<string?>();
+        foreach (var prompt in new[] { "x", "y" })
+            own.Add((await CallAsync("backlog.add", new { project = "origin:github.com/acme/app", prompt })).GetProperty("result").GetProperty("item").GetProperty("id").GetString());
+        foreach (var id in own) _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Ready });
+        Assert.Equal((true, false), ((await Fit()).HasPlace, (await Fit()).IsFree));
+        foreach (var id in own) await CallAsync("backlog.remove", new { id });
 
         _handler.Measure = _ => Task.FromResult(new HostResourcesResponse("box", "linux", null, 8, 1000, 2, 700, 0, [], null));
         var measured = await Fit();

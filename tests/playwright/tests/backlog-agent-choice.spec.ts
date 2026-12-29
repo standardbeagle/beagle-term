@@ -67,7 +67,9 @@ test('an item and a tracker\'s tags choose the model an agent starts on', async 
     await openProject(page, key);
     const frame = page.getByTestId('plan-frame');
     await frame.locator(`[data-item="${item.id}"] [data-work-key]`).click();
-    await expect(page.getByTestId('work-detail')).toContainText('Antigravity, gemini-helium-high');
+    const detail = page.getByTestId('work-detail');
+    await expect(detail.getByTestId('work-agent')).toHaveValue('agy');
+    await expect(detail.getByTestId('work-model')).toHaveValue('gemini-helium-high');
     await page.keyboard.press('Escape');
     await openProject(page, key);
 

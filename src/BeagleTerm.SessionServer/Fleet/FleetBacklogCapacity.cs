@@ -45,7 +45,7 @@ internal sealed class FleetBacklogCapacity(FleetAllocations allocations) : IBack
 
     public async Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct)
     {
-        var outcome = await allocations.AdmitAgentAsync(item.Agent, BacklogNames.TerminalName(item), parent: null, holder: null,
+        var outcome = await allocations.AdmitAgentAsync(item.Agent ?? BacklogAgents.Claude, BacklogNames.TerminalName(item), parent: null, holder: null,
             onWaiting: null, ct).ConfigureAwait(false);
         if (!outcome.Start) throw new OperationCanceledException("the agent slot wait ended: " + (outcome.Why ?? outcome.Refusal));
         return outcome.Hold is { } hold ? new Grant(allocations, hold) : null;

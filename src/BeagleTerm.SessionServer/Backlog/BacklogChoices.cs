@@ -3,8 +3,8 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
-/// <summary>What the user last chose for a project when adding to the backlog.</summary>
-internal sealed record BacklogChoice(string Project, string Agent, string Priority, DateTime At);
+/// <summary>What the user last chose for a project when adding to the backlog. No agent: they left that to the backlog.</summary>
+internal sealed record BacklogChoice(string Project, string? Agent, string Priority, DateTime At);
 
 /// <summary>The host whose backlog the user last added to from a window of this computer, by the window's name for it.</summary>
 internal sealed record BacklogHostChoice(string Host, DateTime At);
@@ -50,7 +50,7 @@ internal sealed class BacklogChoices
             if (new FileInfo(path).Length > MaxBytes) throw new InvalidDataException($"over {MaxBytes} bytes");
             var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
             if (doc is not { Version: Version }) throw new InvalidDataException($"version {doc?.Version}");
-            foreach (var c in (doc.Projects ?? []).Where(c => c is { Project.Length: > 0 } && BacklogAgents.IsValid(c.Agent) && BacklogPriority.IsValid(c.Priority)))
+            foreach (var c in (doc.Projects ?? []).Where(c => c is { Project.Length: > 0 } && (c.Agent is null || BacklogAgents.IsValid(c.Agent)) && BacklogPriority.IsValid(c.Priority)))
                 _byProject[c.Project] = c;
             _host = doc.Host is { Host.Length: > 0 } ? doc.Host : null;
         }
@@ -68,7 +68,7 @@ internal sealed class BacklogChoices
     public BacklogHostChoice? Host { get { lock (_lock) return _host; } }
 
     /// <summary>The user added an item in <paramref name="project"/>.</summary>
-    public Task ChoseAsync(string project, string agent, string priority)
+    public Task ChoseAsync(string project, string? agent, string priority)
     {
         lock (_lock)
         {

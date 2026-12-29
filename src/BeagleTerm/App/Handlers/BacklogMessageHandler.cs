@@ -20,6 +20,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     private const int MaxPromptChars = 16000;
     private const int MaxTitleChars = 120;
     private const int MaxDesktopChars = 256;
+    private const int MaxProjectNameChars = 256;
 
     private readonly MessageSender _sender;
     private readonly BridgeRequestPipeline _pipeline;
@@ -227,8 +228,12 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     private static Dictionary<string, object?>? UpdateArgs(JsonElement p)
     {
         if (Str(p, "id", MaxIdChars) is not { } id) return null;
-        if (Bad(p, "priority", 16) || Bad(p, "title", MaxTitleChars) || Bad(p, "prompt", MaxPromptChars)) return null;
+        if (Bad(p, "priority", 16) || Bad(p, "title", MaxTitleChars) || Bad(p, "prompt", MaxPromptChars)
+            || Bad(p, "agent", 16) || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)) return null;
         var args = new Dictionary<string, object?> { ["id"] = id };
+        // Null is passed on: it takes the agent, the model or the effort away, and is not the same as absent.
+        foreach (var (name, max) in new[] { ("agent", 16), ("model", MaxModelChars), ("effort", 16) })
+            if (p.TryGetProperty(name, out _)) args[name] = Str(p, name, max);
         if (Str(p, "priority", 16) is { } priority) args["priority"] = priority;
         if (Str(p, "title", MaxTitleChars) is { } title) args["title"] = title;
         if (Str(p, "prompt", MaxPromptChars) is { } prompt) args["prompt"] = prompt;
@@ -244,11 +249,16 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
             || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)
-            || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars)) return null;
+            || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars) || Bad(p, "projectName", MaxProjectNameChars)) return null;
         var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };
         foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("model", MaxModelChars), ("effort", 16), ("priority", 16),
-                     ("title", MaxTitleChars), ("desktop", MaxDesktopChars) })
+                     ("title", MaxTitleChars), ("desktop", MaxDesktopChars), ("projectName", MaxProjectNameChars) })
             if (Str(p, name, max) is { } v) args[name] = v;
+        if (p.TryGetProperty("unassignedHost", out var any) && any.ValueKind != JsonValueKind.Null)
+        {
+            if (any.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            args["unassignedHost"] = any.GetBoolean();
+        }
         if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)
             args["estimate"] = e.Clone();
         return args;

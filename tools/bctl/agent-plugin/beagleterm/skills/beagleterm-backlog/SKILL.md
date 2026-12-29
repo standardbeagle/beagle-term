@@ -1,12 +1,12 @@
 ---
 name: beagleterm-backlog
-description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|show|set-plan|done|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|set|list|remove or backlog_source_add, backlog_source_update, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
+description: Queue new agent sessions (claude or agy) for a project in BeagleTerm's backlog instead of starting them now - the session server starts each in its own terminal when there is room, in priority order, and the user can pause it - with bctl backlog add|assign|show|set-plan|done|list|remove|move|pause|resume|retry|clear or the backlog_add, backlog_assign, backlog_list, backlog_remove, backlog_reorder, backlog_pause, backlog_resume, backlog_retry and backlog_clear MCP tools; and import another tracker's ready tasks (worktrack) into a project's queue with bctl backlog source add|set|list|remove or backlog_source_add, backlog_source_update, backlog_source_list and backlog_source_remove. Use when you find follow-up work that deserves its own agent, want to hand off a task without starting it yourself, are asked to queue work for later, or need to see what is waiting or why something has not started, or want a tracker's tasks worked by agents as room frees.
 ---
 
 # Backlog
 
 The backlog is a per-project queue of agent sessions that have not started yet. Each item is a
-prompt for an agent CLI (`claude`, the default, or `agy`). The session server on the host owns the
+prompt for an agent CLI (`claude` or `agy`; the host picks one when you name none). The session server on the host owns the
 queue: it resolves the project, orders the items, and starts the next one in a new terminal on that
 host when there is room. You never start a queued item yourself; adding it is the whole handoff.
 
@@ -26,7 +26,8 @@ up to 16000 characters. It prints the item's id (`bl_…`). Without `--project` 
 one your working directory is in; `--project` takes a project key, a name or a path inside a
 checkout. The agent starts in the project's root unless `--cwd` names a directory.
 
-`--model` and `--effort` choose what it runs on; without them the agent uses what its CLI is set to. `bctl backlog source list`
+Leave out `--agent` unless the user or the task asks for one: the host then picks when the item starts, claude, or agy while
+claude is missing or its account is short. `--model` and `--effort` belong to one agent, so give them with `--agent`; without them the agent uses what its CLI is set to. `bctl backlog source list`
 prints the models and efforts of each agent on that host, and a name that is not there is refused. A name of an agy model says
 its effort, so give no `--effort` with it. Name a model only when the user or the task asks for one.
 
@@ -37,6 +38,17 @@ the work came from), `--json` (the whole item).
 
     backlog_add {prompt: "Fix the flaky login test", priority: "high"}
     backlog_add {prompt: "...", project: "web", source: {kind: "github", ref: "owner/repo#12"}}
+
+## Who does it, and where
+
+An item the user added without a host waits (`unassignedHost` in the list, waiting for `no-host`) until a connected host that has the project
+and room takes it; one without an agent (`agent` missing) gets one when it starts. Both happen by themselves. To decide it, while it has not started:
+
+    bctl backlog assign bl_3f9a0c1d2e --agent agy --model gemini-helium-high
+    bctl backlog assign bl_3f9a0c1d2e --agent any    # the host picks again
+    bctl backlog assign bl_3f9a0c1d2e --here         # this host takes it
+
+MCP: `backlog_assign` (`agent`, `model`, `effort`, `here`). What you add runs on the host you add it on.
 
 ## Entered and ready to run
 
@@ -70,7 +82,7 @@ Ready items start highest priority first, then in queue order, when all of these
 - the machine has capacity for its estimate.
 
 A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
-`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, `behind` (other items
+`project-paused`, `capacity`, `running-cap`, `no-session`, `no-host`, `no-agent` (none is installed, or every account is short), `retry-later`, `behind` (other items
 are first), or `not-saved`. A command refused as `not-saved` changed nothing; its message says why (disk full, say).
 
 ## Item states

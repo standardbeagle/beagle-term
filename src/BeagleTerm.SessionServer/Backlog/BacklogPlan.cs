@@ -13,9 +13,13 @@ internal sealed record BacklogRun(string ItemId, string Project, string Agent, D
 }
 
 /// <summary>What the plan is computed from: the queue as it is, never a view of one project (the others take places too).</summary>
+/// <param name="Picks">The agent an item without one would start now; null: none is known, so such an item has no measured runs.</param>
 /// <param name="Holding">The items that hold a slot now (<c>BacklogService.HoldsSlot</c>).</param>
 internal sealed record BacklogPlanInput(IReadOnlyList<BacklogItem> Items, IReadOnlySet<string> Holding, BacklogPause Pause,
-    IReadOnlyDictionary<string, DateTime> LastStart, int MaxRunning, IReadOnlyList<BacklogRun> Runs, DateTime Now);
+    IReadOnlyDictionary<string, DateTime> LastStart, int MaxRunning, IReadOnlyList<BacklogRun> Runs, DateTime Now, string? Picks = null)
+{
+    public string? AgentOf(BacklogItem item) => item.Agent ?? Picks;
+}
 
 /// <summary>A time as a range: half of the simulated queues got there by <see cref="HalfBy"/>, 8 in 10 by <see cref="MostBy"/>. Null: too few did.</summary>
 internal sealed record BacklogRange(DateTime? HalfBy, DateTime? MostBy);
@@ -54,7 +58,7 @@ internal static class BacklogPlan
     public static IReadOnlyList<BacklogPlanned> Of(BacklogPlanInput input)
     {
         var now = input.Now;
-        var samples = new Samples(input.Runs);
+        var samples = new Samples(input);
         var holding = input.Items.Where(i => input.Holding.Contains(i.Id))
             .OrderBy(i => i.StartedAt ?? now).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
         var sequence = BacklogOrder.Sequence(input.Items, input.Pause, input.LastStart, now, input.MaxRunning - holding.Count);
@@ -117,7 +121,7 @@ internal static class BacklogPlan
     }
 
     /// <summary>What this agent's runs in this project took, or null when too few were measured, here or anywhere on the host.</summary>
-    public static BacklogUsual? UsualOf(IReadOnlyList<BacklogRun> runs, string project, string agent)
+    public static BacklogUsual? UsualOf(IReadOnlyList<BacklogRun> runs, string project, string? agent)
     {
         var (scope, like) = Like(runs, project, agent);
         if (like.Count == 0) return null;
@@ -128,7 +132,7 @@ internal static class BacklogPlan
     }
 
     /// <summary>The measured runs an item is compared with: always its own agent's, since agents work at very different speeds.</summary>
-    private static (string Scope, IReadOnlyList<BacklogRun> Runs) Like(IReadOnlyList<BacklogRun> runs, string project, string agent)
+    private static (string Scope, IReadOnlyList<BacklogRun> Runs) Like(IReadOnlyList<BacklogRun> runs, string project, string? agent)
     {
         var host = runs.Where(r => r.Agent == agent).ToList();
         var own = host.Where(r => r.Project == project).ToList();
@@ -136,14 +140,15 @@ internal static class BacklogPlan
     }
 
     /// <summary>Each sort's durations, shortest first: a draw is by place, so it must not depend on the order the store kept them in.</summary>
-    private sealed class Samples(IReadOnlyList<BacklogRun> runs)
+    private sealed class Samples(BacklogPlanInput input)
     {
-        private readonly Dictionary<(string, string), double[]> _of = [];
+        private readonly Dictionary<(string, string?), double[]> _of = [];
 
         public double[] For(BacklogItem item)
         {
-            if (!_of.TryGetValue((item.Project, item.Agent), out var held))
-                _of[(item.Project, item.Agent)] = held = Like(runs, item.Project, item.Agent).Runs.Select(r => r.HeldSeconds).Order().ToArray();
+            var its = (item.Project, input.AgentOf(item));
+            if (!_of.TryGetValue(its, out var held))
+                _of[its] = held = Like(input.Runs, its.Project, its.Item2).Runs.Select(r => r.HeldSeconds).Order().ToArray();
             return held;
         }
     }

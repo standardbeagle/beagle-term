@@ -28,9 +28,10 @@ async function openForm(page: Page) {
   await expect(T(page, 'add-work-prompt')).toBeVisible({ timeout: 20_000 });
 }
 
-async function expectChosen(page: Page, project: string, agent: string, priority: string) {
+/** The project and the priority are kept; host and agent are open again. */
+async function expectChosen(page: Page, project: string, priority: string) {
   await expect(T(page, 'project-picker-button')).toContainText(project);
-  await expect(T(page, 'add-work-agent')).toHaveValue(agent);
+  await expect(T(page, 'add-work-agent')).toHaveValue('');
   await expect(T(page, 'add-work-priority')).toHaveValue(priority);
 }
 
@@ -102,16 +103,16 @@ test('the picker offers real projects and the form opens as last chosen', async 
     await expect(page.getByTestId('add-work')).toHaveCount(0);
 
     await openForm(page);
-    await expectChosen(page, `meadow-${run}`, 'agy', 'high');
+    await expectChosen(page, `meadow-${run}`, 'high');
     await page.reload();
     await expect(textarea(page)).toBeVisible({ timeout: 60_000 });
     await openForm(page);
-    await expectChosen(page, `meadow-${run}`, 'agy', 'high');
+    await expectChosen(page, `meadow-${run}`, 'high');
     const second = await context.newPage();
     await second.goto('/');
     await expect(textarea(second)).toBeVisible({ timeout: 60_000 });
     await openForm(second);
-    await expectChosen(second, `meadow-${run}`, 'agy', 'high');
+    await expectChosen(second, `meadow-${run}`, 'high');
     await second.close();
   } finally {
     const { items } = await request(page, 'backlog:list').catch(() => ({ items: [] }));
