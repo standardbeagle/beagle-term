@@ -317,15 +317,23 @@ public static class UserShellEnvironment
         return changed;
     }
 
-    /// <summary>The shell's PATH, then any entry of <paramref name="current"/> it does not already list.</summary>
+    /// <summary>
+    /// The shell's PATH, then any entry of <paramref name="current"/> it does not already list, each folder once.
+    /// The probed shell starts from the daemon's PATH and rc files prepend to it without looking, and a daemon that
+    /// replaces itself hands its PATH on: without this every update adds the same folders again (1,140 entries after
+    /// 360 updates, and each failed lookup searches them all). A folder made for one shell (fnm's, under the runtime
+    /// directory) has a new name each time, so an inherited one goes as soon as the shell brings its own.
+    /// </summary>
     internal static string MergePath(string shellPath, string? current)
     {
-        var entries = new List<string>(SplitPath(shellPath));
-        var seen = new HashSet<string>(entries, StringComparer.Ordinal);
-        foreach (var entry in SplitPath(current))
-            if (seen.Add(entry)) entries.Add(entry);
+        var inherited = new HashSet<string>(SplitPath(current), StringComparer.Ordinal);
+        var entries = SplitPath(shellPath).Concat(SplitPath(current)).Distinct(StringComparer.Ordinal).ToList();
+        if (entries.Any(e => IsPerShellFolder(e) && !inherited.Contains(e)))
+            entries.RemoveAll(e => IsPerShellFolder(e) && inherited.Contains(e));
         return string.Join(System.IO.Path.PathSeparator, entries);
     }
+
+    private static bool IsPerShellFolder(string entry) => entry.StartsWith("/run/user/", StringComparison.Ordinal);
 
     private static readonly HashSet<string> SessionStateNames = new(StringComparer.Ordinal)
     {

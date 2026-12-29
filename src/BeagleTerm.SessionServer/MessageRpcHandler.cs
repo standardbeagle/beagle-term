@@ -289,7 +289,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <param name="Typed">Typed mode: the text reached the terminal. Never true on a refusal.</param>
     /// <param name="AsksUser">Queued: the user's window holds the target, and the user will be asked to allow it once it is ready.</param>
     /// <param name="Duplicate">Mailbox: this recipient already had this message id (a retry); nothing was added.</param>
-    /// <param name="Note">What happened and what the sender can do, in words, for a refusal or a hold.</param>
+    /// <param name="Note">What happened and what the sender can do, in words, for a refusal, a hold, or mail to an agent that is not in a turn.</param>
     internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
         string? Reason = null, string? State = null, string? HolderClientId = null,
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
@@ -581,6 +581,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                         device ? t => InputPolicy.DeviceMessageWhenReady(t, fullTerminal) : null)
                     : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct,
                         device ? InputPolicy.DeviceMessage(interrupt, fullTerminal) : null);
+            // Said before the ping goes, of the agent as the message found it.
+            if (delivery is { Delivered: true, Mode: "mailbox", Duplicate: null } && !Inbox.IsRegistered(peer.Id)
+                && Ping.OutlookFor(peer.Process, ping) is { } outlook)
+                delivery = delivery with { State = outlook.State, Note = outlook.Note };
             delivery = delivery.WithStatus();
             results.Add(delivery);
             if (delivery is { Delivered: true, Duplicate: null })

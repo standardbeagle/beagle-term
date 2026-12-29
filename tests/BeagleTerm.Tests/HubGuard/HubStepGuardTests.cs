@@ -159,7 +159,7 @@ public class HubStepGuardTests
             new ProcInfo(300, 200, "node", ["/usr/lib/codex/bin/codex.js"]),     // the agent
             new ProcInfo(400, 300, "bash", ["-lc", "go test ./..."]),            // its tool shell
             new ProcInfo(500, 400, "bctl", ["guard", "run", "go"]));             // the shim, the asker
-        Assert.Equal("codex", HubStepGuard.AgentAbove(500, daemonPid: 100, lookup));
+        Assert.Equal("codex", HubStepGuard.Above(500, daemonPid: 100, lookup).Agent);
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public class HubStepGuardTests
             new ProcInfo(100, 1, "dotnet", []),
             new ProcInfo(200, 100, "bash", []),
             new ProcInfo(500, 200, "bctl", ["guard", "run", "go"]));
-        Assert.Null(HubStepGuard.AgentAbove(500, 100, lookup));
+        Assert.Null(HubStepGuard.Above(500, 100, lookup).Agent);
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public class HubStepGuardTests
             new ProcInfo(100, 50, "dotnet", []),
             new ProcInfo(200, 100, "bash", []),
             new ProcInfo(500, 200, "bctl", []));
-        Assert.Null(HubStepGuard.AgentAbove(500, 100, lookup));
+        Assert.Null(HubStepGuard.Above(500, 100, lookup).Agent);
     }
 
     [Fact]
@@ -189,7 +189,66 @@ public class HubStepGuardTests
         var lookup = Table(
             new ProcInfo(50, 1, "claude", []),
             new ProcInfo(500, 50, "bctl", []));
-        Assert.Null(HubStepGuard.AgentAbove(500, 100, lookup));
+        Assert.Null(HubStepGuard.Above(500, 100, lookup).Agent);
+    }
+
+    // ---- once: tman's shim hands a step back to the guard, so what runs under tman is the tool itself ------------
+
+    private const string Shim = "/home/dev/.local/share/tman/shims/go";
+    private const string Go = "/usr/local/go/bin/go";
+
+    [Fact]
+    public void A_capped_step_is_the_tool_itself_never_tmans_shim()
+    {
+        var d = HubStepGuard.Decide("go", Shim, Split("vet ."), "/usr/bin/tman", "claude", false, Hub, bare: Go);
+        Assert.Equal(new[] { "/usr/bin/tman", "run", "--queue", "hub-steps", "--", Go, "vet", "." }, d.Exec);
+    }
+
+    [Theory]
+    [InlineData("claude", "vet .", false)]
+    [InlineData("claude", "env GOPATH", false)]
+    [InlineData("claude", "test ./...", true)]
+    [InlineData(null, "test ./...", false)]
+    public void A_step_already_under_tman_run_is_the_tool_itself_and_not_wrapped_again(string? agent, string args, bool hubOk)
+    {
+        var d = HubStepGuard.Decide("go", Shim, Split(args), "/usr/bin/tman", agent, hubOk, Hub, bare: Go, inTmanRun: true);
+        Assert.Equal("run", d.Action);
+        Assert.Equal([Go, .. Split(args)], d.Exec);
+    }
+
+    [Fact]
+    public void An_agents_heavy_step_under_its_own_tman_run_is_still_refused() =>
+        Assert.Equal("refuse", HubStepGuard.Decide("go", Shim, Split("test ./..."), "/usr/bin/tman", "claude", false, Hub, bare: Go, inTmanRun: true).Action);
+
+    [Theory]
+    [InlineData(null, "test .", false)]      // the user's
+    [InlineData("claude", "test .", true)]   // overridden
+    [InlineData("claude", "env", false)]     // not a step
+    public void A_step_that_runs_as_it_is_still_goes_through_tmans_shim(string? agent, string args, bool hubOk) =>
+        Assert.Equal(Shim, HubStepGuard.Decide("go", Shim, Split(args), "/usr/bin/tman", agent, hubOk, Hub, bare: Go).Exec![0]);
+
+    [Theory]
+    [InlineData("run", true)]
+    [InlineData("watch", false)]
+    public void A_tman_run_between_the_agent_and_its_step_is_seen(string verb, bool expected)
+    {
+        var lookup = Table(
+            new ProcInfo(100, 1, "dotnet", []),
+            new ProcInfo(200, 100, "claude", []),
+            new ProcInfo(300, 200, "/home/dev/.local/bin/tman", [verb, "--queue", "hub-steps", "--", Shim, "vet", "."]),
+            new ProcInfo(500, 300, "bctl", ["guard", "run", "go"]));
+        Assert.Equal(new HubStepGuard.StepParents("claude", expected), HubStepGuard.Above(500, 100, lookup));
+    }
+
+    [Fact]
+    public void A_tman_run_that_holds_the_agent_itself_does_not_count_as_the_steps()
+    {
+        var lookup = Table(
+            new ProcInfo(100, 1, "dotnet", []),
+            new ProcInfo(200, 100, "tman", ["run", "--no-queue", "--", "claude"]),
+            new ProcInfo(300, 200, "claude", []),
+            new ProcInfo(500, 300, "bctl", ["guard", "run", "go"]));
+        Assert.Equal(new HubStepGuard.StepParents("claude", false), HubStepGuard.Above(500, 100, lookup));
     }
 
     // ---- the PATH half: shims the daemon writes, prepended to every terminal's PATH ---------------------------
@@ -283,6 +342,14 @@ public class HubStepGuardTests
         var over = AnswerJson(Rpc(new Dictionary<string, string> { ["FLEET_HUB_OK"] = "1" }), "go", ["test", "./..."], 400);
         Assert.Contains("\"action\":\"run\"", over);
         Assert.Contains("\"exec\":[\"/b/go\",\"test\",\"./...\"]", over);
+    }
+
+    [Fact]
+    public void The_rpc_caps_the_bare_tool_and_an_older_bctls_request_without_one_the_real()
+    {
+        string Exec(string? bare) => System.Text.Json.JsonSerializer.Serialize(Rpc().Answer("go", Shim, ["vet", "."], 400, "/b/tman", bare));
+        Assert.Contains($"\"--\",\"{Go}\",\"vet\",\".\"]", Exec(Go));
+        Assert.Contains($"\"--\",\"{Shim}\",\"vet\",\".\"]", Exec(null));
     }
 
     private static string[] Split(string args) => args.Split(' ', StringSplitOptions.RemoveEmptyEntries);

@@ -53,7 +53,7 @@ func takeMove(flags []string) (map[string]any, []string, error) {
 		return nil, rest, errors.New("one of --before, --top, --bottom and --rank")
 	}
 	if priority != "" {
-		params["priority"] = priority
+		params["priority"] = backlogPriority(priority)
 	}
 	return params, rest, nil
 }
@@ -80,6 +80,14 @@ func undoLine(raw json.RawMessage, host string) string {
 	}
 	return fmt.Sprintf("undo: bctl backlog move %s --priority %s --rank %s --from %s:%s%s\n", r.Undo.ID, r.Undo.Priority, r.Undo.Rank,
 		r.Undo.From.Priority, r.Undo.From.Rank, on)
+}
+
+// backlogPriority is a priority by its name here: other trackers say medium for normal.
+func backlogPriority(told string) string {
+	if told == "medium" {
+		return "normal"
+	}
+	return told
 }
 
 // priorityIgnored says so when a session server from before moves took a priority left the item's as it was.

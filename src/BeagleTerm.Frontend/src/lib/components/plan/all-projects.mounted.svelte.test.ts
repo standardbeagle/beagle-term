@@ -98,6 +98,15 @@ describe('All projects', () => {
     expect(all(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Load test the new sign-in', 'Faster first sign-in']);
   });
 
+  it('has the room below the projects, so that it never pushes them down', async () => {
+    await show('normal');
+    const order = all('[aria-labelledby="plan-needs"], [data-testid="plan-project"], .rest, [aria-label="Machines"], [aria-label="AI accounts"]')
+      .map((e) => e.getAttribute('aria-labelledby') ?? e.getAttribute('aria-label') ?? 'rest');
+    expect(order.filter((x) => x !== 'rest')).toEqual(['plan-needs', 'orchard-api', 'tidepool', 'Machines', 'AI accounts']);
+    expect(order.lastIndexOf('rest')).toBeLessThan(order.indexOf('Machines'));
+    expect(order).toContain('rest');
+  });
+
   it('asks for no source that it does not show', async () => {
     await show('normal');
     expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview', 'ui:pref:get']);

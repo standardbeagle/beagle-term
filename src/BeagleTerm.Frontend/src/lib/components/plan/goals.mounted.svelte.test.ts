@@ -111,6 +111,12 @@ describe('All projects by goal', () => {
     expect(all(`${id('goal-group')} h3`).map(words)).toContain('The first page in under a second');
   });
 
+  it('has the room below the goals', async () => {
+    await show(withGoals());
+    const order = all(`${id('goal-group')}, ${id('goal-none')}, [aria-label="Machines"], [aria-label="AI accounts"]`).map((e) => e.getAttribute('aria-label'));
+    expect(order).toEqual(['Spring release', 'Sign-in without passwords', 'Work without a connection', 'No goal set', 'Machines', 'AI accounts']);
+  });
+
   it('says what goals are for where there are none, and sets the first', async () => {
     await show(withoutGoals());
     expect(words(at('goals-empty'))).toContain('No goals set yet');

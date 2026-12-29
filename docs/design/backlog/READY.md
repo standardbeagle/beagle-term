@@ -83,16 +83,17 @@ When git gives no answer, nothing is taken for landed. A commit made while main 
 **An agent whose terminal stays open** holds nothing either once it rests and all its work is on main, for the files and for the items
 that depend on it. Its session and its source's lease stay as they are, and one that never said how its turn ended gives up its place among the running ones too (DESIGN.md §5.2). It counts as resting when it said that its
 turn is over and nothing is left (`BacklogSlotRule`), or after 15 minutes at its prompt when it did not say, with nothing known to run, to be scheduled
-or to be asked. An open question keeps the files. There must be something to show: a commit of its own that came to main by a merge or a squash, or
-one seen before it was on main. A file it changed and never committed does not count. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that
-it is done (`backlog.finish`, "It is on main").
+or to be asked. One that asked something, or only waits for something that is not work here (its slot is free), rests too: with no commit or file left off main it keeps nobody from
+those files. It need not have a commit of its own, but then the items that depend on its work still wait while it asks or waits. Where only its screen says
+that its turn is over it must have one: it may not have begun. The user can always say that it is done (`backlog.finish`, "It is on main"). Its own agent may say so
+within its turn: that is kept, and carried out two minutes after the turn is over.
 
 It holds its files again in the step that sees it go on: a new turn, something of its own that runs, a new commit or a changed file. Every start looks at
 the agents again when it takes the item, and once more before its terminal opens. An item that was only ready is Entered again. One that had already
 started is not stopped: both work, each in its own copy, so nothing is overwritten and the later one merges; nothing else starts there meanwhile. When the terminal
 ends, git is asked again. Where the user had said that it is done, its folder is looked at once more, and their word stands if nothing was done since and
 no file is left uncommitted.
-An agent that stands at a prompt within a turn (a permission, a question) has not stopped: it holds its files, and nobody can say that it is done.
+An agent that stands at a prompt within a turn (a permission, a question) has not stopped: it holds its files until its slot is free and git shows nothing left, and nobody but itself can say that it is done.
 
 Known limit: a daemon that takes over and can't read an open agent at once lets it hold its files again. What git shows frees them again after the
 same rest; what the user had said must be said again. An older daemon that takes over counts an open agent whose work was on main as holding its files,

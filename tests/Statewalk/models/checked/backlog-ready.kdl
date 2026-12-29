@@ -14,8 +14,8 @@
 //
 // An agent whose terminal stays open rests between its turns. When its own work is on main, it holds nothing either ("Open"), until it
 // goes on: a new prompt, or a changed file. Whether all is on main is read from git, which takes a moment, so in the step that frees its
-// files the daemon asks again whether it still rests. One that rests with nothing to show has not begun, or worked where nobody looks:
-// it goes on holding. That it went on is seen a moment later ("Back"), so whoever starts asks for it in the same step, and an item that
+// files the daemon asks again whether it still rests. One whose turn is over with nothing to show holds nothing either. Its agent may
+// also say within its turn that it is done, when nobody is left to say it later: that is kept ("Said"), and frees its files once it rests. That it went on is seen a moment later ("Back"), so whoever starts asks for it in the same step, and an item that
 // only is ready gives way. An item that had already started when the agent went on can't be called back: both work, each in its own copy
 // ("Beside"), and nothing else starts there. Its terminal may also be closed before anybody saw it go on: what was said of its work before
 // that no longer counts, and its folder is looked at once more.
@@ -31,12 +31,12 @@
 //
 // Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
 // against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
-// an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while its work is on main
-// (`only-landed-work-is-free`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
+// an item that was put back does not start (`what-is-held-back-waits`), an open agent's files are free only while none of its work is off main, or by
+// its own word (`only-landed-work-is-free`), and nothing starts beside an agent that has gone on (`nothing-starts-beside-work`).
 // The variants, each without one protection: the write does not ask again (`unprotected`); the copy is of what main is now
 // (`any-commit`); the next daemon goes on with a start it finds (`kill`); a second window starts what is taken (`two-windows`);
 // the write does not mind that the item was put back meanwhile (`held`); an agent's files are freed though it went on while git was
-// read (`freed-late`); one that rests with nothing to show is taken for finished (`not-begun`); a start goes by an older look at the
+// read (`freed-late`); one that rests is taken for finished whatever it left off main (`off-main`); a start goes by an older look at the
 // agents (`old-look`); its terminal is closed before it was seen to go on, and what was said before that stands (`word-kept`).
 model "backlog-ready"
 fixture "two-entered-items-that-overlap"
@@ -226,18 +226,42 @@ machine "Look" {
     action "find-landed" description="git says that all it made is on main, while it rests" {
         move from="None" to="Found"
         roles "daemon"
-        requires "a is Rests and w is OnMain" bound=#true
+        requires "a is Rests and not (w is OffMain)" bound=#true
     }
     action "free" description="its files are free, if it still rests as it did" {
         move from="Found" to="None"
         roles "daemon"
-        requires "a is Rests and w is OnMain" bound=#true
+        requires "a is Rests and not (w is OffMain)" bound=#true
         effect instance="a" from="Rests" to="Open"
     }
     action "went-on-meanwhile" description="it went on, or its terminal was closed: nothing is written" {
         move from="Found" to="None"
         roles "daemon"
-        requires "not (a is Rests and w is OnMain)" bound=#true
+        requires "not (a is Rests and not (w is OffMain))" bound=#true
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true terminal=#true observe="its agent has not said that it is done"
+    state "Said" terminal=#true observe="its agent said within its turn that it is done; it holds its files"
+    state "Counts" terminal=#true observe="its files are free by its word"
+    instance "d"
+
+    action "say-done" environment=#true description="its agent says within its turn that it is done" {
+        move from="None" to="Said"
+        roles "agent"
+        requires "a is Running" bound=#true
+    }
+    action "carry-out" description="its turn is over: its files are free, as it said" {
+        move from="Said" to="Counts"
+        roles "daemon"
+        requires "a is Rests" bound=#true
+        effect instance="a" from="Rests" to="Open"
+    }
+    action "word-is-over" description="it went on, or its terminal ended: the word is used up" {
+        move from="Counts" to="None"
+        roles "daemon"
+        requires "not (a is Open)" bound=#true
     }
 }
 
@@ -342,7 +366,7 @@ machine "Start" {
 invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Rests or a is Unlanded) => not (b is Ready or b is Working)"
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
-invariant "only-landed-work-is-free" "a is Open => w is OnMain"
+invariant "only-landed-work-is-free" "a is Open => (not (w is OffMain) or d is Counts)"
 invariant "nothing-starts-beside-work" "a is Back => not (b is Working)"
 invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"
 
@@ -384,7 +408,7 @@ variant "two-windows" expect="deadlock one-start-opens-it" description="a second
 }
 
 variant "freed-late" expect="only-landed-work-is-free" description="its files are freed though it went on while git was read" {
-    change "Look.free" "requires" from="a is Rests and w is OnMain" to="a is Rests"
+    change "Look.free" "requires" from="a is Rests and not (w is OffMain)" to="a is Rests"
 }
 
 variant "word-kept" expect="only-landed-work-is-free" description="its terminal is closed before anybody saw it go on, and what was said before still counts" {
@@ -396,9 +420,9 @@ variant "word-kept" expect="only-landed-work-is-free" description="its terminal 
     }
 }
 
-variant "not-begun" expect="only-landed-work-is-free" description="an agent that rests with nothing to show counts as finished" {
-    change "Look.find-landed" "requires" from="a is Rests and w is OnMain" to="a is Rests and not (w is OffMain)"
-    change "Look.free" "requires" from="a is Rests and w is OnMain" to="a is Rests and not (w is OffMain)"
+variant "off-main" expect="only-landed-work-is-free" description="an agent that rests counts as finished, whatever it left off main" {
+    change "Look.find-landed" "requires" from="a is Rests and not (w is OffMain)" to="a is Rests"
+    change "Look.free" "requires" from="a is Rests and not (w is OffMain)" to="a is Rests"
 }
 
 variant "old-look" expect="nothing-starts-beside-work" description="a start goes by an older look at the agents" {
