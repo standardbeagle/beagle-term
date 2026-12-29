@@ -9,7 +9,9 @@
    *
    * Purely visual: the card that holds it carries the accessible name, so the mark tile and separators are hidden.
    */
-  import { middleTruncate, type CardIdentity } from '$lib/utils/card-identity';
+  import { CONSOLE, middleTruncate, type CardIdentity } from '$lib/utils/card-identity';
+  import ConsoleIcon from '$lib/components/ConsoleIcon.svelte';
+  import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
   import When from '$lib/components/When.svelte';
 
   interface Props {
@@ -21,9 +23,11 @@
     trailingAt?: number | null;
     /** The list already says the host (the Terminals tab groups by host): no chip. */
     hideHost?: boolean;
+    /** A console's state, the badge on its icon. */
+    consoleState?: OrbState | null;
   }
 
-  let { identity, disambiguator = null, trailing = null, trailingAt = null, hideHost = false }: Props = $props();
+  let { identity, disambiguator = null, trailing = null, trailingAt = null, hideHost = false, consoleState = null }: Props = $props();
   const HOST_CHARS = 18;
   const hostChip = $derived(!hideHost && identity.host ? middleTruncate(identity.host, HOST_CHARS) : null);
 
@@ -42,9 +46,9 @@
 </script>
 
 <span class="identity" data-testid="mobile-card-identity" data-agent={identity.agent.key ?? 'shell'} data-lead-kind={identity.leadKind}>
-  <span class="mark" aria-hidden="true" style:--agent={identity.agent.color ?? undefined} data-shell={identity.agent.key ? undefined : ''}>
+  {#if identity.agent === CONSOLE}<ConsoleIcon state={consoleState} size="34px" />{:else}<span class="mark" aria-hidden="true" style:--agent={identity.agent.color ?? undefined} data-shell={identity.agent.key ? undefined : ''}>
     {identity.agent.mark}
-  </span>
+  </span>{/if}
   <span class="lines">
     <span class="primary">
       <span class="headline" title={identity.detail ?? identity.headline} data-testid="mobile-card-name">{headline}</span>

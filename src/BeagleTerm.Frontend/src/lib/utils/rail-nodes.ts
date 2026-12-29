@@ -108,6 +108,8 @@ export type RailNode =
       kind: 'process';
       processId: string;
       tile: boolean;
+      /** The desktop's console: it is titled "Console" and wears its own icon. */
+      console?: true;
       /** "last command failed · exit 1" until the next command starts (`turnIndex.lastOutcome`). */
       lastFailure?: { exit?: number; reason: string };
       /** The process's activity id, for the leaf's own telemetry read. */
@@ -400,7 +402,7 @@ export function buildDesktopNodes(
         hostKey: p.hostKey,
         hostLabel: labelOf(p.hostKey, p.hostLabel),
         title: (p.tile && p.daemonProcessId ? input.nameOf?.(p.daemonProcessId) : undefined) || p.name,
-        ...(p.command && p.command !== p.name ? { detail: p.command } : {}),
+        ...(p.console ? { console: true as const } : p.command && p.command !== p.name ? { detail: p.command } : {}),
         status,
         facts,
         ...(interruption ? { interruption } : {}),

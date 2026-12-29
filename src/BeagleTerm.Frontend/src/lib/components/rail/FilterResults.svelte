@@ -28,6 +28,7 @@
     type FilterResult,
     type MarkedText
   } from '$lib/utils/rail-filter';
+  import ConsoleIcon from '../ConsoleIcon.svelte';
   import StateOrb from './StateOrb.svelte';
   import { ORB_OF } from './NodeRow.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
@@ -206,6 +207,10 @@
     if (!to || !listEl?.contains(to)) focusInList = false;
   }
 
+  function consoleOf(r: FilterResult): boolean {
+    return r.target.to === 'node' && r.target.node.kind === 'process' && !!r.target.node.console;
+  }
+
   function glyphOf(r: FilterResult): RailIconName {
     const t = r.target;
     if (t.to === 'node') {
@@ -268,7 +273,9 @@
           onclick={() => { focused = r.key; open(r, true); }}
         >
           <span class="lead">
-            {#if orb}
+            {#if consoleOf(r)}
+              <ConsoleIcon state={orb} />
+            {:else if orb}
               <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
             {:else}
               <span class="glyph"><RailIcon name={glyphOf(r)} /></span>

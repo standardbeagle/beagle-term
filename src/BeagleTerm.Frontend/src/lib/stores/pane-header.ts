@@ -20,12 +20,16 @@ import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
 import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
+import { consoleConnecting, consoleMachine, isConsole } from './console-identity';
+import { CONSOLE_NAME } from '$lib/utils/console-face';
 import type { ActivityState } from '$lib/utils/activity-state';
 
 export interface PaneHeaderFacts {
   name: string;
   state: TileState;
   glyph?: string;
+  /** The desktop's console, which wears its own icon. */
+  console?: { connecting: boolean };
   /** The place, when the title shows a piece of it (the place card hangs on that piece). */
   place: PlaceView | null;
   machine: MachineLabel | null;
@@ -39,7 +43,7 @@ export function paneHeaderFacts(f: {
   chat?: AgentChatSlot;
   /**
    * A live terminal started at this pane's prompt is in front: only the orb's resting kind follows it (an idle agent
-   * is a ring, not `›_`). Its place is never borrowed — the pane says the shell's own.
+   * is a ring, not a boxed prompt). Its place is never borrowed — the pane says the shell's own.
    */
   fronted?: boolean;
   state?: ActivityState;
@@ -50,7 +54,7 @@ export function paneHeaderFacts(f: {
   besidePanels?: boolean;
 }): PaneHeaderFacts {
   const p = f.process;
-  const name = p.name ?? '';
+  const name = isConsole(p) ? CONSOLE_NAME : p.name ?? '';
   if (isViewProcess(p)) {
     const state: TileState = { orb: 'pending', word: null, label: p.type, tone: null };
     const title = formatTileTitle('{name}', { name });
@@ -63,8 +67,10 @@ export function paneHeaderFacts(f: {
   // tile's pane is a terminal's own identity. Either way the pane's place is its OWN process's, never a terminal's.
   const shell = p.type === 'powershell';
   const state = paneTileState(f.state, p.type === 'agent' || !!f.fronted ? 'agent' : 'shell', processInBackground(p));
-  const host = hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
-  const machine = machineLabel({ host, hostTitle: hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
+  // A console says the machine its next command runs on, which need not be its own.
+  const target = isConsole(p) ? consoleMachine(p) : undefined;
+  const host = target?.label ?? hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
+  const machine = machineLabel({ host, hostTitle: target && target.hostKey !== hostKey ? hostTitleOf(target.hostKey) : hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
   const known = place.source ? place : null;
   const configured = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
   const template = f.besidePanels && !shell ? programFirst(configured) : configured;
@@ -76,7 +82,7 @@ export function paneHeaderFacts(f: {
     name, ...said, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
   });
   const label = tileTitleLabel(title, { name, state: state.label, cwd: shell ? null : known?.cwd });
-  return { name, state, place: title.placeKey ? known : null, machine, title, label };
+  return { name, state, ...(isConsole(p) ? { console: { connecting: consoleConnecting(p) } } : {}), place: title.placeKey ? known : null, machine, title, label };
 }
 
 /**
@@ -85,6 +91,6 @@ export function paneHeaderFacts(f: {
  * sidebar and the dock call it; a shell or view by its own name.
  */
 export function processHeaderName(process: DesktopProcess): string {
-  if (process.cliRole === 'cli') return 'Console';
+  if (isConsole(process)) return CONSOLE_NAME;
   return (process.type === 'pty' ? programOf(process.name) : null) || process.name || 'Terminal';
 }

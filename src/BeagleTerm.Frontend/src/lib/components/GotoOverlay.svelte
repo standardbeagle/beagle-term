@@ -18,6 +18,7 @@
   } from '$lib/utils/search-sources';
   import type { Desktop } from '$lib/types/desktop';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
+  import ConsoleIcon from './ConsoleIcon.svelte';
   import { gotoLookups } from '$lib/utils/goto-lookups';
   import {
     GOTO_STATE_LABEL,
@@ -26,6 +27,7 @@
     countByState,
     filterGotoEntries,
     gotoWhere,
+    GOTO_ORB,
     type GotoState
   } from '$lib/utils/goto-entries';
 
@@ -207,7 +209,7 @@
           tabindex="-1"
           onclick={() => go(i)}
         >
-          <span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>
+          {#if e.console}<span class="console" title={GOTO_STATE_LABEL[e.state]}><ConsoleIcon state={GOTO_ORB[e.state]} connecting={e.console.connecting} /></span>{:else}<span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>{/if}
           <span class="name">{e.name}</span>
           <span class="where">{[gotoWhere(e), e.desktopName].filter(Boolean).join(' · ')}</span>
           {#if e.detail}<span class="detail" title={e.detail}>{e.detail}</span>{/if}
@@ -325,6 +327,8 @@
     color: var(--text-subtle);
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-subtle); }
+  /* Over the dots' column, so every name still starts at one line. */
+  .console { flex: none; display: grid; margin: 0 -4px; }
   .dot.needs-input { background: var(--intent-warning, #d4a017); }
   .dot.working { background: var(--intent-success, #2e9e5b); }
   .dot.disconnected { background: var(--intent-error, #d14343); }

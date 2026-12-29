@@ -24,6 +24,9 @@
   import { miniatureOf, runStyle } from '$lib/utils/preview-style';
   import { dockedKind } from '$lib/stores/docked-kind';
   import StateRing from './StateRing.svelte';
+  import ConsoleIcon from './ConsoleIcon.svelte';
+  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
+  import { paneTileState } from '$lib/utils/tile-header';
   import DockOpen from './DockOpen.svelte';
   import WorkGlyph from './WorkGlyph.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
@@ -286,7 +289,7 @@
   const hostWord = $derived(sourceKind === 'local' ? null : sourceKind === 'workspace' ? 'ssh' : sourceKind);
   /** In the order it is drawn, so a spoken "click …" of what is read finds it. */
   const accessibleName = $derived(
-    `${identity.who}: ${[line.lead, hostWord, unread ? unreadWords(unread) : null].filter(Boolean).join(', ')}`
+    `${identity.console ? '' : `${identity.who}: `}${[line.lead, hostWord, unread ? unreadWords(unread) : null].filter(Boolean).join(', ')}`
     + ` — ${[process.state === 'exited' ? exitWords(process.exitCode, process.exitOutcome) : stateText(stateSaid), [line.about, branch].filter(Boolean).join(', ')].filter(Boolean).join('; ')}`
   );
 
@@ -363,6 +366,9 @@
   {/if}
 
   <!-- Whose work it is: the project's letters in its colour; who does it, or what kind of work a plain terminal runs, is the tag on the corner. -->
+  {#if isConsole(process)}
+    <ConsoleIcon state={paneTileState(ringState, 'shell').orb} connecting={consoleConnecting(process)} size="30px" />
+  {:else}
   <span class="dock-tile" class:project={!!face} class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
     {#if kind && !face}<WorkGlyph {kind} />{/if}
     <span
@@ -375,6 +381,7 @@
       data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
     >{#if kind && face}<WorkGlyph {kind} />{/if}</span>
   </span>
+  {/if}
 
   {#if !collapsed}
     <span class="dock-body">

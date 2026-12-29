@@ -9,6 +9,7 @@
  * field. Keys that are gone are deleted there and nowhere else: the splitter is the one owner that
  * deletes cells.
  */
+import { CONSOLE_NAME } from '$lib/utils/console-face';
 import { processDisplayName } from '$lib/utils/process-name';
 import type { HostSetup } from '$lib/stores/connection.svelte';
 import type { ProcessState, ProcessType } from '$lib/types/desktop';
@@ -24,6 +25,8 @@ export interface ProcessCell {
   state: ProcessState;
   /** A desktop-level PTY: the tile is the terminal. */
   tile: boolean;
+  /** The desktop's console (`cliRole` `cli`). */
+  console?: true;
   /** The connection key its sessions live on (`'local'` for this PC). */
   hostKey: string;
   /** The backend's label for that host; null for local or a host not yet connected. */
@@ -125,6 +128,7 @@ export interface DesktopLike {
     state: ProcessState;
     connectionStatus?: string;
     daemonProcessId?: string;
+    cliRole?: 'cli' | 'extra-shell';
   }>;
 }
 
@@ -150,7 +154,8 @@ export function projectStructure(
         id: p.id,
         type: p.type,
         // The one process-name rule: a shell named only after its host follows the host's name.
-        name: processDisplayName(p, host),
+        name: p.cliRole === 'cli' ? CONSOLE_NAME : processDisplayName(p, host),
+        ...(p.cliRole === 'cli' ? { console: true as const } : {}),
         command: p.command,
         state: p.state,
         tile: p.type === 'pty',

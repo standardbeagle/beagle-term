@@ -29,6 +29,9 @@ vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {}, onC
 vi.mock('$lib/stores/pane-header', () => ({
   processHeaderName: (p: { name?: string; cliRole?: string }) => (p.cliRole === 'cli' ? 'Console' : p.name ?? 'Terminal')
 }));
+vi.mock('$lib/stores/console-identity', () => ({
+  isConsole: (p?: { cliRole?: string }) => p?.cliRole === 'cli', consoleConnecting: () => false
+}));
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: h.toast } }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { get desktops() { return [{ id: 'd1', processes: h.processes }]; } }
@@ -103,6 +106,14 @@ describe('PaneTabs', () => {
     expect(el.querySelector('[data-testid="pane-tabs"]')).toBeNull();
     expect(el.querySelector('[data-testid="the-cli"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="pane-cli-view"]')!.hasAttribute('inert')).toBe(false);
+  });
+
+  it.each([['cli', true], ['extra-shell', false], [undefined, false]])('the tab of a %s host wears the console\'s icon: %s', (cliRole, is) => {
+    h.panels = [usage];
+    h.processes = [{ id: 'tile-1', name: 'pwsh', type: 'powershell', cliRole }];
+    const [cliTab] = tabs(render());
+    expect(!!cliTab.querySelector('[data-testid="console-icon"]')).toBe(is);
+    expect(cliTab.textContent!.includes('Console')).toBe(is);
   });
 
   it('a posted panel takes the pane; the CLI is the tab beside it, kept mounted behind it', () => {

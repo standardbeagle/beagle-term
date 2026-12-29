@@ -100,6 +100,19 @@ async function render(sent: string[], snapshot: Record<string, unknown> = {}, sc
 const screenOf = (host: HTMLElement) => host.querySelector('[data-testid="watch-screen"]') as HTMLElement;
 const button = (host: HTMLElement, id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement;
 
+describe('the console opened on the phone', () => {
+  it('has the console\'s icon in its header, its state a badge; another terminal has none', async () => {
+    const it1 = await render([], { state: 'needs-input' }, undefined, { console: true, name: 'Console · buildhost1' });
+    const icon = it1.querySelector<HTMLElement>('[data-testid="console-icon"]');
+    expect(icon?.dataset.badge).toBe('needs');
+    expect(it1.textContent).toContain('Console · buildhost1');
+  });
+
+  it('a plain terminal keeps its ring', async () => {
+    expect((await render([], { state: 'needs-input' })).querySelector('[data-testid="console-icon"]')).toBeNull();
+  });
+});
+
 describe('the phone terminal’s text size (the exact grid)', () => {
   beforeEach(() => localStorage.setItem(WRAP_STORAGE_KEY, 'grid'));
 

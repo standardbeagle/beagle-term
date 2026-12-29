@@ -256,6 +256,17 @@ The states are in [console-clear](../states/console-clear.md).
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
   lost to a daemon restart comes back through the recovered-transcript path, history kept.
 
+## Its icon and name
+
+`ConsoleIcon.svelte` draws the console wherever it is listed or headed: the sidebar (every lens and the filter), the dock's
+cards and icons, the pane's header and tab, Go to, the desktop overview, the process picker and the phone. It is a prompt sign
+on a tile of its own. Only the row with role `cli` wears it: an extra shell, a machine shell and any terminal show a boxed
+prompt or their own letters. Its state is a small still badge on that icon (`consoleBadge` in `console-face.ts`) and never
+takes the sign's place: needs you, disconnected, failed or ended first, then connecting, then working; at rest there is none.
+
+It is called `Console` everywhere, with the machine its next command runs on (`console-identity.ts`), also for a screen
+reader, and it cannot be renamed. It is listed first on its desktop.
+
 ## The console header, the full live list, and the running box
 
 - A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three

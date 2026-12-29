@@ -1,6 +1,11 @@
 <script lang="ts">
   import { processTitle } from '$lib/stores/process-title';
-  import type { Desktop, ProcessState } from '$lib/types/desktop';
+  import type { Desktop, DesktopProcess, ProcessState } from '$lib/types/desktop';
+  import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { processRingState } from '$lib/stores/process-identity';
+  import { paneTileState } from '$lib/utils/tile-header';
+  import ConsoleIcon from './ConsoleIcon.svelte';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
 
   interface Props {
@@ -59,8 +64,10 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  /** The desktop's own order: one that ends while the list is open does not move the others. */
-  const processes = $derived(desktop.processes);
+  /** The console, then the desktop's own order: one that ends while the list is open does not move the others. */
+  const processes = $derived([...desktop.processes.filter(isConsole), ...desktop.processes.filter((p) => !isConsole(p))]);
+  const consoleOrb = (p: DesktopProcess) => (p.state === 'exited' ? 'exit' as const
+    : paneTileState(processRingState(p, { executing: desktopStore.isProcessExecuting(p.id) }), 'shell').orb);
 
   const selectedIndex = $derived(
     selectedProcessId === null
@@ -147,9 +154,11 @@
           <span class="picker-indicator">
             {process.id === desktop.foregroundProcessId ? '>' : ' '}
           </span>
-          <span class="picker-state">{stateIcon(process.state)}</span>
+          {#if isConsole(process)}<ConsoleIcon state={consoleOrb(process)} connecting={consoleConnecting(process)} size="14px" />{:else}<span class="picker-state">{stateIcon(process.state)}</span>{/if}
           <span class="picker-name" title={processTitle(process)}>{processTitle(process)}</span>
-          {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
+          {#if isConsole(process)}
+            <span class="picker-source">{consoleMachine(process)?.label}</span>
+          {:else if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
             <span class="picker-source" title={getHostname(process.sessionManagerId)}>{getHostname(process.sessionManagerId)}</span>
           {/if}
           <span class="picker-duration">{formatDuration(process.startedAt)}</span>

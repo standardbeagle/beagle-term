@@ -39,6 +39,7 @@
   import { ASK_COMPUTER_LINK, linkRouteOf, type AskComputerLink } from '../computer-link';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
+  import { paneTileState } from '$lib/utils/tile-header';
   import CardHeader from './CardHeader.svelte';
   import PromptCacheNote from '$lib/components/PromptCacheNote.svelte';
   import GivenNote from '$lib/components/posts/GivenNote.svelte';
@@ -379,7 +380,7 @@
   {/snippet}
 
   {#if consent}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} consoleState={activity ? paneTileState(activity.state, 'shell').orb : null} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body consent-body" markdown={consent.markdown} maxDiagrams={0} />
@@ -396,7 +397,7 @@
       <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
     {/if}
   {:else if post}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} consoleState={activity ? paneTileState(activity.state, 'shell').orb : null} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if pageKey}
@@ -452,7 +453,7 @@
       <div class="acts"><SnoozeControl touch until={post.snoozedUntil} disabled={busy} snooze={(until) => void store.snooze(post, until)} /></div>
     {/if}
   {:else if activity}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} consoleState={activity ? paneTileState(activity.state, 'shell').orb : null} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
     {#if task}<p class="task" data-testid="mobile-card-task" title={task}>{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}

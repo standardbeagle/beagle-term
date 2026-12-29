@@ -33,6 +33,7 @@ export function processMenuFacts(desktopId: string, processId: string): ProcessM
   const clear = clearActionFor(desktopId, processId);
   return {
     type: proc.type,
+    ...(proc.cliRole === 'cli' ? { console: true } : {}),
     docked: dockStore.isDocked(desktopId, processId),
     remote: sessionManagerStore.isRemoteProcess(proc),
     disconnected: smState === 'disconnected' || smState === 'failed',

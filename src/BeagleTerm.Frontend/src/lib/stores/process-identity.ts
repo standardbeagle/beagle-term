@@ -42,6 +42,8 @@ import { chatPlaces } from '$lib/stores/chat-places.svelte';
 import { terminalPlaces, type CwdSource } from '$lib/stores/terminal-places.svelte';
 import { knownComputers } from '$lib/stores/host-identity.svelte';
 import { placeRepoIdentity } from '$lib/utils/chat-place';
+import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
+import { CONSOLE_NAME } from '$lib/utils/console-face';
 
 /** The id the daemon reports this process's activity and screen under. */
 function activityIdOf(process: DesktopProcess): string {
@@ -317,6 +319,8 @@ function isAgentLabel(title: string, agent: string | null | undefined): boolean 
 
 /** How every list of running programs says a process: its project, then what it is about (process-line.ts). */
 export function processLineOf(process: DesktopProcess, chat?: AgentChatSlot, opts: { besidePanels?: boolean } = {}): ProcessLine {
+  // The console and the machine its next command runs on; the prompt at its foot says the folder and branch.
+  if (isConsole(process)) return processLine({ title: CONSOLE_NAME }, consoleMachine(process)?.label);
   const label = processLabel(process, chat);
   // A command shown beside its panels goes by its program, as its tab and each panel's "from …" call it (dock-identity.ts).
   if (opts.besidePanels && process.type === 'pty' && !processActivity.get(activityIdOf(process))?.agent) return processLine({ title: label.title });
@@ -353,6 +357,7 @@ export function rowFolder(activityId: string, process?: DesktopProcess): string 
 
 /** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */
 export function processStateLine(process: DesktopProcess, state: ActivityState, now: number): StateLine {
+  if (isConsole(process) && state === 'ready' && consoleConnecting(process)) return { word: 'connecting', tone: 'quiet' };
   const id = activityIdOf(process);
   const daemon = processActivity.get(id);
   const interrupted = interruptions.forOwner(process.id);
@@ -367,6 +372,7 @@ export function processStateLine(process: DesktopProcess, state: ActivityState, 
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
 export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
   opts: { besidePanels?: boolean } = {}): DockIdentity {
+  if (isConsole(process)) return { console: true, agent: null, who: CONSOLE_NAME, mark: '', color: null, lead: consoleMachine(process)?.label ?? CONSOLE_NAME, leadKind: 'name', branch: null, task: null };
   const where = processWhere(process, chat);
   const daemon = processActivity.get(activityIdOf(process));
   // The daemon's name decides the lead as it does everywhere: a chosen name leads, an agent's session title (live or

@@ -15,7 +15,8 @@
   }
 
   export const RAIL_ICONS = {
-    shell: { box: 12, shapes: [{ p: 'M2.5 3.5 5.5 6l-3 2.5M6.75 9h3' }] },
+    // A bare prompt sign is the console's alone (ConsoleIcon): a shell is a boxed one.
+    shell: { box: 12, shapes: [{ r: [1.5, 2, 9, 8, 1.5] }, { p: 'M3.5 4.5 5 6 3.5 7.5M6.25 7.75h2' }] },
     tty: { box: 12, shapes: [{ r: [1.5, 2, 9, 8, 1.5] }, { p: 'M3.75 4.75 5.25 6l-1.5 1.25' }] },
     agent: { box: 12, shapes: [{ p: 'M6 1.5 7.2 4.8 10.5 6 7.2 7.2 6 10.5 4.8 7.2 1.5 6l3.3-1.2z' }] },
     ssh: { box: 12, shapes: [{ r: [2, 2, 8, 3.25, 1] }, { r: [2, 6.75, 8, 3.25, 1] }] },

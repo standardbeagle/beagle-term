@@ -1576,6 +1576,7 @@ Weights, and the mockup now matches them (v3's spec said 600/700 while the page 
 | Desktop | 24px monogram tile + corner badge | name | host tag · branch · path, or pips when collapsed | chevron; hover: more, close |
 | Project | **leading chevron**, tile + badge | repo name | owner · "2 checkouts", or host tag · branch | |
 | Path (no repository) | **leading chevron**, **folder tile** | path | host tag | |
+| Child, the desktop's console | its own icon (a prompt sign on a tile) with the state as a badge, in every state | "Console" · the machine it points at | state word when there is one | |
 | Child, quiet | kind glyph | title · breadcrumb | — | age |
 | Child, not quiet | state orb | title · age *(age moves to line 2 when the title would elide)* | **state word first**, then the age if it moved, then agent | |
 | Not-open desktop | dashed tile | name + button | "closed 2h ago · 1 agent was working" | |

@@ -13,6 +13,7 @@ import type { Desktop } from '$lib/types/desktop';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
+import { consoleConnecting, consoleMachine, isConsole } from '$lib/stores/console-identity';
 import { railGraph } from '$lib/stores/rail.svelte';
 
 function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
@@ -29,10 +30,12 @@ function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
     ? sessionManagerStore.getSessionManager(owner.sessionManagerId)?.repo : undefined;
   const branch = place?.branch
     ?? (node.kind === 'process' ? branchForCwd(taskStore.tasksFor(desktop.id), owner?.startCwd ?? owner?.source?.cwd) : undefined);
+  const target = node.kind === 'process' && isConsole(owner) ? consoleMachine(owner!) : undefined;
   return {
+    ...(target ? { console: { connecting: consoleConnecting(owner!) } } : {}),
     agent: name ? agentFace(name).label : undefined,
     project: place?.name ?? activity?.project?.name ?? (repo ? projectNameOf(repo) : undefined),
-    host: node.hostKey ? hostLabelOf(node.hostKey, node.hostLabel) : undefined,
+    host: target ? target.label : node.hostKey ? hostLabelOf(node.hostKey, node.hostLabel) : undefined,
     branch: branch ?? (node.kind === 'task' ? node.detail : undefined),
     detail: activity?.status || askText(activity?.evidence) || undefined
   };

@@ -85,6 +85,7 @@
   import { quietOf } from '$lib/stores/rail.svelte';
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
+  import ConsoleIcon from '../ConsoleIcon.svelte';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
   import { processMessages } from '$lib/stores/process-messages.svelte';
@@ -382,6 +383,11 @@
   /** The arc turns for every working row the user is not being told is stalled. */
   function flowOf(entry: InboxEntry): boolean {
     return orbOf(entry) === 'working';
+  }
+
+  function consoleOf(entry: InboxEntry): boolean {
+    const it = entry.item;
+    return (it.kind === 'thread' || it.kind === 'outcome') && it.node.kind === 'process' && !!it.node.console;
   }
 
   /** What the row IS, beside what state it is in: the glyph the rail and tabs already use. */
@@ -760,8 +766,12 @@
 
 {#snippet lead(entry: InboxEntry, halo: boolean)}
   <span class="lead" data-s={orbOf(entry)}>
-    <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
-    <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>
+    {#if consoleOf(entry)}
+      <ConsoleIcon state={orbOf(entry)} />
+    {:else}
+      <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
+      <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>
+    {/if}
   </span>
 {/snippet}
 

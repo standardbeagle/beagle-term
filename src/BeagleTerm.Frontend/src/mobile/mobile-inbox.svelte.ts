@@ -183,6 +183,8 @@ export interface TerminalPlace {
   /** The name the user gave it (Rename), when they did: a name that is only its command is not one. */
   given?: string | null;
   desktop: string;
+  /** It is that desktop's console (CardPlace.console). */
+  console?: { target: string | null };
 }
 
 interface ListedDesktops {
@@ -190,7 +192,8 @@ interface ListedDesktops {
   desktops?: Array<{
     name?: unknown;
     detachedAt?: unknown;
-    processes?: Array<{ id?: unknown; name?: unknown; nameSource?: unknown; command?: unknown; daemonProcessId?: unknown }>;
+    processes?: Array<{ id?: unknown; name?: unknown; nameSource?: unknown; command?: unknown; daemonProcessId?: unknown;
+      role?: unknown; console?: { target?: unknown } | null }>;
     attachments?: Array<{ id?: unknown; kind?: unknown; command?: unknown }>;
   }>;
 }
@@ -404,7 +407,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const desktop = str(d.name) ?? 'Desktop';
       for (const p of d.processes ?? []) {
         // With no command to compare against, only a name the layout says the user chose counts as one.
-        const place = { name: str(p.name), given: chosenName(str(p.name), str(p.command) ?? str(p.name), str(p.nameSource)), desktop };
+        const place = { name: str(p.name), given: chosenName(str(p.name), str(p.command) ?? str(p.name), str(p.nameSource)), desktop,
+          ...(p.role === 'cli' ? { console: { target: str(p.console?.target) } } : {}) };
         for (const id of [str(p.daemonProcessId), str(p.id)]) if (id) next[id] = place;
       }
       // Terminals and chats a tab shows inline: named by what they run.

@@ -43,6 +43,8 @@
   import WorkGlyph from './WorkGlyph.svelte';
   import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
+  import ConsoleIcon from './ConsoleIcon.svelte';
+  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
   import DockOpen from './DockOpen.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -129,7 +131,7 @@
   /** The state in words: a loss, a failure or an end says its own; else what it is doing and for how long. */
   const stateWords = $derived(status && !['needs-input', 'stalled', 'disconnected', 'suspended'].includes(status.key) ? status.label : stateText(stateSaid));
   const accessibleName = $derived(
-    `${identity.who}: ${line.lead}${detail.text ? `, ${detail.text}` : ''}${detail.beside ? `, ${detail.beside}` : ''} — ${stateWords}`
+    `${identity.console ? '' : `${identity.who}: `}${line.lead}${detail.text ? `, ${detail.text}` : ''}${detail.beside ? `, ${detail.beside}` : ''} — ${stateWords}`
     + (words.length ? `; ${words.join(', ')}` : '')
   );
 
@@ -193,14 +195,18 @@
   <DockOpen label={accessibleName} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
+    {#if isConsole(process)}<span class="icon-console"><ConsoleIcon state={orb} connecting={consoleConnecting(process)} size="28px" /></span>{:else}
     <span class="icon-mark" class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">{#if kind && !face}<WorkGlyph {kind} />{/if}</span>
     <span class="icon-agent" class:only={!face} class:drawn={kind} data-testid="dock-mark" data-agent={identity.agent} data-mark={identity.mark} aria-hidden="true">{#if kind && face}<WorkGlyph {kind} />{/if}</span>
+    {/if}
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
-    <span class="icon-orb" data-testid="dock-icon-orb" data-orb={orb} aria-hidden="true">
-      <StateOrb state={orb} flow={orb === 'working' && (ringFlow ?? true)} size={12} />
-    </span>
+    {#if !isConsole(process)}
+      <span class="icon-orb" data-testid="dock-icon-orb" data-orb={orb} aria-hidden="true">
+        <StateOrb state={orb} flow={orb === 'working' && (ringFlow ?? true)} size={12} />
+      </span>
+    {/if}
     <button
       type="button"
       class="icon-menu"
@@ -307,6 +313,8 @@
   .icon-agent.only { display: none; }
 
   .icon-mark::before { content: attr(data-mark); }
+
+  .icon-console { display: grid; place-items: center; width: 100%; height: 100%; }
 
   /* A drawing of the kind of work, in place of the letters. */
   .icon-mark.drawn::before,

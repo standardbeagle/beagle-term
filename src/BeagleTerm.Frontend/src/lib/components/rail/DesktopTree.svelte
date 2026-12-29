@@ -72,6 +72,7 @@
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
+  import { consoleConnecting, isConsole } from '$lib/stores/console-identity';
   import { buildProcessMenu } from '$lib/utils/process-menu';
   import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
   import { actionContextItems, actionRoute } from '$lib/stores/ui-actions-wiring';
@@ -151,6 +152,7 @@
     }
     const state: ActivityState = node.status === 'needs' ? 'needs-input' : node.status === 'working' ? 'working' : node.status === 'disconnected' ? 'disconnected' : 'ready';
     const proc = desktop.processes.find((p) => p.id === nodeProcessId(node));
+    if (isConsole(proc) && state === 'ready' && consoleConnecting(proc!)) return { word: 'connecting', tone: 'quiet' };
     if (proc?.type === 'powershell') return state === 'ready' ? null : { word: state === 'needs-input' ? 'needs you' : state, tone: state === 'needs-input' ? 'needs' : 'quiet' };
     if (proc) return processStateLine(proc, state, now);
     const id = 'activityId' in node ? node.activityId ?? undefined : undefined;
@@ -170,7 +172,7 @@
   function arrange(desktop: Desktop, nodes: readonly RailNode[]): TreeRow[] {
     const lines = nodes.map((node) => ({ key: node.key as string, node, line: lineOf(desktop, node) }));
     const twins = tellApart(lines.flatMap((l) => (l.line ? [{ key: l.key, line: l.line }] : [])));
-    const isCli = (n: RailNode) => n.kind === 'process' && desktop.processes.find((p) => p.id === n.processId)?.cliRole === 'cli';
+    const isCli = (n: RailNode) => n.kind === 'process' && isConsole(desktop.processes.find((p) => p.id === n.processId));
     const group = (l: (typeof lines)[number]) => (l.line?.leadIsProject ? l.line.lead : null);
     const cli = lines.filter((l) => isCli(l.node));
     const rest = together(lines.filter((l) => !isCli(l.node)), group);
@@ -611,7 +613,7 @@
         break;
       case 'rail:rename':
         if (isDesktop && !collapsed) onRenameRequest(row.desktopId);
-        else if (row.kind === 'node' && processOf(row.desktopId, row.node)) renamingKey = row.key;
+        else if (row.kind === 'node' && processOf(row.desktopId, row.node) && !(row.node.kind === 'process' && row.node.console)) renamingKey = row.key;
         break;
       case 'rail:move-up':
       case 'rail:move-down': {
