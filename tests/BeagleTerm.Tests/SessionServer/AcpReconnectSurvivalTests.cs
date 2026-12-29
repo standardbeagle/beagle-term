@@ -222,7 +222,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     // ---- honest resume: a continuation only after a proven session/load ------------------------------------
 
     /// <summary>A ledger that recorded <paramref name="conversation"/> as cut off mid-turn by a replace, read by this daemon.</summary>
-    private BeagleTerm.SessionServer.Shutdown.ShutdownLedger CutOffMidTurn(string conversation, string dir)
+    internal static BeagleTerm.SessionServer.Shutdown.ShutdownLedger CutOffMidTurn(string conversation, string dir)
     {
         var path = Path.Combine(dir, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
         new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(path, "previous-daemon") { AutoRestart = true, ExtraNoRerun = "" }
@@ -331,6 +331,62 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             // Sent as the first prompt of the resumed conversation: the mock echoes it in its answer. (The load's own
             // "history is in" idle comes first, so this reads past it to the echo.)
             await ReadUntilDeltaAsync(resumed, "Continue what you were doing");
+        }
+    }
+
+    /// <summary>A page that reloads while a cut-off chat is being restarted is not told that it comes back by itself: that would start a second agent.</summary>
+    [SkippableFact]
+    public async Task ACutOffChat_DoesNotComeBackByItself_WhileARestartOfItIsUnderWay()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        using var temp = TestTempDir.Create("restart-under-way");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        store.Reset("acp", "cut-chat", new TranscriptHeader
+        {
+            Command = command, Cwd = AppContext.BaseDirectory, DaemonInstanceId = "previous-daemon",
+        }, [JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "cut-chat", content = "old-history" })]);
+        await store.FlushAsync();
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
+        handler.Ledger = CutOffMidTurn("cut-conversation", temp.Path);
+        await using var page = await ConnectAsync();
+        await using var starter = await ConnectAsync();
+        Assert.True(await ComesBackAsync());
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.CreateReservedForTest = () =>
+        {
+            entered.TrySetResult();
+            return release.Task.WaitAsync(TestTimeouts.Hang);
+        };
+        var create = RequestAsync(starter, "acp.create", new
+        {
+            sessionId = "cut-chat-again", command, cwd = AppContext.BaseDirectory,
+            resumeAgentSessionId = "cut-conversation", adoptQueueOf = "cut-chat",
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            Assert.False(await ComesBackAsync());
+        }
+        finally
+        {
+            handler.CreateReservedForTest = null;
+            release.TrySetResult();
+            await create.WaitAsync(TestTimeouts.Hang);
+        }
+
+        async Task<bool> ComesBackAsync()
+        {
+            page.Notifications.Clear();
+            var attached = await RequestAsync(page, "acp.attach", new { sessionId = "cut-chat" });
+            Assert.False(attached.TryGetProperty("error", out _));
+            var statement = (await ReadUntilAsync(page, "acp.attached"))
+                .Last(e => e.GetProperty("method").GetString() == "acp.attached").GetProperty("params");
+            return statement.TryGetProperty("continuable", out var c) && c.ValueKind == JsonValueKind.Object;
         }
     }
 

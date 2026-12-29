@@ -53,6 +53,9 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
         };
     }
 
+    private BeagleTerm.SessionServer.AcpRpcHandler Handler => (BeagleTerm.SessionServer.AcpRpcHandler)typeof(BeagleTerm.SessionServer.SessionServer)
+        .GetField("_acpHandler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(_server)!;
+
     private static bool IsProgress(JsonElement e)
         => e.TryGetProperty("method", out var m) && m.GetString() == "$/progress";
 
@@ -136,9 +139,7 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
-        var handler = (BeagleTerm.SessionServer.AcpRpcHandler)typeof(BeagleTerm.SessionServer.SessionServer)
-            .GetField("_acpHandler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(_server)!;
-        handler.SettingWait = TimeSpan.FromMilliseconds(50);
+        Handler.SettingWait = TimeSpan.FromMilliseconds(50);
         await using var conn = await ConnectAsync();
         var created = await RequestAsync(conn, "acp.create", new { sessionId = "silent", command, cwd = AppContext.BaseDirectory, initialPrompt = "first", model = "mock/silent" });
         Assert.False(created.TryGetProperty("error", out _));
@@ -239,6 +240,139 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
         var gone = await RequestAsync(again, "acp.queue", new { sessionId = "queue-attach", op = "resume" });
         // A closed chat is forgotten by the journal: the op is refused, not applied to a ghost queue.
         Assert.True(gone.TryGetProperty("error", out _));
+    }
+
+    /// <summary>
+    /// The link drops while a recovered chat's agent starts, and the user presses Retry: the first agent comes up while the second is
+    /// still starting, and the window closes it. The queue is the second one's. Model: chat-queue-retry.kdl.
+    /// </summary>
+    [SkippableFact]
+    public async Task TheQueueOfARestartedChat_GoesToTheAgentRetryStarted_NotToTheFirst()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "the next thing", null);
+        await using var first = await ConnectAsync();
+        await using var second = await ConnectAsync();
+
+        await RetryWhileTheFirstStartsAsync(first, second, command!, conversation);
+
+        await ReadUntilAsync(second, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.Equal(["the next thing"], Sent(second.Notifications));
+        Assert.Empty(Sent(first.Notifications));
+    }
+
+    /// <summary>The same for the words that tell an agent a replace cut off to go on.</summary>
+    [SkippableFact]
+    public async Task TheContinuationOfARestartedChat_GoesToTheAgentRetryStarted_NotToTheFirst()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        using var temp = TestTempDir.Create("continuation-retry");
+        var conversation = await ConversationAsync(command!);
+        Handler.Ledger = Acp.AcpReconnectSurvivalTests.CutOffMidTurn(conversation, temp.Path);
+        await using var first = await ConnectAsync();
+        await using var second = await ConnectAsync();
+
+        await RetryWhileTheFirstStartsAsync(first, second, command!, conversation);
+
+        Assert.Contains("Continue what you were doing", Continued(second));
+        Assert.Null(Continued(first));
+
+        static string? Continued(Conn conn) => conn.Notifications.First(e => Method(e) == "acp.created")
+            .GetProperty("params").TryGetProperty("continued", out var c) ? c.GetString() : null;
+    }
+
+    /// <summary>The agent Retry asked for does not start, and the first one comes up after that: the next Retry finds the queue.</summary>
+    [SkippableFact]
+    public async Task TheQueueOfARestartedChat_WaitsForTheNextRetry_WhenOneWasRefused()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+        var conversation = await ConversationAsync(command!);
+        await Handler.QueueForTest.ApplyAsync("old-chat", "add", "the next thing", null);
+        await using var first = await ConnectAsync();
+        await using var second = await ConnectAsync();
+        await using var third = await ConnectAsync();
+        var (firstStart, secondStart, thirdStart) = (new Gate(), new Gate(), new Gate());
+        var one = await AskAsync(first, "refused-first", firstStart, command!, conversation);
+        var two = await AskAsync(second, "refused-second", secondStart, command!, conversation);
+
+        secondStart.Release.TrySetException(new InvalidOperationException("Injected start failure"));
+        Assert.True((await two).TryGetProperty("error", out _));
+        firstStart.Release.TrySetResult();
+        Assert.False((await one).TryGetProperty("error", out _));
+        Assert.False((await RequestAsync(first, "acp.close", new { sessionId = "refused-first" })).TryGetProperty("error", out _));
+
+        thirdStart.Release.TrySetResult();
+        Assert.False((await await AskAsync(third, "refused-third", thirdStart, command!, conversation)).TryGetProperty("error", out _));
+        await ReadUntilAsync(third, n => Deltas(n).Contains("Echo: the next thing"));
+        Assert.Equal(["the next thing"], Sent(third.Notifications));
+        Assert.Empty(Sent(first.Notifications));
+    }
+
+    /// <summary>A conversation the mock agent can load again: its id at the agent.</summary>
+    private async Task<string> ConversationAsync(string command)
+    {
+        await using var source = await CreateChatAsync("retry-source", command);
+        await RequestAsync(source, "acp.input", new { sessionId = "retry-source", content = "history" });
+        await ReadUntilAsync(source, n => n.Any(e => Method(e) == "acp.idle"));
+        var list = await RequestAsync(source, "acp.list", new { });
+        return list.GetProperty("result").GetProperty("sessions").EnumerateArray()
+            .First(e => e.GetProperty("sessionId").GetString() == "retry-source").GetProperty("agentSessionId").GetString()!;
+    }
+
+    /// <summary>
+    /// Two creates that restart "old-chat": both are asked for before either agent starts, the first is up before the second starts,
+    /// and the window closes it.
+    /// </summary>
+    private async Task RetryWhileTheFirstStartsAsync(Conn first, Conn second, string command, string conversation)
+    {
+        var (firstStart, secondStart) = (new Gate(), new Gate());
+        try
+        {
+            var one = await AskAsync(first, "retry-first", firstStart, command, conversation);
+            var two = await AskAsync(second, "retry-second", secondStart, command, conversation);
+
+            firstStart.Release.TrySetResult();
+            Assert.False((await one).TryGetProperty("error", out _));
+            await ReadUntilAsync(first, n => n.Any(e => Method(e) == "acp.created"));
+            // Answered on the chat's own chain, so after everything its create does.
+            Assert.False((await RequestAsync(first, "acp.close", new { sessionId = "retry-first" })).TryGetProperty("error", out _));
+
+            secondStart.Release.TrySetResult();
+            Assert.False((await two).TryGetProperty("error", out _));
+            await ReadUntilAsync(second, n => n.Any(e => Method(e) == "acp.created"));
+        }
+        finally
+        {
+            Handler.CreateReservedForTest = null;
+            firstStart.Release.TrySetResult();
+            secondStart.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>Asks for an agent that restarts "old-chat", and returns once it is about to start; it waits there for the gate.</summary>
+    private async Task<Task<JsonElement>> AskAsync(Conn conn, string sessionId, Gate gate, string command, string conversation)
+    {
+        Handler.CreateReservedForTest = () =>
+        {
+            gate.Entered.TrySetResult();
+            return gate.Release.Task.WaitAsync(TestTimeouts.Hang);
+        };
+        var create = RequestAsync(conn, "acp.create", new
+        {
+            sessionId, command, cwd = AppContext.BaseDirectory, resumeAgentSessionId = conversation, adoptQueueOf = "old-chat",
+        });
+        await gate.Entered.Task.WaitAsync(TestTimeouts.Hang);
+        return create;
+    }
+
+    private sealed class Gate
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static string? MockAcpCommand()
