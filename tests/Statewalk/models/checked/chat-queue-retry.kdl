@@ -1,0 +1,85 @@
+// Checked only: AcpChatQueueIntegrationTests drives the case (TheQueueOfARestartedChat_*, TheContinuationOfARestartedChat_*).
+//
+// An /acp chat that a restart of the server ended is started again, and the new agent gets what waits for the chat: its queued prompts,
+// and the words that tell an agent the server cut off to go on. The link can drop while that agent starts. The window then offers Retry,
+// which asks for a second agent, and closes the first one if it comes up after all. What the first had taken went with it.
+//
+// The protection (AcpRpcHandler.HandleCreate): each request notes itself as the latest for the old chat when it arrives, and an agent
+// that is up takes what waits only if its own request still is the latest. A request that is over is nobody's latest, so a first agent
+// that comes up after the second was refused takes nothing either, and the next Retry finds everything with the old chat.
+//
+// Left out: a first agent that was up, and had taken everything, before the second request arrived; a third request while two are out,
+// which is to the second as the second is to the first; and an agent that starts without the old conversation: the queue then
+// waits for Continue (chat-queue-restart), and the words are not sent.
+// The unprotected variant: whichever agent is up first takes what waits.
+model "chat-queue-retry"
+fixture "a-chat-with-queued-prompts-is-restarted"
+
+actor "server" role="server"
+actor "user" role="user"
+actor "window" role="window"
+
+machine "First" {
+    state "Asked" initial=#true terminal=#true observe="the first agent is starting"
+    state "Up" terminal=#true observe="the first agent runs"
+    state "Closed" terminal=#true observe="the window closed it, because Retry had asked for another"
+    instance "first"
+
+    action "up" description="it is up, and its request is the latest" {
+        move from="Asked" to="Up"
+        roles "server"
+        requires "second is Unasked" bound=#true
+        effect instance="waiting" from="OldChat" to="WithFirst"
+    }
+    action "up-late" description="it is up after Retry asked for another" {
+        move from="Asked" to="Up"
+        roles "server"
+        requires "not (second is Unasked)" bound=#true
+    }
+    action "close" description="the window did not wait for this one any more" {
+        move from="Up" to="Closed"
+        roles "window"
+        requires "not (second is Unasked)" bound=#true
+        effect instance="waiting" from="WithFirst" to="Lost"
+    }
+}
+
+machine "Second" {
+    state "Unasked" initial=#true terminal=#true observe="Retry was not pressed"
+    state "Asked" terminal=#true observe="the second agent is starting"
+    state "Up" terminal=#true observe="the second agent runs, and the chat has it"
+    state "Refused" terminal=#true observe="it did not start, and the chat says so and offers Retry"
+    instance "second"
+
+    action "retry" description="the link dropped, and the user presses Retry" {
+        move from="Unasked" to="Asked"
+        move from="Refused" to="Asked"
+        roles "user"
+        requires "not (first is Up and second is Unasked)" bound=#true
+    }
+    action "take" description="it is up, and its request is the latest" {
+        move from="Asked" to="Up"
+        roles "server"
+        effect instance="waiting" from="OldChat" to="WithSecond"
+    }
+    action "refuse" environment=#true description="the agent cannot be started" {
+        move from="Asked" to="Refused"
+    }
+}
+
+machine "Waiting" {
+    state "OldChat" initial=#true terminal=#true observe="the prompts wait with the old chat"
+    state "WithFirst" terminal=#true observe="the first agent has them"
+    state "WithSecond" terminal=#true observe="the second agent has them"
+    state "Lost" terminal=#true observe="they went with an agent that was closed"
+    instance "waiting"
+}
+
+invariant "nothing-is-lost" "not (waiting is Lost)"
+invariant "the-chats-agent-has-them" "second is Up => waiting is WithSecond"
+
+variant "unprotected" expect="nothing-is-lost the-chats-agent-has-them" description="the agent that is up first takes what waits" {
+    add "First.up-late" {
+        effect instance="waiting" from="OldChat" to="WithFirst"
+    }
+}
