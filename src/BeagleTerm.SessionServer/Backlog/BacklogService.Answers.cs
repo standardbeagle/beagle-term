@@ -56,7 +56,7 @@ internal sealed partial class BacklogService
     /// Puts answers on the item they belong to, on disk: the asker's own, else one that has others of the same asker, else a new one. An
     /// ended item is in line again. Null: not now, and nothing was changed. An act an item has already is not added twice.
     /// </summary>
-    public AnswerCarrier? Carry(AnswersToCarry given, Func<string, string> agentFor)
+    public AnswerCarrier? Carry(AnswersToCarry given, Func<string, string?> agentFor)
     {
         BacklogItem? updated = null;
         List<string> covered = [];

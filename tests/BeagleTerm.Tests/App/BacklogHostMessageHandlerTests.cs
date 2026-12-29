@@ -24,6 +24,8 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
     private readonly Host _here, _there;
     private readonly string _to;
+    private readonly BacklogHostAssigner _assigner;
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
 
     public BacklogHostMessageHandlerTests()
     {
@@ -33,11 +35,165 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         _to = box.ConnectionKey!;
         registry.Register("sm-1", box);
         var resolver = new SessionManagerBridgeResolver(new ProjectPlanMoveTests.StubManager(_here), new OneRemote(new ProjectPlanMoveTests.StubManager(_there)), registry);
+        _assigner = new BacklogHostAssigner(() => _here, resolver, _time);
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         new BacklogHostMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_here), resolver).Register((t, h) => _routes[t] = h);
     }
 
-    public void Dispose() => _temp.Dispose();
+    public void Dispose()
+    {
+        _assigner.Dispose();
+        _temp.Dispose();
+    }
+
+    private Task RoundAsync() => _assigner.RoundAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+    private async Task<string> AddAnywhereAsync(string prompt = "Fix the login") =>
+        (await _here.SendRequestAsync("backlog.add", new { project = Project, prompt, unassignedHost = true, projectName = "app" })).Result!.Value
+            .GetProperty("item").GetProperty("id").GetString()!;
+
+    [Fact]
+    public async Task AnItemWithoutAHost_GoesToTheLessBusyOne_ByItself()
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        await AddAnywhereAsync();
+        await RoundAsync();
+        Assert.Empty(_here.Items);
+        var item = Assert.Single(_there.Items);
+        Assert.False(item.UnassignedHost);
+        Assert.Null(item.HeldAt);
+        Assert.Null(item.Agent);
+    }
+
+    [Fact]
+    public async Task AnItemWithoutAHost_IsTakenInPlace_WhenThisHostIsTheBest()
+    {
+        (_here.Cpu, _there.Cpu) = (2, 12);
+        var id = await AddAnywhereAsync();
+        await RoundAsync();
+        Assert.Empty(_there.Items);
+        var item = Assert.Single(_here.Items);
+        Assert.Equal((id, false), (item.Id, item.UnassignedHost));
+        Assert.Null(item.HeldAt);
+    }
+
+    [Fact]
+    public async Task ItemsWithoutAHost_AreSpread_OneForEachHostARound()
+    {
+        for (var n = 0; n < 3; n++) await AddAnywhereAsync($"Task {n}");
+        await RoundAsync();
+        Assert.Single(_there.Items);
+        Assert.Equal([false, true], _here.Items.Select(i => i.UnassignedHost).Order());
+    }
+
+    [Fact]
+    public async Task WithoutAHostThatHasRoom_ItWaits()
+    {
+        await _here.SendRequestAsync("backlog.pause", new { });
+        _there.Backlog.Service.ProjectRoot = _ => null;
+        await AddAnywhereAsync();
+        await RoundAsync();
+        Assert.True(Assert.Single(_here.Items).UnassignedHost);
+        Assert.Empty(_there.Items);
+    }
+
+    [Fact]
+    public async Task AHostThatRefusedAnItem_IsAskedAgainOnlyLater_AndAnotherTakesIt()
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        _there.Refuse = "backlog.add";
+        await AddAnywhereAsync();
+        await RoundAsync();
+        var item = Assert.Single(_here.Items);
+        Assert.True(item.UnassignedHost);
+        Assert.Null(item.HeldAt);
+        await RoundAsync();
+        Assert.False(Assert.Single(_here.Items).UnassignedHost);
+        Assert.Single(_there.Asked, m => m == "backlog.add");
+    }
+
+    [Fact]
+    public async Task OneTheUserHoldsBack_IsNotGivenAway()
+    {
+        var id = await AddAnywhereAsync();
+        await _here.SendRequestAsync("backlog.hold", new { id, held = true });
+        await RoundAsync();
+        Assert.True(Assert.Single(_here.Items).UnassignedHost);
+    }
+
+    /// <summary>The user acts after the round has read the list, while it asks the hosts.</summary>
+    [Theory]
+    [InlineData("takes it here")]
+    [InlineData("holds it back")]
+    [InlineData("moves it")]
+    public async Task WhatTheUserDoesDuringARound_Stands(string act)
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        var id = await AddAnywhereAsync();
+        var service = _here.Backlog.Service;
+        var done = false;
+        _there.After = ("backlog.fit", () =>
+        {
+            if (done) return;
+            done = true;
+            Assert.Equal(BacklogService.Outcome.Done, (act switch
+            {
+                "takes it here" => service.TakeHere(id),
+                "holds it back" => service.SetHeld(id, true),
+                _ => service.HoldForMove(id, "the user's"),
+            }).Outcome);
+        });
+        await RoundAsync();
+        Assert.True(done);
+        Assert.Empty(_there.Items);
+        var item = Assert.Single(_here.Items);
+        Assert.Equal((act != "takes it here", act != "takes it here", act == "moves it" ? "the user's" : null), (item.UnassignedHost, item.HeldAt is not null, item.Move?.By));
+    }
+
+    /// <summary>Those of a project whose host is away do not keep the others from being given one.</summary>
+    [Fact]
+    public async Task ManyItemsOfOneProject_DoNotHideAnotherProjects()
+    {
+        for (var n = 0; n < 12; n++) await AddAnywhereAsync($"Task {n}");
+        const string other = "origin:github.com/acme/other";
+        await _here.SendRequestAsync("backlog.add", new { project = other, prompt = "x", unassignedHost = true, projectName = "other" });
+        var items = (await _here.SendRequestAsync("backlog.unassigned", new { })).Result!.Value.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("project").GetString()).ToList();
+        Assert.Equal((10, 1), (items.Count(p => p == Project), items.Count(p => p == other)));
+    }
+
+    [Fact]
+    public async Task AHostChosenByHand_CanBeTheOneItWaitsOn()
+    {
+        var id = await AddAnywhereAsync();
+        var (type, said) = await RehostAsync(id, to: "local");
+        Assert.Equal(("plan:rehost:result", id), (type, said.GetProperty("id").GetString()));
+        Assert.False(Assert.Single(_here.Items).UnassignedHost);
+    }
+
+    /// <summary>The other host may have started it already.</summary>
+    [Fact]
+    public async Task OneThatIsMoving_IsNotTakenHere()
+    {
+        var id = await AddAnywhereAsync();
+        var taken = BacklogService.Outcome.Done;
+        _there.After = ("backlog.add", () => taken = _here.Backlog.Service.TakeHere(id).Outcome);
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Equal(BacklogService.Outcome.Moving, taken);
+        Assert.Empty(_here.Items);
+        Assert.Null(Assert.Single(_there.Items).HeldAt);
+    }
+
+    /// <summary>A session server from before this makes it Claude's, which nobody chose.</summary>
+    [Fact]
+    public async Task AHostThatCannotPickAnAgent_GivesItBack()
+    {
+        var id = await AddAnywhereAsync();
+        _there.PicksClaude = true;
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "unsupported"), (type, said.GetProperty("code").GetString()));
+        Assert.Empty(_there.Items);
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+    }
 
     [Fact]
     public async Task TheLessBusyHost_IsSuggested_AndEachSaysHowBusyItIs()
@@ -580,6 +736,8 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         public readonly FakeTimeProvider Time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
         public readonly List<string> Asked = [];
         public bool DoneAnyway;
+        /// <summary>As a session server that knows no item without an agent.</summary>
+        public bool PicksClaude;
         public (string Method, Action Act)? After;
         public (string Method, Func<Task> Act)? AfterAsync;
 
@@ -608,6 +766,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
             if (method == Silent && !DoneAnyway) throw new IOException("gone");
             var asked = JsonSerializer.SerializeToNode(@params);
             if (Drops is { } unknown) (asked as System.Text.Json.Nodes.JsonObject)?.Remove(unknown);
+            if (PicksClaude && method == "backlog.add") asked!["agent"] = "claude";
             var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, asked?.ToJsonString() ?? "null", ct);
             if (method == After?.Method) After.Value.Act();
             if (AfterAsync is { } next && method == next.Method) { AfterAsync = null; await next.Act(); }

@@ -30,7 +30,7 @@ public sealed class BacklogRpcTests : IDisposable
         _projects.Record("/w/bt", Repo("/w/bt", "github.com/acme/beagle-term"), opened: false);
         _projects.Record("/w/one/app", Repo("/w/one/app", "github.com/acme/app"), opened: false);
         _projects.Record("/w/two/app", Repo("/w/two/app", "github.com/jdoe/app"), opened: false);
-        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false };
+        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true };
         _handler = new BacklogRpcHandler(service, _projects);
     }
 
@@ -68,6 +68,50 @@ public sealed class BacklogRpcTests : IDisposable
         reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
 
     [Fact]
+    public async Task An_add_without_an_agent_stays_open_and_takes_no_model()
+    {
+        var peer = NewPeer(window: true);
+        var item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x" })).GetProperty("result").GetProperty("item");
+        Assert.False(item.TryGetProperty("agent", out _));
+        Assert.NotNull(Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", model = "opus" })));
+        Assert.True((await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("takesUnassigned").GetBoolean());
+    }
+
+    [Fact]
+    public async Task An_item_without_a_host_may_be_of_a_project_only_another_host_has()
+    {
+        var peer = NewPeer();
+        const string far = "origin:github.com/acme/far";
+        Assert.Equal("unknown-project", Reason(await CallAsync(peer, "backlog.add", new { project = far, prompt = "x", projectName = "far" })));
+        var item = (await CallAsync(peer, "backlog.add", new { project = far, prompt = "x", projectName = "far", unassignedHost = true })).GetProperty("result").GetProperty("item");
+        Assert.Equal((far, "far", true), (item.GetProperty("project").GetString(), item.GetProperty("projectName").GetString(), item.GetProperty("unassignedHost").GetBoolean()));
+        Assert.Equal("no-host", item.GetProperty("waitingFor").GetString());
+        var id = item.GetProperty("id").GetString();
+        var listed = Assert.Single((await CallAsync(peer, "backlog.unassigned", new { })).GetProperty("result").GetProperty("items").EnumerateArray());
+        Assert.Equal(id, listed.GetProperty("id").GetString());
+        // This host does not have it either.
+        Assert.Equal("no-project", Reason(await CallAsync(peer, "backlog.takeHere", new { id })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", cwd = _root, unassignedHost = true })));
+    }
+
+    [Fact]
+    public async Task An_update_names_another_agent_or_leaves_it_open()
+    {
+        var peer = NewPeer();
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "claude", effort = "high" }))
+            .GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        BacklogItem Item() => _handler.Service.Store.Get(id)!;
+        Assert.Null(Reason(await CallAsync(peer, "backlog.update", new { id, priority = "high" })));
+        Assert.Equal(("claude", "high"), (Item().Agent, Item().Effort));
+        Assert.Equal("bad-agent", Reason(await CallAsync(peer, "backlog.update", new { id, agent = "gpt" })));
+        Assert.Null(Reason(await CallAsync(peer, "backlog.update", new { id, agent = "agy" })));
+        Assert.Equal(("agy", null), (Item().Agent, Item().Effort));
+        Assert.Null(Reason(await CallAsync(peer, "backlog.update", new Dictionary<string, object?> { ["id"] = id, ["agent"] = null })));
+        Assert.Null(Item().Agent);
+        Assert.Equal("bad-model", Reason(await CallAsync(peer, "backlog.update", new { id, effort = "high" })));
+    }
+
+    [Fact]
     public async Task An_add_from_a_window_is_remembered_and_one_from_an_agent_is_not()
     {
         var window = NewPeer(window: true);
@@ -90,14 +134,14 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
-    public async Task Add_resolves_a_project_by_name_and_queues_a_claude_session_by_default()
+    public async Task Add_resolves_a_project_by_name_and_queues_a_session_for_any_agent_by_default()
     {
         var reply = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "Fix the login bug\nDetails…" });
 
         var item = reply.GetProperty("result").GetProperty("item");
         Assert.Equal("origin:github.com/acme/beagle-term", item.GetProperty("project").GetString());
         Assert.Equal("beagle-term", item.GetProperty("projectName").GetString());
-        Assert.Equal("claude", item.GetProperty("agent").GetString());
+        Assert.False(item.TryGetProperty("agent", out _));
         Assert.Equal("normal", item.GetProperty("priority").GetString());
         Assert.Equal("queued", item.GetProperty("state").GetString());
         Assert.Equal("Fix the login bug", item.GetProperty("title").GetString());
@@ -174,7 +218,7 @@ public sealed class BacklogRpcTests : IDisposable
             cmd.CommandText = "PRAGMA user_version = 99";
             cmd.ExecuteNonQuery();
         }
-        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false };
+        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true };
         var handler = new BacklogRpcHandler(service, _projects);
         var peer = NewPeer();
         foreach (var (method, args) in new (string, object)[]
@@ -395,7 +439,7 @@ public sealed class BacklogRpcTests : IDisposable
     public async Task The_limit_is_kept_in_the_hosts_file_and_a_mistake_there_is_not_written_over()
     {
         var file = BacklogSettings.In(_root, _ => null, _ => { });
-        using var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, SettingsFile = file };
+        using var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, SettingsFile = file, HasAgent = _ => true };
         file.Changed = () => service.Configure(file.Now);
         var handler = new BacklogRpcHandler(service, _projects);
         var peer = NewPeer();

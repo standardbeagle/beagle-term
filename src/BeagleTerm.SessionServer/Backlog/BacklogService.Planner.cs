@@ -81,7 +81,7 @@ internal sealed partial class BacklogService
     /// <summary>"Plan now", and "Plan again" for a ready item: its plan is written next, whatever limits there are.</summary>
     /// <param name="byUser">Asked in a window. Nobody else takes away a question the user has not answered, or lets go on what they held back.</param>
     public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id, bool byUser = true) => Ask(id, item => item, item =>
-        byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
+        item.UnassignedHost ? Outcome.NoHost : byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
 
     /// <summary>The user answers a plan's question: the item is planned again with it, at once.</summary>
     public (Outcome Outcome, BacklogItem? Item) AnswerPlan(string id, int revision, IReadOnlyList<PlanReply> answers) => Ask(id, item =>
@@ -298,7 +298,7 @@ internal sealed partial class BacklogService
 
     /// <summary>The items an agent looks over together, and is told of when it plans one of them.</summary>
     private List<BacklogItem> InRepositoryOf(BacklogItem item, IReadOnlyList<BacklogItem> items) =>
-        [.. items.Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item))];
+        [.. items.Where(i => i.Id != item.Id && !i.UnassignedHost && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item))];
 
     /// <summary>
     /// Nobody has yet said what it needs first, and there are others it might need. Asked when its turn to be planned comes, so items that come

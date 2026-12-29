@@ -91,7 +91,7 @@ internal sealed partial class BacklogService : IThreadSlots
             _threadWaits[turn].AskedAt = now;
             var items = _store.List();
             var held = SlotsHeld(items);
-            if (NoPlaceFor(ThreadRequest.Agent, held + turn, held, items) is { } full) return full;
+            if (NoPlaceFor(ThreadRequest.Agent!, held + turn, held, items) is { } full) return full;
             // From here nothing but the provider holds it back, and that holds the backlog back just the same.
             _threadWaits.RemoveAt(turn);
             var room = RoomFor(ThreadRequest);

@@ -13,14 +13,16 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?}</c> (<c>held</c>: entered, and held back) → <c>{item}</c>.</item>
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
-/// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>).</item>
+/// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>); no <c>agent</c>: any that is installed.</item>
+/// <item><c>backlog.unassigned {}</c> → <c>{items: [{id, project, agent}]}</c>: those no host was chosen for, first the one to give away first. <c>backlog.takeHere {id}</c>: this host takes one → <c>{item}</c>.</item>
 /// <item><c>backlog.remove {id, ifHeld?, move?}</c> (<c>ifHeld</c>: only one that is still held back; <c>move</c>: only while it is held for that move), <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
-/// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
+/// <c>backlog.update {id, priority?, title?, prompt?, agent?, model?, effort?}</c> (<c>agent: null</c>: the backlog picks one; another agent drops the model and the effort), <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
@@ -43,6 +45,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 {
     internal const int MaxPromptChars = 16000;
     internal const int MaxKeyChars = 4200;
+    internal const int MaxProjectNameChars = 256;
+    private const string AgentText = "The agent must be claude or agy";
     internal const int MaxPathChars = 4096;
     internal const int MaxIdChars = 64;
     internal const int MaxSourceKindChars = 32;
@@ -91,6 +95,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
         On("backlog.fit", HandleFit);
+        On("backlog.unassigned", HandleUnassigned);
+        On("backlog.takeHere", HandleTakeHere);
         On("backlog.remove", HandleRemove);
         On("backlog.reorder", HandleReorder);
         On("backlog.update", HandleUpdate);
@@ -165,7 +171,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             planning = ReadyWire(i),
             project = i.Project,
             projectName = i.ProjectName,
+            // Null: none was chosen, and the backlog picks one at the start.
             agent = i.Agent,
+            unassignedHost = i.UnassignedHost,
             model = i.Model,
             effort = i.Effort,
             // Only for an item that is to run without permission questions: whether its last start did, in words to show.
@@ -297,10 +305,10 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         if (string.IsNullOrWhiteSpace(prompt)) prompt = "";
-        var agent = request.GetStringParam("agent") ?? BacklogAgents.Claude;
-        if (!BacklogAgents.IsValid(agent))
+        var agent = NotEmpty(request.GetStringParam("agent"));
+        if (agent is not null && !BacklogAgents.IsValid(agent))
         {
-            await RefuseAsync(client, request, "The agent must be claude or agy", "bad-agent", ct);
+            await RefuseAsync(client, request, AgentText, "bad-agent", ct);
             return;
         }
         var (model, effort) = (NotEmpty(request.GetStringParam("model")), NotEmpty(request.GetStringParam("effort")));
@@ -344,8 +352,18 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "Name the project, or give the folder to work in", "bad-request", ct);
             return;
         }
+        var unassignedHost = request.GetParam("unassignedHost") is { ValueKind: JsonValueKind.True };
+        if (unassignedHost && (cwd is not null || reference is null || request.GetParam("settlesBranches") is { ValueKind: JsonValueKind.True }))
+        {
+            await RefuseAsync(client, request, "Work that names a folder or settles branches belongs to one host. Choose that host", "bad-request", ct);
+            return;
+        }
         var (entry, ambiguous) = ResolveProject(reference ?? cwd!);
-        if (entry is null)
+        var (key, name) = (entry?.Key, entry?.Name);
+        // One that only another host has: it goes by its key, and nothing here is looked up by the name.
+        if (entry is null && ambiguous.Count == 0 && unassignedHost && !reference!.Any(char.IsControl)
+            && Clean(request.GetStringParam("projectName"), MaxProjectNameChars) is { } told && !told.Any(char.IsControl)) (key, name) = (reference, told);
+        if (key is null || name is null)
         {
             if (ambiguous.Count > 0)
                 await RefuseAsync(client, request, "More than one project has that name; give its key or a path", "ambiguous-project", ct,
@@ -356,13 +374,13 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
 
         var held = request.GetParam("held") is { ValueKind: JsonValueKind.True };
-        if (held && !Service.PlansFirst)
+        // From another host: nobody chose its agent and priority for the next item here, and an agent's hold stays an agent's.
+        var moved = request.GetParam("moved") is { ValueKind: JsonValueKind.True };
+        if (held && !moved && !Service.PlansFirst)
         {
             await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back. Pause the project first instead", "unsupported", ct);
             return;
         }
-        // From another host: nobody chose its agent and priority for the next item here, and an agent's hold stays an agent's.
-        var moved = request.GetParam("moved") is { ValueKind: JsonValueKind.True };
         client.TryDeclareWindow(request);
         // Only the user turns it on; a move takes along what they turned on for the item's source.
         var skip = agent == BacklogAgents.Agy && request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.True };
@@ -386,13 +404,13 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         var settles = request.GetParam("settlesBranches") is { ValueKind: JsonValueKind.True };
         if (settles)
         {
-            if (!await HasLeftoversAsync(client, request, entry.Key, ct)) return;
+            if (!await HasLeftoversAsync(client, request, key, ct)) return;
             if (prompt.Length == 0) (prompt, title) = (BacklogService.SettleAllPrompt, title ?? BacklogService.SettleAllTitle);
         }
-        var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
+        var (outcome, item) = Service.Add(new BacklogService.AddRequest(key, name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
-            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles));
+            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost));
         if (outcome == BacklogService.Outcome.Duplicate)
         {
             await RefuseSecondSettlerAsync(client, request, item!, ct);
@@ -408,7 +426,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} waiting items. Remove some, or let some run first", "too-many", ct);
             return;
         }
-        ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
+        ServerLog.Log($"backlog: queued {item.Id} ({item.Agent ?? "any agent"}{(item.UnassignedHost ? ", any host" : "")}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
         // What an agent queues is not the user's choice, whatever it says the item came from.
         if (client.IsWindow && !moved)
         {
@@ -512,6 +530,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             capacity = new { provider, state, text },
             choices = ChoicesWire(),
             agents = AgentsWire,
+            // It keeps items no agent and no host was chosen for. An older one would start those on Claude, here.
+            takesUnassigned = true,
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
@@ -732,6 +752,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Late => RefuseAsync(client, request, "The move took too long", "late", ct),
             BacklogService.Outcome.Moving => RefuseAsync(client, request, "It is just coming from another host. Try again in a minute", "moving", ct),
             BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
+            BacklogService.Outcome.NoHost => RefuseAsync(client, request, "No host was chosen for it, and it is planned where it will run. Choose a host first", "no-host", ct),
             BacklogService.Outcome.HasAnswers => RefuseAsync(client, request, "It carries an answer of yours that its next agent is told here, so it can't go to another host", "has-answers", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
@@ -852,7 +873,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             }).ToArray(),
             // A place given to one project is taken from another: a view of one says so.
             affectedElsewhere = rows.Count(r => r.Effect is not null) - shown.Count(r => r.Effect is not null),
-            usual = shown.Select(r => (r.Plan.Item.Project, r.Plan.Item.Agent)).Distinct()
+            usual = shown.Select(r => (r.Plan.Item.Project, Agent: input.AgentOf(r.Plan.Item))).Distinct()
                 .Select(p => (p.Project, p.Agent, Usual: BacklogPlan.UsualOf(input.Runs, p.Project, p.Agent))).Where(u => u.Usual is not null)
                 .Select(u => new
                 {
@@ -917,8 +938,28 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, wrong, "bad-request", ct);
             return;
         }
+        var (asksAgent, asksModel, asksEffort) = (request.GetParam("agent") is not null, request.GetParam("model") is not null, request.GetParam("effort") is not null);
+        var (agent, model, effort) = (NotEmpty(request.GetStringParam("agent")), NotEmpty(request.GetStringParam("model")), NotEmpty(request.GetStringParam("effort")));
+        if (agent is not null && !BacklogAgents.IsValid(agent))
+        {
+            await RefuseAsync(client, request, AgentText, "bad-agent", ct);
+            return;
+        }
+        // Another agent takes neither the model nor the effort of the one before.
+        BacklogService.AgentChoice StartsOn(BacklogItem i)
+        {
+            var its = asksAgent ? agent : i.Agent;
+            var same = its == i.Agent;
+            return new(its, asksModel ? model : same ? i.Model : null, asksEffort ? effort : same ? i.Effort : null);
+        }
+        var changesStart = asksAgent || asksModel || asksEffort;
+        if (changesStart && Service.Store.Get(id) is { } now && StartsOn(now) is var to && BacklogAgents.Problem(to.Agent, to.Model, to.Effort) is { } cant)
+        {
+            await RefuseAsync(client, request, cant, "bad-model", ct);
+            return;
+        }
         client.TryDeclareWindow(request);
-        var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);
+        var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow, changesStart ? StartsOn : null);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }

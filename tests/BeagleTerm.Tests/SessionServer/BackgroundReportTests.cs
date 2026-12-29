@@ -300,7 +300,9 @@ public class BackgroundReportTests
             return rig.Handler.BacklogFactsOf(rig.Id)!;
         }
         var call = 0;
-        void Tool(string hook, string tool) => rig.Proc.ReportHook(new AgentHook(hook, "t" + call, tool, null, null, DateTime.UtcNow));
+        // In whole milliseconds, as every hook's time arrives: a finer one is newer than a Stop of the same millisecond, which then leaves the tool open.
+        void Tool(string hook, string tool) => rig.Proc.ReportHook(new AgentHook(hook, "t" + call, tool, null, null,
+            DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).UtcDateTime));
 
         await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
         Assert.Null(Look().OnlyWaitsFor);

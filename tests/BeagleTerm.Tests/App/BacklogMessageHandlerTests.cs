@@ -85,6 +85,8 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:updateSource", """{"id":"src_1","skipPermissions":true}""", """{"id":"src_1","skipPermissions":true,"window":true}""")]
     [InlineData("backlog:updateSource", """{"id":"src_1","rules":[{"tag":"neon"}]}""", null)]
     [InlineData("backlog:updateSource", """{"id":"src_1","skipPermissions":"yes"}""", null)]
+    [InlineData("backlog:update", """{"id":"bl_1","agent":null,"model":null,"effort":null}""", """{"id":"bl_1","agent":null,"model":null,"effort":null}""")]
+    [InlineData("backlog:update", """{"id":"bl_1","agent":"agy"}""", """{"id":"bl_1","agent":"agy"}""")]
     [InlineData("backlog:start", """{"id":"bl_1"}""", null)]
     [InlineData("backlog:answerPlan", """{"id":"bl_1","revision":2,"answers":[{"question":"q"}]}""", null)]
     [InlineData("backlog:planSettings", """{"shared":"all"}""", null)]
@@ -127,6 +129,16 @@ public sealed class BacklogMessageHandlerTests
         Assert.Equal("backlog:add:result", type);
         Assert.Equal("backlog.add", Assert.Single(rig.Local.Requests).Method);
         Assert.Empty(rig.Remote.Requests);
+    }
+
+    [Fact]
+    public async Task AnAddWithoutAHost_CrossesWithItsProjectsName_AndNamesNoAgent()
+    {
+        var rig = new Rig();
+        await rig.SendAsync("backlog:add", new { correlationId = "c2", project = "origin:x/far", projectName = "far", unassignedHost = true, prompt = "x" });
+        using var args = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Params);
+        Assert.Equal(("far", true), (args.RootElement.GetProperty("projectName").GetString(), args.RootElement.GetProperty("unassignedHost").GetBoolean()));
+        Assert.False(args.RootElement.TryGetProperty("agent", out _));
     }
 
     [Fact]

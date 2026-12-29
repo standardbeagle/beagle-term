@@ -6,6 +6,8 @@ internal static class NotReady
     public const string NoPlan = "no-plan";
     /// <summary>The user put it back; it waits until they let it go on.</summary>
     public const string Held = "held";
+    /// <summary>No host was chosen for it, so nobody knows yet whose code it is planned against.</summary>
+    public const string NoHost = "no-host";
     /// <summary>The user wants its plan written again; until that is done, or came to nothing, the old one does not count.</summary>
     public const string PlannedAgain = "planned-again";
     /// <summary>The plan has a question only the user can answer.</summary>
@@ -39,10 +41,11 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
 /// <param name="GivenUp">Its work will not get to main.</param>
 /// <param name="Claims">It is ready but for a look at its plan, which is due: those behind it leave its files to it.</param>
+/// <param name="NoHost">It is not this host's yet (<see cref="BacklogItem.UnassignedHost"/>).</param>
 /// <param name="Needs">What the overview says must be on main before this one is planned (<see cref="OverviewNote"/>).</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
     bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false, bool Claims = false,
-    IReadOnlyList<string>? Needs = null);
+    IReadOnlyList<string>? Needs = null, bool NoHost = false);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -78,6 +81,7 @@ internal static class BacklogReadiness
     public static ReadyVerdict Weigh(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
     {
         if (item.Held) return new(NotReady.Held);
+        if (item.NoHost) return new(NotReady.NoHost);
         if (item.Plan is not { } plan) return !item.PlanAsked && NeededFirst(item, items) is { } first ? new(NotReady.WaitsFor, first) : new(NotReady.NoPlan);
         if (plan.Questions.Count > 0) return new(NotReady.Question, About: plan.Questions[0]);
         if (item.PlanAsked) return new(NotReady.PlannedAgain);

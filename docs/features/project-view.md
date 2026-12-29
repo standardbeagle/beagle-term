@@ -460,8 +460,8 @@ same moments. Where that is not shown, both stay and each names its host (`merge
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
 Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
 and the folder. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
-what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with the last
-chosen host, project, agent and priority. A move has two steps:
+what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with no
+host and no agent, and with the last chosen project and priority. A move has two steps:
 `plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with
 the `order` of that answer, so it is refused (`changed`) when the line is no longer the one on screen. The answer holds the
 undo, which stays in sight until it is used or put away. The page works out no place and no time. An item can be placed
@@ -475,7 +475,8 @@ refuses the next move, the page says why and shows the line as it is, and the bu
 `plan:fit {project, agent?, hostKey?}` asks every connected host how well it could take one more agent (`backlog.fit`: is the
 project there, is the agent installed, is there a place, how busy are the processor and the memory) and answers with the one to
 suggest: a host with a place first, then the least loaded; about the same load keeps the chosen host. The Add work form shows
-it. `plan:rehost {hostKey, id, to}` gives an entered or ready item to another host, where it is planned again. It is held back on both
+it. `plan:rehost {hostKey, id, to}` gives an item that waits to another host, where it is planned again; one that no host was chosen for also to the host it waits on.
+The window's backend does the same by itself for those (`BacklogHostAssigner`, docs/design/backlog/DESIGN.md §9.2). It is held back on both
 hosts while it changes hands, under a name of that move, so a host that gives no word, or a second move, can't lose it or start it twice (state model `backlog-rehost`). One whose
 prompt, title or priority changes meanwhile keeps the change and stays. One cut short is held back, and says itself that the other
 host may list it too. An item that waits for another of its host, or that one there waits for, stays. An

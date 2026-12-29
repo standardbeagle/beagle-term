@@ -31,6 +31,14 @@ public sealed class BacklogChoicesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_choice_that_left_the_agent_open_outlives_a_restart_with_its_priority()
+    {
+        await new BacklogChoices(File_, _time).ChoseAsync("repo:/w/a", null, BacklogPriority.High);
+        var one = Assert.Single(new BacklogChoices(File_, _time).Projects);
+        Assert.Equal((null, "high"), (one.Agent, one.Priority));
+    }
+
+    [Fact]
     public async Task Past_the_bound_the_oldest_choice_goes()
     {
         var choices = new BacklogChoices(null, _time);
