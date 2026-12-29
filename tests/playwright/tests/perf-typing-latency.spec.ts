@@ -12,9 +12,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { checkSshFixture, checkWorkspaceServer, closeAllSessions, focusXterm, readXtermContent, sshFixtureSkipReason, textarea, waitForSession } from '../fixtures';
+import { checkSshFixture, checkWorkspaceServer, closeAllSessions, focusXterm, readXtermContent, readXtermContentIn, sshFixtureSkipReason, textarea, waitForSession } from '../fixtures';
 import { slowLink } from '../fixtures/slow-link';
 
 const HOST = 'workspace://testuser@beagle-test-ssh';
@@ -28,15 +28,39 @@ type Summary = { count: number; p50Ms: number; p95Ms: number; maxMs: number } | 
 const measured = (page: Page): Promise<Summary> => page.evaluate(async () =>
   ((await import('/src/lib/terminal/input-latency-reporter.ts' as string)) as { inputLatency: { summary(): Summary } }).inputLatency.summary());
 
-async function tile(page: Page, command: string, tiles: number): Promise<void> {
-  await textarea(page).fill(`/tile ${command}`);
-  await textarea(page).press('Enter');
-  await expect(page.locator('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)')).toHaveCount(tiles, { timeout: 60_000 });
+const TERMINALS = '.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)';
+const MARK = 'typed-here';
+
+/** The terminal typed in, told by what it printed. */
+async function typedIn(page: Page): Promise<Locator> {
+  const all = page.locator(TERMINALS);
+  for (let i = 0; i < await all.count(); i++)
+    if ((await readXtermContentIn(all.nth(i).locator('..'))).includes(MARK)) return all.nth(i);
+  throw new Error('no terminal on the screen says it is the one typed in');
+}
+
+/**
+ * Three terminals that never stop writing, below the one typed in, which keeps the window's width. Their output cannot be made much
+ * smaller. By the store, as a pane's Split does it: that has no command to give.
+ */
+async function busyBeside(page: Page, uri: string): Promise<void> {
+  for (const [n, dir] of (['v', 'h', 'h'] as const).entries()) {
+    await page.evaluate(async ({ uri, dir }) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string));
+      const desktop = desktopStore.activeDesktop;
+      desktopStore.createPtyProcess(desktop.id, 'base64', ['/dev/urandom'], undefined,
+        { source: { kind: 'ssh', uri }, beside: desktop.foregroundProcessId, split: { dir } });
+    }, { uri, dir });
+    await expect(page.locator(TERMINALS)).toHaveCount(n + 2, { timeout: 60_000 });
+    // It has the keyboard, and the next one splits it.
+    await expect.poll(async () => (await Promise.all((await page.locator(TERMINALS).all()).map((t) => readXtermContentIn(t.locator('..')))))
+      .filter((text) => text.length > 2000).length, { timeout: 60_000, message: 'the busy terminals write' }).toBeGreaterThan(n);
+  }
 }
 
 test.describe('typing on a slow link', () => {
   test.skip(process.env.BEAGLE_E2E_PERF !== '1', 'a measurement: BEAGLE_E2E_PERF=1 runs it');
-  test.use({ viewport: { width: 1920, height: 1080 } });
+  test.use({ viewport: { width: 1920, height: 1080 }, actionTimeout: 20_000 });
 
   let serverIsThere = false;
   test.afterEach(async () => { await closeAllSessions(); });
@@ -44,7 +68,7 @@ test.describe('typing on a slow link', () => {
   for (const [roundTrip, percent] of LINKS) {
     test(`${roundTrip} ms, ${percent} % loss`, async ({ page }) => {
       test.skip(!(await checkSshFixture()) || !(await checkWorkspaceServer()), sshFixtureSkipReason());
-      test.setTimeout(420_000);
+      test.setTimeout(300_000);
       await closeAllSessions();
       // Over the fast link once: a session server that is not there yet is sent over it.
       if (!serverIsThere) {
@@ -56,14 +80,18 @@ test.describe('typing on a slow link', () => {
       const link = await slowLink(FIXTURE_PORT, { roundTrip, mbit: 10, loss: percent / 100 });
       try {
         await waitForSession(page, `/?auto-session=${encodeURIComponent(`${HOST}:${link.port}`)}`);
-        // The one typed in comes first, so that it is the first terminal on the screen (focusXterm, readXtermContent).
-        await tile(page, 'bash --norc --noprofile', 1);
-        // Cannot be made much smaller, and never ends.
-        for (const tiles of [2, 3, 4]) await tile(page, 'base64 /dev/urandom', tiles);
+        await textarea(page).fill('/tile bash --norc --noprofile');
+        await textarea(page).press('Enter');
+        await expect(page.locator(TERMINALS)).toHaveCount(1, { timeout: 60_000 });
         await focusXterm(page);
-        await page.keyboard.type('echo ready', { delay: KEY_EVERY_MS });
+        await page.keyboard.type(`echo ${MARK}`, { delay: KEY_EVERY_MS });
         await page.keyboard.press('Enter');
-        await expect.poll(async () => (await readXtermContent(page)).match(/ready/g)?.length ?? 0, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
+        await expect.poll(async () => (await readXtermContent(page)).split(MARK).length, { timeout: 60_000 }).toBeGreaterThan(2);
+
+        await busyBeside(page, `${HOST}:${link.port}`);
+        const terminal = await typedIn(page);
+        await terminal.click({ position: { x: 20, y: 6 } });
+        await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();
 
         // Words, a line of them deleted now and then. The first keys, before the echo's time is known, leave the 128 that count.
         for (let line = 0; line < 4; line++) {
@@ -71,6 +99,8 @@ test.describe('typing on a slow link', () => {
           await page.keyboard.press('Control+u');
           await page.waitForTimeout(KEY_EVERY_MS);
         }
+        // What was typed went where it was meant to: the last line is there, or its removal is.
+        expect(await readXtermContentIn((await typedIn(page)).locator('..'))).toContain(MARK);
         const typing = await measured(page);
         expect(typing?.count).toBeGreaterThan(60);
         const line = JSON.stringify({ label: process.env.BEAGLE_PERF_LABEL ?? '', roundTrip, lossPercent: percent, ...typing });
