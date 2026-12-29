@@ -109,6 +109,64 @@ public sealed class LiveUpgradeEndpointTests
         }
     }
 
+    /// <summary>
+    /// The remote restart waits two seconds for the stopped server and then starts the next one. A teardown that takes longer
+    /// ends beside it, before this server has looked at its path again: the files there are the next one's.
+    /// </summary>
+    [Fact]
+    public async Task AServerStillEndingWhenTheNextOneServes_LeavesTheNextOnesFiles()
+    {
+        var ending = Daemon.CreateIsolatedForTests();
+        await ending.StartAsync();
+        var pidFile = Path.ChangeExtension(ending.SocketPath, ".pid");
+        var files = new[] { ending.SocketPath, pidFile, ending.SocketPath + ".key" };
+        Daemon? next = null;
+        try
+        {
+            foreach (var file in files) File.Delete(file); // as the restart script does
+            next = Daemon.CreateSuccessorForTests(ending);
+            await next.StartAsync();
+            await File.WriteAllTextAsync(pidFile, "1"); // in one test process both servers have the same pid
+
+            await ending.DisposeAsync();
+
+            Assert.All(files, file => Assert.True(File.Exists(file), $"{Path.GetFileName(file)} of the next server is gone"));
+            await HealthOverSocketAsync(next);
+        }
+        finally
+        {
+            await ending.DisposeAsync();
+            if (next is not null)
+            {
+                await File.WriteAllTextAsync(pidFile, Environment.ProcessId.ToString()); // its own again, so it removes its files
+                await next.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The restart script removes the socket right after its stop signal. Bound again by the server it stopped, the path would
+    /// be taken when the next server starts, which then refuses to.
+    /// </summary>
+    [Fact]
+    public async Task AServerToldToStop_DoesNotBindItsRemovedSocketAgain()
+    {
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync();
+        try
+        {
+            server.RecordAndSaveOnSignal();
+            File.Delete(server.SocketPath);
+
+            Assert.Equal(EndpointCheck.NotServing, await server.CheckEndpointAsync(verify: false));
+            Assert.False(File.Exists(server.SocketPath), "the path stays free for the next server");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task ADisplacedServerThatRunsATerminal_KeepsIt_AndIsNotStopped()
     {

@@ -21,7 +21,9 @@ namespace BeagleTerm.SessionServer;
 /// Writing SIG_DFL is deliberate, rather than installing a no-op handler. .NET's
 /// PosixSignalRegistration then installs a real handler for SIGINT, so the daemon still shuts
 /// down gracefully — and a handler IS reset on exec, which is exactly what the children need.
-/// Doing this after that registration would undo it, so it runs first.
+/// Doing this after .NET installed its handler would undo that for good, for .NET installs it only
+/// once. The first use of <see cref="Console"/> installs it as well as a registration does, so this
+/// runs before either.
 ///
 /// SIGPIPE is deliberately left alone: the runtime relies on ignoring it.
 /// </summary>

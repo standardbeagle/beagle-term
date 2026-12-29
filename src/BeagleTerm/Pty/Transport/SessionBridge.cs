@@ -79,6 +79,14 @@ internal sealed class SessionBridge : ISessionBridge
     internal static readonly IReadOnlyDictionary<string, object?> WindowPlace =
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["place"] = "window" };
 
+    private static readonly IReadOnlyDictionary<string, object?> WindowPlaceAndCodec =
+        new Dictionary<string, object?>(WindowPlace, StringComparer.Ordinal) { [CompressedOutput.Param] = CompressedOutput.Brotli };
+
+    // Null for a link that gains nothing by compression. The streams are the read loop's alone.
+    private readonly CompressedOutputWish? _compressedOutput;
+    private readonly bool _asksForCompressedOutput;
+    private readonly OutputDecompressor _outputStreams = new();
+
     /// <summary>
     /// Records our daemon-side client id from a <c>health</c> reply. Every bridge is health-probed
     /// on verify, so the id is known before any session is attached through it.
@@ -104,8 +112,10 @@ internal sealed class SessionBridge : ISessionBridge
     /// process-wide switch.
     /// </param>
     public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay, TimeProvider? time = null,
-        int maxFrameChars = BoundedLineReader.MaxFrameChars, bool? fastPath = null)
+        int maxFrameChars = BoundedLineReader.MaxFrameChars, bool? fastPath = null, CompressedOutputWish? compressedOutput = null)
     {
+        _compressedOutput = compressedOutput;
+        _asksForCompressedOutput = compressedOutput is { Asked: true };
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         // Bounded: a peer that never sends a newline must end this bridge, not exhaust the GUI.
@@ -128,8 +138,11 @@ internal sealed class SessionBridge : ISessionBridge
         string hostDisplay,
         TimeProvider? time = null,
         bool? fastPath = null,
-        int maxFrameChars = BoundedLineReader.MaxFrameChars)
+        int maxFrameChars = BoundedLineReader.MaxFrameChars,
+        CompressedOutputWish? compressedOutput = null)
     {
+        _compressedOutput = compressedOutput;
+        _asksForCompressedOutput = compressedOutput is { Asked: true };
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         _readLine = readLine;
@@ -223,7 +236,8 @@ internal sealed class SessionBridge : ISessionBridge
 
             // Every bridge is a window's. It says so in the requests a connection starts with, so that the daemon gives
             // it one of the places kept for windows (ClientPlaces): agents can fill all the others.
-            if (@params is null && method is ("health" or "server.capabilities")) @params = WindowPlace;
+            if (@params is null && method is ("health" or "server.capabilities"))
+                @params = method == "health" && _asksForCompressedOutput ? WindowPlaceAndCodec : WindowPlace;
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
             if (line.Length > _maxSendChars)
@@ -459,6 +473,12 @@ internal sealed class SessionBridge : ISessionBridge
                 else ProcessLineSlow(line);
             }
         }
+        catch (InvalidDataException ex)
+        {
+            // From here on a terminal would show something its program never printed. A new connection paints every screen anew.
+            _compressedOutput?.GiveUp();
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] {ex.Message}; the connection is closed, and the next asks for plain output");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             DiagnosticLog.Log($"Bridge [{_hostDisplay}] read loop broken: {ex.GetType().Name}: {ex.Message}");
@@ -474,6 +494,7 @@ internal sealed class SessionBridge : ISessionBridge
             // handler below (connection → manager → connection.Dispose → TeardownBridge), must
             // not wait on the task that is running it — that wait can only expire.
             Volatile.Write(ref _readLoopEnding, 1);
+            _outputStreams.Dispose();
 
             // Close the request path BEFORE draining so a request racing in during the drain sees
             // the flag and fails itself rather than lingering forever.
@@ -492,6 +513,11 @@ internal sealed class SessionBridge : ISessionBridge
     /// </summary>
     private void ProcessLineSlow(string line)
     {
+        if (line.StartsWith((char)CompressedOutput.LineMark) && Encoding.UTF8.GetBytes(line) is var utf8 && _outputStreams.IsLine(utf8))
+        {
+            ProcessCompressedOutput(utf8);
+            return;
+        }
         var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
         var response = JsonRpcProtocol.TryParseResponse(line);
         if (response is not null)
@@ -528,8 +554,21 @@ internal sealed class SessionBridge : ISessionBridge
         }
     }
 
+    private void ProcessCompressedOutput(ReadOnlySpan<byte> line)
+    {
+        var start = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
+        var (method, @params) = _outputStreams.Decode(line);
+        if (PerfTrace.IsEnabled) PerfTrace.RecordSince("bridge.parse", start, method);
+        DispatchNotification(method, @params);
+    }
+
     private void ProcessLine(ReadOnlySpan<byte> utf8)
     {
+        if (_outputStreams.IsLine(utf8))
+        {
+            ProcessCompressedOutput(utf8);
+            return;
+        }
         var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
         var kind = ClassifyFrame(utf8, out var response, out var method, out var @params);
         if (PerfTrace.IsEnabled)
@@ -687,6 +726,11 @@ internal sealed class SessionBridge : ISessionBridge
         if (method == ProgressMethod)
         {
             ExtendDeadline(@params);
+            return;
+        }
+        if (method == CompressedOutput.StreamMethod)
+        {
+            _outputStreams.Begin(@params);
             return;
         }
 
