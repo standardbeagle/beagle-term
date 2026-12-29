@@ -135,7 +135,7 @@ internal static class LeftoverRules
         { "tail", "ugrep", "grep", "rg", "sleep", "cat", "stdbuf", "tee" };
 
     /// <summary>Init and the subreapers that adopt orphans: a process they hold was not started by them.</summary>
-    private static readonly HashSet<string> Adopters = new(StringComparer.Ordinal)
+    internal static readonly HashSet<string> Adopters = new(StringComparer.Ordinal)
         { "init", "systemd", "tini", "dumb-init", "docker-init", "catatonit", "s6-svscan", "runsvdir" };
 
     private const int MaxDepth = 64;

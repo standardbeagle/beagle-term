@@ -25,7 +25,10 @@ internal sealed partial class BacklogService
         RestsFor(slot, slot is { Kind: BacklogSlotKind.Unsure } ? BacklogSlot.AnswerGrace : IdleGrace);
 
     private bool RestsFor(BacklogSlot? slot, TimeSpan time) =>
-        slot is { Finished: true } or { Free: true } || MayBeFreed(slot) && Now - slot!.SeenAt >= time;
+        slot is { Finished: true } or { Free: true } && !IsInTurn(slot) || MayBeFreed(slot) && Now - slot!.SeenAt >= time;
+
+    /// <summary>It sits in a wait within its turn: its slot may be free, its work goes on.</summary>
+    private static bool IsInTurn(BacklogSlot? slot) => slot is { MidTurn: true, Asks: false };
 
     /// <summary>What its agent said within its turn (<see cref="SetLanding"/>), once that is over; null: nothing to carry out now. Under <c>_gate</c>.</summary>
     private BacklogItem? CarryOutWord(BacklogItem? item, BacklogSlot? slot) =>
@@ -59,7 +62,7 @@ internal sealed partial class BacklogService
     /// It works, or something of its own does; or it did since the last look, and rests again. A turn that was cut short says nothing of when
     /// it ended, only that what the agent said of its last turn no longer holds.
     /// </summary>
-    private static bool GoesOn(BacklogSlot? was, BacklogSlot? now) => !(MayBeFreed(now) || now is { Free: true })
+    private static bool GoesOn(BacklogSlot? was, BacklogSlot? now) => IsInTurn(now) || !(MayBeFreed(now) || now is { Free: true })
         || was is { MidTurn: false } && now!.MidTurn
         || was is not null && (was.Since != now!.Since || now.Kind == BacklogSlotKind.Unsure && was.Kind != BacklogSlotKind.Unsure);
 

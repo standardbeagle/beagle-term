@@ -9,6 +9,12 @@
 // this host) or asks in the middle of one and builds on, the user prompts it again, minutes pass, and the item behind it ends (the next one is queued at once). Hooks
 // repeat and land late: the idle reminder after a Stop, and a Stop of the turn before. The service ticks after every step.
 //
+// An agent that is known to only wait for a run booked in some machine's queue (BacklogWaitRule: its process tree and its open tool
+// calls say so) gives its slot up on the first look, after its turn (`stopWaiting`) and within it (`waitInTurn`): the run holds room of its
+// own. A helper agent that works beside the wait keeps the slot (`stopWithHelper`) until it wakes the agent, whose next
+// Stop says what is left. When the run ends the agent goes on at once and
+// counts from then, whoever started meanwhile (`runEnds`): it is never held back, so the host may be over its cap until enough others end.
+//
 // Safety: only an agent that uses nothing here gives its slot up (`only-an-agent-at-rest-gives-its-slot-up`), and a free
 // slot is never left unused while an item waits (`a-free-slot-is-used`), however long the job elsewhere takes. An agent that
 // goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
@@ -17,7 +23,8 @@
 // item is left to do then. Should it go on after all, or its folder change, it counts again. How that is read from git: checked/backlog-ready.kdl.
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
-// stopBehind, minutesPassFree.
+// stopBehind, minutesPassFree. `helper-loses-slot` takes a wait with a helper at work for a wait alone: stopWithHelper. `returning-held-back`
+// lets an agent go on only when its old place is still free: stopWaiting, runEndsNoPlace.
 model "backlog-slot"
 fixture "backlog-one-slot"
 
@@ -31,6 +38,9 @@ machine "Turn" {
     state "Elsewhere" observe="its turn is over, its background job runs on another machine and uses nothing here"
     state "Unsaid" observe="its Stop carried no account (an older Claude Code)"
     state "AsksAndBuilds" observe="a question of its is open, and its turn goes on building here"
+    state "WaitsForRun" observe="its turn is over, and all that is alive behind it waits for a booked run"
+    state "WaitsInTurn" observe="its turn is open, and sits in a command that waits for a booked run"
+    state "HelperWorks" observe="its turn is over; a helper agent of its works beside the wait"
     instance "turn"
 
     action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
@@ -39,8 +49,11 @@ machine "Turn" {
         move from="Behind" to="Working"
         move from="Elsewhere" to="Working"
         move from="Unsaid" to="Working"
+        move from="WaitsForRun" to="Working"
+        move from="HelperWorks" to="Working"
         roles "agent"
         effect instance="slot" from="Free" to="Held"
+        effect instance="run" from="Goes" to="None"
         effect instance="work" from="OnMain" to="Open"
     }
     action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
@@ -58,6 +71,32 @@ machine "Turn" {
     action "stopElsewhere" environment=#true description="Stop: a background shell waits for a run on another machine" {
         move from="Working" to="Elsewhere"
         roles "agent"
+    }
+    action "stopWaiting" environment=#true description="Stop: a background shell waits for a run booked in a machine's queue" {
+        move from="Working" to="WaitsForRun"
+        roles "agent"
+        effect instance="run" from="None" to="Goes"
+        effect instance="slot" from="Held" to="Free"
+        effect instance="next" from="Queued" to="Started"
+    }
+    action "waitInTurn" environment=#true description="PreToolUse: it runs a command that waits for a booked run" {
+        move from="Working" to="WaitsInTurn"
+        roles "agent"
+        effect instance="run" from="None" to="Goes"
+        effect instance="slot" from="Held" to="Free"
+        effect instance="next" from="Queued" to="Started"
+    }
+    action "stopWithHelper" environment=#true description="Stop: a background shell waits for a booked run, and a subagent works" {
+        move from="Working" to="HelperWorks"
+        roles "agent"
+        effect instance="run" from="None" to="Goes"
+    }
+    action "runEnds" environment=#true description="the run it waited for ends, and the agent goes on, whatever the count is" {
+        move from="WaitsForRun" to="Working"
+        move from="WaitsInTurn" to="Working"
+        roles "agent"
+        effect instance="run" from="Goes" to="None"
+        effect instance="slot" from="Free" to="Held"
     }
     action "jobComesHere" environment=#true description="the job it waits for goes on on this host" {
         move from="Elsewhere" to="Behind"
@@ -83,6 +122,8 @@ machine "Turn" {
         move from="Behind" to="Behind"
         move from="Elsewhere" to="Elsewhere"
         move from="Unsaid" to="Unsaid"
+        move from="WaitsForRun" to="WaitsForRun"
+        move from="HelperWorks" to="HelperWorks"
         roles "agent"
     }
     action "lateStop" environment=#true description="a Stop of the turn before, that said it was done, lands only now" {
@@ -92,6 +133,9 @@ machine "Turn" {
         move from="Behind" to="Behind"
         move from="Elsewhere" to="Elsewhere"
         move from="Unsaid" to="Unsaid"
+        move from="WaitsForRun" to="WaitsForRun"
+        move from="HelperWorks" to="HelperWorks"
+        move from="WaitsInTurn" to="WaitsInTurn"
         roles "agent"
     }
 }
@@ -119,8 +163,14 @@ machine "Slot" {
         move from="Held" to="Held"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds" bound=#true
+        requires "turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds or turn is HelperWorks" bound=#true
     }
+}
+
+machine "Run" {
+    state "None" initial=#true observe="it waits for no booked run"
+    state "Goes" observe="the run it waits for is queued or running, with room of its own"
+    instance "run"
 }
 
 machine "Work" {
@@ -159,10 +209,35 @@ machine "Next" {
     }
 }
 
-invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or work is OnMain)"
+invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or turn is WaitsForRun or turn is WaitsInTurn or work is OnMain)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
+invariant "an-agent-that-only-waits-holds-no-slot" "(turn is WaitsForRun or turn is WaitsInTurn) => slot is Free"
+invariant "a-returning-agent-goes-on" "(turn is WaitsForRun or turn is WaitsInTurn) => run is Goes"
+invariant "an-agent-at-work-is-counted" "turn is Working => slot is Held"
 
 variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {
     change "Slot.minutesPassFree" "requires" from="turn is Done or turn is Elsewhere" to="turn is Done or turn is Elsewhere or turn is Behind or turn is Unsaid"
-    change "Slot.minutesPassHeld" "requires" from="turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds" to="turn is Working or turn is AsksAndBuilds"
+    change "Slot.minutesPassHeld" "requires" from="turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds or turn is HelperWorks" to="turn is Working or turn is AsksAndBuilds or turn is HelperWorks"
+}
+
+variant "helper-loses-slot" expect="only-an-agent-at-rest-gives-its-slot-up" description="a wait counts for the whole of what is behind the agent, so a helper that works beside it loses the slot" {
+    add "Turn.stopWithHelper" {
+        effect instance="slot" from="Held" to="Free"
+        effect instance="next" from="Queued" to="Started"
+    }
+}
+
+variant "returning-held-back" expect="a-returning-agent-goes-on" description="an agent whose wait ended waits for a place like a new start" {
+    add "Turn.runEnds" {
+        requires "next is Queued" bound=#true
+    }
+    add "Turn" {
+        action "runEndsNoPlace" environment=#true description="the run ends while the place is taken: the agent is not let on" {
+            move from="WaitsForRun" to="WaitsForRun"
+            move from="WaitsInTurn" to="WaitsInTurn"
+            roles "agent"
+            requires "next is Started" bound=#true
+            effect instance="run" from="Goes" to="None"
+        }
+    }
 }

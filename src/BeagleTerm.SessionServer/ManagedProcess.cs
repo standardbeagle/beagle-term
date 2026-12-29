@@ -1419,6 +1419,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         get { lock (_activityLock) return (_stopAccount ?? AgyAccountLocked(), _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
+    /// <summary>Whether its hooks say that its turn is inside commands it runs in a shell, and in nothing else.</summary>
+    internal bool RunsOnlyCommands
+    {
+        get { lock (_activityLock) return _work.RunsOnlyCommands; }
+    }
+
     /// <summary>The app Google Antigravity's CLI (agy) names itself by in its OSC 7501 records.</summary>
     private const string AgyApp = "antigravity";
 

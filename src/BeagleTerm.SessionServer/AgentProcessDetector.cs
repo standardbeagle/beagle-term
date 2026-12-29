@@ -82,6 +82,13 @@ internal static class AgentProcessDetector
         return index;
     }
 
+    /// <summary>A table by pid, and by parent: built once for the shared one.</summary>
+    internal static (IReadOnlyDictionary<int, ProcInfo> ByPid, ILookup<int, ProcInfo> ChildrenOf) Tree(IReadOnlyList<ProcInfo> processes)
+    {
+        var index = IndexOf(processes);
+        return (index.ByPid, index.ByParent);
+    }
+
     private static TableIndex BuildIndex(IReadOnlyList<ProcInfo> processes)
     {
         var byPid = new Dictionary<int, ProcInfo>(processes.Count);

@@ -124,6 +124,13 @@ retry, or an item's terminal exiting. Ticks never overlap.
    "Start now" in a window lets that one ready item start although the cap is reached (`BacklogItem.MayPassLimit`; statewalk model
    `backlog-places`). It still needs the provider's room, its files free and no pause, and nothing else starts until the count is under the cap
    again. An agent's `bctl backlog start` only puts the item first.
+
+   **What bounds the number that work at once.** An agent whose wait ended goes on without asking, and counts from the next tick, before
+   any start is considered: it goes before every new start. So more than the cap can work for a while, namely those that hold a slot and
+   those whose waits end together. Three things pull it back: nothing starts while the count is at the cap or over it; without a set
+   number, no more than two agents run on an AI account that would run out before it refills; and an account's own limit stops its agents.
+   There is no ceiling over the agents that wait: they are bounded only by the items that may run beside each other (each keeps its
+   files, §5.1).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -288,7 +295,31 @@ them for a job that never ended, held both slots for hours). An idle agent that 
 
 An agent whose turn is over with a question it posted still open (a card) gives its slot up at once.
 
-In both cases whatever still runs behind it must have been quiet for a minute: `HostUse` reads the CPU of the process
+**An agent that is known to only wait gives it up on the first look** (`BacklogWaitRule`, added 2026-12-28), without the minute
+of quiet, and also while its turn is still open. The process tree says so:
+
+- Everything alive behind it is a command that waits: `fleet-run … -- …`, a run through tman's queue, `gh pr checks`, `gh run watch`,
+  `sleep`, `tail -f`, or a loop over these; or, with its turn over, nothing but a wake-up it scheduled. The shell around the wait and
+  what reads its output (`tail`, `grep`, `tee` and the like) belong to it. What the awaited run prints or uses is not the agent's activity.
+- In an open turn, every open tool call is such a command. A second call of another kind keeps the slot.
+- No subagent, teammate or other agent of its works. Its own helpers (MCP servers) are idle, and so is every job it let go of
+  (`nohup … &`): that has left its tree, and is found by the terminal's `BEAGLE_PROCESS_ID` in its environment. Idle is less than
+  10 % of a core between two looks 30 seconds apart, so the slot of an agent not looked at before comes free at the second one.
+- Anything not recognised keeps the rule and the graces above. That includes `ssh` to another machine, a script of the
+  repository that polls inside itself, and a run that joins no queue (`fleet-run --unbooked-ok`, `tman run --no-queue`): it has no
+  room of its own. An alias of tman that joins no queue by its own settings is not told apart, and counts as a wait.
+- A loop that asks something between two sleeps goes on counting as a wait for 20 seconds of that (`BacklogWaitWatch.PollGrace`),
+  as long as the command uses next to no CPU beside its waits. A loop that builds between its sleeps keeps the slot, and a
+  command that worked here before it waits (`pnpm build && fleet-run …`) gives it up some 30 seconds into the wait.
+
+Linux only: where the process table has no command lines (macOS, Windows) the graces above decide. A command line is only
+compared, never logged or shown; the slot's text names the kind of wait. An item whose agent waits within its turn keeps
+its files, as its work is under way.
+
+`free-waits "when-quiet"` in the host's `backlog.kdl` brings back the rule without this, for the backlog, chat threads and the fleet's booking of agents alike;
+`"at-once"` is the default. What it frees: [SLOT-REPLAY.md](SLOT-REPLAY.md). Model: [backlog-slot](../../states/backlog-slot.md).
+
+In both cases of the table whatever still runs behind it must have been quiet for a minute: `HostUse` reads the CPU of the process
 trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
 calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own
 terminal is measured even when nothing is known to run. What a job's command says is never the evidence. The slot is kept:
@@ -305,7 +336,7 @@ another machine”; its slot is free"), `slot.held` is false and `slot.finished`
 the agent's own description of the job, with what has the shape of a credential masked. As above, the agent counts
 again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. It does not count again
 because the same rest goes on for another reason (the question was dismissed, the job ended). A chat's thread gives
-its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
+its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working unless the wait is a known one (above). What a container or a service
 does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
 
 **agy** has no hooks here, but it says its state in the terminal (OSC 7501), and that is its account: `done` is a turn that ended
