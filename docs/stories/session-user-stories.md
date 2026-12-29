@@ -151,7 +151,6 @@ State that must survive GUI restart:
 - [ ] PTY process lives on `SessionServer` (survives GUI restart)
 - [ ] `correlationId` prevents cross-session output leaks
 - [ ] `PtyStreamMonitor` detects rich/raw mode transitions
-- [ ] `SessionStore.UpsertPtySession()` persists the session record
 - [ ] Terminal resize (`pty:resize`) propagates to server PTY fd
 - [ ] Exit captures xterm buffer as `XtermSnapshot` in the output stream
 
@@ -198,13 +197,11 @@ State that must survive GUI restart:
 **Flow:**
 1. User closes desktop or GUI shuts down -> `pty:detach { sessionId }`
 2. `PtySessionManager.DetachAllSessions()` on `MessageRouter.Dispose()`
-3. Sessions saved to `SessionStore.UpsertPtySession()` with state=detached
-4. On restart, `session:list` shows detached sessions
-5. User reattaches: `pty:create { attach: sessionId }` or `connection:attach`
-6. Bridge sends `session.attach` -> server re-streams output from buffer
+3. On restart, `session:list` shows detached sessions
+4. User reattaches: `pty:create { attach: sessionId }` or `connection:attach`
+5. Bridge sends `session.attach` -> server re-streams output from buffer
 
 **Acceptance criteria:**
-- [ ] Detached sessions are persisted in SQLite (`pty_sessions` table)
 - [ ] Server-side PTY process continues running after GUI disconnect
 - [ ] Reattach replays scroll buffer from server
 - [ ] `session.list` RPC returns detached sessions with correct state

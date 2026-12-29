@@ -633,108 +633,6 @@ public class SessionStoreTests : IDisposable
         Assert.Equal("pwsh", history[0].Command);
     }
 
-    // -- PTY Sessions ---------------------------------------------------------
-
-    [Fact]
-    public void UpsertPtySession_Insert()
-    {
-        var session = MakePtySession("s1", "bash");
-        _store.UpsertPtySession(session);
-
-        var all = _store.GetAllPtySessions();
-        Assert.Single(all);
-        Assert.Equal("s1", all[0].Id);
-        Assert.Equal("bash", all[0].Name);
-        Assert.Equal("/bin/bash", all[0].Command);
-        Assert.Equal("/home/user", all[0].Cwd);
-        Assert.Equal("local", all[0].Host);
-        Assert.Equal("local", all[0].TransportKind);
-        Assert.Equal(-1, all[0].Pid);
-        Assert.Equal("detached", all[0].State);
-    }
-
-    [Fact]
-    public void UpsertPtySession_Update()
-    {
-        _store.UpsertPtySession(MakePtySession("s1", "bash"));
-
-        var updated = MakePtySession("s1", "zsh") with
-        {
-            Command = "/bin/zsh",
-            State = "running",
-            Pid = 42
-        };
-        _store.UpsertPtySession(updated);
-
-        var all = _store.GetAllPtySessions();
-        Assert.Single(all);
-        Assert.Equal("zsh", all[0].Name);
-        Assert.Equal("/bin/zsh", all[0].Command);
-        Assert.Equal("running", all[0].State);
-        Assert.Equal(42, all[0].Pid);
-    }
-
-    [Fact]
-    public void GetAllPtySessions_OrderedByLastAttachedDescending()
-    {
-        var older = MakePtySession("s1", "old") with
-        {
-            LastAttachedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-        };
-        var newer = MakePtySession("s2", "new") with
-        {
-            LastAttachedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)
-        };
-
-        _store.UpsertPtySession(older);
-        _store.UpsertPtySession(newer);
-
-        var all = _store.GetAllPtySessions();
-        Assert.Equal(2, all.Count);
-        Assert.Equal("s2", all[0].Id);
-        Assert.Equal("s1", all[1].Id);
-    }
-
-    // Written at every GUI shutdown and read by nothing, with fresh ids each run: the table grew a
-    // row per terminal per run, forever. It keeps the newest MaxPtySessionRows.
-    [Fact]
-    public void UpsertPtySession_KeepsOnlyTheNewestRows()
-    {
-        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var total = SessionStore.MaxPtySessionRows + 25;
-        for (var i = 0; i < total; i++)
-            _store.UpsertPtySession(MakePtySession($"s{i}", "bash") with { LastAttachedAt = start.AddMinutes(i) });
-
-        var all = _store.GetAllPtySessions();
-        Assert.Equal(SessionStore.MaxPtySessionRows, all.Count);
-        Assert.Equal($"s{total - 1}", all[0].Id);
-        Assert.Equal($"s{total - SessionStore.MaxPtySessionRows}", all[^1].Id);
-    }
-
-    [Fact]
-    public void DeletePtySession_Exists()
-    {
-        _store.UpsertPtySession(MakePtySession("s1", "bash"));
-        Assert.True(_store.DeletePtySession("s1"));
-        Assert.Empty(_store.GetAllPtySessions());
-    }
-
-    [Fact]
-    public void DeletePtySession_NotFound_ReturnsFalse()
-    {
-        Assert.False(_store.DeletePtySession("nonexistent"));
-    }
-
-    [Fact]
-    public void ClearPtySessions_RemovesAll()
-    {
-        _store.UpsertPtySession(MakePtySession("s1", "bash"));
-        _store.UpsertPtySession(MakePtySession("s2", "zsh"));
-
-        _store.ClearPtySessions();
-        Assert.Empty(_store.GetAllPtySessions());
-    }
-
     // -- AddOrUpdateHistoryEntry (deduplication) ------------------------------
 
     [Fact]
@@ -903,8 +801,6 @@ public class SessionStoreTests : IDisposable
             Assert.NotNull(store2.GetDesktop("d-mig"));
             Assert.NotNull(store2.GetDesktopProcess("proc-mig"));
             Assert.Single(store2.GetRecentHistory());
-            // V2 table should exist and work
-            Assert.Empty(store2.GetAllPtySessions());
             // V3 table (ui_preferences) should exist and work
             Assert.Null(store2.GetUiPreference("nonexistent"));
         }
@@ -1000,20 +896,6 @@ public class SessionStoreTests : IDisposable
     }
 
     // -- Helpers --------------------------------------------------------------
-
-    private static PtySessionRecord MakePtySession(string id, string name)
-    {
-        var now = DateTime.UtcNow;
-        return new PtySessionRecord
-        {
-            Id = id,
-            Name = name,
-            Command = "/bin/bash",
-            Cwd = "/home/user",
-            CreatedAt = now,
-            LastAttachedAt = now,
-        };
-    }
 
     private static ConnectionProfile MakeProfile(string id, string name)
     {
