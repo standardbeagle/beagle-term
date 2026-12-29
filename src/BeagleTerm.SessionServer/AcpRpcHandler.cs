@@ -55,12 +55,6 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     /// </summary>
     private readonly AgentSurface _surface;
     private readonly ConcurrentDictionary<string, byte> _creating = new();
-    /// <summary>
-    /// The new chat of the latest <c>acp.create</c> under way that takes over from an old one, by the old chat's id (its
-    /// queue) and its conversation's (its continuation). Retry starts a second agent; a first one that comes up after that
-    /// is closed by the window, and must not have taken either (chat-queue-retry.kdl).
-    /// </summary>
-    private readonly ConcurrentDictionary<string, string> _latestRestarts = new(StringComparer.Ordinal);
 
     /// <summary>The sender's id for the prompt being handed to the agent on this flow of control; null for any other prompt.</summary>
     private readonly AsyncLocal<string?> _sendingPromptId = new();
@@ -245,6 +239,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         {
             // The outcome of the turn this idle ended; an idle that ended none (a resumed load) has none.
             var outcome = state.LastOutcome is { } last && last.Ordinal == state.CompletedOrdinal ? last.Outcome : null;
+            OnRestartTurnEnded(sid, outcome);
             _queue.Post(q => q.OnTurnEndedAsync(sid, state.CompletedOrdinal, outcome));
         };
         Action<string, string> queueOnPermission = (sid, _) => _queue.Post(q => q.OnPermissionRequestedAsync(sid));
@@ -756,9 +751,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
 
         var adoptFrom = request.GetStringParam("adoptQueueOf");
         var conversation = request.GetStringParam("resumeAgentSessionId");
-        string[] restarts = [.. new[] { adoptFrom, conversation }.OfType<string>().Where(id => id.Length > 0)];
-        bool IsLatestRestartOf([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? old) => !string.IsNullOrEmpty(old)
-            && _latestRestarts.TryGetValue(old, out var latest) && latest == sessionId;
+        Restart? restart = null;
 
         try
         {
@@ -769,7 +762,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
                     "ACP session already exists or is being created", ct);
                 return;
             }
-            foreach (var old in restarts) _latestRestarts[old] = sessionId;
+            NoteLatestRestart(sessionId, [adoptFrom, conversation]);
             _surface.BeginCreate(sessionId, correlationId);
             if (!string.IsNullOrEmpty(sessionManagerId)) _chatSessionManagers[sessionId] = sessionManagerId;
             if (CreateReservedForTest is { } reserved) await reserved();
@@ -777,6 +770,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // The MCP servers the agent is offered (AcpMcpOffer): BeagleTerm's own, as this chat — its
             // identity minted here and revoked when the chat ends — and the user's, from Settings.
             var mcp = OfferMcp(sessionId, command, cwd, request.GetParam("mcp"));
+
+            var replaced = await TakeBackAsync(sessionId, adoptFrom, conversation, client.Id, ct);
 
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
             // GUI binds its sessionId before any prompt output streams back.
@@ -789,6 +784,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // The agent's own id, kept with the transcript so a recovered entry can be resumed.
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
+            restart = ClaimRestart(sessionId, adoptFrom, conversation);
             RecordLastAgent(cwd, command);
             RecordSettings(sessionId, command);
             ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), permission.Level);
@@ -799,14 +795,18 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // Taken once (the record is this chat's), sent only when the agent has PROVEN it took the conversation
             // (session/load answered) — a fresh session told to "continue what you were doing" has nothing to
             // continue — and never when the user turned auto-continue off (`autoContinue: false`).
-            var continuation = string.IsNullOrWhiteSpace(initialPrompt) && IsLatestRestartOf(conversation)
-                ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, conversation)
+            var continuation = string.IsNullOrWhiteSpace(initialPrompt) && restart?.Conversation is { } continues
+                ? TakeContinuation(continues)
                 : null;
-            if (continuation is not null)
+            if (restart is not null && continuation is not null)
             {
                 if (request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False })
                     ServerLog.Log("ACP continuation not sent: auto-continue is off for this window");
-                else if (contextRestored == true) initialPrompt = continued = continuation;
+                else if (contextRestored == true)
+                {
+                    initialPrompt = continued = continuation;
+                    NoteContinuationSent(restart, continuation);
+                }
                 else ServerLog.Log($"ACP continuation not sent: the agent did not resume the conversation (session {sessionId})");
             }
 
@@ -863,13 +863,14 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             }
 
             // A restart of a recovered chat takes over that chat's prompt queue. After the initial prompt, so a
-            // queue that drains at once cannot take the turn a continuation was about to begin. Only a chat whose
-            // agent is gone gives its queue up: a live one's queue is still its own.
-            if (IsLatestRestartOf(adoptFrom) && adoptFrom != sessionId
-                && (!_journal.TryGet(adoptFrom, out var donor) || donor.Recovered || donor.Summarize().Exited))
+            // queue that drains at once cannot take the turn a continuation was about to begin.
+            if (restart?.OldChat is { } old)
             {
-                await _queue.AdoptAsync(sessionId, adoptFrom, _acp.ContextRestoredOf(sessionId) == true);
+                if (AgentIsGone(old)) await _queue.AdoptAsync(sessionId, old, contextRestored == true);
+                // What could not go back to the old chat is still with the agent that was stopped for this one.
+                foreach (var chatId in replaced) await _queue.AdoptAsync(sessionId, chatId, contextRestored == true);
             }
+            if (contextRestored == true) await ForgetReplacedAsync(replaced);
         }
         catch (Exception ex)
         {
@@ -920,7 +921,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         }
         finally
         {
-            foreach (var old in restarts) _latestRestarts.TryRemove(new(old, sessionId));
+            EndLatestRestart(sessionId, [adoptFrom, conversation]);
+            restart?.Gate.Release();
             _creating.TryRemove(sessionId, out _);
         }
     }
@@ -1045,7 +1047,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         }
     }
 
-    private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
+    /// <summary>Ends the chat's agent, and says so. What is kept of the chat stays: its queue and its transcript.</summary>
+    private async Task StopAgentAsync(string sessionId, CancellationToken ct)
     {
         await _acp.CloseSessionAsync(sessionId, ct);
         _turns.Forget(sessionId);
@@ -1055,6 +1058,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         _journal.MarkExited(sessionId);
         _surface.Announce(sessionId, "acp.closed", new { sessionId });
         _surface.EndWatchesOfSession(sessionId);
+    }
+
+    private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
+    {
+        await StopAgentAsync(sessionId, ct);
+        ForgetRestartsOf(sessionId);
         // The user's own end of the chat: its queue goes with it. A file left behind is logged, never a failed close.
         try { await _queue.ForgetAsync(sessionId, ct); }
         catch (Exception ex) when (ex is not OperationCanceledException) { RpcErrorScrub.LogFault("acp queue forget", ex); }
@@ -1257,7 +1266,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     /// </summary>
     private object? ContinuableOf(string sessionId)
     {
-        if (_latestRestarts.ContainsKey(sessionId)) return null;
+        if (IsBeingRestarted(sessionId)) return null;
         var id = Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId);
         return Ledger?.Wire([id])?.GetValueOrDefault(id);
     }
