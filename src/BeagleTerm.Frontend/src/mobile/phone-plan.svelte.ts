@@ -4,7 +4,8 @@
  * a host that drops and comes back while no page is open is read again too.
  */
 import { hostRoutes, type LinkedHost } from '$lib/stores/host-routes';
-import { planShell } from '$lib/stores/plan-shell';
+import { NO_ROUND, planShell } from '$lib/stores/plan-shell';
+import type { Post } from '$lib/stores/post-model';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { attentionAct } from '$lib/utils/plan-overview';
@@ -23,6 +24,8 @@ export interface PhonePlaces {
   /** False when the phone lists no such terminal. */
   open(processId: string): boolean;
   promptCache(processId: string): PromptCacheRecord | undefined;
+  /** The open round that asks what a backlog item's plan asks. */
+  planRound(hostKey: string, itemId: string): Post | undefined;
 }
 
 let hosts: readonly RemoteHost[] = [];
@@ -90,13 +93,22 @@ async function openAttention(i: PlanAttentionItem): Promise<string | null> {
   return i.owner ? openTerminal(i.owner.processId) : 'The inbox does not have it any more. It may have been answered already.';
 }
 
+/** In the inbox; one that was cleared there stands in its project's messages until it is answered. */
+async function openPlanQuestion(hostKey: string, itemId: string): Promise<string | null> {
+  const round = places?.planRound(hostKey, itemId);
+  if (!round) return NO_ROUND;
+  if (!showRow(`post:${round.id}`)) showMessages({ hostKey, key: round.projectKey, name: round.projectName });
+  else planView.close();
+  return null;
+}
+
 /** The phone lists a project's messages by host: the one with the most that are unread. */
 function openNotices(projectKey: string): void {
   const [most] = [...(projectSummaryStore.byKey(projectKey)?.parts ?? [])].sort((a, b) => b.summary.counts.unreadNotices - a.summary.counts.unreadNotices);
   if (most) showMessages({ hostKey: most.hostKey, key: most.summary.key, name: most.summary.name });
 }
 
-planShell.bind({ openTerminal, openWebPage, openAttention, openNotices, promptCache: (id) => places?.promptCache(id), leave: () => planView.close() });
+planShell.bind({ openTerminal, openWebPage, openAttention, openPlanQuestion, openNotices, promptCache: (id) => places?.promptCache(id), leave: () => planView.close() });
 
 /** Follows this phone's hosts until the next call; called whenever a page is opened, and again after a new pairing. */
 export function followPhone(from: PhonePlaces, transport: MobileTransport, row: (ref: string) => boolean, messages: (at: ProjectAt) => void): void {

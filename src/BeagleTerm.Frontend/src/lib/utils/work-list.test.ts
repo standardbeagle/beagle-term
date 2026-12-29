@@ -109,11 +109,12 @@ describe('what a row offers', () => {
   });
   it('an answered question is not asked again while its new plan is still to come', () => {
     const [said, plan] = ['You answered; it waits for a new plan', { ...PLAN, questions: ['Keep it?'] }];
-    const waits = entered('question', said, { plan, answered: true, waits: true });
+    const waits = entered('question', said, { plan, answered: true, asks: false });
     expect(acts(waits)).toEqual(['see-plan']);
     expect(rowNote(row(waits), NOW, false)).toEqual({ text: said, tone: 'quiet' });
-    // Half answered, or the plan made from it failed: the user can still say something.
-    for (const p of [{ asked: true }, { answered: true }]) expect(acts(entered('question', 'x', { plan, ...p }))).toEqual(['answer']);
+    const failed = entered('question', said, { plan, answered: true, asks: false, problem: 'The plan could not be written' });
+    expect(acts(failed)).toEqual(['plan']);
+    expect(rowNote(row(failed), NOW, false)).toEqual({ text: 'You answered. The last try at a new plan gave none: The plan could not be written', tone: 'trouble' });
   });
 
   it('one that has ended says that others wait for its files only when it changes any', () => {

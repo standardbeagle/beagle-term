@@ -62,7 +62,7 @@ const launches = () => world.asked.filter(([t]) => t === 'plan:talkLaunch').map(
 async function show(places = [HERE]) {
   projectTalk.reset();
   planShell.bind({
-    openTerminal: async () => null, openWebPage: async () => null, openAttention: async () => null, leave: () => {},
+    openTerminal: async () => null, openWebPage: async () => null, openAttention: async () => null, openPlanQuestion: async () => null, leave: () => {},
     openTalk: async (h, l) => { opened.push([h, l]); return refuse; }
   });
   page = mount(ProjectTalk, { target: host, props: { places } });

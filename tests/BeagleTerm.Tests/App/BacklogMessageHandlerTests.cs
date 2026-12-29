@@ -88,7 +88,6 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:update", """{"id":"bl_1","agent":null,"model":null,"effort":null}""", """{"id":"bl_1","agent":null,"model":null,"effort":null}""")]
     [InlineData("backlog:update", """{"id":"bl_1","agent":"agy"}""", """{"id":"bl_1","agent":"agy"}""")]
     [InlineData("backlog:start", """{"id":"bl_1"}""", null)]
-    [InlineData("backlog:answerPlan", """{"id":"bl_1","revision":2,"answers":[{"question":"q"}]}""", null)]
     [InlineData("backlog:planSettings", """{"shared":"all"}""", null)]
     [InlineData("backlog:branches", """{"project":"p"}""", """{"project":"p"}""")]
     [InlineData("backlog:branches", """{}""", null)]
@@ -110,17 +109,6 @@ public sealed class BacklogMessageHandlerTests
         Assert.Equal(type + (expected is null ? ":error" : ":result"), answered);
         if (expected is null) Assert.Empty(rig.Local.Requests);
         else Assert.Equal(expected, Assert.Single(rig.Local.Requests).Item2);
-    }
-
-    [Fact]
-    public async Task AnAnswerToAPlansQuestion_SaysThatAWindowGivesIt()
-    {
-        var rig = new Rig();
-        rig.Local.On("backlog.answerPlan", """{"item":{"id":"bl_1"}}""");
-        await rig.SendAsync("backlog:answerPlan", new { id = "bl_1", revision = 1, answers = new[] { new { question = "q", answer = "a" } } });
-        using var sent = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Item2);
-        Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
-        Assert.Equal("a", sent.RootElement.GetProperty("answers")[0].GetProperty("answer").GetString());
     }
 
     [Fact]

@@ -116,10 +116,11 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
 function enteredNote({ planning: p, waitingText }: BacklogItem, now: number, plans?: BacklogHostState['plans']): RowNote {
   if (p?.now) return quiet(`An agent is writing its plan${p.since !== null && now - p.since >= 60_000 ? `, ${spanText(now - p.since)} so far` : ''}`);
   const why = p?.why;
-  if (why?.code === 'question' && !p?.waits) {
+  if (p?.asks && why) {
     const [first, ...others] = p?.plan?.questions ?? [];
     return { text: first ? `Question for you: ${first}${others.length > 0 ? ` And ${plural(others.length, 'more', 'more')}.` : ''}` : why.text, tone: 'need' };
   }
+  if (why?.code === 'question' && p?.problem) return { text: `You answered. The last try at a new plan gave none: ${p.problem}`, tone: 'trouble' };
   if (why?.code !== 'no-plan') return quiet(why?.text ?? waitingText ?? 'Being checked');
   if (p?.asked) return quiet('No plan yet, next to be planned');
   if (p?.problem) return { text: `No plan yet. The last try gave none: ${p.problem}`, tone: 'trouble' };
@@ -192,10 +193,12 @@ export function rowActs({ item }: WorkRow, may: { start: boolean; manage: boolea
       if (!p) return may.start && item.waitingFor === 'held' ? ['go-on'] : [];
       if (p.now) return [];
       const see: WorkAct[] = p.plan ? ['see-plan'] : [];
+      // A question is answered like any other, also by a device that starts nothing.
+      if (p.asks) return ['answer'];
       if (!may.start) return see;
       const plan: WorkAct[] = p.asked || plans?.writer === false ? [] : ['plan'];
       switch (p.why?.code) {
-        case 'question': return p.waits ? see : ['answer'];
+        case 'question': return p.problem && plan.length > 0 ? plan : see;
         case 'held': return ['go-on'];
         case 'no-plan': case 'keeps-changing': return plan;
         case 'code-changed': case 'planned-again': return [];

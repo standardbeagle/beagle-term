@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   againstLabel, canSubmit, carryDrafts, collectRoundAnswers, defaultsText, expiresIn, initialDrafts, moveRank, parseRound,
-  parseRoundDiff, roundFingerprint, toggleChoice
+  parseRoundDiff, roundEnding, roundFingerprint, toggleChoice
 } from './post-round';
 import { renderNoticeMarkdown } from './markdown';
 
@@ -27,6 +27,16 @@ describe('post-round', () => {
     expect(r.questions[0].default).toEqual(['staging']);
     expect(parseRound({ protocol: 'nope', id: 'x' })).toBeNull();
     expect(parseRound(null)).toBeNull();
+  });
+
+  it('keeps the line that says why a question is asked', () => {
+    const [first, second] = parseRound({ ...wire, questions: [{ ...wire.questions[0], why: 'Staging is a copy' }, wire.questions[1]] })!.questions;
+    expect([first.why, second.why]).toEqual(['Staging is a copy', undefined]);
+  });
+
+  it('says of a plan\'s round that the plan moved on, not that a program withdrew it', () => {
+    expect(roundEnding(parseRound({ ...wire, state: 'withdrawn', bind: 'item' })!)).toBe('The plan has changed or ended since, so this needs no answer any more.');
+    expect(roundEnding(parseRound({ ...wire, state: 'withdrawn', bind: 'process' })!)).toBe('deploy withdrew this.');
   });
 
   it('never preselects the recommendation, and a rank starts in the given order', () => {

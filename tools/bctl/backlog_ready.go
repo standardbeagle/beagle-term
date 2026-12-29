@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,7 +21,9 @@ const backlogReadyUsage = `
   bctl backlog set-plan ID [--revision N] (--file F | stdin)
                                     Give it a plan of your own, as JSON: {commit, summary, touches: [],
                                     reliesOn: [], testedBy, needs: {cores, memMb, kind}, dependsOn: [],
-                                    questions: []}. Work that changes nothing in the repository
+                                    questions: []}. A question is a text, or {question, options: [{label,
+                                    detail}], recommended: "a label", why}: the user answers in words or with
+                                    an option. Work that changes nothing in the repository
                                     says changesNothing: true in place of touches. commit is the full id of the commit you read;
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
@@ -70,7 +73,16 @@ type backlogPlanning struct {
 		} `json:"refactorFirst"`
 		DependsOn []string `json:"dependsOn"`
 		Questions []string `json:"questions"`
-		WrittenBy string   `json:"writtenBy"`
+		Choices   []struct {
+			Question string `json:"question"`
+			Options  []struct {
+				Label  string  `json:"label"`
+				Detail *string `json:"detail"`
+			} `json:"options"`
+			Recommended *string `json:"recommended"`
+			Why         *string `json:"why"`
+		} `json:"choices"`
+		WrittenBy string `json:"writtenBy"`
 	} `json:"plan"`
 	Used *backlogPlanUse `json:"used"`
 }
@@ -138,7 +150,27 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 		} else if f != nil {
 			fmt.Fprintln(out, "Nothing is refactored first:", f.What)
 		}
-		list("Questions for the user", pl.Questions)
+		questions := slices.Clone(pl.Questions)
+		for _, c := range pl.Choices {
+			at := slices.Index(pl.Questions, c.Question)
+			if at < 0 {
+				continue
+			}
+			for _, o := range c.Options {
+				line := "\n    - " + o.Label
+				if d := deref(o.Detail); d != "" {
+					line += ": " + d
+				}
+				if o.Label == deref(c.Recommended) {
+					line += " (recommended)"
+				}
+				questions[at] += line
+			}
+			if w := deref(c.Why); w != "" {
+				questions[at] += "\n    Why: " + w
+			}
+		}
+		list("Questions for the user", questions)
 		if pl.Nothing {
 			fmt.Fprintln(out, "Changes: nothing in the repository")
 		}
@@ -491,7 +523,18 @@ func backlogReadyMCPTools() []mcpTool {
 					"refactorFirst": map[string]any{"type": "object", "description": "{what, serves: [ids]}: the refactoring that comes first, as a pull request of its own without a change of behaviour, " +
 						"and the items it serves. When none is worth it, what says why and serves is empty."},
 					"dependsOn": list("Items whose work must be on main first."),
-					"questions": list("What only the user can answer. The item waits for the answer."),
+					"questions": map[string]any{"type": "array", "description": "What only the user can answer, asked as one card per question in the panel, the Inbox and on the phone. The item waits for the answer. " +
+						"Each is a text, or an object with options where the likely answers are known; the user can always write their own.",
+						"items": map[string]any{"anyOf": []any{
+							map[string]any{"type": "string"},
+							map[string]any{"type": "object", "required": []string{"question"}, "properties": map[string]any{
+								"question": str("The question itself, short."),
+								"options": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"label"},
+									"properties": map[string]any{"label": str("The answer."), "detail": str("What it means, in a line.")}}},
+								"recommended": str("The label of the option you would take."),
+								"why":         str("One line: why it asks, or why you recommend that."),
+							}},
+						}}},
 				}},
 			}, "id", "plan"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

@@ -68,6 +68,16 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+describe('RoundCard', () => {
+  it('says why a question is asked, where the round does', () => {
+    expect(host.querySelector('[data-testid="post-round-why"]')).toBeNull();
+    const p = post();
+    (p.round as unknown as { questions: { why?: string }[] }).questions[0].why = 'The branch is ready';
+    update(p);
+    expect(host.querySelector('[data-testid="post-round-why"]')?.textContent).toBe('The branch is ready');
+  });
+});
+
 describe('RoundCard arming', () => {
   it('disarms Send for a moment, then takes the answer', () => {
     pick();
