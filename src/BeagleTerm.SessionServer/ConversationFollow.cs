@@ -53,8 +53,10 @@ internal sealed partial class ConversationFollow : IDisposable
     private volatile bool _disposed;
     private ITimer? _again;
     private DateTime _lookAt;
-    /// <summary>When each process that ended was first seen gone.</summary>
+    /// <summary>When each process that ended was first seen gone; for one that was gone before this daemon, when this daemon began.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _ended = new(StringComparer.Ordinal);
+    private readonly DateTime _since;
+    private bool _earlierNoted;
 
     public ConversationFollow(ProcessMailboxes mail, SurfaceStore surfaces, PostStore posts, TimeProvider? time = null)
     {
@@ -63,6 +65,7 @@ internal sealed partial class ConversationFollow : IDisposable
         _surfaces = surfaces;
         _posts = posts;
         _time = time ?? TimeProvider.System;
+        _since = Now;
         _rows.Load();
         _mail.Keeps = pid => AwaitsResume(pid) && _rows.Get(pid) is { Known: true };
         _mail.KeepsUsers = AwaitsResume;
@@ -242,7 +245,25 @@ internal sealed partial class ConversationFollow : IDisposable
     /// <summary>One this daemon may still be given (<see cref="Settled"/>) has not ended because it is not here.</summary>
     private void NoteEnd(string processId)
     {
-        if (Handoff is not null && _rows.Get(processId) is not { Starting: true } && !IsLive(processId) && Settled()) _ended.TryAdd(processId, Now);
+        if (Handoff is not null && _rows.Get(processId) is not { Starting: true } && !IsLive(processId) && Settled())
+        {
+            NoteEarlierEnds();
+            _ended.TryAdd(processId, Now);
+        }
+    }
+
+    /// <summary>
+    /// Those that ended under an earlier daemon, once this one is <see cref="Settled"/>. Not at the time of the first look: an answer
+    /// given before it, which may be what brings it about, would count as given before the end, and wait for a resume.
+    /// </summary>
+    private void NoteEarlierEnds()
+    {
+        lock (_ended)
+        {
+            if (Handoff is null || _earlierNoted) return;
+            _earlierNoted = true;
+            foreach (var r in _rows.All().Where(r => !r.Starting && !IsLive(r.Process))) _ended.TryAdd(r.Process, _since);
+        }
     }
 
     /// <summary>A process started or ended here.</summary>
@@ -336,6 +357,7 @@ internal sealed partial class ConversationFollow : IDisposable
             // What this pass can't finish asks for the next one again.
             _again?.Dispose();
             _again = null;
+            NoteEarlierEnds();
             if (Interlocked.Exchange(ref _onSettled, null) is { } once) once();
             foreach (var r in _rows.All())
             {

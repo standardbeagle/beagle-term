@@ -317,6 +317,49 @@ public sealed partial class ConversationFollowTests
         Assert.Single(Assert.Single(after.List()).UserAnswers!);
     }
 
+    /// <summary>The answer is what makes the next daemon look at the conversation for the first time.</summary>
+    [Fact]
+    public async Task Handoff_AfterARestart_AnAnswerBeforeTheFirstLook_GoesOnAtOnce()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one");
+        await EndWorkAsync(rig, backlog, "one");
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var (next, after) = HandoffDaemon();
+        // Time passes between the answer and the look it brings about.
+        var answered = next.Posts.Delivery.Answered;
+        next.Posts.Delivery.Answered = pid => { _time.Advance(TimeSpan.FromSeconds(1)); answered?.Invoke(pid); };
+        Result(await AnswerAsync(next, post));
+        await next.PassAsync();
+
+        Assert.Equal(item, (await ShownAsync(next, post)).GetProperty("handed").GetProperty("itemId").GetString());
+        Assert.Equal(BacklogStates.Queued, Assert.Single(after.List()).State);
+    }
+
+    /// <summary>One item settles all old branches of a project: the answer goes to the one there is, and brings no second one back.</summary>
+    [Fact]
+    public async Task Handoff_AnEndedItemForAllBranches_GivesItsAnswerToTheOneThereIsNow()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        BacklogService.AddRequest All(string name) => new(App, "app", BacklogAgents.Claude, "settle", name, null, BacklogPriority.Normal, null, null, null, SettlesBranches: true);
+        await StartAsync(rig, "one", "--session-id", Uuid);
+        var ended = backlog.Add(All("one")).Item!.Id;
+        await backlog.TickAsync(CancellationToken.None);
+        var post = await AskAsync(rig, "one");
+        Assert.Equal(ended, rig.Posts.Store.Get(post)!.Work!.ItemId);
+        await EndWorkAsync(rig, backlog, "one");
+        var now = backlog.Add(All("two")).Item!.Id;
+
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+
+        Assert.Equal(now, (await ShownAsync(rig, post)).GetProperty("handed").GetProperty("itemId").GetString());
+        Assert.Equal(now, Assert.Single(backlog.List(), i => i.IsWaiting).Id);
+        Assert.Single(Assert.Single(backlog.List(), i => i.Id == now).UserAnswers!);
+    }
+
     /// <summary>The source gave the task to somebody else: the item is all that has the answer, so it stays and says so.</summary>
     [Fact]
     public async Task Handoff_AnItemWithAnAnswer_IsNotDroppedWithItsSource()

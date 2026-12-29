@@ -525,6 +525,7 @@ public sealed class LiveUpgradeTests
     /// <summary>
     /// An agent is closed, and resumed on the other side of the upgrade: what waited for it crosses with nobody holding it,
     /// and reaches the process that resumed its conversation. Nothing but the daemon's own start of the command says so.
+    /// A question of its that is answered only then, with nobody there to hear it, goes on as one item of the backlog instead.
     /// </summary>
     [SkippableTheory]
     [InlineData(null)]
@@ -540,16 +541,21 @@ public sealed class LiveUpgradeTests
         {
             var (senderId, senderPid, smId) = await StartTickingTerminalAsync(donor);
             var sender = ProcessTokens.TokenOf(senderId);
-            string question;
+            string late;
             await using (var client = await DaemonWireClient.ConnectAsync(donor))
             {
                 var old = await claude.StartAsync(client, smId, "--session-id");
                 Result(await client.RequestAsync("msg.send", new { to = old, text = "one", callerToken = sender }), "msg.send");
-                question = Result(await client.RequestAsync("notice.post", new
+                async Task<string> AskAsync(string title) => Result(await client.RequestAsync("notice.post", new
                 {
-                    callerToken = ProcessTokens.TokenOf(old), kind = "action", title = "Ship it?", scope = "host",
+                    callerToken = ProcessTokens.TokenOf(old), kind = "action", title, scope = "host",
                     question = new { options = new[] { new { id = "yes", label = "Yes" }, new { id = "no", label = "No" } } },
                 }), "notice.post").GetProperty("post").GetProperty("id").GetString()!;
+                // The item that the late answer makes stays queued: nothing here may start a real agent.
+                Result(await client.RequestAsync("backlog.pause", new { }), "backlog.pause");
+                var question = await AskAsync("Ship it?");
+                late = await AskAsync("Drop the old table?");
+                await AnswerAsync(donor, question, "yes");
                 await client.RequestAsync("process.kill", new { processId = old });
                 await GoneAsync(old);
             }
@@ -567,11 +573,11 @@ public sealed class LiveUpgradeTests
 
             var owner = fault is null ? successor : donor;
             await using var after = await DaemonWireClient.ConnectAsync(owner);
-            await using (var window = await DaemonWireClient.ConnectAsync(owner))
-            {
-                Result(await window.RequestAsync("surface.list", new { window = true }), "surface.list");
-                Result(await window.RequestAsync("post.answer", new { id = question, choices = new[] { "yes" } }), "post.answer");
-            }
+            await AnswerAsync(owner, late, "no");
+            await owner.ConversationsSettledForTestsAsync();
+            var item = Assert.Single(owner.BacklogForTests.List());
+            var handed = Result(await after.RequestAsync("post.get", new { id = late }), "post.get").GetProperty("post").GetProperty("handed");
+            Assert.Equal(item.Id, handed.GetProperty("itemId").GetString());
             var resumed = await claude.StartAsync(after, smId, "--resume");
             await owner.ConversationsSettledForTestsAsync();
             var token = ProcessTokens.TokenOf(resumed);
@@ -579,7 +585,7 @@ public sealed class LiveUpgradeTests
                 .GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
             var mail = await MailAsync();
             Assert.Single(mail, t => t == "one");
-            // The answer given while nobody ran is mail of its own, kept for the agent that resumes (AnswerMail).
+            // The answer it ended without reading is mail of its own, kept for the agent that resumes (AnswerMail). The late one is the item's alone.
             Assert.Single(mail, t => t.Contains("\"Ship it?\"", StringComparison.Ordinal) && t.Contains("\"Yes\" (yes)", StringComparison.Ordinal));
             Assert.Equal(2, mail.Length);
             Assert.Empty(await MailAsync());
@@ -592,6 +598,7 @@ public sealed class LiveUpgradeTests
                 await Task.Delay(20);
             }
 
+            Assert.Equal(item.Id, Assert.Single(owner.BacklogForTests.List()).Id);
             await after.RequestAsync("process.kill", new { processId = resumed });
             EndTree(senderPid);
         }
@@ -600,6 +607,14 @@ public sealed class LiveUpgradeTests
             await donor.DisposeAsync();
             if (successor is not null) await successor.DisposeAsync();
         }
+    }
+
+    /// <summary>The user answers in a window that comes and goes.</summary>
+    private static async Task AnswerAsync(Daemon daemon, string question, string choice)
+    {
+        await using var window = await DaemonWireClient.ConnectAsync(daemon);
+        Result(await window.RequestAsync("surface.list", new { window = true }), "surface.list");
+        Result(await window.RequestAsync("post.answer", new { id = question, choices = new[] { choice } }), "post.answer");
     }
 
     /// <summary>The terminal has ended and the daemon has begun telling everyone: its secret is the first thing to go.</summary>
