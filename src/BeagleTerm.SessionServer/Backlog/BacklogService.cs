@@ -1357,8 +1357,8 @@ internal sealed partial class BacklogService : IDisposable
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
-        string? Model = null, string? Effort = null, bool SkipPermissions = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null,
-        string? AddedBy = null);
+        string? Model = null, string? Effort = null, bool SkipPermissions = false, string? AddedBy = null,
+        IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
