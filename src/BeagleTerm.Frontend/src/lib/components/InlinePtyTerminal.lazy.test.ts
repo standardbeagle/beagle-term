@@ -668,8 +668,8 @@ describe('an inline terminal\'s screen across a remount', () => {
       // A selection across it and a plain block takes its text from the DOM, not from a registered reader.
       const { composeBlockCopy } = await import('$lib/utils/block-copy');
       const root = document.createElement('div');
-      root.innerHTML = '<div data-execution-id="e"><div data-block-header><span class="command">curl</span></div><div class="content"></div></div>' +
-        '<div data-execution-id="f"><div data-block-header><span class="command">pwd</span></div><div class="content"><pre>/home</pre></div></div>';
+      root.innerHTML = '<div data-execution-id="e"><div data-block-header><span class="command"><span class="command-text">curl</span></span></div><div class="content"></div></div>' +
+        '<div data-execution-id="f"><div data-block-header><span class="command"><span class="command-text">pwd</span></span></div><div class="content"><pre>/home</pre></div></div>';
       document.body.appendChild(root);
       root.querySelector('.content')!.appendChild(host);
       const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);

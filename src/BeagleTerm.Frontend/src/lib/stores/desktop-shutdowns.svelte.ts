@@ -9,7 +9,7 @@ import { connectionStore } from './connection.svelte';
 import { notificationStore } from './notifications.svelte';
 import { hostDesktopsStore } from './host-desktops.svelte';
 import { onDesktopEdit } from './desktop-edits';
-import { getOverlayManager } from './overlay-manager.svelte';
+import { windowOverlayManager } from './overlay-manager.svelte';
 import { AGENT_CHAT_KINDS } from './desktop-overlay.svelte';
 import { processActivity } from './process-activity.svelte';
 import { activityClock } from './activity-clock.svelte';
@@ -32,7 +32,7 @@ const NOT_ABOUT_REACH = new Set<string>(['AuthFailed', 'Cancelled', 'DetachedByU
 function describeWork({ id, kind }: WorkRecord): { name: string; detail: string } | null {
   const processes = desktopStore.desktops.flatMap((d) => d.processes);
   if (kind === 'chat') {
-    for (const overlay of getOverlayManager().overlayStates.values()) {
+    for (const overlay of windowOverlayManager()?.overlayStates.values() ?? []) {
       const slot = AGENT_CHAT_KINDS.map((k) => overlay.findChat(k, id)).find((s) => !!s);
       const chat = slot?.processId ? processes.find((p) => p.id === slot.processId) : undefined;
       if (chat) return { name: processTitle(chat), detail: '' };

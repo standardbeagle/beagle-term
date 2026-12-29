@@ -132,7 +132,9 @@ test.describe('review panels', () => {
     const openArchive = async (p: Page) => {
       await expect.poll(async () => {
         if ((await archivedRow(p).count()) > 0) return true;
-        for (const t of await desktopSidebar(p).locator('[data-testid="review-archive-toggle"][aria-expanded="false"]').all()) await t.click();
+        // Always the first one still folded: an unfolded one leaves this list, so a position in it does not stay valid.
+        const folded = desktopSidebar(p).locator('[data-testid="review-archive-toggle"][aria-expanded="false"]');
+        for (let left = await folded.count(); left > 0; left--) await folded.first().click();
         return (await archivedRow(p).count()) > 0;
       }, { timeout: 30_000, message: 'the answered panel is not in the archive' }).toBe(true);
     };

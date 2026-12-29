@@ -70,7 +70,10 @@ internal sealed record SlotRoom(string State, int? Position, int? BudgetSlots, i
 /// booking (a plain <c>tman hold</c> nobody re-takes) does not churn tman for ever.
 /// One per waiting spawn; not thread-safe (the gate's reporter loop owns it).
 /// </summary>
-internal sealed class SlotRetakePolicy
+/// <param name="firstBudget">
+/// The queue's slot budget when the wait began. Null when no report had it yet: the first one observed counts instead.
+/// </param>
+internal sealed class SlotRetakePolicy(int? firstBudget = null)
 {
     internal static readonly TimeSpan Grace = TimeSpan.FromSeconds(20);
     internal static readonly TimeSpan Cooldown = TimeSpan.FromSeconds(60);
@@ -78,7 +81,7 @@ internal sealed class SlotRetakePolicy
 
     private DateTimeOffset? _roomSince;
     private DateTimeOffset? _lastRetake;
-    private int? _firstBudget;
+    private int? _firstBudget = firstBudget;
 
     public int Retakes { get; private set; }
 

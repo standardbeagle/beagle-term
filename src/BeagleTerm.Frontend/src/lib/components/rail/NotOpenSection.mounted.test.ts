@@ -115,6 +115,16 @@ describe('NotOpenSection: shutting down', () => {
     expect(wire.lists).toBe(listed);
   });
 
+  it('ends one that holds an agent chat', async () => {
+    wire.desktops = [row('talk')];
+    wire.previews.talk = look([{ id: 'c', kind: 'chat', host: null }]);
+    const el = await render();
+    button(el, 'Shut down talk')!.click();
+    expect((await question()).lines).toEqual(['This ends 1 agent chat. It cannot be undone.']);
+    desktopShutdowns.answer(true);
+    await vi.waitFor(() => expect(rows(el)).toEqual([]));
+  });
+
   it('ends an empty one at once', async () => {
     wire.desktops = [row('scratch', { processes: [] })];
     wire.previews.scratch = look();

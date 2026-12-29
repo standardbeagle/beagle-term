@@ -32,6 +32,15 @@ export async function openFromMarker(page: Page, marker: Locator, text?: string 
   return panel;
 }
 
+/** Closes the panel with its ×. It can close by itself at any moment, the × with it, so a press that finds none is no failure. */
+async function closePanel(page: Page): Promise<void> {
+  const panel = questionQueue(page);
+  await expect(async () => {
+    if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click({ timeout: 2_000 });
+    await expect(panel).toBeHidden({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
 /**
  * Waits until the panel no longer shows the question with `text`, answered or put away, and leaves the panel closed. It goes by
  * itself only when nothing else is there to read (question-panel-close.spec.ts), and its list keeps the row until it closes.
@@ -39,10 +48,7 @@ export async function openFromMarker(page: Page, marker: Locator, text?: string 
 export async function goneFromPanel(page: Page, text: string, message = 'the panel still shows it'): Promise<void> {
   const panel = questionQueue(page);
   await expect(panel.locator('.item').filter({ hasText: text }), message).toHaveCount(0, { timeout: 15_000 });
-  await expect(async () => {
-    if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click({ timeout: 2_000 });
-    await expect(panel).toBeHidden({ timeout: 2_000 });
-  }).toPass({ timeout: 15_000 });
+  await closePanel(page);
 }
 
 /** Dismisses every question the queue can dismiss. For a spec's own cleanup, too: it never skips. */
@@ -58,8 +64,7 @@ export async function dismissQuestions(page: Page): Promise<void> {
     await expect(questionQueue(page).locator(`[data-testid="post-card"][data-post-id="${id}"]`)).toHaveCount(0, { timeout: 10_000 });
   }
   // Its ×, not Esc: the keyboard need not be in it. What is only to be read stays listed.
-  if (await questionQueue(page).isVisible()) await questionQueue(page).getByTestId('notice-column-close').click();
-  await expect(questionQueue(page)).toBeHidden({ timeout: 10_000 });
+  await closePanel(page);
 }
 
 /**
@@ -74,9 +79,7 @@ export async function putAllAway(page: Page): Promise<void> {
     const refused = await posts.dismiss(posts.inInbox);
     return refused ? [refused] : posts.inInbox.map((p) => p.title);
   }), { timeout: 15_000, message: 'posts stay on the lists' }).toEqual([]);
-  const panel = questionQueue(page);
-  if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click();
-  await expect(panel).toBeHidden({ timeout: 10_000 });
+  await closePanel(page);
 }
 
 /**
