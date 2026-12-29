@@ -57,8 +57,130 @@ jobs:
   workflows:
     uses: ./.github/workflows/workflow-lint.yml
 
+  # The browser specs the batch's change touches, and the Linux smoke specs, on one of our Linux runners. No other check runs a Linux
+  # browser spec before a change lands. Which specs: tests/playwright/scripts/specs-for-change.mjs; its reasons, and what did not
+  # fit, are in the job's summary. One try for each test: a spec that fails here and passes elsewhere is a finding.
+  browser:
+    name: browser (linux)
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    # The wait for room on the machine (up to 95m, as in dotnet-tests.yml) and the work; the steps bound the work.
+    timeout-minutes: 125
+    env:
+      # The run, build included, stops testing at this age; a spec that allows itself longer is not chosen.
+      BEAGLE_E2E_STOP_AFTER_MIN: "10"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # All history: the change is measured from what the batch stands on.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Specs that use bctl build it from this tree.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/bctl/go.mod
+          cache-dependency-path: tools/bctl/go.mod
+
+      - name: What the batch stands on
+        id: base
+        run: |
+          # A batch can stand on the one before it, which has its own run: the nearest of main and the other batches it holds.
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base origin/main HEAD)
+          for b in $(git for-each-ref --format='%(objectname)' 'refs/remotes/origin/merge-batch/'); do
+            if [ "$b" != "$head" ] && git merge-base --is-ancestor "$b" HEAD && git merge-base --is-ancestor "$base" "$b"; then base=$b; fi
+          done
+          echo "base=$base" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Choose the specs
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          node tests/playwright/scripts/specs-for-change.mjs --base "$BASE" --max 12 --max-minutes "$BEAGLE_E2E_STOP_AFTER_MIN" \
+            --json "$RUNNER_TEMP/specs.json" \
+            > "$RUNNER_TEMP/specs.txt" 2> >(tee "$RUNNER_TEMP/why.txt" >&2)
+
+      - name: Run them
+        id: tests
+        # `Verdict` says what its end means.
+        continue-on-error: true
+        # The wait for another batch (10), then build, setup and tests (10); past that something hangs.
+        timeout-minutes: 22
+        env:
+          # A stack and a lock of its own: the other E2E runs on the machine (`e2e`) do not keep it out. It waits only for another
+          # batch's job, and for the Docker fixtures, which are one set for each machine.
+          BEAGLE_E2E_INSTANCE: "e2e-batch"
+          # No CI=true here: playwright.config.ts gives a failed test a second try under it.
+          CI: ""
+          BEAGLE_E2E_BATCH: "4"
+          BEAGLE_E2E_LOCK_WAIT_MIN: "10"
+          BEAGLE_FIXTURE_WAIT_MIN: "2"
+        run: |
+          IFS=, read -ra specs < "$RUNNER_TEMP/specs.txt"
+          pwsh -NoProfile -File scripts/run-e2e-linux.ps1 "${specs[@]/#/tests/}" --retries=0
+
+      # The script removes its fixtures itself; a cancelled or timed-out step ends it before it can. Its mark says that it
+      # set some up and has not removed them: without it, the containers on the machine are someone else's.
+      # An earlier job's mark is not this one's to act on (dotnet-tests.yml, test-shard).
+      - name: Remove the fixtures
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
+        run: |
+          for mark in test-results/e2e/*/fixtures-up; do
+            [ -e "$mark" ] || continue
+            for f in ssh docker; do bash "tests/playwright/fixtures/$f/teardown.sh"; done
+          done
+
+      # Red when a test failed, or when the run ended badly and the machine does not explain it.
+      - name: Verdict
+        id: verdict
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: pwsh -NoProfile -File scripts/ci/batch-browser-report.ps1 "$RUNNER_TEMP/why.txt"
+
+      # A run that could not judge stops no batch, and is not a green one: the merge queue looks for this step and reads the line.
+      - name: Not judged
+        if: ${{ steps.verdict.outputs.not_judged != '' }}
+        env:
+          REASON: ${{ steps.verdict.outputs.not_judged }}
+        run: |
+          echo "::warning title=The browser specs judged nothing::$REASON"
+          jq -cn --arg reason "$REASON" '"not-judged-json: " + ({reason: $reason} | tojson)' -r
+
+      # A failure's trace is in it.
+      - name: Keep the run
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-browser
+          path: |
+            test-results/e2e/*/run.json
+            test-results/e2e/*/batches.jsonl
+            test-results/e2e/*/batch-*-artifacts
+            test-results/e2e/*/logs
+          retention-days: 14
+          if-no-files-found: ignore
+
   batch-gate:
-    needs: [hygiene, dotnet, e2e, fast, events, models, names, workflows]
+    needs: [hygiene, dotnet, e2e, browser, fast, events, models, names, workflows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
