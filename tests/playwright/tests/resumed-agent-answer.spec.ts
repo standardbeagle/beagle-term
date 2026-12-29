@@ -103,15 +103,6 @@ async function endAsker(page: Page): Promise<void> {
     .toContainText('Your answer goes on to its backlog item, or to a new one', { timeout: 30_000 });
 }
 
-/** Its program ends with its terminal after the user answered: the window hears that its agent can be resumed. */
-async function endAnswered(page: Page, title: string): Promise<void> {
-  writeFileSync(join(dir, 'end'), '');
-  await expect.poll(() => page.evaluate(async (title) => {
-    const { posts } = (await import('/src/lib/stores/posts.svelte.ts' as string)) as { posts: { all: { title: string | null; awaitsResume: boolean }[] } };
-    return posts.all.find((p) => p.title === title)?.awaitsResume;
-  }, title), { timeout: 30_000, message: 'the agent never ended' }).toBe(true);
-}
-
 // How it was asked must not matter: only a title and choices (a protocol round), or with a summary (a notice).
 for (const route of ['round', 'notice'] as const) {
   test(`an answer the agent ended without reading reaches the terminal that resumes its conversation, once (${route})`, async ({ page }) => {
@@ -126,7 +117,9 @@ for (const route of ['round', 'notice'] as const) {
     else await pickOption(card(page).getByRole('button', { name: /Ship it/ }).first());
     await card(page).getByTestId(route === 'round' ? 'post-round-send' : 'post-send').click({ timeout: 15_000 });
     await goneFromPanel(page, title, 'the question is still asked');
-    await endAnswered(page, title);
+    const running = await processTabs(page).count();
+    writeFileSync(join(dir, 'end'), '');
+    await expect(processTabs(page), 'the agent never ended').toHaveCount(running - 1, { timeout: 30_000 });
 
     await startAgent(page, '--resume', conversation);
     await expect.poll(() => screens(page), { timeout: 60_000, message: 'the resumed agent never heard the answer' }).toContain('heard ship');
