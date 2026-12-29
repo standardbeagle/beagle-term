@@ -59,7 +59,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
       settlePlacements: (id: string) => { calls.settled.push([id, calls.placement.length]); },
       focus: (id: string, processId?: string) => { calls.focus.push(processId ? `${id}/${processId}` : id); }
     } as any,
-    applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); return k === 'pane'; },
+    applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); },
     applyDockColumns: (d, c) => { calls.columns.push([d, c]); },
     light: (id) => { calls.light.push(id); },
     list: async () => { calls.list += 1; return opts.listing ?? []; },
@@ -244,7 +244,7 @@ describe('desktop-sync', () => {
     const tabs = [desktop('a', 'buildhost2')];
     const spied = createDesktopSync({
       desktops: () => tabs, activeDesktopId: () => 'a', windowHasFocus: () => true, remote: {} as any,
-      applyPlacement: () => false, applyDockColumns: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
+      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
     });
     spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', ambiguous: ['desktop'] });
     expect(split).not.toHaveBeenCalled();
@@ -274,7 +274,7 @@ describe('desktop-sync', () => {
       desktops: () => [], activeDesktopId: () => null, windowHasFocus: () => true,
       detached: () => [{ id: 'stays', host: null }, { id: 'old', host: null }, { id: 'far', host: 'wsl://x' }, { id: 'unknown' }],
       remote: { dropTab: (id: string) => dropped.push(id), open: (id: string) => opened.push(id), settlePlacements: () => {} } as any,
-      applyPlacement: () => false, applyDockColumns: () => {}, light: () => {}, split: () => undefined, place: () => undefined,
+      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, split: () => undefined, place: () => undefined,
       list: async () => { noteDesktopEdit({ kind: 'gone', id: 'raced' }); return rows; }
     });
     await sync.relist(null);

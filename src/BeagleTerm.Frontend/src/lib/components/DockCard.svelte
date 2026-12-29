@@ -73,8 +73,8 @@
     hasError?: boolean;
     collapsed: boolean;
     /**
-     * The card's one action — a click, Enter/Space, or the ↗: off the dock, into the front, at the
-     * end of the desktop's list. There is no "focus without undocking".
+     * The card's one action — a click, Enter/Space, or the ↗: off the dock, into the front. Its place
+     * in the desktop's list stays. There is no "focus without undocking".
      */
     onUndock: () => void;
     onContextMenu?: (e: MouseEvent) => void;
@@ -444,8 +444,7 @@
     </span>
 
     <!--
-      The ↗ does what a click on the card does — undock, to the front, at the end of the desktop's
-      list. It stays as the visible sign that a click brings the process back. There is no "look
+      The ↗ does what a click on the card does — undock, to the front. It stays as the visible sign that a click brings the process back. There is no "look
       without undocking": that showed a docked process in front behind its own card, and a stale
       one of those outlived the reconnect that replaced its session.
     -->

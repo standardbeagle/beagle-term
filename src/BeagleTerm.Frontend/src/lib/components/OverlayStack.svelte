@@ -447,7 +447,7 @@
       undock() {
         const pid = slot.processId;
         if (!desktopId || !pid) return;
-        // A dock card's click: off the dock (to the end of the list) and in front, since it is
+        // A dock card's click: off the dock and in front, since it is
         // being looked at — bringing it to the front is what undocks it.
         desktopStore.foregroundProcess(desktopId, pid);
         centerFocus.request(desktopId);
