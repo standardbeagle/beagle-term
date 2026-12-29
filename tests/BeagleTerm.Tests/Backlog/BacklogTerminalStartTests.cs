@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.Capabilities.AiUsage;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -22,7 +24,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
     public async Task A_terminal_that_opened_is_a_start_whatever_fails_after_it()
     {
         _processes.Indexed = _ => throw new InvalidOperationException("a listener failed");
-        _processes.SpawnBacklogOverride = (command, _, _, _) => Task.FromResult(new ManagedProcess(new ProcessModel
+        _processes.SpawnBacklogOverride = (command, _, _, _, _) => Task.FromResult(new ManagedProcess(new ProcessModel
         {
             Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
@@ -40,7 +42,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
     public async Task The_agent_is_started_as_the_item_says_and_unasked_only_in_its_own_worktree(bool own)
     {
         string[]? given = null;
-        _processes.SpawnBacklogOverride = (_, args, _, _) => { given = args; throw new IOException("enough"); };
+        _processes.SpawnBacklogOverride = (_, args, _, _, _) => { given = args; throw new IOException("enough"); };
         var item = _item with
         {
             Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true, PermissionsSkipped = own, WorktreeState = "active",
@@ -53,10 +55,40 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal(["-i", "do it"], given[^2..]);
     }
 
+    private static ClaudeAgentAccounts Accounts(string json, int exitCode = 0) =>
+        new(new AiUsageCli(_ => "/x/ai-usage", (_, _) => Task.FromResult<HostToolOutput?>(new(json, exitCode))));
+
+    [Fact]
+    public async Task A_claude_starts_on_the_account_picked_for_agents()
+    {
+        IReadOnlyDictionary<string, string>? given = null;
+        _processes.SpawnBacklogOverride = (_, _, _, env, _) => { given = env; throw new IOException("enough"); };
+        _processes.AgentAccounts = Accounts("""{"accounts":[{"id":"a"}],"pick":"a","launch":"/home/dev/.claude-accounts/ai"}""");
+        await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Equal("/home/dev/.claude-accounts/ai", given![ClaudeConversationAccount.Variable]);
+
+        await _processes.StartBacklogItemAsync(_item with { Agent = "agy" }, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Null(given);
+    }
+
+    [Fact]
+    public async Task Without_an_account_no_claude_starts_and_it_is_no_failed_try()
+    {
+        var spawned = 0;
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) => { spawned++; throw new IOException("enough"); };
+        _processes.AgentAccounts = Accounts("""{"accounts":[{"id":"a"}],"why":"alice: 86% used, agents stop at 85%"}""", exitCode: 1);
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Equal((0, BacklogWaits.RunningCap), (spawned, result.Wait));
+        Assert.Contains("alice: 86% used, agents stop at 85%", result.Reason);
+
+        await _processes.StartBacklogItemAsync(_item with { Agent = "agy" }, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Equal(1, spawned);
+    }
+
     [Fact]
     public async Task A_program_that_could_be_neither_used_nor_ended_may_be_running()
     {
-        _processes.SpawnBacklogOverride = (_, _, _, _) =>
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) =>
             throw new AggregateException(new InvalidOperationException("not published"), new IOException("not ended"));
 
         var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
@@ -68,7 +100,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
     [Fact]
     public async Task A_host_that_did_not_say_whether_it_started_it_is_not_asked_again()
     {
-        _processes.SpawnBacklogOverride = (_, _, _, _) =>
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) =>
             throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
 
         var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
@@ -80,7 +112,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
     [Fact]
     public async Task A_program_that_did_not_start_is_tried_again()
     {
-        _processes.SpawnBacklogOverride = (_, _, _, _) => throw new IOException("no");
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) => throw new IOException("no");
         var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
         Assert.True(result is { Final: false, MayBeRunning: false });
     }

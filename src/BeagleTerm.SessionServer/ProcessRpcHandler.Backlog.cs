@@ -27,7 +27,7 @@ internal sealed partial class ProcessRpcHandler
     internal Func<bool> ServerStopping { get; set; } = () => false;
 
     /// <summary>Test seam: the spawn itself.</summary>
-    internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
+    internal Func<string, string[], string, IReadOnlyDictionary<string, string>?, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
 
     /// <summary>A live terminal's activity to show, in the shared vocabulary; null when gone or unknown.</summary>
     internal string? ActivityStateOf(string processId)
@@ -181,6 +181,9 @@ internal sealed partial class ProcessRpcHandler
         return (wakeUps, asked);
     }
 
+    /// <summary>The accounts claude's agents start on: a backlog item's and a chat thread's. Null: nothing here can tell.</summary>
+    internal Capabilities.AiUsage.ClaudeAgentAccounts? AgentAccounts { get; set; }
+
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
     internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
@@ -193,6 +196,13 @@ internal sealed partial class ProcessRpcHandler
         if (sm is null && SpawnBacklogOverride is null)
             return BacklogStartResult.Waiting(BacklogWaits.NoSession, BacklogService.NoSessionText);
 
+        string? account = null;
+        if (item.Agent == BacklogAgents.Claude && AgentAccounts is { } accounts)
+        {
+            (account, var none) = await accounts.PickAsync(ct).ConfigureAwait(false);
+            if (none is not null) return BacklogStartResult.Waiting(BacklogWaits.RunningCap, none);
+        }
+        var env = ClaudeConversationAccount.EnvironmentFor(account);
         var (command, args) = BacklogAgents.Argv(item.Agent, item.Prompt, item.Model, item.Effort,
             ownFolder: item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null,
             skipPermissions: item.PermissionsSkipped == true);
@@ -200,11 +210,11 @@ internal sealed partial class ProcessRpcHandler
         int? pane = null;
         try
         {
-            if (SpawnBacklogOverride is { } fake) managed = await fake(command, args, cwd, ct).ConfigureAwait(false);
+            if (SpawnBacklogOverride is { } fake) managed = await fake(command, args, cwd, env, ct).ConfigureAwait(false);
             else
             {
                 var number = _panes.Allocate();
-                managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd,
+                managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd, extraEnv: env,
                     tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId).ConfigureAwait(false);
                 pane = number;
             }

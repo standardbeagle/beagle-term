@@ -315,6 +315,29 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.False(answer.Begun);
     }
 
+    /// <summary>The planner is an agent too: it runs on the account picked for agents, and with none it is not begun, so no try is spent.</summary>
+    [SkippableFact]
+    public async Task The_planner_runs_on_the_account_picked_for_agents_or_not_at_all()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a shell script stands in for claude");
+        var cli = Path.Combine(_temp.Path, "claude.sh");
+        File.WriteAllText(cli, "case \"$*\" in *--help*) echo '--restricted';; *) cat >/dev/null; echo \"${CLAUDE_CONFIG_DIR-none}\" >> \"$0.log\"; echo '{}';; esac\n");
+        var says = """{"accounts":[{"id":"a"}],"pick":"a","launch":"/home/dev/.claude-accounts/ai"}""";
+        var accounts = new BeagleTerm.SessionServer.Capabilities.AiUsage.ClaudeAgentAccounts(new(_ => "/x/ai-usage",
+            (_, _) => Task.FromResult<BeagleTerm.SessionServer.Capabilities.HostToolOutput?>(new(says, 0))));
+        var writer = new ClaudePlanWriter(new ClaudeCliStateModel("/bin/sh", "m", () => null, leading: [cli]), accounts: accounts);
+        var item = new BacklogItem { Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now };
+        Task<PlanAnswer> Write() => writer.WriteAsync(new PlanRequest(item, [], SharedFiles.For([])), _temp.Path, Head, CancellationToken.None);
+        Assert.True((await Write()).Begun);
+        Assert.Equal(["/home/dev/.claude-accounts/ai"], File.ReadAllLines(cli + ".log"));
+
+        says = """{"accounts":[{"id":"a"}],"why":"alice: 86% used"}""";
+        var answer = await Write();
+        Assert.Equal((null, false), (answer.Plan, answer.Begun));
+        Assert.Contains("alice: 86% used", answer.Problem);
+        Assert.Single(File.ReadAllLines(cli + ".log"));
+    }
+
     [Fact]
     public async Task A_ready_item_planned_again_waits_for_the_new_plan_and_keeps_the_old_one_when_there_is_none()
     {

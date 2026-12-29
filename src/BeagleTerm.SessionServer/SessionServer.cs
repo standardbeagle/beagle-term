@@ -1723,6 +1723,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
         async Task<bool> IsShort(string provider, CancellationToken ct) =>
             Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
+        // A test's server does not ask the ai-usage of the computer it runs on.
+        var accounts = _processHandler.AgentAccounts = _isolatedStateRoot is null ? new(new()) : null;
         var main = new Backlog.BacklogMain();
         var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
         {
@@ -1748,6 +1750,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
             AskAccountShort = ct => IsShort("claude", ct),
             IsAgentShort = IsShort,
+            Accounts = accounts,
             AskSpareShort = ct => IsShort("agy", ct),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
@@ -1783,7 +1786,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         void FindPlanWriters()
         {
             if (!settings.Now.PlansFirst || service.PlanWriter is not null) return;
-            service.PlanWriter = Backlog.ClaudePlanWriter.Detect();
+            service.PlanWriter = Backlog.ClaudePlanWriter.Detect(accounts);
             if (service.PlanWriter is not null) service.SparePlanWriter = Backlog.AgyPlanWriter.Detect();
         }
         _projectHandler.Registry.Offer?.Reasons.AddRange(
