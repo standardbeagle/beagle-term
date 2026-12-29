@@ -52,8 +52,8 @@ MCP: `backlog_assign` (`agent`, `model`, `effort`, `here`). What you add runs on
 
 ## Entered and ready to run
 
-A new item is **entered**. It is **ready** once it has a plan that fits the current main and overlaps no other ready or
-running item, so any ready item can start at any time beside the others. An agent on the host writes the plans while there is
+A new item is **entered**. It is **ready** once it has a plan that fits the current main and changes at most three files that
+another ready or running item changes too, so any ready item can start at any time beside the others. An agent on the host writes the plans while there is
 room. If you know the code, send the plan along and save that run:
 
     bctl backlog set-plan bl_3f9a0c1d2e --file plan.json     # {commit, summary, touches: [...], testedBy, questions: []}
@@ -88,7 +88,7 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 ## Item states
 
 - **entered** - not ready to run; `planning.why` says why (no plan yet, a question for the user, the code changed, another item
-  changes the same files), and `planning.now` that its plan is being written.
+  changes too many of the same files), and `planning.now` that its plan is being written.
 - **ready** - may start as soon as there is room.
 - **queued** - waiting, on a host without plans; may carry the `reason` of an earlier failed start.
 - **starting** - its terminal is being made; it cannot be removed for that moment.
@@ -98,7 +98,7 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
   closed for it. If your own work is done, end your turn with a statement and no leftover background job; a closing
   question keeps the slot for 15 minutes, a posted card gives it up at once. An agy doesn't say whether it asked something, so its place is free only after 15 minutes.
 - **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
-- **finished**, work not on main yet - other items that change the same files wait until it is (`planning.landing`).
+- **finished**, work not on main yet - other items that change more than three of the same files wait until it is (`planning.landing`).
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 
 ## Where it runs

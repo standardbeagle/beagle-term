@@ -106,7 +106,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
     internal const string SystemPrompt =
         "You plan one piece of work in the repository you are in. You read files and change nothing. " +
         "Find out which files and folders the work will change, and which ones it relies on without changing them. " +
-        "Name files where you can and folders only where the work really spreads over them: other agents work beside this one, and two pieces that name the same path must wait for each other. " +
+        "Name files where you can and folders only where the work really spreads over them: other agents work beside this one, and two pieces that change more than a few of the same files must wait for each other. " +
         "Answer with one JSON object and nothing else: " +
         "{\"summary\":text,\"touches\":[path],\"changesNothing\":true|false,\"reliesOn\":[path],\"testedBy\":text,\"needs\":{\"cores\":number|null,\"memMb\":number|null,\"kind\":\"linux\"|\"windows\"|null},\"dependsOn\":[id],\"size\":\"s\"|\"m\"|\"l\"|\"xl\",\"refactorFirst\":{\"what\":text,\"serves\":[id]}|null,\"questions\":[text],\"missingFiles\":[path]}. " +
         "Paths are relative to the repository's root, without wildcards. The summary says in a few plain sentences what will change and how. " +

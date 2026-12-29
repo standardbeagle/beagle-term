@@ -446,7 +446,7 @@ public sealed class BacklogMainTests : IDisposable
         }
         string State(string id) => s.Store.Get(id)!.State;
 
-        var (one, two) = (Add("src/one"), Add("src/one", "src/two"));
+        var (one, two) = (Add("src/one"), Add("src/one/a.cs", "src/one/b.cs", "src/one/c.cs", "src/one/d.cs", "src/two"));
         Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (State(one), State(two)));
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, State(one));
@@ -668,7 +668,7 @@ public sealed class BacklogMainTests : IDisposable
 
         var now = _time.GetUtcNow().UtcDateTime;
         var next = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
-        Assert.Null(s.SetPlan(next, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        Assert.Null(s.SetPlan(next, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one/a.cs", "src/one/b.cs", "src/one/c.cs", "src/one/d.cs"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
         Assert.Equal(how.EndsWith("commits") ? BacklogStates.Entered : BacklogStates.Ready, s.Store.Get(next)!.State);
     }
 
