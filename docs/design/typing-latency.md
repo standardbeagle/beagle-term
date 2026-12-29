@@ -73,8 +73,30 @@ WSL and local terminals are not compressed: their output never leaves the comput
 
 ### 2. The terminal typed in goes first
 
-Planned. Replies and the focused terminal are sent before other terminals' output, and only so much output is on its way as the link carries
-in one round trip.
+`OutputTurns` and `LinkWindow` in the session server, one of each per connection. The terminal the user typed in last writes at once, and so
+do replies and notifications. The other terminals take turns, one piece of output each, and only while the link has room: what it carried
+lately times its shortest round trip, plus 15 ms, and never less than 16 KB. A terminal that has no turn is not read, so its program waits
+instead of losing output. The terminal typed in is held too once twice that much is on its way, so that its own flood does not stand in
+front of its echo.
+
+The window says what it has received (`$/received`). It offers that at its health request (`countReceived`), over SSH only, and begins when
+the session server asks (`$/countReceived`), so an older window or an older session server works as before. A window that says nothing for
+10 seconds while output waits is not waited for again on that connection.
+
+`TypingLatencyProbe` keeps it so: the real `OutputTurns` on a calculated link and a calculated clock, at 5, 50, 150 and 300 ms, with and
+without 1 % loss. It has the same result on every machine.
+
+Calculated there: key press to echo with four other terminals that never stop writing, on a link of 10 Mbit/s, in milliseconds.
+
+| Round trip | Without turns, median | Median | 95th percentile | With 1 % loss, 95th percentile |
+|---|---|---|---|---|
+| 5 ms | 374 | 21 | 21 | 25 |
+| 50 ms | 396 | 66 | 66 | 117 |
+| 150 ms | 446 | 166 | 166 | 342 |
+| 300 ms | 521 | 316 | 316 | 653 |
+
+An echo cannot be quicker than the round trip, and a lost packet in front of it costs one more: past 50 ms, and with loss, the target needs
+the next step.
 
 ### 3. Letters before the echo
 

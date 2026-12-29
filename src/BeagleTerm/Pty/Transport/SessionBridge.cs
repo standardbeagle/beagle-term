@@ -79,8 +79,46 @@ internal sealed class SessionBridge : ISessionBridge
     internal static readonly IReadOnlyDictionary<string, object?> WindowPlace =
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["place"] = "window" };
 
-    private static readonly IReadOnlyDictionary<string, object?> WindowPlaceAndCodec =
-        new Dictionary<string, object?>(WindowPlace, StringComparer.Ordinal) { [CompressedOutput.Param] = CompressedOutput.Brotli };
+    private static Dictionary<string, object?> HealthOverALink(bool compressed)
+    {
+        var all = new Dictionary<string, object?>(WindowPlace, StringComparer.Ordinal) { ["countReceived"] = true };
+        if (compressed) all[CompressedOutput.Param] = CompressedOutput.Brotli;
+        return all;
+    }
+
+    /// <summary>The session server's <c>OutputTurns</c>: from the next line on it is told how much has arrived, and sends no more than the link carries.</summary>
+    private const string CountReceivedMethod = "$/countReceived";
+    private const string ReceivedMethod = "$/received";
+    private bool _countsReceived; // the read loop's
+    private long _receivedUnsaid;
+    private int _sayingReceived;
+
+    /// <summary>On the read loop, for each line, before it is dealt with. What arrives while one message is on its way goes into the next.</summary>
+    private void NoteReceived(int lineBytes)
+    {
+        if (!_countsReceived) return;
+        Interlocked.Add(ref _receivedUnsaid, lineBytes + 1);
+        if (Interlocked.Exchange(ref _sayingReceived, 1) == 0) _ = SayReceivedAsync();
+    }
+
+    private async Task SayReceivedAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                while (Interlocked.Exchange(ref _receivedUnsaid, 0) is > 0 and var bytes)
+                    await SendNotificationAsync(ReceivedMethod, new { bytes }).ConfigureAwait(false);
+                Volatile.Write(ref _sayingReceived, 0);
+                if (Interlocked.Read(ref _receivedUnsaid) == 0 || Interlocked.Exchange(ref _sayingReceived, 1) == 1) return;
+            }
+        }
+        catch (Exception ex)
+        {
+            // The link is gone or stuck: its read loop finds out. Left marked as speaking: nothing more is said on it.
+            DiagnosticLog.Log($"[SessionBridge] {ReceivedMethod} not sent ({_hostDisplay}): {ex.GetType().Name}");
+        }
+    }
 
     // Null for a link that gains nothing by compression. The streams are the read loop's alone.
     private readonly CompressedOutputWish? _compressedOutput;
@@ -234,7 +272,7 @@ internal sealed class SessionBridge : ISessionBridge
             // Every bridge is a window's. It says so in the requests a connection starts with, so that the daemon gives
             // it one of the places kept for windows (ClientPlaces): agents can fill all the others.
             if (@params is null && method is ("health" or "server.capabilities"))
-                @params = method == "health" && _compressedOutput is { Asked: true } ? WindowPlaceAndCodec : WindowPlace;
+                @params = method == "health" && _compressedOutput is { } wish ? HealthOverALink(wish.Asked) : WindowPlace;
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
             if (line.Length > _maxSendChars)
@@ -448,6 +486,7 @@ internal sealed class SessionBridge : ISessionBridge
                         break;
 
                     LastActivityUtc = _time.GetUtcNow().UtcDateTime;
+                    NoteReceived(utf8.Length);
                     ProcessLine(utf8.Span);
                     continue;
                 }
@@ -466,6 +505,7 @@ internal sealed class SessionBridge : ISessionBridge
                 // Any line proves the daemon is alive — stamp activity for the health watchdog.
                 LastActivityUtc = _time.GetUtcNow().UtcDateTime;
 
+                if (_countsReceived) NoteReceived(Encoding.UTF8.GetByteCount(line));
                 if (_fastPath) ProcessLine(line);
                 else ProcessLineSlow(line);
             }
@@ -723,6 +763,11 @@ internal sealed class SessionBridge : ISessionBridge
         if (method == ProgressMethod)
         {
             ExtendDeadline(@params);
+            return;
+        }
+        if (method == CountReceivedMethod)
+        {
+            _countsReceived = true;
             return;
         }
         if (method == CompressedOutput.StreamMethod)
