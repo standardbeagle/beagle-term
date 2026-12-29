@@ -161,8 +161,12 @@ test('Add work takes files that are chosen, dropped and pasted, and the agent ge
     await shot(page, 'work-detail-files');
 
     await request(page, 'backlog:resume');
-    const now = async () => (await request(page, 'backlog:list')).items.find((i: any) => i.id === id);
-    await expect.poll(async () => (await now()).processId ?? '', { timeout: 60_000 }).not.toBe('');
+    // What it waits for, so that a failure says why the agent did not start.
+    const start = async () => {
+      const now = (await request(page, 'backlog:list')).items.find((i: any) => i.id === id);
+      return now.processId ? 'started' : `${now.state}: ${now.waitingText ?? now.reason ?? ''}`;
+    };
+    await expect.poll(start, { timeout: 60_000 }).toBe('started');
     await page.getByTestId('work-detail').getByRole('button', { name: 'Terminal' }).click({ timeout: 30_000 });
     await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('Got file: - /');
   } finally {
