@@ -63,3 +63,23 @@ describe('the shell never overflows the window', () => {
     expect(body).toMatch(/overflow-x:\s*clip\b/);
   });
 });
+
+/**
+ * An icon of the dock keeps its size whatever its terminal says, and whether its column scrolls. The E2E dock-columns spec
+ * watches the outcome in a browser; these are the rules it rests on.
+ */
+describe('the icons of a compact dock column keep their size', () => {
+  it('the column keeps room for a scrollbar it does not have yet', () => {
+    const body = ruleBody(styleOf('lib/components/DockSidebar.svelte'),
+      ".dock-column[data-column-type='compact']:not(.collapsed) .dock-column-body");
+    expect(body).toMatch(/scrollbar-gutter:\s*stable\b/);
+  });
+
+  it('a line that has nothing to say leaves its room', () => {
+    const line = /height:\s*1\.3em/;
+    const icon = styleOf('lib/components/DockIcon.svelte');
+    expect(ruleBody(icon, '.icon-about')).toMatch(line);
+    expect(ruleBody(icon, '.dock-icon:not(:has(> .icon-about))::after')).toMatch(line);
+    expect(ruleBody(styleOf('lib/components/DockWorkItem.svelte'), ".dock-work[data-view='icon']:not(:has(> .work-about))::after")).toMatch(line);
+  });
+});

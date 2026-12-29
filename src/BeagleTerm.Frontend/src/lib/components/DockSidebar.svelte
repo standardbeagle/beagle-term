@@ -1134,6 +1134,9 @@
     min-height: 0;
   }
 
+  /* The scrollbar's room is kept: one that comes when an icon does must not make every icon narrower. It is the margin on that side. */
+  .dock-column[data-column-type='compact']:not(.collapsed) .dock-column-body { scrollbar-gutter: stable; padding-right: 0; }
+
   .dock-column.collapsed .dock-column-body { padding: 4px 2px; }
 
   .sr-only {
