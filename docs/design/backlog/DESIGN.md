@@ -222,9 +222,11 @@ agent still works in that checkout gets a fresh worktree.**
   an item's worktree stands for the checkout that worktree was made from, and a thread's worktree is never a
   project's root.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
-  `git worktree add -b bl/<id> <parent>/.worktrees/<repo>-bl-<id> <HEAD>`: not inside the checkout, and all in one
-  folder beside it, so the folder that holds the user's projects does not fill with them. One made beside the checkout by an
-  earlier version stays where its item says it is. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+  `git worktree add -b bl/<id> <parent>/.worktrees/<repo>-bl-<id> <HEAD>`, from and beside the repository's main folder.
+  `<HEAD>` is that of the item's checkout, or the commit its plan was checked against. A checkout that is a linked worktree gives
+  the commit only: it may be removed while the item runs. Only a bare repository and a submodule, which have no such main
+  folder, get theirs from and beside the checkout. Not inside the repository, and all in one folder beside it, so the folder that holds the user's
+  projects does not fill with them. One made elsewhere by an earlier version stays where its item says it is. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
 - **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
   about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
   that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in
@@ -243,7 +245,8 @@ gone). Keep work, never keep clutter:
   **kept**, `kept: uncommitted changes`;
 - commits that neither the base it was made from nor main has → **kept**, `kept: N commits not on main`. Pushed is not
   merged: it goes with its branch once its work is on main (§11);
-- otherwise → `git worktree remove` and `git branch -D bl/<id>`; the item says `removed`.
+- otherwise → `git worktree remove`, run in the repository's own git folder as the worktree names it
+  (`git rev-parse --git-common-dir`), so it works when the checkout the worktree was made from is gone, and `git branch -D bl/<id>`; the item says `removed`.
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
 "nothing to lose". A kept worktree is brought to main or dropped (§11); until then its item can't be removed or cleared. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
@@ -730,6 +733,8 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
   title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
   branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **Pictures are no work**: a branch that shares no commit with main, has nothing uncommitted, and whose commits touch only pictures and
+  videos (those a pull request shows) can never be merged. It is not listed and holds nothing up, whatever its name. One with any other file is a branch like any other.
 - **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours
   (`backlog.kdl`, default 24): since its last change, and since the last agent left it. One that only came to settle it doesn't count. An open pull request counts as touched when it was last updated, so one that is green and that
   nobody merges is left over as well.

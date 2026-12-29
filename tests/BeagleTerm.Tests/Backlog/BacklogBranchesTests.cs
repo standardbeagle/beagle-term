@@ -279,6 +279,28 @@ public sealed class BacklogBranchesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_branch_that_only_keeps_pictures_is_not_left_over_and_holds_no_new_work()
+    {
+        using var s = await NewService();
+        var tree = Path.Combine(_temp.Path, "pictures");
+        await Git(Checkout, "worktree", "add", "-q", "--detach", tree);
+        await Git(tree, "checkout", "-q", "--orphan", "pictures");
+        await File.WriteAllTextAsync(Path.Combine(tree, "shot.png"), "picture\n");
+        await Git(tree, "add", "shot.png");
+        await Git(tree, "commit", "-q", "-m", "pictures");
+        await Git(tree, "push", "-q", "origin", "pictures");
+        await Look(s);
+        var now = await Look(s, ADay);
+        Assert.Null(now.Problem);
+        Assert.Empty(now.NotOnMain);
+        Assert.Empty(now.Leftovers);
+        var next = Queue(s, "next");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(next)!.State);
+        Assert.Equal(await Git(tree, "rev-parse", "HEAD"), await Git(Remote, "rev-parse", "pictures"));
+    }
+
+    [Fact]
     public async Task A_request_that_is_touched_leaves_the_branch_alone_and_one_that_is_not_or_is_closed_does_not()
     {
         using var s = await NewService();
