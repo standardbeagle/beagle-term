@@ -163,6 +163,15 @@ export function toHostDesktop(record: any): HostDesktop {
 }
 
 /**
+ * A listing made before the host had said its connection key: it stands under the address the user typed
+ * (`u@h`), and the same connection is now known under another key (`u@h:2232`). Both would show the same desktops.
+ */
+function listedUnderNewKey(l: HostListing, connected: ReadonlySet<string>): boolean {
+  const key = connectionKeyFromUri(l.uri);
+  return key !== undefined && key !== l.key && connected.has(key);
+}
+
+/**
  * The hosts this window is connected to now, by its managers AND by each host's own state — plus a
  * pinned host (configured to always show) whose connection is up with no session manager on it yet:
  * Connect lists one without opening anything, and its listing must not go stale for want of a tab. The same for a
@@ -181,7 +190,7 @@ function liveHostsWith(listed: Iterable<HostListing>): ConnectedHost[] {
   }
   // Reconnected with no tab on it: its listing is current, not "last seen".
   for (const l of listed) {
-    if (have.has(l.key) || l.stale || connectionStore.getConnectionState(l.key)?.state !== 'connected') continue;
+    if (have.has(l.key) || l.stale || listedUnderNewKey(l, have) || connectionStore.getConnectionState(l.key)?.state !== 'connected') continue;
     hosts.push({ key: l.key, uri: l.uri, label: l.label });
   }
   return hosts.sort((a, b) => a.key.localeCompare(b.key));
@@ -354,6 +363,7 @@ function createHostDesktopsStore() {
     }
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
+      if (listedUnderNewKey(l, connected)) continue;
       if (connected.has(key)) next[key] = l;
       else if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
     }

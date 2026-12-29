@@ -23,6 +23,7 @@ vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (
 
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
+import { learnConnectionKey } from '$lib/utils/connection';
 import { knownConnections, hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
@@ -273,6 +274,23 @@ describe('hostDesktopsStore', () => {
     hostStates.set(KEY, { state: 'connected' });
     hostDesktopsStore.refreshConnected();
     expect(hostDesktopsStore.listings[KEY].stale).toBeFalsy();
+  });
+
+  it('lists a host once, though it was first listed under the address typed for it', async () => {
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
+    const uri = 'workspace://me@alias';
+    // Connected, and its connection key not reported yet: the address stands in for it.
+    sessionManagers.set('s', { connectionKind: 'ssh', connectionUri: uri, state: 'connected' });
+    hostStates.set('me@alias', { state: 'connected' });
+    await hostDesktopsStore.refreshConnected();
+    expect(Object.keys(hostDesktopsStore.listings)).toEqual(['me@alias']);
+
+    learnConnectionKey(uri, 'me@alias:2232');
+    sessionManagers.set('s', { connectionKind: 'ssh', connectionUri: uri, connectionKey: 'me@alias:2232', state: 'connected' });
+    hostStates.set('me@alias:2232', { state: 'connected' });
+    await hostDesktopsStore.refreshConnected();
+    expect(Object.keys(hostDesktopsStore.listings)).toEqual(['me@alias:2232']);
+    expect(hostDesktopsStore.liveHosts().map((h) => h.key)).toEqual(['me@alias:2232']);
   });
 
   it('keeps the last listing when the host cannot be asked', async () => {
