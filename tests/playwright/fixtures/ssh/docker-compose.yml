@@ -206,3 +206,24 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
+  # A distribution's own sshd and mosh-server, nothing of ours: mosh:// (mosh.spec.ts, which pauses it to play a sleep). A
+  # mosh-server names the UDP port it took, so the numbers are the same outside.
+  ssh-mosh:
+    build:
+      context: .
+      dockerfile: Dockerfile.mosh
+    container_name: beagleterm-ssh-mosh
+    hostname: beagle-test-ssh-mosh
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:2233:22"
+      - "127.0.0.1:60001-60010:60001-60010/udp"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
