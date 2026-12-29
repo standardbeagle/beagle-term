@@ -49,6 +49,9 @@ internal sealed class AgentWork
     public int ToolCount => _tools.Count;
     public int SubagentCount => _subagents.Count;
 
+    /// <summary>Whether tool calls of its turn are open and each of them runs a command in a shell.</summary>
+    public bool RunsOnlyCommands => _tools.Count > 0 && _tools.Values.All(t => t.What == "Bash");
+
     /// <summary>A hook was heard at <paramref name="at"/>: the agent is alive and doing something.</summary>
     public void Heard(DateTime at)
     {

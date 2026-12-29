@@ -31,11 +31,15 @@ internal sealed partial class FleetAllocations
 
     /// <summary>
     /// Starts looking at the agents that hold a slot. <paramref name="factsOf"/> says what is known about one (null: its
-    /// terminal is gone), <paramref name="stillRunning"/> whether its terminal lives.
+    /// terminal is gone), <paramref name="stillRunning"/> whether its terminal lives. An agent that waits for a run booked in a
+    /// machine's queue is told by <paramref name="waits"/> from now on.
     /// </summary>
-    internal void StartRestCheck(Func<string, BacklogAgentFacts?> factsOf, Func<string, bool> stillRunning) =>
+    internal void StartRestCheck(Func<string, BacklogAgentFacts?> factsOf, Func<string, bool> stillRunning, BacklogWaitWatch waits)
+    {
+        waits.Add(BookedRunWaits.All);
         _restTimer = _time.CreateTimer(CallbackGuard.ForTimer("agent slot rest", m => ServerLog.Log(m),
             () => LookAtRests(factsOf, stillRunning)), null, RestEvery, RestEvery);
+    }
 
     /// <summary>Gives back the slot of every agent that has come to rest, and books one again for each that went on.</summary>
     internal void LookAtRests(Func<string, BacklogAgentFacts?> factsOf, Func<string, bool> stillRunning)

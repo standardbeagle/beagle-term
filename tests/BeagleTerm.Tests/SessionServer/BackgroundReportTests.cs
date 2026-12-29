@@ -284,6 +284,52 @@ public class BackgroundReportTests
         Assert.Equal((true, null), (helped.Helpers, helped.QuietSince));
     }
 
+    /// <summary>What it says of itself and what its processes are, together: an agent that only waits, behind its turn or within it.</summary>
+    [Fact]
+    public async Task AnAgentThatOnlyWaits_IsKnownFromItsHooksAndItsProcesses_AtTheFirstLook()
+    {
+        var rig = Make();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddSeconds(30));
+        rig.Handler.ActivityClock = clock;
+        AgentProcessDetector.ProcInfo P(int pid, int parent, params string[] line) => new(pid, parent, line[0], line[1..], 0);
+        AgentProcessDetector.ProcInfo agent = P(1, 0, "claude"), mcp = P(2, 1, "node", "mcp.js"), shell = P(3, 1, "bash", "-c", "x"), waits = P(4, 3, "sleep", "900");
+        rig.Proc.ProcessTable = () => [agent, mcp];
+        BacklogAgentFacts Look()
+        {
+            clock.Advance(TimeSpan.FromSeconds(30));
+            return rig.Handler.BacklogFactsOf(rig.Id)!;
+        }
+        var call = 0;
+        void Tool(string hook, string tool) => rig.Proc.ReportHook(new AgentHook(hook, "t" + call, tool, null, null, DateTime.UtcNow));
+
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.Null(Look().OnlyWaitsFor);
+        Assert.Null(Look().OnlyWaitsFor);
+
+        // Within its turn: the command it runs sleeps. It thinks beside it, or uses another tool: it works.
+        rig.Proc.ProcessTable = () => [agent, mcp, shell, waits];
+        Assert.Null(Look().OnlyWaitsFor);
+        Tool("PreToolUse", "Bash");
+        Assert.Equal(("working", "a timer"), (Look().Activity, Look().OnlyWaitsFor));
+        call++;
+        Tool("PreToolUse", "Edit");
+        Assert.Null(Look().OnlyWaitsFor);
+        Tool("PostToolUse", "Edit");
+        Assert.Equal("a timer", Look().OnlyWaitsFor);
+
+        // Behind its turn; and with a subagent at work.
+        object job = new { type = "shell", status = "running", description = "wait" };
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { job }, wakeups = 0, said = "Waiting." });
+        Assert.Equal((true, "a timer"), (Look().InBackground, Look().OnlyWaitsFor));
+        rig.Handler.FreeWaitsAtOnce = () => false;
+        Assert.Null(Look().OnlyWaitsFor);
+        rig.Handler.FreeWaitsAtOnce = () => true;
+        Look();
+        Assert.Equal("a timer", Look().OnlyWaitsFor);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { job, RunningAgent }, wakeups = 0, said = "Waiting." });
+        Assert.Equal((true, null), (Look().Helpers, Look().OnlyWaitsFor));
+    }
+
     [Fact]
     public async Task AStopThatArrivesLate_ReplacesNothingOfTheNewerOne()
     {

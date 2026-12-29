@@ -201,6 +201,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _provenParent.TryRemove(processId, out _);
         PassOnStarted(processId);
         _hostUse.Forget(processId);
+        OnlyWaits.Forget(processId);
         ForgetLineage(processId);
         AutoContinue?.Forget(processId);
         RestartFactsChanged?.Invoke();

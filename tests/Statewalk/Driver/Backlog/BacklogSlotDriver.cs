@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 
 namespace BeagleTerm.Statewalk;
@@ -17,6 +18,10 @@ namespace BeagleTerm.Statewalk;
 ///   stopDone / Asked / Behind {state: idle, lifecycle: hook:Stop, background {tasks, wakeups: 0, said}}
 ///   stopElsewhere             stopBehind's report, of a job whose processes use nothing of this host
 ///   jobComesHere              those processes use a whole core for a minute
+///   stopWaiting               stopBehind's report, and a fleet-run in the process table under the agent's command shell
+///   waitInTurn                {event: PreToolUse, toolName: Bash} with that same process
+///   stopWithHelper            stopWaiting's report with a running subagent in it
+///   runEnds                   that process is gone; {event: PostToolUse}, or the prompt the ended job wakes the agent with
 ///   askWhileBuilding          the wait a posted question holds on the terminal (ManagedProcess.BeginUserWait), with the turn going on
 ///   answered                  its answer
 ///   stopUnsaid                the same without background (a Claude Code that does not say)
@@ -47,6 +52,15 @@ sealed class BacklogSlotDriver : IScenarioDriver
     private bool _jobHere;
     private TimeSpan _cpu;
     private ManagedProcess.UserWait? _question;
+    /// <summary>The agent and an MCP server of its; then the command it runs, when that waits for a booked run.</summary>
+    private static readonly AgentProcessDetector.ProcInfo[] s_agent = [Proc(1, 0, "claude"), Proc(2, 1, "node", "mcp.js")],
+        s_waiting = [.. s_agent, Proc(3, 1, "bash", "-c", "suite"), Proc(4, 3, "bash", "/x/fleet-run", "--", "./test")];
+    private volatile bool _waitsForRun;
+    /// <summary>The tool call it waits in, while its turn is open.</summary>
+    private int _toolCalls;
+    private bool _inTool;
+
+    private static AgentProcessDetector.ProcInfo Proc(int pid, int parent, params string[] line) => new(pid, parent, line[0], line[1..], CpuTicks: 0);
 
     public BacklogSlotDriver()
     {
@@ -58,10 +72,11 @@ sealed class BacklogSlotDriver : IScenarioDriver
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, new FeedPty(pid: 1), onExited: null, hasScreen: true) { ProcessTable = () => [], StatusClock = _time };
+        }, new FeedPty(pid: 1), onExited: null, hasScreen: true) { ProcessTable = () => _waitsForRun ? s_waiting : s_agent, StatusClock = _time };
         _term.AttachAndStartReading(null);
         _processes.SeedProcessForTest(_term);
         _token = ProcessTokens.Issue(id);
+        _processes.OnlyWaits.Add(BookedRunWaits.All);
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
         {
             NudgeOnChange = false,
@@ -89,7 +104,8 @@ sealed class BacklogSlotDriver : IScenarioDriver
         _item = Queue("first");
         await TickAsync();
         _next = Queue("behind");
-        await TickAsync();
+        // Two looks, as any agent gets before its first command is through: its MCP server is seen to be idle.
+        await PassAsync(TimeSpan.FromMinutes(1));
         return _backlog.Store.Get(_item)?.State == BacklogStates.Running ? null : Reply.Fault("the fixture's item did not start");
     }
 
@@ -108,13 +124,34 @@ sealed class BacklogSlotDriver : IScenarioDriver
         Reply? refused = null;
         switch (r.Action)
         {
-            case "prompt": refused = await PromptAsync(); break;
+            case "prompt":
+                _waitsForRun = false;
+                refused = await PromptAsync();
+                break;
             case "stopDone": refused = await StopAsync(Account("Merged and deployed.")); break;
             case "stopAsked": refused = await StopAsync(Account("Both versions work. Which one should I merge?")); break;
             case "stopBehind" or "stopElsewhere":
                 _jobHere = r.Action == "stopBehind";
-                refused = await StopAsync(Account("The suite runs in the background.",
-                    new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
+                refused = await StopAsync(Account("The suite runs in the background.", Shell()));
+                break;
+            case "stopWaiting":
+                _waitsForRun = true;
+                refused = await StopAsync(Account("The suite runs on buildhost1.", Shell()));
+                break;
+            case "stopWithHelper":
+                _waitsForRun = true;
+                refused = await StopAsync(Account("The suite runs on buildhost1.", Shell(),
+                    new JsonObject { ["id"] = "a1", ["type"] = "subagent", ["status"] = "running", ["description"] = "review" }));
+                break;
+            case "waitInTurn":
+                (_waitsForRun, _inTool) = (true, true);
+                _toolCalls++;
+                refused = await ToolAsync("PreToolUse");
+                break;
+            case "runEnds":
+                _waitsForRun = false;
+                refused = _inTool ? await ToolAsync("PostToolUse") : await PromptAsync();
+                _inTool = false;
                 break;
             case "jobComesHere":
                 _jobHere = true;
@@ -164,6 +201,14 @@ sealed class BacklogSlotDriver : IScenarioDriver
     private static JsonObject Account(string said, params JsonNode[] tasks) =>
         new() { ["tasks"] = new JsonArray(tasks), ["wakeups"] = 0, ["said"] = said };
 
+    private static JsonObject Shell() => new() { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" };
+
+    private Task<Reply?> ToolAsync(string hook) => HookAsync(hook, ActivityClassifier.Working, more: a =>
+    {
+        a["toolUseId"] = "t" + _toolCalls;
+        a["toolName"] = "Bash";
+    });
+
     private Task<Reply?> PromptAsync()
     {
         _promptedAt = _time.GetUtcNow();
@@ -172,7 +217,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
 
     private Task<Reply?> StopAsync(JsonObject? background) => HookAsync("Stop", ActivityClassifier.Idle, background);
 
-    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null, DateTimeOffset? fired = null)
+    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null, DateTimeOffset? fired = null, Action<JsonObject>? more = null)
     {
         var args = new JsonObject
         {
@@ -181,6 +226,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
             ["at"] = (fired ?? _time.GetUtcNow()).ToUnixTimeMilliseconds(),
         };
         if (background is not null) args["background"] = background;
+        more?.Invoke(args);
         return Rpc.Refusal(await Rpc.CallAsync(_processes, _self, "process.reportActivity", args));
     }
 
@@ -201,12 +247,15 @@ sealed class BacklogSlotDriver : IScenarioDriver
             "Turn" => slot?.Kind switch
             {
                 null => Reply.Ok("Working"),
+                _ when _processes.BacklogFactsOf(_term.Model.Id) is { OnlyWaitsFor: not null } waits => Reply.Ok(waits.InBackground ? "WaitsForRun" : "WaitsInTurn"),
+                _ when _processes.BacklogFactsOf(_term.Model.Id)!.Helpers => Reply.Ok("HelperWorks"),
                 BacklogSlotKind.Done => Reply.Ok("Done"),
                 BacklogSlotKind.Unsure => Reply.Ok("Unsaid"),
                 _ when _processes.BacklogFactsOf(_term.Model.Id)!.Activity == "needs-input" => Reply.Ok("AsksAndBuilds"),
                 _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? _jobHere ? "Behind" : "Elsewhere" : "Asked"),
             },
             "Slot" => Reply.Ok(held ? "Held" : "Free"),
+            "Run" => Reply.Ok(_waitsForRun ? "Goes" : "None"),
             "Work" => Reply.Ok(item.IsFreed ? "OnMain" : "Open"),
             "Next" => Reply.Ok(started ? "Started" : "Queued"),
             _ => Reply.Unsupported($"no observation for {machine}"),

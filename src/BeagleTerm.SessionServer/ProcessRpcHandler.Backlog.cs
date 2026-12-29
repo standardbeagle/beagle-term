@@ -87,6 +87,7 @@ internal sealed partial class ProcessRpcHandler
         if (!TryGetLiveProcess(processId, out var p))
         {
             _hostUse.Forget(processId);
+            OnlyWaits.Forget(processId);
             return null;
         }
         var now = ActivityClock.GetUtcNow().UtcDateTime;
@@ -100,12 +101,23 @@ internal sealed partial class ProcessRpcHandler
         var children = LiveUnder(processId);
         var helpers = HasHelpers(verdict, subagents) || children.Any(c => IsAgentAtWork(c, now));
         var runs = behind is { Any: true } || children.Count > 0;
+        // A terminal whose program has no process here (another machine's) cannot be looked at.
+        var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
+        var here = pids.All(pid => pid > 0);
+        string? onlyWaits = null;
+        if (FreeWaitsAtOnce() && here)
+        {
+            var mayWait = !helpers && behind is not { Apart: > 0 }
+                && (Rests(verdict) ? subtasks == 0 && verdict!.State != ActivityClassifier.NeedsInput
+                    : verdict is { State: ActivityClassifier.Working } && p.RunsOnlyCommands);
+            onlyWaits = OnlyWaits.WaitsFor([.. children.Prepend(p).Select((t, i) => (t.Model.Id, pids[i]))], p.ProcessTable(), mayWait,
+                timer: Rests(verdict) && stop is { WakeUps: > 0 } ? "the time it set itself" : null, now);
+        }
+        else OnlyWaits.Forget(processId);
         DateTime? quiet = null;
         if (Rests(verdict) && (runs || verdict!.State == ActivityClassifier.NeedsInput) && !helpers)
         {
-            // A terminal whose program has no process here (another machine's) cannot be looked at.
-            var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
-            if (pids.All(pid => pid > 0)) quiet = _hostUse.QuietSince(processId, pids, now);
+            if (here) quiet = _hostUse.QuietSince(processId, pids, now);
         }
         else _hostUse.Forget(processId);
         return new Backlog.BacklogAgentFacts(ActivityWord(verdict?.State),
@@ -123,8 +135,15 @@ internal sealed partial class ProcessRpcHandler
             QuietSince: quiet,
             WaitsFor: behind?.Waits,
             Unmeasured: !_hostUse.CanTell,
-            NeverSaysAsked: stop is { NeverSaysAsked: true });
+            NeverSaysAsked: stop is { NeverSaysAsked: true },
+            OnlyWaitsFor: onlyWaits);
     }
+
+    /// <summary>Which agents only wait for something that is not their work here.</summary>
+    internal Backlog.BacklogWaitWatch OnlyWaits { get; } = new();
+
+    /// <summary>The host's setting (<see cref="Backlog.BacklogSettings.FreeWaitsAtOnce"/>).</summary>
+    internal Func<bool> FreeWaitsAtOnce { get; set; } = () => true;
 
     private readonly Backlog.HostUse _hostUse = new();
 
