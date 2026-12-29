@@ -178,8 +178,9 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)
-            : held.GetBoolean() ? Service.HoldForMove(id, move) : Service.EndMove(id, move);
-        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+            : held.GetBoolean() ? Service.HoldForMove(id, move, request.GetParam("ifUnassigned") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
+        if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "Somebody chose a host for it or holds it back", "changed", ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         // For a move: how it was held before.
         else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser }, ct);
         else await client.ReplyAsync(request, new { item = Wire(item) }, ct);

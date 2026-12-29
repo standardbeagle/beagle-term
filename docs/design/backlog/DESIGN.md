@@ -674,7 +674,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?, agent?, model?, effort?}`: null leaves the agent, the model or the effort open; another agent drops the model and the effort |
-| `backlog.unassigned` | `{}`: the items without a host, the first to give away first: `{items: [{id, project, agent}]}` |
+| `backlog.unassigned` | `{}`: the items without a host, the first to give away first, at most 10 of one project and agent: `{items: [{id, project, agent}]}` |
 | `backlog.takeHere` | `{id}`: this host takes one of them; refused as `moving` while it goes to another |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
 | `backlog.limit` | `{most}`: the most agents at once, 1 to 64, written to `backlog.kdl`; replies `{maxRunning}`. Same callers as `backlog.pause` |

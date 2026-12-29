@@ -328,12 +328,14 @@ internal sealed partial class BacklogService
     /// short: how the item was held before the first of them is kept, so the last one can put it back. <c>Linked</c>: it can't go alone.
     /// <c>Moving</c>: it has only just come here, and until that is over no other move could take it out.
     /// </summary>
-    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by) => ChangeWaiting(id, item => item with
+    /// <param name="ifUnassigned"><c>Changed</c> unless it still waits for a host that nobody chose: a move nobody asked for ends none that somebody did.</param>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by, bool ifUnassigned = false) => ChangeWaiting(id, item => item with
     {
         State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
         Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
             : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
-    }, item => item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving
+    }, item => ifUnassigned && item is not { UnassignedHost: true, HeldAt: null, Move: null } ? Outcome.Changed
+        : item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving
         // A move takes the task and its plan along, not what the user answered to its earlier agents.
         : item.UserAnswers is { Count: > 0 } ? Outcome.HasAnswers : IsLinked(item) ? Outcome.Linked : null);
 

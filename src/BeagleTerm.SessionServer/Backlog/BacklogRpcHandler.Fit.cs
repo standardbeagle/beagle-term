@@ -16,12 +16,15 @@ internal sealed partial class BacklogRpcHandler
     /// <summary>As many of its own items as may wait for a place while it takes one that no host was chosen for: the rest of those goes to other hosts, or waits for the next look.</summary>
     private const int MostDue = 2;
 
-    private const int MaxUnassignedWire = 100;
+    /// <summary>A host takes one a round, so more of the same project and agent are of no use, and would keep the others from being asked for.</summary>
+    private const int MaxUnassignedAlike = 10;
 
     private async Task HandleUnassigned(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        await client.ReplyAsync(request, new { items = Service.WithoutHost().Take(MaxUnassignedWire).Select(i => new { id = i.Id, project = i.Project, agent = i.Agent }).ToArray() }, ct);
+        var alike = new Dictionary<(string Project, string? Agent), int>();
+        var items = Service.WithoutHost().Where(i => (alike[(i.Project, i.Agent)] = alike.GetValueOrDefault((i.Project, i.Agent)) + 1) <= MaxUnassignedAlike);
+        await client.ReplyAsync(request, new { items = items.Select(i => new { id = i.Id, project = i.Project, agent = i.Agent }).ToArray() }, ct);
     }
 
     private async Task HandleTakeHere(ServerClient client, JsonRpcRequest request, CancellationToken ct)

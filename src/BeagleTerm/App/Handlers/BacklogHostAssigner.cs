@@ -80,8 +80,9 @@ internal sealed class BacklogHostAssigner : IDisposable
             busy.Add(best);
             var there = best == TransportConfig.LocalConnectionKey ? here : await _hosts.BridgeOfAsync(best, ct).ConfigureAwait(false);
             if (there is null) continue;
-            var error = await BacklogHostMessageHandler.GiveAsync(here, there, id, ct).ConfigureAwait(false) is { Id: null } not ? not.Code ?? "refused" : null;
-            if (error is not null) _refused[(id, best)] = now + NotAgainFor;
+            var error = await BacklogHostMessageHandler.GiveAsync(here, there, id, ifUnassigned: true).ConfigureAwait(false) is { Id: null } not ? not.Code ?? "refused" : null;
+            // "changed": not the host's refusal, the user was quicker.
+            if (error is not null and not "changed") _refused[(id, best)] = now + NotAgainFor;
             DiagnosticLog.Log($"[BacklogHostAssigner] {id} to {best}: {error ?? "taken"}");
         }
     }

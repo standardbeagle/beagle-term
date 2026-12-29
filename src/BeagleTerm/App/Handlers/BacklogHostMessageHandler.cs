@@ -83,7 +83,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             scope.Error("Nothing was changed. One of the two hosts is not connected.", "not-connected");
             return;
         }
-        var (newId, error, code) = await GiveAsync(here, there, id, CancellationToken.None).ConfigureAwait(false);
+        var (newId, error, code) = await GiveAsync(here, there, id).ConfigureAwait(false);
         if (newId is null) scope.Error(error!, code);
         // Moved, and with an error still held back there.
         else scope.Result(new Dictionary<string, object?> { ["hostKey"] = to, ["id"] = newId, ["heldThere"] = error is not null });
@@ -97,22 +97,23 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     }
 
     /// <summary>Gives the item to a host: the one it waits on takes it in place, another one by a move. No <c>Id</c>: it was not given, and why. With both, it is held back there.</summary>
-    internal static async Task<(string? Id, string? Error, string? Code)> GiveAsync(ISessionBridge here, ISessionBridge there, string id, CancellationToken ct)
+    /// <param name="ifUnassigned">Nobody asked for this: not when somebody has chosen a host for it, moves it or holds it back meanwhile.</param>
+    internal static async Task<(string? Id, string? Error, string? Code)> GiveAsync(ISessionBridge here, ISessionBridge there, string id, bool ifUnassigned = false)
     {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(MoveBudget);
-        if (!ReferenceEquals(here, there)) return await MoveAsync(here, there, id, budget.Token).ConfigureAwait(false);
+        // Never cut short from outside: a move that stops halfway leaves the item held back.
+        using var budget = new CancellationTokenSource(MoveBudget);
+        if (!ReferenceEquals(here, there)) return await MoveAsync(here, there, id, ifUnassigned, budget.Token).ConfigureAwait(false);
         var taken = await AskAsync(here, "backlog.takeHere", new { id }, budget.Token).ConfigureAwait(false);
         return taken.Done ? (id, null, null)
             : taken.Refused ? (null, $"Nothing was changed. {taken.Refusal}.", taken.Reason)
             : (null, "Its host did not answer. Look whether it has the item now.", "no-word");
     }
 
-    private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id, CancellationToken ct)
+    private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id, bool ifUnassigned, CancellationToken ct)
     {
         // Its name on the item: what another window or a second move does to it meanwhile ends this one's say.
         var move = Guid.NewGuid().ToString("N");
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move }, ct).ConfigureAwait(false);
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned }, ct).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");

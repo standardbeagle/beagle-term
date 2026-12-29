@@ -121,6 +121,46 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.True(Assert.Single(_here.Items).UnassignedHost);
     }
 
+    /// <summary>The user acts after the round has read the list, while it asks the hosts.</summary>
+    [Theory]
+    [InlineData("takes it here")]
+    [InlineData("holds it back")]
+    [InlineData("moves it")]
+    public async Task WhatTheUserDoesDuringARound_Stands(string act)
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        var id = await AddAnywhereAsync();
+        var service = _here.Backlog.Service;
+        var done = false;
+        _there.After = ("backlog.fit", () =>
+        {
+            if (done) return;
+            done = true;
+            Assert.Equal(BacklogService.Outcome.Done, (act switch
+            {
+                "takes it here" => service.TakeHere(id),
+                "holds it back" => service.SetHeld(id, true),
+                _ => service.HoldForMove(id, "the user's"),
+            }).Outcome);
+        });
+        await RoundAsync();
+        Assert.True(done);
+        Assert.Empty(_there.Items);
+        var item = Assert.Single(_here.Items);
+        Assert.Equal((act != "takes it here", act != "takes it here", act == "moves it" ? "the user's" : null), (item.UnassignedHost, item.HeldAt is not null, item.Move?.By));
+    }
+
+    /// <summary>Those of a project whose host is away do not keep the others from being given one.</summary>
+    [Fact]
+    public async Task ManyItemsOfOneProject_DoNotHideAnotherProjects()
+    {
+        for (var n = 0; n < 12; n++) await AddAnywhereAsync($"Task {n}");
+        const string other = "origin:github.com/acme/other";
+        await _here.SendRequestAsync("backlog.add", new { project = other, prompt = "x", unassignedHost = true, projectName = "other" });
+        var items = (await _here.SendRequestAsync("backlog.unassigned", new { })).Result!.Value.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("project").GetString()).ToList();
+        Assert.Equal((10, 1), (items.Count(p => p == Project), items.Count(p => p == other)));
+    }
+
     [Fact]
     public async Task AHostChosenByHand_CanBeTheOneItWaitsOn()
     {
