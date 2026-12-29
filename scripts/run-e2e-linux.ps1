@@ -64,6 +64,12 @@ if ("$env:BEAGLE_E2E_WORKERS".Trim() -notin '', '1') {
     Say "BEAGLE_E2E_WORKERS='$($env:BEAGLE_E2E_WORKERS)' does not work on Linux, where a run has one app stack. Unset it (scripts/run-e2e.ps1 has the lanes, on Windows)." Red
     exit 2
 }
+$instance = if ($env:BEAGLE_E2E_INSTANCE) { $env:BEAGLE_E2E_INSTANCE } else { 'e2e' }
+# BeagleTermPaths.IsTestInstance: on any other name the reset between two tests leaves terminals running, and a later test finds them.
+if ($instance -cnotmatch '^(e2e|ci|e2e-w[0-9]+)$') {
+    Say "BEAGLE_E2E_INSTANCE='$instance' is no test instance. Use e2e, ci or a lane (e2e-w<number>)." Red
+    exit 2
+}
 
 # ── The journal ──────────────────────────────────────────────────────────────────────────
 $e2eRoot = Join-Path $repo 'test-results/e2e'
@@ -79,12 +85,6 @@ function Write-Run { $run | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $ru
 Write-Run
 
 # ── One E2E stack per instance, one user of the fixtures ─────────────────────────────────
-$instance = if ($env:BEAGLE_E2E_INSTANCE) { $env:BEAGLE_E2E_INSTANCE } else { 'e2e' }
-# BeagleTermPaths.IsTestInstance: on any other name the reset between two tests leaves terminals running, and a later test finds them.
-if ($instance -cnotmatch '^(e2e|ci|e2e-w[0-9]+)$') {
-    Write-Error "BEAGLE_E2E_INSTANCE is '$instance': the tests run on e2e, ci or a lane (e2e-w<number>) only" -ErrorAction Continue
-    exit 2
-}
 $stateDir = Join-Path $HOME '.local/state/beagle-e2e'
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $lockWaitMin = if ($env:BEAGLE_E2E_LOCK_WAIT_MIN) { [int]$env:BEAGLE_E2E_LOCK_WAIT_MIN } else { 30 }
