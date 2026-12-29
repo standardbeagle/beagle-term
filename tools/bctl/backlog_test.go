@@ -77,6 +77,18 @@ func TestBacklogAdd_SendsEveryOption(t *testing.T) {
 	}
 }
 
+func TestBacklogAdd_SettlesBranchesNeedsNoPrompt(t *testing.T) {
+	for _, args := range [][]string{{"add", "--settles-branches"}, {"add", "--settles-branches", "--", "only", "the", "fixes"}} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
+		if code, _, e := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code != 0 {
+			t.Fatalf("exit %d %q", code, e)
+		}
+		if p := c.last("backlog.add"); p["settlesBranches"] != true || p["cwd"] != "/work/proj/sub" || p["prompt"] != strings.Join(args[min(3, len(args)):], " ") {
+			t.Fatalf("params %v", p)
+		}
+	}
+}
+
 func TestBacklogAdd_WithAProjectSendsNoCwdUnlessNamed(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.add": {addedItem}}}
 	if code, _, e := runBacklogTest(t, c, backlogTestEnv("", true, nil), "add", "--project", "web", "--", "x"); code != 0 {
@@ -413,7 +425,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		}
 	}
 	props := tools["backlog_add"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"prompt", "project", "cwd", "agent", "model", "effort", "title", "priority", "desktop", "estimate", "source", "host"} {
+	for _, k := range []string{"prompt", "project", "cwd", "agent", "model", "effort", "title", "priority", "desktop", "settles_branches", "estimate", "source", "host"} {
 		if _, ok := props[k]; !ok {
 			t.Errorf("backlog_add has no %s", k)
 		}
@@ -430,7 +442,8 @@ func TestBacklogAddToolMapsItsArguments(t *testing.T) {
 			`"estimate":{"cores":2,"mem_mb":2048},"source":{"kind":"github","ref":"o/r#1","url":"https://x.test"}}`),
 		call(2, "backlog_add", `{"prompt":"plain"}`),
 		call(3, "backlog_add", `{"prompt":"x","project":"dup"}`),
-		call(4, "backlog_add", `{"prompt":"x","priority":"asap"}`))
+		call(4, "backlog_add", `{"prompt":"x","priority":"asap"}`),
+		call(5, "backlog_add", `{"prompt":"","settles_branches":true}`))
 	if text, isErr := toolText(t, r["1"]); isErr || !strings.Contains(text, "bl_0123456789") {
 		t.Fatalf("%q", text)
 	}
@@ -440,17 +453,22 @@ func TestBacklogAddToolMapsItsArguments(t *testing.T) {
 			adds = append(adds, c["params"].(map[string]any))
 		}
 	}
-	if len(adds) != 3 {
+	if len(adds) != 4 {
 		t.Fatalf("adds %v (a bad priority must not be sent)", adds)
 	}
-	var full, plain map[string]any
+	var full, plain, all map[string]any
 	for _, p := range adds {
 		switch p["prompt"] {
 		case "fix it":
 			full = p
 		case "plain":
 			plain = p
+		case "":
+			all = p
 		}
+	}
+	if all["settlesBranches"] != true || plain["settlesBranches"] != nil {
+		t.Fatalf("settles branches: %v, plain %v", all, plain)
 	}
 	est, _ := full["estimate"].(map[string]any)
 	src, _ := full["source"].(map[string]any)

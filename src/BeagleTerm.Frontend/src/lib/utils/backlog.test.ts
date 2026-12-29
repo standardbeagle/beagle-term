@@ -34,6 +34,8 @@ describe('parseBacklogItem', () => {
   it('keeps the wire fields and refuses a record without id or project', () => {
     const i = parseBacklogItem({ id: 'bl_1', project: 'repo:/w/x', prompt: 'Fix it\nplease', state: 'running', activity: 'needs-input', processId: 'p1', attempts: 2 });
     expect(i).toMatchObject({ id: 'bl_1', project: 'repo:/w/x', projectName: 'repo:/w/x', title: 'Fix it', state: 'running', activity: 'needs-input', processId: 'p1', attempts: 2, priority: 'normal' });
+    expect(i!.settlesBranches).toBe(false);
+    expect(item('all', { settlesBranches: true }).settlesBranches).toBe(true);
     expect(parseBacklogItem({ project: 'x' })).toBeNull();
     expect(parseBacklogItem({ id: 'x' })).toBeNull();
     expect(parseBacklogItem(null)).toBeNull();

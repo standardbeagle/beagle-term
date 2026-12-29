@@ -15,7 +15,7 @@ internal sealed record BacklogPause(bool Global, IReadOnlySet<string> Projects, 
 
     public bool Blocks(string project) => Global || Projects.Contains(project);
 
-    public bool Blocks(BacklogItem item) => Blocks(item.Project) || item.Settles is null && Leftovers?.Contains(item.Project) == true;
+    public bool Blocks(BacklogItem item) => Blocks(item.Project) || !item.IsBranchSettler && Leftovers?.Contains(item.Project) == true;
 }
 
 /// <summary>

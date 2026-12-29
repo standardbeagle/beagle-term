@@ -5,6 +5,8 @@
 // nothing new starts in the project until none is left.
 //
 // Safety: no branch is gone without one of the two (`never-lost`), and no new item starts over a leftover (`leftovers-first`).
+// One item may settle all that is left over in the project (machine All). It is held by no leftover (`settler-goes`), and while its agent is
+// there no item for a single branch is queued by itself (`one-settler`).
 // Liveness: `statewalk check` finds no state that nothing leads out of. A settling item waits for no leftover, its own or another's, so two
 // branches left behind can't hold each other.
 //
@@ -99,8 +101,29 @@ machine "Next" {
     }
 }
 
+machine "All" {
+    state "None" initial=#true terminal=#true observe="no item settles all branches of the project"
+    state "Working" observe="its agent works, in a worktree of its own, and no item for a single branch waits"
+    state "Ended" terminal=#true observe="its agent has ended"
+    state "Held" terminal=#true observe="it waits for the branches it is there to settle"
+    state "Doubled" terminal=#true observe="its agent works, and an item for a single branch waits beside it"
+    instance "all"
+
+    action "allStarts" environment=#true description="somebody asks for all to be settled, and that item starts" {
+        move from="None" to="Working"
+        roles "daemon"
+        requires "count(Branch, Leftover) == 2" bound=#true
+    }
+    action "allExits" environment=#true description="its agent ends, whatever it settled" {
+        move from="Working" to="Ended"
+        roles "daemon"
+    }
+}
+
 invariant "never-lost" "count(Branch, Lost) == 0"
 invariant "leftovers-first" "count(Next, Over) == 0"
+invariant "settler-goes" "count(All, Held) == 0"
+invariant "one-settler" "count(All, Doubled) == 0"
 
 variant "removable" expect="never-lost" description="removing the item takes its worktree and branch along" {
     add "Branch" {
@@ -115,6 +138,24 @@ variant "unheld" expect="leftovers-first" description="new work starts whatever 
     add "Next" {
         action "startsOver" environment=#true description="a new item starts beside a leftover" {
             move from="None" to="Over"
+            roles "daemon"
+            requires "count(Branch, Leftover) > 0" bound=#true
+        }
+    }
+}
+variant "settler-held" expect="settler-goes" description="the item that settles all branches is held by them like any other" {
+    add "All" {
+        action "allIsHeld" environment=#true description="it is queued, and waits for the leftovers" {
+            move from="None" to="Held"
+            roles "daemon"
+            requires "count(Branch, Leftover) > 0" bound=#true
+        }
+    }
+}
+variant "agent-for-each" expect="one-settler" description="each leftover still gets an item of its own" {
+    add "All" {
+        action "eachToo" environment=#true description="the branches are looked at while its agent works" {
+            move from="Working" to="Doubled"
             roles "daemon"
             requires "count(Branch, Leftover) > 0" bound=#true
         }

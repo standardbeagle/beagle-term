@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>
 /// No work is left on an unmerged branch (docs/design/backlog/DESIGN.md §11; statewalk model <c>branch-lifecycle</c>). The branches are the
 /// <see cref="BranchLedger"/>'s to know; here is what the backlog does about them: it asks the agent that still has its terminal, else
-/// queues an item that settles the branch, and starts nothing else in the project while work is left behind.
+/// queues an item that settles the branch, and starts nothing else in the project while work is left behind. One item may settle all of them.
 /// </summary>
 internal sealed partial class BacklogService
 {
@@ -23,6 +23,9 @@ internal sealed partial class BacklogService
 
     /// <summary>After every look at a project (its name): the owner of the notice says what is new, once.</summary>
     public Action<ProjectBranches, string>? BranchesSeen { get; set; }
+
+    /// <summary>Which projects were looked at before: what an old project had left over by then gets one item for all of it. Null: nobody keeps that.</summary>
+    public BranchesTold? Told { get; init; }
 
     /// <summary>Projects where only what settles a leftover starts, and until their first look those that were not looked at yet.</summary>
     private volatile IReadOnlySet<string> _heldByBranches = new HashSet<string>(StringComparer.Ordinal);
@@ -154,12 +157,26 @@ internal sealed partial class BacklogService
             await AskToLandAsync(item, now, ct).ConfigureAwait(false);
         }
         ForgetSettled(project, now, given);
-        foreach (var b in now.Leftovers.Where(b => IsOurs(b.Facts.Name)).ToList()) SettleBranch(project, name, b, byUser: false);
+        SettleAtFirstLook(project, name, now);
+        if (SettlerOfAll(_store.List(), project) is null)
+            foreach (var b in now.Leftovers.Where(b => IsOurs(b.Facts.Name)).ToList()) SettleBranch(project, name, b, byUser: false);
         // What can't be read now is not settled by that: what held the project before goes on holding it.
         Hold(project, now.Leftovers.Any() || (now.Unread && !first && _heldByBranches.Contains(project)));
         Count(FollowedProjects());
         if (!now.Unread || now.Leftovers.Any()) BranchesSeen?.Invoke(now, name);
         return now;
+    }
+
+    /// <summary>
+    /// What was left over before this server ever looked at a project gets one item for all of it, whoever made the branches: the project would
+    /// stand still until somebody noticed, or get an agent for each. Once; a restart is no first look, and removing the item is an answer.
+    /// </summary>
+    private void SettleAtFirstLook(string project, string name, ProjectBranches now)
+    {
+        if (Told is not { } told || told.WasLookedAt(project)) return;
+        // It got another key while its branches were read: the look under that one says.
+        if (FollowedProjects().All(p => p.Key != project)) return;
+        if (now.Leftovers.Any() ? SettleBranches(project, name).Outcome != Outcome.NotSaved : now.Problem is null) told.LookedAt(project);
     }
 
     /// <summary>An item that waits to settle a branch goes with it: somebody merged or dropped that first, and no agent is sent for nothing.</summary>
@@ -172,6 +189,8 @@ internal sealed partial class BacklogService
             if (now.Problem is not null && !given.Contains(item.Settles!.Branch)) continue;
             if (Remove(item.Id) == Outcome.Done) ServerLog.Log($"backlog: {item.Id} is not needed any more: {item.Settles!.Branch} is merged or dropped");
         }
+        if (now.Problem is null && !now.Leftovers.Any() && SettlerOfAll(_store.List(), project) is { IsWaiting: true } all && Remove(all.Id) == Outcome.Done)
+            ServerLog.Log($"backlog: {all.Id} is not needed any more: nothing is left over in {all.ProjectName}");
     }
 
     /// <summary>How many branches of each followed project have work that is not on main, and how many of those are left over; as last looked at.</summary>
@@ -204,10 +223,10 @@ internal sealed partial class BacklogService
 
     /// <summary>When the last item that worked on a branch ended; null: none is known. One that came to settle it is none of them.</summary>
     public DateTime? LastWorkOn(string branch) =>
-        _store.List().Where(i => i.Settles is null && i.Worktree?.Branch == branch).Max(i => i.EndedAt);
+        _store.List().Where(i => !i.IsBranchSettler && i.Worktree?.Branch == branch).Max(i => i.EndedAt);
 
-    /// <summary>Whether this terminal was started to settle a branch.</summary>
-    public bool IsSettler(string processId) => _store.List().Any(i => i.Settles is not null && i.ProcessId == processId);
+    /// <summary>Whether this terminal was started to settle branches.</summary>
+    public bool IsSettler(string processId) => _store.List().Any(i => i.IsBranchSettler && i.ProcessId == processId);
 
     /// <summary>A branch the backlog or a chat's thread made for itself.</summary>
     internal static bool IsOurs(string branch) => branch.StartsWith("bl/", StringComparison.Ordinal) || GitBacklogWorktrees.IsThreadBranch(branch);
@@ -278,11 +297,17 @@ internal sealed partial class BacklogService
 
     /// <summary>
     /// The agent rests with its terminal open and its work is not on main: it is asked to bring it there, once for each commit it got to. Not
-    /// while it waits for the user or for something it started.
+    /// while it waits for the user or for something it started. One that settles all of a project's branches is asked in the same way to go on
+    /// with those left over: once for all there are, and again when there is another, or one got to another commit.
     /// </summary>
     private async Task AskToLandAsync(BacklogItem item, ProjectBranches now, CancellationToken ct)
     {
         if (item is not { State: BacklogStates.Running, ProcessId: { } pid } || AskAgent is not { } ask || SlotOf(item) is not { Finished: true }) return;
+        if (item.SettlesBranches)
+        {
+            await AskToSettleAsync(item, pid, now, ask, ct).ConfigureAwait(false);
+            return;
+        }
         var own = OwnBranches(item);
         var work = now.NotOnMain.FirstOrDefault(b => own.Contains(b.Facts.Name) && b.Request is not { State: "open" });
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
@@ -292,6 +317,23 @@ internal sealed partial class BacklogService
             + "open the pull request if there is none and follow it until it is merged. If the work is not wanted after all, drop it on record: "
             + $"bctl branches drop {work.Facts.Name} --reason \"why\".", ct).ConfigureAwait(false))
             ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to bring its work to main");
+    }
+
+    /// <summary>What it left on its own branches counts with those left over: that keeps the project from new work just the same.</summary>
+    private async Task AskToSettleAsync(BacklogItem item, string pid, ProjectBranches now, Func<string, string, CancellationToken, Task<bool>> ask, CancellationToken ct)
+    {
+        var own = OwnBranches(item);
+        var left = now.NotOnMain.Where(b => b.Standing == BranchStanding.Leftover || own.Contains(b.Facts.Name) && b.Request is not { State: "open" }).Select(b => b.Facts).ToList();
+        var asked = item.AskedToSettle ?? [];
+        if (left.All(f => asked.Contains(At(f)))) return;
+        // Those that are gone need no more record. On record first, as with one branch.
+        List<string> told = [.. asked.Where(a => now.NotOnMain.Any(b => At(b.Facts) == a)).Union(left.Select(At))];
+        if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToSettle = told } : i)?.AskedToSettle?.SequenceEqual(told) != true) return;
+        if (!await ask(pid, $"Your task is not finished: work is not on main on {Named([.. left.Select(f => f.Name)])}. Merge each, or drop it on record: "
+            + "bctl branches drop <branch> --reason \"why\". If only the user can decide, ask them.", ct).ConfigureAwait(false))
+            ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to go on with the old branches");
+
+        static string At(BranchFacts f) => f.Name + " " + f.Tip;
     }
 
     internal static string Left(BranchFacts f)
@@ -332,6 +374,58 @@ internal sealed partial class BacklogService
         Nudge();
         return (Outcome.Done, item);
     }
+
+    /// <summary>The item that settles all of a project's old branches, while it waits or its agent is there.</summary>
+    private static BacklogItem? SettlerOfAll(IReadOnlyList<BacklogItem> items, string project) =>
+        items.FirstOrDefault(i => i.SettlesBranches && i.Project == project && (i.IsWaiting || i.IsActive));
+
+    /// <summary>
+    /// What goes when a project's items move to another key, where each may have such an item: one that waits, for the other, and the items for
+    /// one branch. Two agents that are at work already go on.
+    /// </summary>
+    private static List<string> DoubledByMove(IReadOnlyList<BacklogItem> moving, IReadOnlyList<BacklogItem> there, string project)
+    {
+        List<string> gone = [];
+        if (SettlerOfAll(moving, project) is { } one && SettlerOfAll(there, project) is { } other)
+        {
+            if (one.IsWaiting) gone.Add(one.Id);
+            else if (other.IsWaiting) gone.Add(other.Id);
+        }
+        List<BacklogItem> all = [.. moving, .. there];
+        if (SettlerOfAll(all, project) is not null) gone.AddRange(CoveredBySettlerOfAll(all, project));
+        return gone;
+    }
+
+    /// <summary>
+    /// The waiting items for one branch each that such an item makes needless: they would send a second agent to the same branches. Not one the
+    /// user wants started now, or holds back.
+    /// </summary>
+    private static List<string> CoveredBySettlerOfAll(IReadOnlyList<BacklogItem> items, string project) =>
+        [.. items.Where(i => i is { Settles: not null, IsWaiting: true, StartAskedAt: null, HeldAt: null } && i.Project == project).Select(i => i.Id)];
+
+    /// <summary>
+    /// Queues the one item that settles everything left over in a project. <c>Duplicate</c>: there is one, and it is the answer.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) SettleBranches(string project, string name) =>
+        Add(new AddRequest(project, name, BacklogAgents.Claude, SettleAllPrompt, SettleAllTitle, null, BacklogPriority.Urgent, null, null,
+            new BacklogSource("branches", null, null), SettlesBranches: true));
+
+    internal const string SettleAllTitle = "Settle the old branches";
+
+    /// <summary>The task of such an item where nobody wrote another one.</summary>
+    internal const string SettleAllPrompt = """
+        Settle the old branches of this project. Work that is not on main was left on them, and no new work starts in the project until each is merged or dropped.
+
+        bctl branches lists them. Yours are those that are "left over"; leave alone any that somebody works on. You are in a new folder of your own. A branch that has a worktree is checked out there: work on it in that folder.
+
+        Begin with an overview: which belong together, which main has already by another way, which are worth finishing. Then bring each one to its end:
+        1. Merge it, if the work is wanted: finish it, commit what belongs to it, bring it up to date with main, run the checks the project asks for, push, and follow its pull request until it is on main.
+        2. Drop it, if main has the same or it is of no use any more: bctl branches drop <branch> --reason "why". That keeps a copy of the commits for 90 days. Do not delete a branch by hand.
+
+        Read what a branch holds before you drop it. Queue no other agent for them. If only the user can decide about some, settle the others first and then ask about those together.
+
+        You are done when bctl branches shows nothing left over.
+        """;
 
     private static string SettlePrompt(BranchWork work)
     {

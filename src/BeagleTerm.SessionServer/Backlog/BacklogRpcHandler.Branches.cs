@@ -7,6 +7,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// The branches of a project (docs/design/backlog/DESIGN.md §11):
 /// <c>backlog.branches {project}</c> → <c>{project, at, problem?, branches, dropped}</c>, looked at now;
 /// <c>backlog.mergeBranch {project, branch}</c> → <c>{item}</c>, the item that brings it to main, first in the queue;
+/// <c>backlog.settleBranches {project}</c> → <c>{item, already}</c>, the one item that settles all that is left over;
 /// <c>backlog.dropBranch {project, branch, tip, reason}</c> → <c>{drop, later}</c>, where <c>tip</c> is the commit the caller saw.
 /// </summary>
 internal sealed partial class BacklogRpcHandler
@@ -37,6 +38,32 @@ internal sealed partial class BacklogRpcHandler
         if (item is not null) await client.ReplyAsync(request, new { item = Wire(item), already = outcome == BacklogService.Outcome.Duplicate }, ct);
         else await RefuseOutcomeAsync(client, request, outcome, ct);
     }
+
+    private async Task HandleSettleBranches(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await BranchProjectAsync(client, request, ct) is not { } project) return;
+        if (!await HasLeftoversAsync(client, request, project.Key, ct)) return;
+        var (outcome, item) = Service.SettleBranches(project.Key, project.Name);
+        if (item is not null) await client.ReplyAsync(request, new { item = Wire(item), already = outcome == BacklogService.Outcome.Duplicate }, ct);
+        else await RefuseOutcomeAsync(client, request, outcome, ct);
+    }
+
+    /// <summary>Whether the project has old branches to settle, or may have where not all could be read; refused when it has none.</summary>
+    private async Task<bool> HasLeftoversAsync(ServerClient client, JsonRpcRequest request, string project, CancellationToken ct)
+    {
+        if (Service.Branches is not { } ledger)
+        {
+            await RefuseAsync(client, request, "This server does not follow branches", "bad-request", ct);
+            return false;
+        }
+        var seen = await ledger.LookAsync(project, ct).ConfigureAwait(false);
+        if (seen.Problem is not null || seen.Leftovers.Any()) return true;
+        await RefuseAsync(client, request, "No old branch is left over in this project", "no-leftovers", ct);
+        return false;
+    }
+
+    private static Task RefuseSecondSettlerAsync(ServerClient client, JsonRpcRequest request, BacklogItem under, CancellationToken ct) =>
+        RefuseAsync(client, request, $"The backlog has an item that settles this project's old branches already: {under.Id}", "duplicate", ct);
 
     private async Task HandleDropBranch(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

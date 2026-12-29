@@ -35,6 +35,8 @@ func backlogMCPTools() []mcpTool {
 				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
 				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default; medium is the same) | low."},
 				"desktop":  str("The desktop (id or name) to put its terminal on when it starts."),
+				"settles_branches": map[string]any{"type": "boolean", "description": "It merges or drops every branch left over in the project, " +
+					"so it is not held by them. One per project; with an empty prompt it gets the standard one."},
 				"estimate": map[string]any{"type": "object", "description": "What it will use: {cores, mem_mb}."},
 				"source": map[string]any{"type": "object",
 					"description": "Where the work came from: {kind, ref, url}, e.g. {kind: \"github\", ref: \"owner/repo#12\", url}. Default {kind: \"mcp\"}."},
@@ -43,7 +45,8 @@ func backlogMCPTools() []mcpTool {
 				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Agent: strArg(a, "agent"),
 					Model: strArg(a, "model"), Effort: strArg(a, "effort"),
 					Prompt: strArg(a, "prompt"), Title: strArg(a, "title"), Priority: strArg(a, "priority"),
-					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"}}
+					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"},
+					SettlesBranches: boolArg(a, "settles_branches")}
 				if est, ok, err := objArg(a, "estimate"); err != nil {
 					return "", err
 				} else if ok {

@@ -23,7 +23,7 @@ const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {})
 }, { type, payload }) as Promise<T>;
 
 type Branch = { name: string; tip: string; standing: string };
-type Item = { id: string; title: string; project: string };
+type Item = { id: string; title: string; project: string; settlesBranches: boolean };
 
 const THREE_DAYS_AGO = () => new Date(Date.now() - 3 * 24 * 3600_000);
 
@@ -105,6 +105,8 @@ test('work left on branches is shown, dropped on record, or given to an agent', 
     const { item } = await ask<{ item: Item }>(localPage, 'backlog:add', { cwd: repo, agent: 'agy', prompt: 'Add an export button' });
     const left = async () => (await ask<{ branches: Branch[] }>(localPage, 'backlog:branches', { project: item.project })).branches;
     expect((await left()).map((b) => `${b.name} ${b.standing}`).sort()).toEqual(['feat/search leftover', 'try/dark-theme leftover']);
+    // Both were there before this server first looked at the project: one item for the two, put in by itself.
+    await expect.poll(async () => (await mine(localPage)).filter((i) => i.settlesBranches).length, { timeout: 60_000 }).toBe(1);
     await runCommand(localPage, `& '${buildBctl()}' branches list --project '${repo}'`);
     const said = localPage.locator('.desktop-content:not(.hidden) .execution-block').last();
     await expect(said).toContainText('feat/search', { timeout: 30_000 });
@@ -122,18 +124,32 @@ test('work left on branches is shown, dropped on record, or given to an agent', 
       await expect(row('feat/search')).toContainText('1 commit, 1 file not committed, changed 3 days ago, by Sam', { timeout: 60_000 });
       await expect(list.getByTestId('branch')).toHaveCount(2);
       await expect(list.getByTestId('branches-hold')).toContainText('Nothing new starts in this project');
+      await expect(list.getByTestId('branches-being-settled')).toBeVisible();
       await list.scrollIntoViewIfNeeded();
       await say(page, 'This project has work on two branches that never reached main.');
       await shot(page, '1-left-over');
       await say(page, 'A third branch was merged, so it is not listed.');
       await say(page, 'Nobody touched them for a day. Nothing new starts here until they are merged or dropped.', 7);
 
+      await say(page, 'They were there before the rule, so one item that settles them all is in the backlog already.', 7);
+      for (const i of (await mine(page)).filter((i) => i.settlesBranches)) await ask(page, 'backlog:remove', { id: i.id });
+      const all = list.getByRole('button', { name: 'Settle them all' });
+      await expect(all).toBeVisible({ timeout: 30_000 });
+      await say(page, 'Without it, one button puts it there: one agent for all of them, which they do not hold up.', 7);
+      await shot(page, '2-settle-all');
+      await all.click();
+      await expect(list.getByTestId('branches-being-settled')).toBeVisible({ timeout: 30_000 });
+      await expect(all).toHaveCount(0);
+      expect((await mine(page)).filter((i) => i.settlesBranches)).toHaveLength(1);
+      await say(page, 'One agent will merge or drop each branch. You can still decide about one yourself.', 7);
+      await shot(page, '3-being-settled');
+
       await row('feat/search').getByRole('button', { name: 'Drop feat/search' }).click();
       const reason = row('feat/search').getByRole('textbox');
       await say(page, 'Dropping a branch needs a reason.', 4);
       await reason.pressSequentially('The new search page replaces it', { delay: CLIP ? 60 : 0 });
       await say(page, 'Its commits and changed files are kept for 90 days, also the file nobody committed.', 6);
-      await shot(page, '2-drop');
+      await shot(page, '4-drop');
       await row('feat/search').getByRole('button', { name: 'Drop it', exact: true }).click();
       await expect(row('feat/search')).toHaveCount(0, { timeout: 60_000 });
       expect(fs.existsSync(tree)).toBe(false);
@@ -143,11 +159,12 @@ test('work left on branches is shown, dropped on record, or given to an agent', 
       await row('try/dark-theme').getByRole('button', { name: 'Merge try/dark-theme' }).click();
       await expect.poll(async () => (await mine(page)).some((i) => i.title.includes('try/dark-theme')), { timeout: 60_000 }).toBe(true);
       await say(page, '"Merge it" puts an agent\'s task for this branch at the front of the queue.', 7);
-      await shot(page, '3-merge');
+      await shot(page, '5-merge');
       const dark = (await left()).find((b) => b.name === 'try/dark-theme')!;
       await ask(page, 'backlog:dropBranch', { project: item.project, branch: dark.name, tip: dark.tip, reason: 'the test is over' });
       await expect(list).toHaveCount(0, { timeout: 60_000 });
       expect(git(remote, 'branch', '--list', 'try/*')).toBe('');
+      await expect.poll(async () => (await mine(page)).filter((i) => i.settlesBranches).length, { timeout: 60_000 }).toBe(0);
       await say(page, 'With nothing left on a branch, new work in the project starts again.', 6);
     } finally {
       await context?.close();

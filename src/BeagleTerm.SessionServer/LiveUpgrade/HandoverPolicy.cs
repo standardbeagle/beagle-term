@@ -96,7 +96,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
-        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.dropBranch",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
         "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
         // A terminal's status-bar items (in memory; in the manifest).
         "status.set", "status.clear",
