@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// The signals that ask a session server to stop (SIGTERM, SIGINT; Ctrl+C where there are none), from
+/// The signals that ask a session server to stop (SIGTERM, SIGINT), from
 /// <see cref="Handle"/> to its dispose.
 ///
 /// <para>
@@ -49,23 +49,13 @@ internal sealed class StopSignals : IDisposable
             EndWithin(TeardownBound);
             shutdown.Cancel();
         }
-        try
-        {
-            foreach (var signal in new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT })
-                signals._registrations.Add(PosixSignalRegistration.Create(signal, context =>
-                {
-                    context.Cancel = true;
-                    Stop(signal.ToString());
-                }));
-        }
-        catch (PlatformNotSupportedException)
-        {
-            Console.CancelKeyPress += (_, e) =>
+        // Both signals are supported on Windows, Linux and macOS, so there is no other way in to keep.
+        foreach (var signal in new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT })
+            signals._registrations.Add(PosixSignalRegistration.Create(signal, context =>
             {
-                e.Cancel = true;
-                Stop("Ctrl+C");
-            };
-        }
+                context.Cancel = true;
+                Stop(signal.ToString());
+            }));
         ServerLog.Log(ReadyLine);
         return signals;
     }
