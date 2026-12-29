@@ -22,6 +22,8 @@ export interface EchoScreen {
   col: number;
   /** The letter in a cell; a blank for an empty one. */
   letterAt(row: number, col: number): string;
+  /** The terminal went on in this row at the right edge of the one above. */
+  wrapped(row: number): boolean;
   /** Counted up when lines leave the top, so that a row can be followed. */
   scrolled: number;
 }
@@ -109,10 +111,10 @@ export class EchoPrediction {
       if (reached && shown === guess.ch) {
         const took = now - guess.at;
         this.echo = this.echo === 0 ? took : this.echo * 0.8 + took * 0.2;
-        // A blank that was blank before proves nothing: a hidden prompt has them too.
-        if (guess.ch !== ' ' && guess.before !== guess.ch && this.atPrompt(screen, row, guess.col)) {
+        // A blank proves nothing, nor does a star: a prompt that hides what is typed has them too.
+        if (guess.ch !== ' ' && guess.ch !== '*' && guess.before !== guess.ch && this.atPrompt(screen, row, guess.col)) {
           this.proven = true;
-          if (this.enter) this.prompt = textBefore(screen, row, guess.col);
+          if (this.enter) this.prompt = lineBefore(screen, row, guess.col);
           this.enter = null;
         }
         this.rest = { line: guess.line, col: guess.col + 1 };
@@ -157,7 +159,7 @@ export class EchoPrediction {
   private noteEnter(data: string, screen: EchoScreen): void {
     const end = Math.max(data.lastIndexOf('\r'), data.lastIndexOf('\n'));
     if (end >= 0) {
-      this.enter = { oldLine: textBefore(screen, screen.row, screen.col), typed: '', seen: true, whole: this.wholeLine(data, screen) };
+      this.enter = { oldLine: lineBefore(screen, screen.row, screen.col), typed: '', seen: true, whole: this.wholeLine(data, screen) };
     } else if (!this.guesses.length) this.inferEnter(screen);
     if (this.enter) this.enter.typed = (this.enter.typed + asEchoed(data.slice(end + 1))).slice(-MAX_TYPED);
   }
@@ -165,11 +167,14 @@ export class EchoPrediction {
   /** A passage begins: unless it does so at a prompt that is known, an Enter may have come from elsewhere or before this was made. */
   private inferEnter(screen: EchoScreen): void {
     if (this.enter?.seen) return;
-    const front = textBefore(screen, screen.row, screen.col);
-    if (!this.enter) {
-      if (this.prompt !== null && front.startsWith(this.prompt)) return;
-      this.enter = { oldLine: '', typed: '', seen: false, whole: null };
+    const front = lineBefore(screen, screen.row, screen.col);
+    if (this.prompt !== null && front.startsWith(this.prompt)) {
+      this.enter = null;
+      return;
     }
+    // The cursor can stand in the very cell where the last echo left it.
+    this.proven = false;
+    this.enter ??= { oldLine: '', typed: '', seen: false, whole: null };
     // A prompt ends in a blank. Anything else can be letters typed before, by whom is not known.
     this.enter.oldLine = front.endsWith(' ') ? '' : front;
   }
@@ -184,7 +189,7 @@ export class EchoPrediction {
   /** No Enter is open, or the program has written something of its own in front of this cell since. */
   private atPrompt(screen: EchoScreen, row: number, col: number): boolean {
     if (!this.enter) return true;
-    const front = textBefore(screen, row, col);
+    const front = lineBefore(screen, row, col);
     const { oldLine, typed, whole } = this.enter;
     // Compared by its text: the new line can come in the same row, and another size moves the old one.
     if (oldLine.trim() && front.startsWith(oldLine) && !(whole && rowsShowing(whole.text, screen, row) > whole.rows)) return false;
@@ -192,6 +197,13 @@ export class EchoPrediction {
   }
 
   private patience(): number { return Math.max(MIN_PATIENCE_MS, this.echo * 4); }
+}
+
+/** The same with the rows above that it was wrapped from. */
+function lineBefore(screen: EchoScreen, row: number, col: number): string {
+  let text = textBefore(screen, row, col);
+  for (let r = row; r > 0 && screen.wrapped(r); r--) text = textBefore(screen, r - 1, screen.cols) + text;
+  return text;
 }
 
 function textBefore(screen: EchoScreen, row: number, col: number): string {

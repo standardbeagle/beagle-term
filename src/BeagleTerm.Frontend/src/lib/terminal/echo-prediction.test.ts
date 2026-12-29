@@ -9,6 +9,10 @@ class Host implements EchoScreen {
   col = 0;
   scrolled = 0;
   private cells = new Map<string, string>();
+  private wraps = new Set<number>();
+  wrapped(row: number) { return this.wraps.has(row + this.scrolled); }
+  /** Goes on in the next row, as a terminal does at its right edge. */
+  wrap() { this.row++; this.col = 0; this.wraps.add(this.row + this.scrolled); }
   letterAt(row: number, col: number) { return this.cells.get(`${row + this.scrolled},${col}`) ?? ' '; }
   say(text: string) {
     for (const ch of text) {
@@ -255,6 +259,53 @@ describe('EchoPrediction', () => {
       echoesUnseen(host, echo, 'letter', 400);
     });
 
+    it('also in the very cell where the last echo ended', () => {
+      const { host, echo } = echoing();
+      host.col = 0;
+      host.say('PW:');
+      echo.drawn(host, 200);
+      for (const ch of 'letters') {
+        echo.typed(ch, host, 300);
+        expect(echo.letters(host)).toBeNull();
+      }
+    });
+
+    it('a row the terminal wrapped belongs to its prompt', () => {
+      const { host, echo } = echoing();
+      host.say('b'.repeat(host.cols - host.col));
+      host.wrap();
+      host.say('cd');
+      echo.drawn(host, 200);
+      echo.typed('ef', host, 300);
+      host.say('e');
+      echo.drawn(host, 400);
+      expect(echo.letters(host)).toEqual({ row: 1, col: 3, text: 'f' });
+    });
+
+    it('but not letters wrapped from an empty line', () => {
+      const { host, echo } = echoing();
+      host.say(`\n${'b'.repeat(host.cols)}`);
+      host.wrap();
+      host.say('cd');
+      echo.drawn(host, 200);
+      for (const ch of 'letters') echo.typed(ch, host, 300);
+      echoesUnseen(host, echo, 'letter', 400);
+    });
+
+    it('is taken back where the cursor returns to the known prompt', () => {
+      const { host, echo } = echoing();
+      host.row = 3;
+      host.col = 0;
+      echo.typed('x', host, 200); // on an empty line
+      host.row = 0;
+      host.col = 3;
+      echo.drawn(host, 300);
+      echo.typed('bc', host, 400);
+      host.say('b');
+      echo.drawn(host, 500);
+      expect(echo.letters(host)).toEqual({ row: 0, col: 4, text: 'c' });
+    });
+
     it('draws again at the next prompt', () => {
       const { host, echo } = echoing();
       host.say('\nout\n$ ');
@@ -343,6 +394,17 @@ describe('EchoPrediction', () => {
     host.say('PIN: ');
     echo.typed(' ', host, 0);
     host.col++; // the program moves on and shows nothing
+    echo.drawn(host, 100);
+    echo.typed('1', host, 200);
+    expect(echo.letters(host)).toBeNull();
+  });
+
+  it('a star is no echo', () => {
+    const host = new Host();
+    host.say('PIN: ');
+    const echo = new EchoPrediction();
+    echo.typed('*', host, 0);
+    host.say('*');
     echo.drawn(host, 100);
     echo.typed('1', host, 200);
     expect(echo.letters(host)).toBeNull();
