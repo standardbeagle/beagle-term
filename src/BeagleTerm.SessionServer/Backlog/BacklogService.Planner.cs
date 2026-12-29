@@ -157,7 +157,8 @@ internal sealed partial class BacklogService
         if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
         if (plan.ChangesNothing)
             return sb.Append("\n\nOther agents change this repository at the same time, and any of its files. This work changes nothing in it: leave its files as they are. If one has to change after all, make that a task of its own.").ToString();
-        sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
+        var beside = ChangedBeside(item);
+        sb.Append("\n\nOther agents change this repository at the same time").Append(beside.Count == 0 ? ", in other files" : "").Append(". The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
         if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
         sb.Append(". Stay within that where you can.");
         if (changed.Count > 0)
@@ -167,9 +168,24 @@ internal sealed partial class BacklogService
             if (changed.Count > 50) sb.Append(" and ").Append(changed.Count - 50).Append(" more");
             sb.Append('.');
         }
+        if (beside.Count > 0)
+        {
+            sb.Append("\nWork that is not on main yet changes some of the same files:");
+            foreach (var (other, files) in beside) sb.Append("\n- “").Append(other.Title).Append("” (").Append(other.Id).Append("): ").AppendJoin(", ", files);
+            sb.Append("\nIn these files commit small, merge main often, keep both sides' changes, and run the file's tests after a merge.");
+        }
         sb.Append("\nFiles that nearly every change touches, and how to merge them:");
         foreach (var by in SharedIn(RepositoryOf(item)).All.GroupBy(f => f.Merge)) sb.Append("\n- ").AppendJoin(", ", by.Select(f => f.Path)).Append(": ").Append(by.Key);
         return sb.ToString();
+    }
+
+    /// <summary>The work that has begun, is not on main yet and changes some of the item's files, and which. One that is only ready is told of this item when it starts.</summary>
+    private List<(BacklogItem Item, IReadOnlyList<string> Files)> ChangedBeside(BacklogItem item)
+    {
+        var (own, shared) = (AsPlanned(item), SharedIn(RepositoryOf(item)));
+        return [.. _store.List().Where(i => i.Id != item.Id && i.State != BacklogStates.Ready).Select(i => (Item: i, Planned: AsPlanned(i)))
+            .Where(o => o.Planned.Holds && o.Planned.Repository == own.Repository)
+            .Select(o => (o.Item, BacklogReadiness.CommonFiles(own, o.Planned, shared))).Where(o => o.Item2.Count > 0)];
     }
 
     private ITimer? _lookTimer;
@@ -371,15 +387,19 @@ internal sealed partial class BacklogService
     private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
     {
         // Before a copy is made and the planner asked: without what the task says to read first, a plan would be a guess.
-        var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item));
+        var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item), item.Files);
         if (named.MissingFirst.Count > 0) return (PlanNamedFiles.Problem(named.MissingFirst), null);
+        PlanPictures? copied;
+        try { copied = await PlanPictures.CopyAsync(named.Pictures, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ("The attached pictures can't be read on this host", null); }
+        using var pictures = copied;
         PlanUse? used = null;
         var said = await InCopyAsync(item, async (folder, main) =>
         {
             var shared = SharedIn(RepositoryOf(item));
             var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
             begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named), folder, main.Head!, ct).ConfigureAwait(false);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named, pictures), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";

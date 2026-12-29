@@ -7,7 +7,7 @@ using BeagleTerm.SessionServer.Posts;
 namespace BeagleTerm.SessionServer.Capabilities;
 
 /// <summary>
-/// Files the user attaches to an answer (docs/design/file-transfer.md, section 5). Such an upload names its question when it begins
+/// Files the user attaches to an answer, or to an item of the backlog as it is added (docs/design/file-transfer.md, sections 5 and 6). Such an upload names its question when it begins
 /// (<c>paste.fileBegin {for, type}</c>), and only an answer to that question takes it (<see cref="TakeForAnswer"/>). A draft can be older
 /// than <see cref="SavedKept"/> and than this daemon, so what the upload was for is also written beside its file, under a hash of its id:
 /// the id itself is never stored.
@@ -115,7 +115,17 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
     {
         foreach (var (_, saved) in uploads)
         {
-            if (given) DeleteRecord(Path.Combine(saved.Directory, TakenName));
+            if (given)
+            {
+                DeleteRecord(Path.Combine(saved.Directory, TakenName));
+                // An item of the backlog has moved its file to a place of its own (BacklogFiles).
+                // Only an empty folder: an agent that was given the file may have put others beside it.
+                if (!File.Exists(saved.File.Path))
+                {
+                    try { Directory.Delete(saved.Directory); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* cleared by age */ }
+                }
+            }
             else RenameRecord(saved.Directory, TakenName, RecordName);
         }
         lock (_uploadsLock)

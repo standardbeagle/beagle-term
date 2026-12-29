@@ -57,13 +57,13 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("src/login", ready.GetProperty("planning").GetProperty("plan").GetProperty("touches")[0].GetString());
 
         var two = Item(await CallAsync("backlog.add", new { project = "app", prompt = "Second" })).GetProperty("id").GetString();
-        var why = Item(await CallAsync("backlog.setPlan", new { id = two, revision = 0, plan = Plan("src/login/form.cs") })).GetProperty("planning").GetProperty("why");
+        var why = Item(await CallAsync("backlog.setPlan", new { id = two, revision = 0, plan = Plan("src/login/a.cs", "src/login/b.cs", "src/login/c.cs", "src/login/d.cs") })).GetProperty("planning").GetProperty("why");
         Assert.Equal(("overlaps", id), (why.GetProperty("code").GetString(), why.GetProperty("itemId").GetString()));
         Assert.Contains("“First”", why.GetProperty("text").GetString());
 
         var refused = await CallAsync("backlog.start", new { id = two, revision = 1 });
         Assert.Equal("not-ready", Reason(refused));
-        Assert.Contains("“First” changes the same files", refused.GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains("“First” changes 4 of the same files", refused.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal("changed", Reason(await CallAsync("backlog.start", new { id, revision = 0 })));
         Assert.True(Item(await CallAsync("backlog.start", new { id, revision = 1 })).GetProperty("planning").GetProperty("startAsked").GetBoolean());
         // An agent's word puts it first; only a window's lets it pass the limit.
@@ -238,7 +238,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
             (await CallAsync("backlog.fit", new { project, agent = "claude" })).GetProperty("result").Deserialize<BacklogFit>()!;
         _service.ProjectRoot = _ => "/w/app";
         _handler.HasAgent = _ => true;
-        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running", IsFree: true), await Fit());
+        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running", IsFree: true, TakesFiles: false), await Fit());
         // Two of its own that are ready go before one that no host was chosen for.
         var own = new List<string?>();
         foreach (var prompt in new[] { "x", "y" })

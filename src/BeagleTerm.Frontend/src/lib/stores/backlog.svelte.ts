@@ -66,9 +66,12 @@ export interface BacklogAddRequest {
   unassignedHost?: boolean;
   /** For a project that the host which keeps it does not have. */
   projectName?: string;
+  /** Empty: what to do is in the files. */
   prompt: string;
   title?: string;
   priority?: BacklogPriority;
+  /** Finished uploads on the host that gets the item, begun for `backlog:add`. */
+  files?: { uploadId: string }[];
 }
 
 /** Bounds what one window holds from one host. */

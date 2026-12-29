@@ -306,6 +306,34 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task What_is_attached_reaches_the_planner_as_text_or_as_a_picture_that_is_gone_afterwards()
+    {
+        BacklogFile Attached(string name, string text)
+        {
+            var path = Path.Combine(_temp.Path, name);
+            File.WriteAllText(path, text);
+            return new BacklogFile(name, path, text.Length, null);
+        }
+        string? folder = null;
+        var writer = new Writer(r =>
+        {
+            Assert.Contains(r.Named!.Files, f => f.Text == "the log");
+            folder = r.Pictures!.Folder;
+            Assert.True(File.Exists(Assert.Single(r.Pictures.Paths)));
+            Assert.Contains("attached", ClaudePlanWriter.Question(r));
+            return new(Plan("src"));
+        });
+        var s = NewService(writer);
+        var id = s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "", null, null, BacklogPriority.Normal, null, null, null,
+            Id: "bl_1a", Files: [Attached("log.txt", "the log"), Attached("shot.png", "png")])).Item!.Id;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id], writer.Asked);
+        Assert.NotNull(folder);
+        Assert.False(Directory.Exists(folder));
+        Assert.NotNull(s.Store.Get(id)!.Plan);
+    }
+
+    [Fact]
     public async Task A_claude_that_cannot_be_restricted_plans_nothing()
     {
         // Prints its arguments and knows no such switch: nothing of the project may reach it.
@@ -471,16 +499,17 @@ public sealed class BacklogPlannerTests : IDisposable
     {
         BacklogService? s = null;
         string? first = null, second = null;
+        string[] both = ["src/a.cs", "src/b.cs", "src/c.cs", "src/d.cs"];
         var seen = 0;
         s = NewService(new Writer(r =>
         {
-            if (r.Item.Plan is null) return new(Plan(r.Item.Id == first ? "src/one" : "src/two", "src/both"));
+            if (r.Item.Plan is null) return new(Plan([r.Item.Id == first ? "src/one" : "src/two", .. both]));
             // The look goes on, and whatever happens elsewhere has everything weighed.
             s!.Settle();
             Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first!)!.State, s.Store.Get(second!)!.State));
             Assert.Contains("src/one/x.cs", r.Item.Plan.ChangedSince);
             seen++;
-            return new(Plan("src/one", "src/both"));
+            return new(Plan(["src/one", .. both]));
         }));
         (first, second) = (Add(s), Add(s));
         await s.PlanNextAsync(CancellationToken.None);
@@ -490,7 +519,7 @@ public sealed class BacklogPlannerTests : IDisposable
         _time.Advance(s.PlanChecks.Apart);
         s.MainMoved("a", new string('b', 40), _ => ["src/one/x.cs"]);
         Assert.Equal(NotReady.CodeChanged, s.NotReadyBecause(s.Store.Get(first)!)!.Why);
-        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, first, "src/both"), s.NotReadyBecause(s.Store.Get(second)!));
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, first, CommonFiles: 4), s.NotReadyBecause(s.Store.Get(second)!));
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal((1, BacklogStates.Ready, BacklogStates.Entered), (seen, s.Store.Get(first)!.State, s.Store.Get(second)!.State));
 
@@ -585,7 +614,7 @@ public sealed class BacklogPlannerTests : IDisposable
     [Fact]
     public async Task An_urgent_item_whose_plan_is_out_of_date_is_looked_at_though_a_ready_one_has_its_files()
     {
-        var s = NewService(new Writer(_ => new(Plan("src/a"))));
+        var s = NewService(new Writer(_ => new(Plan("src/a/w.cs", "src/a/x.cs", "src/a/y.cs", "src/a/z.cs"))));
         var urgent = Add(s, BacklogPriority.Urgent);
         await s.PlanNextAsync(CancellationToken.None);
         _time.Advance(s.PlanChecks.Apart);

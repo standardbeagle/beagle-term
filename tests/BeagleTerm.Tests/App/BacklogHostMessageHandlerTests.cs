@@ -3,7 +3,9 @@ using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -694,6 +696,89 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
+    private const int BigBytes = 2_500_000; // more than two slices
+
+    private async Task<string> AddWithFilesAsync()
+    {
+        var bytes = new byte[BigBytes];
+        new Random(1).NextBytes(bytes);
+        var files = new[] { _here.Upload("big.bin", bytes), _here.Upload("empty.txt", []) }.Select(uploadId => new { uploadId });
+        return (await _here.SendRequestAsync("backlog.add", new { project = Project, prompt = "Look", files })).Result!.Value.GetProperty("item").GetProperty("id").GetString()!;
+    }
+
+    [Fact]
+    public async Task AttachedFiles_GoWithTheItem()
+    {
+        var id = await AddWithFilesAsync();
+        var before = Assert.Single(_here.Items).Files!;
+        var bytes = File.ReadAllBytes(before[0].Path);
+        var (type, payload) = await RehostAsync(id);
+        Assert.True(type == "plan:rehost:result", payload.GetRawText());
+        Assert.Empty(_here.Items);
+        var after = Assert.Single(_there.Items).Files!;
+        Assert.Equal(["big.bin", "empty.txt"], after.Select(f => f.Name));
+        Assert.Equal(bytes, File.ReadAllBytes(after[0].Path));
+        Assert.All(before, f => Assert.False(File.Exists(f.Path)));
+        Assert.Empty(_there.LeftUploads);
+    }
+
+    [Fact]
+    public async Task AttachedFiles_AreNotLeftBehind_ForAHostThatTakesNone()
+    {
+        var id = await AddWithFilesAsync();
+        _there.Backlog.Uploads = null;
+        var (_, payload) = await RehostAsync(id);
+        Assert.Equal("unsupported", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain("paste.fileBegin", _there.Asked);
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+    }
+
+    [Fact]
+    public async Task AttachedFilesThatDoNotGetThere_ChangeNothing()
+    {
+        var id = await AddWithFilesAsync();
+        File.Delete(Assert.Single(_here.Items).Files![0].Path);
+        var (_, payload) = await RehostAsync(id);
+        Assert.Equal("files", payload.GetProperty("code").GetString());
+        Assert.StartsWith("Nothing was changed.", payload.GetProperty("error").GetString());
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+        Assert.Empty(_there.LeftUploads);
+    }
+
+    [Fact]
+    public async Task AnItemThatCanOnlyRunHere_HasNoFilesCopied()
+    {
+        var id = await AddWithFilesAsync();
+        var store = _here.Backlog.Service.Store;
+        store.Put(store.Get(id)! with { Cwd = "/w/app" });
+        Assert.Equal("only-here", (await RehostAsync(id)).Payload.GetProperty("code").GetString());
+        Assert.DoesNotContain("paste.fileBegin", _there.Asked);
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+    }
+
+    [Fact]
+    public async Task ARefusedMove_LeavesNoUploads()
+    {
+        var id = await AddWithFilesAsync();
+        _there.Refuse = "backlog.add";
+        await RehostAsync(id);
+        var item = Assert.Single(_here.Items);
+        Assert.Null(item.HeldAt);
+        Assert.All(item.Files!, f => Assert.True(File.Exists(f.Path)));
+        Assert.Empty(_there.LeftUploads);
+    }
+
+    [Fact]
+    public async Task AHostFromBeforeFiles_StillGivesItsItemsAway()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _here.Unknown = "backlog.files";
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Single(_there.Items);
+    }
+
     /// <summary>A daemon says why it refuses. Anything else may have come after the step was done.</summary>
     [Fact]
     public async Task AnErrorThatNamesNoReason_IsNoRefusal()
@@ -741,14 +826,34 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         public (string Method, Action Act)? After;
         public (string Method, Func<Task> Act)? AfterAsync;
 
+        private readonly PasteRpcHandler _paste;
+        private readonly FileRpcHandler _files = new();
+        private readonly string _own;
+
+        /// <summary>What was uploaded and is no item's.</summary>
+        public string[] LeftUploads => Directory.Exists(Path.Combine(_own, "pasted-files"))
+            ? [.. Directory.EnumerateFiles(Path.Combine(_own, "pasted-files"), "*", SearchOption.AllDirectories)] : [];
+
+        public string Upload(string name, byte[] bytes)
+        {
+            var id = _paste.Begin(name, bytes.Length, BacklogFiles.UploadKey, null)!;
+            for (var at = 0; at < bytes.Length; at += PasteRpcHandler.MaxChunkBytes)
+                PasteUploads.Append(_paste, id, at, bytes.AsSpan(at, Math.Min(PasteRpcHandler.MaxChunkBytes, bytes.Length - at)).ToArray());
+            PasteUploads.End(_paste, id);
+            return id;
+        }
+
         public Host(string dir)
         {
+            _own = Path.Combine(dir, Guid.NewGuid().ToString("N"));
+            _paste = new PasteRpcHandler(Path.Combine(_own, "pasted-images"), Time);
             var projects = new ProjectRegistry(null, Time, home: Path.Combine(dir, "home"));
             projects.Record("/w/app", new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", false, "github.com/acme/app"), opened: false);
-            var service = new BacklogService(new BacklogStore(null), Time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false, ProjectRoot = _ => dir };
+            var service = new BacklogService(new BacklogStore(null), Time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false, ProjectRoot = _ => dir, Files = new BacklogFiles(Path.Combine(_own, "backlog-files"), Time) };
             Backlog = new BacklogRpcHandler(service, projects)
             {
                 HasAgent = _ => true,
+                Uploads = _paste,
                 Measure = _ => Task.FromResult(new HostResourcesResponse("h", "linux", null, 16, 32_000, Cpu, 8_000, 0, [], null)),
             };
         }
@@ -767,7 +872,9 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
             var asked = JsonSerializer.SerializeToNode(@params);
             if (Drops is { } unknown) (asked as System.Text.Json.Nodes.JsonObject)?.Remove(unknown);
             if (PicksClaude && method == "backlog.add") asked!["agent"] = "claude";
-            var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, asked?.ToJsonString() ?? "null", ct);
+            Func<string, ServerClient, JsonRpcRequest, CancellationToken, Task> daemon =
+                method.StartsWith("paste.", StringComparison.Ordinal) ? _paste.HandleAsync : method.StartsWith("file.", StringComparison.Ordinal) ? _files.HandleAsync : Backlog.HandleAsync;
+            var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(daemon, method, asked?.ToJsonString() ?? "null", ct);
             if (method == After?.Method) After.Value.Act();
             if (AfterAsync is { } next && method == next.Method) { AfterAsync = null; await next.Act(); }
             return method == Silent ? throw new IOException("gone") : answer;

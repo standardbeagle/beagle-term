@@ -7,7 +7,7 @@ import (
 )
 
 const readyListJSON = `{"items":[{"id":"bl_a","title":"Fix login","projectName":"web","state":"entered","priority":"high","planning":{"revision":3,"now":false,` +
-	`"why":{"code":"overlaps","itemId":"bl_b","text":"“Other” changes the same files: src/login"},` +
+	`"why":{"code":"overlaps","itemId":"bl_b","text":"“Other” changes 5 of the same files"},` +
 	`"plan":{"summary":"Check the token first","touches":["src/login"],"commit":"abc","testedBy":"go test","questions":[],"writtenBy":"sonnet"},` +
 	`"used":{"tries":1,"seconds":42,"inputTokens":100,"cachedTokens":2000,"outputTokens":300,"listCostUsd":0.12}}}],` +
 	`"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`
@@ -110,7 +110,7 @@ func TestBacklogShowPrintsThePlanAndWhyItIsNotReady(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d %q", code, errOut)
 	}
-	for _, want := range []string{"changes the same files: src/login", "Check the token first", "revision 3", "1 try, 42 s", "$0.12"} {
+	for _, want := range []string{"changes 5 of the same files", "Check the token first", "revision 3", "1 try, 42 s", "$0.12"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -118,7 +118,7 @@ func TestBacklogShowPrintsThePlanAndWhyItIsNotReady(t *testing.T) {
 	if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_x"); code != exitNotFound {
 		t.Errorf("an unknown item: exit %d", code)
 	}
-	if _, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list"); !strings.Contains(out, "“Other” changes the same files") {
+	if _, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list"); !strings.Contains(out, "“Other” changes 5 of the same files") {
 		t.Errorf("the list must say why it is not ready:\n%s", out)
 	}
 }

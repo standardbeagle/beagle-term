@@ -154,7 +154,7 @@ describe('the files on a question', () => {
     const list = host().files.of(Q);
     list.add(Array.from({ length: 33 }, shot));
     expect(list.items).toHaveLength(32);
-    expect(list.note).toMatch(/at most 32 files/);
+    expect(list.note).toMatch(/at most 32 files/i);
   });
 
   it('are not taken by a session server that would drop them from the answer', async () => {
@@ -162,7 +162,7 @@ describe('the files on a question', () => {
     const list = h.files.of(Q);
     list.add([shot()]);
     await vi.waitFor(() => expect(list.items[0].state).toBe('failed'));
-    expect(list.items[0].error).toMatch(/older and takes no files with an answer/);
+    expect(list.items[0].error).toMatch(/older and takes no files here/);
     expect(h.aborted()).toEqual(['u1']);
   });
 

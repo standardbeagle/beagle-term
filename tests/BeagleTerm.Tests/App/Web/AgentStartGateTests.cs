@@ -40,6 +40,14 @@ public sealed class AgentStartGateTests
     }
 
     [Fact]
+    public void FilesWithNewWork_NeedTheFilesScopeToo()
+    {
+        var work = P(new { project = "repo:/w/web", files = new[] { new { uploadId = "u1" } } });
+        Assert.Equal("scope", DeviceGate.Refuse(Starter, "backlog:add", work));
+        Assert.Null(DeviceGate.Refuse([.. Starter, DeviceGate.Files], "backlog:add", work));
+    }
+
+    [Fact]
     public void TheQueue_IsAnObserveRead_AndItsPushesReachTheDevice()
     {
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:list", P(new { project = "repo:/w/web", sessionManagerId = Route })));

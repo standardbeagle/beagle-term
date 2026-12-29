@@ -36,7 +36,7 @@ that word is refused, since it may be a mistake. If its agent changes a file all
 | `question` | The plan has a question only the user can answer |
 | `needs-missing`, `waits-for` | An item it depends on is gone or was given up; or it is not on main yet |
 | `unplanned-work` | An item without a plan works in the same repository, so nobody knows which files it needs |
-| `overlaps` | A ready or running item, one whose work is not on main yet, or one before it whose plan is looked at again, needs the same files |
+| `overlaps` | A ready or running item, one whose work is not on main yet, or one before it whose plan is looked at again, changes more than three of the same files, or one of the two may change any |
 | `code-changed` | Nothing else is in the way, but main changed in the plan's area after the commit it was checked against, and an agent may look |
 
 **Ended, not solved.** Its agent or the user can say so at any time from the moment it runs until its tracker is told that it is done: in the
@@ -46,6 +46,13 @@ until the agent's turn is over. Saying that the work is on main takes it back, a
 
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
+
+**A few common files hold nothing back.** Every agent has its own copy and merges through a pull request, so a common file costs a merge at worst, and
+waiting costs far more. Items that change up to three of the same files (`BacklogReadiness.MaxCommonFiles`) go side by side. The later one's agent is told which files
+those are, whose work changes them, and how to merge. It is a count, not a share of the plan: a share would hold back a small plan for its one file.
+A folder that both name counts once, or as the files in it that are known to be common, so a plan names files where it can. A plan that names the whole repository, and work
+whose changes git can't list, go beside nothing that changes a file.
+What a plan only relies on holds nothing back either; when it changes on main, the plan is marked as below.
 
 A ready item keeps its place over an entered one. The exception is an urgent item: ready items that overlap with it are Entered again,
 in the same step, so that it can start. Other urgent items, one the user asked to start, and work that has begun keep their place.
@@ -71,7 +78,7 @@ per item (three times in 24 hours, 30 minutes apart, the first plan included), a
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
-waits for its look, or is looked at, items behind it leave its files to it: they would change them once more, and so on for ever. Where nobody
+waits for its look, or is looked at, items behind it that change more than three of its files wait for it: they would change them once more, and so on for ever. Where nobody
 is going to look (no planner, or the project paused), it keeps nobody waiting. The statewalk model is
 `tests/Statewalk/models/checked/backlog-moving-main.kdl`.
 

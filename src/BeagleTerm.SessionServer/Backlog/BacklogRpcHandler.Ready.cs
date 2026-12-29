@@ -91,7 +91,7 @@ internal sealed partial class BacklogRpcHandler
             NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
             NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
             NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files{rests}",
-            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}{rests}" : $"{other} may change any file of this project{rests}",
+            NotReady.Overlaps => why.CommonFiles > 0 ? $"{other} changes {why.CommonFiles} of the same files{rests}" : $"{other} may change any file of this project{rests}",
             _ => "Not ready",
         };
     }
@@ -178,7 +178,8 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)
-            : held.GetBoolean() ? Service.HoldForMove(id, move, request.GetParam("ifUnassigned") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
+            : held.GetBoolean() ? Service.HoldForMove(id, move, request.GetParam("ifUnassigned") is { ValueKind: JsonValueKind.True },
+                request.GetParam("files") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
         if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "Somebody chose a host for it or holds it back", "changed", ct);
         else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         // For a move: how it was held before.
