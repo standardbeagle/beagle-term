@@ -36,7 +36,10 @@ internal sealed class HostUse
     /// <summary>
     /// Since when the trees under <paramref name="roots"/> are quiet, or null when they are not or it cannot be told.
     /// </summary>
-    internal DateTime? QuietSince(string id, IReadOnlyList<int> roots, DateTime now)
+    internal DateTime? QuietSince(string id, IReadOnlyList<int> roots, DateTime now) => QuietSince(id, () => Cpu(roots, now), now);
+
+    /// <summary>The same for what <paramref name="usedSoFar"/> says was used so far; it is asked under the lock, and only when a look is due.</summary>
+    internal DateTime? QuietSince(string id, Func<TimeSpan?> usedSoFar, DateTime now)
     {
         lock (_gate)
         {
@@ -45,7 +48,7 @@ internal sealed class HostUse
             if (seen && now < last.At && last.At - now < LookEvery) return last.QuietSince;
             var known = seen && now >= last.At;
             if (known && now - last.At < LookEvery) return last.QuietSince;
-            if (Cpu(roots, now) is not { } cpu)
+            if (usedSoFar() is not { } cpu)
             {
                 _looks.Remove(id);
                 return null;
