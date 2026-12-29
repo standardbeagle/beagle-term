@@ -53,8 +53,7 @@ SHA-256 so the list does not publish them; add one with `--hash 'name'`. It matc
    allowlisted message via `ReplyError`, never `ex.Message` — and must echo the request's ids
    (`RequestIds.From(payload)`), or the frontend sees a silence timeout instead of the error.
 
-4. **Never touch user/system SSH files.** Test fixtures write only to
-   `tests/playwright/.ssh-test-state/`; the app is pointed there via
+4. **SSH files.** The rule and the one folder fixtures may write to are in `AGENTS.md`; the app is pointed there via
    `BEAGLETERM_SSH_KNOWN_HOSTS` (`SshPtyTransport.ApplyIsolatedKnownHosts`).
 
 5. **A project referenced by the SessionServer must declare its RIDs.** With

@@ -55,7 +55,7 @@ on disconnect, and honour an `AbortSignal`; `silenceDeadline()` gives the same d
 the two call sites that legitimately keep their own pending bookkeeping (the file tree keys requests
 by path so it can cancel a collapsed directory's listing; PTY creation binds a stream, not a reply).
 Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
-every id the request carried. See `.claude/rules/correlation-ids`.
+every id the request carried. See `.claude/rules/correlation-ids.md`.
 
 **What may reach the backend late has one owner: `lib/stores/late-delivery.ts`.** With the page's
 link down, `send()` holds a message only if its type is in `LATE_SAFE` (state, reads, watches, and
