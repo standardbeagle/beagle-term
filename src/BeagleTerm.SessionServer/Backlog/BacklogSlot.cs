@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
@@ -31,7 +33,8 @@ internal sealed record BacklogAgentFacts(string? Activity, bool InBackground = f
     bool Behind = false, bool Helpers = false, DateTime? QuietSince = null, string? WaitsFor = null,
     bool Unmeasured = false, bool NeverSaysAsked = false, string? OnlyWaitsFor = null);
 
-/// <summary>What a running item's agent is doing, as far as its slot goes.</summary>
+/// <summary>What a running item's agent is doing, as far as its slot goes. Stored by name (<see cref="RestingAgent"/>).</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<BacklogSlotKind>))]
 internal enum BacklogSlotKind
 {
     /// <summary>It works, or nothing is known against it.</summary>
@@ -105,8 +108,8 @@ internal static class BacklogSlotRule
 }
 
 /// <summary>
-/// A running item whose agent is not working. <paramref name="SeenAt"/> is when this daemon first saw it rest like this
-/// (<paramref name="Asks"/>: for the user), which the grace counts from (a daemon that just took over starts it afresh);
+/// A running item whose agent is not working. <paramref name="SeenAt"/> is when it was first seen to rest like this
+/// (<paramref name="Asks"/>: for the user), which the grace counts from, whichever daemon saw it (<see cref="RestingAgent"/>);
 /// <paramref name="Since"/> is when it went idle, for people. <paramref name="Free"/>: it does not count towards the
 /// running cap, because it is <paramref name="Finished"/> or has long been waiting for something that is not work here.
 /// <paramref name="MidTurn"/>: it stopped at a prompt, or sits in a wait, within a turn, which may have changed files already.
@@ -154,3 +157,9 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         return new BacklogSlot(kind, why, since, seen, finished, free, asks, MidTurn: facts is { Activity: "needs-input" } or { Activity: "working", InBackground: false });
     }
 }
+
+/// <summary>
+/// The slot of a running item whose agent rests, as <see cref="BacklogStore"/> keeps it across a restart and a live upgrade. It is
+/// about the agent in <paramref name="ProcessId"/> only: an item started again begins without one.
+/// </summary>
+internal sealed record RestingAgent(string ItemId, string ProcessId, BacklogSlot Slot);

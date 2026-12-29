@@ -302,7 +302,7 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_job_that_never_ends_holds_no_slot_and_a_daemon_that_takes_over_waits_out_the_grace_again()
+    public async Task A_job_that_never_ends_holds_no_slot_nor_after_a_restart_unless_its_agent_went_on()
     {
         var facts = new Dictionary<string, BacklogAgentFacts?>();
         var s = NewService(Db, maxRunning: 1);
@@ -319,13 +319,47 @@ public sealed class BacklogServiceTests : IDisposable
         var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
         next.FactsOf = facts.GetValueOrDefault;
         var second = Add(next, "b");
-        await next.TickAsync(CancellationToken.None);
-        Assert.Equal(1, next.RunningCount);
-        Assert.Equal(BacklogStates.Queued, next.Store.Get(second.Id)!.State);
-        _time.Advance(BacklogSlot.QuietGrace);
+        Assert.Equal(0, next.RunningCount);
         await next.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, next.Store.Get(first.Id)!.State);
         Assert.Equal(BacklogStates.Running, next.Store.Get(second.Id)!.State);
+        Assert.Equal(1, next.RunningCount);
+
+        // It goes on while no session server runs, and one that cannot read it does not take it for idle either.
+        facts["p-" + first.Id] = new("working", OwnWord: true);
+        var third = NewService(Db, maxRunning: 1, instance: "daemon-3");
+        third.FactsOf = facts.GetValueOrDefault;
+        await third.TickAsync(CancellationToken.None);
+        Assert.Equal(2, third.RunningCount);
+        facts["p-" + first.Id] = Away();
+        await third.TickAsync(CancellationToken.None);
+        facts.Clear();
+        var fourth = NewService(Db, maxRunning: 1, instance: "daemon-4");
+        await fourth.TickAsync(CancellationToken.None);
+        Assert.Equal(2, fourth.RunningCount);
+    }
+
+    [Fact]
+    public async Task A_restart_within_the_grace_goes_on_counting_from_when_the_agent_came_to_rest()
+    {
+        var asks = new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: true, IdleSince: _time.GetUtcNow().UtcDateTime);
+        var s = NewService(Db, maxRunning: 1);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.FactsOf = _ => asks;
+        await s.TickAsync(CancellationToken.None);
+        for (var daemon = 2; daemon <= 4; daemon++)
+        {
+            _time.Advance(BacklogSlot.AnswerGrace / 3);
+            s = NewService(Db, maxRunning: 1, instance: "daemon-" + daemon);
+            s.FactsOf = _ => asks;
+            await s.TickAsync(CancellationToken.None);
+            Assert.Equal(daemon < 4 ? 1 : 0, s.RunningCount);
+        }
+
+        // Another terminal of the same item: nothing is known of its agent.
+        s.Store.Put(s.Store.Get(item.Id)! with { ProcessId = "p-again" });
+        Assert.Equal(1, s.RunningCount);
     }
 
     /// <summary>After /clear an agent says nothing of its turn, and a daemon that takes over has not seen it rest. With its work on main it holds nobody up.</summary>
