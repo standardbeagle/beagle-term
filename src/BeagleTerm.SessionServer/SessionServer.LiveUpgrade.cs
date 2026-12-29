@@ -1081,7 +1081,6 @@ public sealed partial class SessionServer
     /// </summary>
     private async Task<bool> ReclaimEndpointAsync()
     {
-        if (IsEnding) return true; // nobody is to find it there any more: the path is the next server's
         try
         {
             if (_localMode) await StartLocalAsync().ConfigureAwait(false);

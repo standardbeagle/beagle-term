@@ -309,7 +309,7 @@ public sealed partial class SessionServer
     private static readonly List<Socket> s_abandonedListeners = [];
 
     /// <summary>Stops <paramref name="listener"/> accepting without deleting whatever is at its path now.</summary>
-    private static void AbandonListener(Socket? listener)
+    internal static void AbandonListener(Socket? listener)
     {
         if (listener is null) return;
         lock (s_abandonedListeners) s_abandonedListeners.Add(listener);

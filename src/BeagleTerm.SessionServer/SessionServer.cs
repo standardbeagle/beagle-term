@@ -2138,7 +2138,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// does not wait for that: a TERM-then-KILL, a supervisor's short grace, a cgroup stop. A daemon on an SSH host took
     /// a SIGTERM from outside (2026-12-19), wrote nothing after it, and its inline <c>claude</c> died with it; with no
     /// ledger the next daemon had nothing to bring back, and the terminal stayed a tombstone the user had to resume by
-    /// hand. Recording is idempotent per terminal, so dispose's record adds only what started since. Never throws: the
+    /// hand. Dispose does not record again after this (<see cref="_savedOnSignal"/>). Never throws: the
     /// caller still has the run loop to end.
     /// </para>
     /// </summary>
@@ -3348,7 +3348,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
-        if (_pqListener is not null) await _pqListener.DisposeAsync();
+        if (_pqListener is { } questions)
+            await (_displaced || (_boundSocket && SomeoneElseClaimsEndpoint()) ? questions.LeaveAsync() : questions.DisposeAsync());
         _activityPublisher?.Dispose();
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
