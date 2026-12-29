@@ -24,8 +24,8 @@ public sealed class BacklogCloseTests : IDisposable
     private GitHubWork? _requests = new(GitHubWorkStates.Ok);
     private BacklogTerminalFacts? _facts = new(0, false, false, "m1", "Merged as #7.");
     private bool _works;
-    /// <summary>The terminal last seen on a branch, by the branch's name.</summary>
-    private readonly Dictionary<string, BranchSighting> _seen = [];
+    /// <summary>The branches the agent in a terminal was seen on.</summary>
+    private readonly Dictionary<string, string[]> _seenOn = [];
     /// <summary>What happens while git and GitHub are asked.</summary>
     private Action? _meanwhile;
     /// <summary>Nobody else works in the project's own folder, so the agent does.</summary>
@@ -64,9 +64,9 @@ public sealed class BacklogCloseTests : IDisposable
             AgentFolders = () => _inCheckout ? [] : [Checkout], Worktrees = new GitBacklogWorktrees(), Main = main,
             Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time)
             {
-                WorkersOf = (_, b) => BranchWorkers.None with { Seen = _seen.GetValueOrDefault(b.Name) },
                 FoldersOf = _ => [Checkout], RequestsOf = (_, _) => { _meanwhile?.Invoke(); return Task.FromResult(_requests); },
             },
+            BranchesOf = item => _seenOn.GetValueOrDefault(item.ProcessId ?? "", []),
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts(_works ? "working" : "ready", OwnWord: true, TurnEnded: !_works, WakeUps: 0, Asked: false) : null,
             CloseFactsOf = pid => { _onFacts?.Invoke(); return _live.Contains(pid) ? _facts : null; },
             CloseTerminal = (pid, _) =>
@@ -248,34 +248,121 @@ public sealed class BacklogCloseTests : IDisposable
         await s.CleanupsSettled();
     }
 
-    /// <summary>Nobody records who made a worktree, so it counts as the agent's only for a time.</summary>
+    /// <summary>Nobody records who made a worktree: whose it is can't be told, so it holds no session, and is in the project's list.</summary>
     [Theory]
-    [InlineData(true)]
     [InlineData(false)]
-    public async Task A_worktree_made_elsewhere_keeps_it_open_for_a_time_or_until_somebody_else_is_known_there(bool somebodyElse)
+    [InlineData(true)]
+    public async Task A_branch_whose_owner_can_not_be_told_keeps_nothing_open_and_is_listed(bool proposed)
     {
         using var s = await NewService();
         var item = await Finished(s);
-        var tree = Path.Combine(_temp.Path, "beside");
-        await Git(item.Worktree!.Path, "worktree", "add", "-q", "-b", "fix/a", tree);
-        // Not committed, and with a time from long before the agent.
-        await File.WriteAllTextAsync(Path.Combine(tree, "work.txt"), "x");
-        File.SetLastWriteTimeUtc(Path.Combine(tree, "work.txt"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var now = await Look(s, item);
-        KeptFor(BacklogKeepsOpen.Work, now);
-        Assert.Contains("fix/a", now.Close!.Text);
+        await Beside(item.Worktree!.Path, "fix/a");
+        if (proposed) _requests = OpenRequest("fix/a");
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+        Assert.Contains((await s.Branches!.LookAsync(Project, CancellationToken.None)).NotOnMain, b => b.Facts is { Name: "fix/a", Commits: 1 });
+    }
 
-        // The worktree may be gone again, and its branch not.
-        await Git(tree, "add", "work.txt");
-        await Git(tree, "commit", "-q", "-m", "a");
-        await Git(Checkout, "worktree", "remove", tree);
-        KeptFor(BacklogKeepsOpen.Work, await Look(s, item));
+    /// <summary>Two agents at once in one repository: each is held by what is named for its own item, and by nothing of the other's.</summary>
+    [Theory]
+    [InlineData("made", false)]
+    [InlineData("made", true)]
+    [InlineData("seen", false)] // the first agent had a look at it, in the other's folder
+    [InlineData("stood", false)] // or had it in its own folder for a while
+    public async Task A_branch_named_for_another_item_holds_that_ones_session_alone(string how, bool proposed)
+    {
+        using var s = await NewService();
+        var (item, other) = (await Finished(s), await Finished(s));
+        var diag = other.Worktree!.Branch + "-diag2";
+        await Beside(other.Worktree.Path, diag);
+        if (how == "seen") _seenOn[item.ProcessId!] = [diag];
+        if (how == "stood")
+        {
+            await Git(Checkout, "worktree", "remove", Path.Combine(_temp.Path, "beside"));
+            await Git(item.Worktree!.Path, "checkout", "-q", diag);
+        }
+        if (proposed) _requests = OpenRequest(diag);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        // Known by its name, not guessed: it holds for longer than a guess.
+        _time.Advance(BacklogService.GuessHolds);
+        var held = await Look(s, other);
+        KeptFor(proposed ? BacklogKeepsOpen.Request : BacklogKeepsOpen.Work, held);
+        if (!proposed) Assert.Contains("1 commit is on " + diag, held.Close!.Text);
+        await s.CleanupsSettled();
+    }
 
-        if (somebodyElse) _seen["fix/a"] = new BranchSighting("p-other", _time.GetUtcNow().UtcDateTime);
-        else _time.Advance(BacklogService.GuessHolds);
+    [Fact]
+    public async Task What_waits_for_a_finished_item_starts_whatever_another_agent_has_left()
+    {
+        using var s = await NewService();
+        var (item, other) = (await Finished(s), await Finished(s));
+        s.Configure(new BacklogSettings(PlansFirst: true, MaxRunning: 6));
+        var next = s.Add(new BacklogService.AddRequest(Project, "app", BacklogAgents.Claude, "do it", "next", null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        var plan = new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = await Git(Checkout, "rev-parse", "HEAD"), CheckedAt = now, WrittenBy = "agent", WrittenAt = now };
+        s.Store.Put(item with { Plan = plan });
+        Assert.Null(s.SetPlan(next, plan with { Touches = [], ChangesNothing = true, DependsOn = [item.Id] }, 0).Problem);
+        var diag = other.Worktree!.Branch + "-diag2";
+        await Beside(other.Worktree.Path, diag);
+        _seenOn[item.ProcessId!] = [diag];
+        Assert.Equal(BacklogStates.Entered, s.Store.Get(next)!.State);
+
+        await Look(s, item);
+        await s.CleanupsSettled();
+        await s.WatchAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (s.Store.Get(item.Id)!.State, s.Store.Get(item.Id)!.Landing));
+        Assert.Equal(BacklogStates.Running, s.Store.Get(next)!.State);
+    }
+
+    /// <summary>A branch an agent has just made for its item has no commit yet, which is not the same as merged.</summary>
+    [Fact]
+    public async Task A_new_branch_named_for_an_item_at_work_is_not_tidied_away()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        await Git(Checkout, "branch", item.Worktree!.Branch + "-next");
+        await Git(Checkout, "branch", "bl/0123456789");
+        await s.FollowBranchesAsync(Project, "app", CancellationToken.None);
+        Assert.Equal([item.Worktree.Branch, item.Worktree.Branch + "-next"], (await Git(Checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads/bl")).Split('\n'));
+    }
+
+    /// <summary>With its own folder gone, the only one left to read is the user's: what they do there is not the agent's.</summary>
+    [Fact]
+    public async Task With_its_worktree_gone_what_the_user_does_in_theirs_keeps_nothing_open()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        await Git(Checkout, "worktree", "remove", item.Worktree!.Path);
+        await Git(Checkout, "checkout", "-q", "-b", "mine");
+        await Commit(Checkout);
         Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
         await s.CleanupsSettled();
     }
+
+    [Theory]
+    [InlineData("bl/0a1b2c3d4e", true)]
+    [InlineData("bl/0a1b2c3d4e-diag2", true)]
+    [InlineData("bl/0a1b2c3d4e/diag", true)]
+    [InlineData("bl/0a1b2c3d4ef", false)]
+    [InlineData("bl/ffffffffff-0a1b2c3d4e", false)]
+    [InlineData("fix/0a1b2c3d4e", false)]
+    public void A_branch_is_named_for_the_item_whose_id_it_begins_with(string branch, bool its) =>
+        Assert.Equal(its, BacklogBranchName.IsFor(branch, "bl_0a1b2c3d4e"));
+
+    /// <summary>A branch with one commit, in a worktree outside the usual folder.</summary>
+    private async Task Beside(string from, string branch)
+    {
+        var tree = Path.Combine(_temp.Path, "beside");
+        await Git(from, "worktree", "add", "-q", "-b", branch, tree);
+        await Commit(tree);
+    }
+
+    private GitHubWork OpenRequest(string branch) => new(GitHubWorkStates.Ok, PullRequestsTotal: 1)
+    {
+        PullRequests = [new GitHubPullRequest(7, "work", "https://example.com/7", null, false, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), branch, "", false,
+            "yes", null, [], new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, [])],
+    };
 
     /// <summary>What the user works on in their own folder meanwhile is not the agent's.</summary>
     [Fact]
