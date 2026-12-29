@@ -324,6 +324,16 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		if code != 0 {
 			return code, true
 		}
+		var said struct {
+			Item struct {
+				Planning struct {
+					SaidDone bool `json:"saidDone"`
+				} `json:"planning"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(raw, &said) == nil && said.Item.Planning.SaidDone {
+			return r.item(raw, "noted; its files are free once your turn is over"), true
+		}
 		return r.item(raw, "its files are free"), true
 
 	case "plans":
@@ -494,7 +504,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Of your own item you may say it before your turn ends; it counts from then. Other items may then change its files.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")

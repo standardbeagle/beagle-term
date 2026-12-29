@@ -277,6 +277,8 @@ them for a job that never ended, held both slots for hours). An idle agent that 
 | the user: a question, a permission prompt | 15 minutes (`BacklogSlot.AnswerGrace`) |
 | a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
 
+An agent whose turn is over with a question it posted still open (a card) gives its slot up at once.
+
 In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
 trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
 calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own

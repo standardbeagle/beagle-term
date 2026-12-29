@@ -88,6 +88,8 @@ internal static class BacklogSlotRule
         if (f.Helpers || f.AutoContinue) return null;
         var quiet = f.QuietSince is { } since && now - since >= BacklogSlot.QuietGrace;
         if (!quiet && (f.Behind || f.Activity == "needs-input" && !f.Unmeasured)) return null;
+        // Its turn is over and a card holds the question: nothing goes on until the user answers, however soon that is.
+        if (f is { Activity: "ready", OpenQuestion: true, OwnWord: true, TurnEnded: true, Subtasks: 0 }) return TimeSpan.Zero;
         if (AsksUser(f)) return BacklogSlot.AnswerGrace;
         return f.Subtasks > 0 ? null : BacklogSlot.QuietGrace;
     }
@@ -109,7 +111,7 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
 {
     /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet.</summary>
     internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(5);
-    /// <summary>How long an agent that waits for the user keeps its slot.</summary>
+    /// <summary>How long an agent that waits for the user keeps its slot, unless its turn is over and it posted the question.</summary>
     internal static readonly TimeSpan AnswerGrace = TimeSpan.FromMinutes(15);
 
     internal const string FinishedText = "finished, waiting for you";
