@@ -24,7 +24,7 @@ internal sealed record CarriedAnswer(string EventId, string PostId, string Asker
 internal sealed record AnswersToCarry(string Asker, string? ItemId, string Project, string ProjectName, string Title, string Prompt,
     IReadOnlyList<CarriedAnswer> Answers);
 
-/// <param name="Process">The item's agent, when one is at work that began without the answer: it is told.</param>
+/// <param name="Process">The item's agent, when it began without the answer: it is told, and has it once it has read that.</param>
 internal sealed record AnswerCarrier(PostHanded To, string? Process);
 
 /// <summary>
@@ -60,8 +60,8 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
     /// <summary>The items that have some of these acts already, by act; null: it cannot be said now.</summary>
     internal required Func<IReadOnlyCollection<string>, IReadOnlyDictionary<string, AnswerCarrier>?> CarriersOf { get; init; }
 
-    /// <summary>Tells a running agent: (process, the message's id, its text) → whether it has it, now or from before.</summary>
-    internal required Func<string, string, string, bool> Tell { get; init; }
+    /// <summary>Tells a running agent, in its mailbox: (process, the message's id, its text). Again with the same id changes nothing.</summary>
+    internal required Action<string, string, string> Tell { get; init; }
 
     /// <summary>Whether an answer to this post will be handed on: its agent has ended, and it is known where its work belongs.</summary>
     internal bool Takes(Post post) =>
@@ -72,7 +72,9 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
     {
         if (!delivery.Posts.Answers.IsDurable) return [];
         if (delivery.Posts.Answers.Read(asker) is not { } acts) return null;
-        return [.. acts.Where(e => e.Type == "action" && delivery.Surfaces.Owes(asker, e.EventId) && !WasRead(asker, e))];
+        // Pieces of an answer (a sketch, a recording) are for the program that asked to put together, and an item can't carry them: that answer waits for a resume.
+        var inPieces = acts.Where(e => e.Partial).Select(e => e.SurfaceId).ToHashSet(StringComparer.Ordinal);
+        return [.. acts.Where(e => e.Type == "action" && e.HandsOn && !inPieces.Contains(e.SurfaceId) && delivery.Surfaces.Owes(asker, e.EventId) && !WasRead(asker, e))];
     }
 
     /// <summary>A reply to a notice in plain words is a message of its own: read there, it was heard.</summary>
@@ -92,38 +94,74 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
         if (CarriersOf([.. acts.Select(e => e.EventId)]) is not { } carried) return Result.NotNow;
         var result = Result.Done;
         void Worse(Result r) => result = r > result ? r : result;
+        // What an item's agent was told and ended without reading: the item takes it once more.
+        var unread = new List<SurfaceEvent>();
         foreach (var by in acts.Where(e => carried.ContainsKey(e.EventId)).GroupBy(e => carried[e.EventId].To.ItemId))
-            if (!Finish(asker, [.. by], carried[by.First().EventId])) Worse(Result.NotNow);
-        if (resumed) return result;
+            Worse(Finish(asker, [.. by], carried[by.First().EventId], unread));
 
-        var given = acts.Where(e => !carried.ContainsKey(e.EventId)).ToList();
+        var given = resumed ? [] : acts.Where(e => !carried.ContainsKey(e.EventId)).ToList();
         if (given.Any(e => !due(e))) Worse(Result.Waits);
-        var asked = given.Where(due).Select(e => (Act: e, Post: delivery.PostOf(asker, e)))
-            .Where(a => a.Post is not null && ProjectOf(a.Post, cwd) is not null).ToList();
-        foreach (var work in asked.GroupBy(a => (a.Post!.Work?.ItemId, ProjectOf(a.Post, cwd)!.Value.Key)))
+        var asked = new List<(SurfaceEvent Act, Post Post)>();
+        foreach (var act in given.Where(due).Concat(unread))
         {
-            var (first, answers) = (work.First().Post!, work.ToList());
+            if (delivery.PostOf(asker, act) is not { } post) ServerLog.Log($"answer handoff: {act.EventId} for {asker}, which has ended, stays there: its question is not kept any more");
+            else if (ProjectOf(post, cwd) is not null) asked.Add((act, post));
+        }
+        foreach (var work in asked.GroupBy(a => (a.Post.Work?.ItemId, ProjectOf(a.Post, cwd)!.Value.Key)))
+        {
+            var (first, answers) = (work.First().Post, work.ToList());
             var (project, name) = ProjectOf(first, cwd)!.Value;
             var carrier = Carry(new(asker, first.Work?.ItemId, project, name, "Answered: " + TitleOf(first), PromptOf(first, cwd),
-                [.. answers.Select(a => Carried(asker, a.Post!, a.Act))]));
-            if (carrier is null || !Finish(asker, answers.ConvertAll(a => a.Act), carrier)) Worse(Result.NotNow);
+                [.. answers.Select(a => Carried(asker, a.Post, a.Act))]));
+            var late = new List<SurfaceEvent>();
+            Worse(carrier is null ? Result.NotNow : Finish(asker, answers.ConvertAll(a => a.Act), carrier, late));
+            if (late.Count > 0) Worse(Result.NotNow);
         }
         return result;
     }
 
-    private bool Finish(string asker, IReadOnlyList<SurfaceEvent> acts, AnswerCarrier carrier)
+    /// <summary>What an agent at work is told goes under this and the id of the act: it is told once.</summary>
+    internal const string TellPrefix = "handed-";
+
+    /// <summary>
+    /// The item has these acts. An agent of it that began without them has to have read them first; one that ended without puts them in
+    /// <paramref name="unread"/>, and nobody else finds them in its mailbox.
+    /// </summary>
+    private Result Finish(string asker, IReadOnlyList<SurfaceEvent> acts, AnswerCarrier carrier, List<SurfaceEvent> unread)
     {
-        var posts = acts.Select(e => (Act: e, Post: delivery.PostOf(asker, e))).ToList();
-        if (carrier.Process is { } agent)
-            foreach (var (act, post) in posts)
-                if (post is not null && !Tell(agent, "handed-" + act.EventId, NoteOf([Carried(asker, post, act)], carrier.To.ItemId))) return false;
+        var result = Result.Done;
+        var over = new List<(SurfaceEvent Act, Post? Post)>();
+        foreach (var act in acts)
+        {
+            var (post, message) = (delivery.PostOf(asker, act), TellPrefix + act.EventId);
+            if (post is null || carrier.Process is not { } agent || HasRead(message, agent))
+            {
+                if (carrier.Process is null) mail.Withdraw(message);
+                over.Add((act, post));
+            }
+            else if (delivery.IsLive(agent))
+            {
+                Tell(agent, message, NoteOf([Carried(asker, post, act)], carrier.To.ItemId));
+                result = Result.NotNow;
+            }
+            else
+            {
+                mail.Withdraw(message);
+                unread.Add(act);
+            }
+        }
+        if (over.Count == 0) return result;
         // One that was asked again since is another question, which still waits.
-        var answered = posts.Where(p => p.Post is not null && (p.Post.Answer is not null || p.Post.Pressed is not null)).Select(p => p.Post!).DistinctBy(p => p.Id).ToList();
-        if (!delivery.Surfaces.HandOn(asker, [.. acts.Select(e => e.EventId)], delivery.Posts, [.. answered.Select(p => p.Id)], carrier.To)) return false;
+        var answered = over.Where(p => p.Post is not null && (p.Post.Answer is not null || p.Post.Pressed is not null)).Select(p => p.Post!).DistinctBy(p => p.Id).ToList();
+        if (!delivery.Surfaces.HandOn(asker, [.. over.Select(o => o.Act.EventId)], delivery.Posts, [.. answered.Select(p => p.Id)], carrier.To)) return Result.NotNow;
         foreach (var reply in answered.Select(p => p.Answer?.MailId).OfType<string>()) mail.Withdraw(reply);
-        ServerLog.Log($"answer handoff: {acts.Count} answer(s) for {asker}, which has ended, went on to backlog item {carrier.To.ItemId}");
-        return true;
+        ServerLog.Log($"answer handoff: {over.Count} answer(s) for {asker}, which has ended, went on to backlog item {carrier.To.ItemId}");
+        return result;
     }
+
+    /// <summary>By the agent, or by whoever resumed its conversation.</summary>
+    private bool HasRead(string message, string agent) =>
+        mail.StateOf(message, agent) == ProcessMailboxes.Read || mail.Receipts(message)?.Any(r => r.State == ProcessMailboxes.Read) == true;
 
     private static CarriedAnswer Carried(string asker, Post post, SurfaceEvent act) => new(act.EventId, post.Id, asker, Quote(post, act));
 
@@ -212,6 +250,7 @@ internal sealed class AnswerHandoff(AnswerDelivery delivery, ProcessMailboxes ma
         }
         b.Append(AnswerDelivery.LabelOf(post, act.ActionId) is { } label ? $" \"{label}\" ({act.ActionId})" : $" {act.ActionId}");
         if (values is { } sent && sent.EnumerateObject().Any()) b.Append("\nWith: ").Append(sent.GetRawText());
+        if (act.Withheld is { Count: > 0 } masked) b.Append($"\nThe user also filled in {string.Join(", ", masked)}. Such a value is never saved, so it is lost: ask for it again if you need it.");
         return b.ToString();
     }
 

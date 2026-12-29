@@ -250,6 +250,7 @@ internal sealed partial class PostStore
     internal void Reload()
     {
         var changed = new List<Post>();
+        Answers.Recount();
         lock (_lock)
         {
             if (!_persistent || _table != "posts") return;
@@ -678,7 +679,7 @@ internal sealed partial class PostStore
         // A question in words that was read and still waits goes no sooner than what nobody has read, and neither does what is put off.
         int Rank(Post n) => n.ReadAt is null || Snoozed(n) || (n.ClearedAt is null && InboxRule.IsToAnswer(n) && InboxRule.IsOpen(n)) ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ErrandWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !AnswerWaits(n) && !ErrandWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
@@ -942,6 +943,10 @@ internal sealed partial class PostStore
         if (n.Answer is { Via: "mailbox" } reply) return reply.MailId is { } id && ReplyWaits(id);
         return Answers.OldestWaiting(asker, n.AnswerThread) is { } since && (n.Answer is not { } a || a.At >= since);
     }
+
+    /// <summary>Its answer is on disk for whoever takes it, and is quoted with it then: no bound takes it away.</summary>
+    private bool AnswerWaits(Post n) =>
+        n is { Handed: null, From.ProcessId: { } asker } && (n.Answer is not null || n.Pressed is not null) && Answers.OldestWaiting(asker, n.AnswerThread) is not null;
 
     /// <summary>Windows show an answer as waiting until it is taken: they are told that these were.</summary>
     private void AnnounceTaken(IReadOnlyList<(string Owner, string Surface)> threads)

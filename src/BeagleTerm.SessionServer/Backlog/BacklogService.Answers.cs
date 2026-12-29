@@ -32,8 +32,8 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>
-    /// The items that have some of these acts, by act; null: this server does not know its queue yet. Not one that had it only after its
-    /// agent had begun, if that has ended since: nobody knows whether it was told, so the item takes it once more.
+    /// The items that have some of these acts, by act; null: this server does not know its queue yet. With the agent of one that took it
+    /// only after that agent had begun, also when it has ended since.
     /// </summary>
     public IReadOnlyDictionary<string, AnswerCarrier>? CarriersOf(IReadOnlyCollection<string> acts)
     {
@@ -46,7 +46,6 @@ internal sealed partial class BacklogService
                 {
                     if (!acts.Contains(a.EventId)) continue;
                     var late = !item.IsWaiting && item.StartedAt is { } began && a.At > began;
-                    if (late && item.State != BacklogStates.Running) continue;
                     by[a.EventId] = new(new(item.Id, item.Title, Now), late ? item.ProcessId : null);
                 }
             return by;
@@ -63,10 +62,14 @@ internal sealed partial class BacklogService
         lock (_gate)
         {
             if (_queueIsOld || _unread || IsFrozen || !_store.IsPersistent) return null;
-            var item = given.ItemId is { } id && _store.Get(id) is { } own && !IsClosedThere(own) ? own
+            // Asked before posts recorded their item: the one its terminal was started for.
+            var id = given.ItemId ?? _store.List().LastOrDefault(i => i.ProcessId == given.Asker)?.Id;
+            var item = id is not null && _store.Get(id) is { } own && !IsClosedThere(own) ? own
                 : _store.List().LastOrDefault(i => i.Project == given.Project && !IsClosedThere(i) && i.UserAnswers?.Any(a => a.Asker == given.Asker) == true);
             if (item is not null)
             {
+                // Its task is being closed in its tracker just now, or its last agent may still be at work, which the user settles.
+                if (_completing.Contains(item.Id) || item.MayBeRunning) return null;
                 // Mid-start its agent may or may not get it; and one whose end this server has not heard of yet is about to be over.
                 if (item.State == BacklogStates.Starting || (item.State == BacklogStates.Running && (item.ProcessId is null || item.ProcessId == given.Asker))) return null;
                 var again = item.State is BacklogStates.Failed or BacklogStates.Finished ? BackAsNew(item) : item with { Move = EditedIn(item) };

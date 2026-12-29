@@ -70,7 +70,7 @@ internal sealed class UnheardAnswers
             using var db = _open();
             Run(db, null, "PRAGMA synchronous = FULL");
             using var tx = db.BeginTransaction();
-            var json = JsonSerializer.Serialize(e, PostStore.Json);
+            var json = JsonSerializer.Serialize(e with { HandsOn = true }, PostStore.Json);
             var bytes = Encoding.UTF8.GetByteCount(json);
             var pruned = new List<string>();
             if (!MakeRoom(db, tx, owner, bytes, isLive, pruned))

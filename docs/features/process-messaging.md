@@ -489,7 +489,8 @@ to the backlog (`AnswerHandoff`, called from the passes of `ConversationFollow`)
 - **To the asker's item.** A finished or failed one is in line again; one that waits keeps its place. Its task and its plan are not
   rewritten: the item carries the answer (`answers` in `backlog.list`), and its next agent is started with the question and the
   answer, word for word, after the task, and with the rule that an answer approves only what was asked. The planner reads it too.
-  When another agent is already at work on the item, that one is told in its mailbox.
+  When another agent is already at work on the item, that one is told in its mailbox. The answer counts as taken once it has read
+  that; if it ends first, the item is in line again with the answer.
 - **Or to a new item** in the question's project, titled `Answered: …`, when the asker ran no item, or that item was removed or its task is
   closed in its tracker. Further answers to the same asker join it.
 - **When.** An answer given after the asker ended goes on at once. One the asker was given while it ran, and had not heard, waits ten
@@ -502,7 +503,10 @@ to the backlog (`AnswerHandoff`, called from the passes of `ConversationFollow`)
   lists the answers nobody has taken yet (`untaken`): not read by the agent, not on an item.
 
 An item that carries an answer is not dropped when its source gives the task to somebody else (it fails, and says why), and it cannot be
-moved to another host. A dismissal is not handed on. Nor is an answer to a question whose terminal was in no project's folder: that one
+moved to another host. An item whose last agent may still be at work
+is left to the user, and takes the answer once they retry it. A dismissal is not handed on. Nor is an answer with a sketch or a
+recording, which came in pieces only the asking program can put together, or one that a daemon kept that did not hand on yet: both
+stay on the project's page and wait for a resume. Nor is an answer to a question whose terminal was in no project's folder: that one
 waits for a resume, as below. A question from a plain program ends with that program, and an answer with a masked value is refused once
 its asker is gone, because such a value is never saved.
 

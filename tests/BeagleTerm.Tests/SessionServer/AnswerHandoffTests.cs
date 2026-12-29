@@ -175,6 +175,118 @@ public sealed partial class ConversationFollowTests
         var told = Assert.Single(await ReadAllAsync(rig, "again"));
         Assert.Contains("Which way?", told);
         Assert.Contains("chose \"Yes\" (yes)", told);
+        await rig.PassAsync();
+        Assert.Equal(item, rig.Posts.Store.Get(post)!.Handed!.ItemId);
+
+        // It read it: its end does not start the item once more.
+        await rig.EndAsync(P("again"));
+        backlog.OnExited(P("again"), 0);
+        await rig.PassAsync();
+        Assert.Equal(BacklogStates.Finished, Assert.Single(backlog.List()).State);
+    }
+
+    /// <summary>Told is not read: when that agent ends without, the item takes the answer once more, and its mail is taken back.</summary>
+    [Fact]
+    public async Task Handoff_WhenTheAgentAtWorkEndsWithoutReadingIt_TheItemStartsWithIt()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one", "Which way?");
+        await EndWorkAsync(rig, backlog, "one");
+        backlog.Start = (i, _, _, _) => { _launched.Add(i); return Task.FromResult(BacklogStartResult.Started(P("again" + _launched.Count))); };
+        rig.Run(P("again2"), "again2", "claude");
+        backlog.Retry(item);
+        await backlog.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+        Assert.Null(rig.Posts.Store.Get(post)!.Handed);
+        Assert.True((await ShownAsync(rig, post)).GetProperty("untaken").GetBoolean());
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await rig.EndAsync(P("again2"));
+        backlog.OnExited(P("again2"), 0);
+        await rig.PassAsync();
+        var again = Assert.Single(backlog.List());
+        Assert.Equal(BacklogStates.Queued, again.State);
+        Assert.Single(again.UserAnswers!);
+        Assert.NotNull(rig.Posts.Store.Get(post)!.Handed);
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Contains("Which way?", _launched[^1].Prompt);
+    }
+
+    /// <summary>No conversation is known (Codex, a claude typed into a shell): nobody can resume it, and what it was answered goes on too.</summary>
+    [Fact]
+    public async Task Handoff_AnAgentWithNoKnownConversation_AnsweredBeforeItEnded()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        rig.Run(P("codex"), "codex", "codex");
+        var post = await AskAsync(rig, "codex");
+        Result(await AnswerAsync(rig, post));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await rig.EndAsync(P("codex"));
+        Assert.Empty(backlog.List());
+        _time.Advance(AnswerHandoff.ResumeWithin);
+        await rig.PassAsync();
+        Assert.Equal(post, Assert.Single(Assert.Single(backlog.List()).UserAnswers!).PostId);
+    }
+
+    /// <summary>Its last start is unsure: a second agent beside one that may be at work is the user's to allow.</summary>
+    [Fact]
+    public async Task Handoff_AnItemWhoseAgentMayStillBeAtWork_IsNotStartedByAnAnswer()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one");
+        await EndWorkAsync(rig, backlog, "one");
+        backlog.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Unsure("no answer from the host"));
+        backlog.Retry(item);
+        await backlog.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+        Assert.Equal((BacklogStates.Failed, true), (backlog.List()[0].State, backlog.List()[0].MayBeRunning));
+        Assert.True((await ShownAsync(rig, post)).GetProperty("untaken").GetBoolean());
+
+        Assert.Equal(BacklogService.Outcome.Done, backlog.Retry(item).Outcome);
+        await rig.PassAsync();
+        Assert.Single(Assert.Single(backlog.List()).UserAnswers!);
+    }
+
+    /// <summary>A sketch comes in pieces only the asking program can put together: that answer waits for a resume, whole.</summary>
+    [Fact]
+    public async Task Handoff_AnAnswerThatCameInPieces_StaysForAResume()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one");
+        await EndWorkAsync(rig, backlog, "one");
+        var thread = rig.Posts.Store.Get(post)!.AnswerThread;
+        Assert.Equal(AnswerDelivery.Result.Delivered, rig.Posts.Delivery.Deliver(P("one"), thread, "part", JsonSerializer.SerializeToElement(new { data = "aGk=" }), partial: true).Result);
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+        Assert.Null(Assert.Single(backlog.List()).UserAnswers);
+        Assert.True((await ShownAsync(rig, post)).GetProperty("untaken").GetBoolean());
+    }
+
+    /// <summary>What a daemon kept that handed nothing on may be long settled: no agent starts on it by itself.</summary>
+    [Fact]
+    public void Handoff_OnlyWhatWasSavedForIt()
+    {
+        var answers = new PostStore(Path.Combine(_dir, "older.db")).Answers;
+        Assert.Equal(UnheardAnswers.AddResult.Added, answers.Add("p", new("e-1", "s", "action", "yes", null, DateTime.UtcNow), _ => true));
+        Assert.True(Assert.Single(answers.Read("p")!).HandsOn);
+        Assert.False(JsonSerializer.Deserialize<BeagleTerm.SessionServer.Surfaces.SurfaceEvent>("""{"eventId":"e-0","surfaceId":"s","type":"action","at":"2026-12-01T00:00:00Z"}""", PostStore.Json)!.HandsOn);
+    }
+
+    [Fact]
+    public async Task Handoff_AMaskedValueThatWasNotSaved_IsNamed()
+    {
+        var (rig, _) = HandoffDaemon();
+        rig.Run(P("codex"), "codex", "codex");
+        var post = rig.Posts.Store.Get(await AskAsync(rig, "codex"))!;
+        var act = new BeagleTerm.SessionServer.Surfaces.SurfaceEvent("e-1", "s", "action", "submit", JsonSerializer.SerializeToElement(new { password = (string?)null }), DateTime.UtcNow, Withheld: ["password"]);
+        Assert.Contains("The user also filled in password. Such a value is never saved", AnswerHandoff.Quote(post, act));
     }
 
     /// <summary>The next daemon finds the act on the item and the post not marked: it finishes that, and nothing is there twice.</summary>

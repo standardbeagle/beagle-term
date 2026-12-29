@@ -142,7 +142,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             || asked?.Surface is not { } s || (asked.Title == r.Title && s.Shows(Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions))));
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
-            if (partial) return Posts.Answers.Add(ownerId, e, IsLive);
+            if (partial) return Posts.Answers.Add(ownerId, e with { Partial = true }, IsLive);
             // The post that is answered, when it is named: another one may stand in the same thread. Read before the
             // surface is compared: its post follows a redraw, so one that is redrawn from here on is no longer this post when it is saved.
             var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);

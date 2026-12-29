@@ -31,13 +31,16 @@ internal sealed partial class PostRpcHandler
             CarriersOf = carriersOf,
             Carry = carry,
             // Into the mailbox, which never waits; signed as the user's words, so they are kept when that agent ends too.
-            Tell = (pid, id, text) => messages.SendFromDaemonAsync(pid, ReplySenderName, text, typed: false, CancellationToken.None, id).GetAwaiter().GetResult().Delivered,
+            Tell = (pid, id, text) => messages.SendFromDaemonAsync(pid, ReplySenderName, text, typed: false, CancellationToken.None, id).GetAwaiter().GetResult(),
         };
         Store.HandsOn = handoff.Takes;
         Store.ReplyWaits = messages.Mailboxes.Holds;
-        messages.Mailboxes.RepliesRead = Store.RepliesRead;
+        messages.Mailboxes.RepliesRead = ids =>
+        {
+            Store.RepliesRead(ids);
+            if (ids.Any(i => i.StartsWith(AnswerHandoff.TellPrefix, StringComparison.Ordinal))) follow.Schedule();
+        };
         follow.Handoff = handoff;
-        follow.Schedule();
     }
 
     /// <summary>The name a reply in the poster's mailbox is signed with.</summary>

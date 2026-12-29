@@ -218,18 +218,18 @@ internal sealed partial class ConversationFollow : IDisposable
 
     /// <summary>
     /// A process has ended, before what it asked is closed: an agent whose conversation nobody ever told of leaves its open
-    /// questions too, under a name of their own. No process can resume that, but the user can still answer, and the answer is
+    /// questions too, and what it was answered and had not heard, under a name of their own. No process can resume that, but the user can still answer, and the answer is
     /// kept as long as any other (<see cref="MaxAge"/>).
     /// </summary>
     internal void KeepAsked(string processId)
     {
         NoteEnd(processId);
         if (_rows.Get(processId) is not null || IsLive(processId)) return;
-        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && PostStore.StillWaits(p)
+        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && (PostStore.StillWaits(p) || (Handoff is not null && _posts.Untaken(p)))
             && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
         if (asked.Count == 0) return;
         if (!_rows.TakeUnknown(processId, asked[0].From.Name, asked[0].Cwd, Now)) return;
-        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
+        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} question(s) that are open, or whose answer it had not heard, are kept");
         Schedule();
     }
 
@@ -593,6 +593,8 @@ internal sealed partial class ConversationFollow : IDisposable
 
     private void LookAgain(TimeSpan after)
     {
+        // Below nothing is "never" to a timer.
+        if (after < TimeSpan.FromMilliseconds(50)) after = TimeSpan.FromMilliseconds(50);
         var at = Now + after;
         // The earliest counts: a pass looks at everything, and asks again for what is still to come.
         if (_again is not null && _lookAt > Now && _lookAt <= at) return;

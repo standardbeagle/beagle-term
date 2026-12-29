@@ -152,6 +152,15 @@ internal sealed record SurfaceEvent(
 {
     /// <summary>The masked fields among <see cref="Values"/>, which hold their values: this daemon's memory is the only place they are.</summary>
     public IReadOnlyList<string>? Masked { get; init; }
+
+    /// <summary>A piece of an answer (an interview's upload), which completes nothing by itself.</summary>
+    public bool Partial { get; init; }
+
+    /// <summary>
+    /// Saved by a daemon that hands on what nobody hears (<see cref="Posts.AnswerHandoff"/>). What an older one kept may be long settled:
+    /// it waits for a resume, as the user was told then.
+    /// </summary>
+    public bool HandsOn { get; init; }
 }
 
 /// <summary>A heard act kept for its masked value only, and since when (<see cref="SurfaceStore.ReadInMailbox"/>).</summary>
