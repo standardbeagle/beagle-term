@@ -665,7 +665,7 @@ internal sealed partial class BacklogService
         if (IsFrozen) return;
         // Its agent, or somebody after it, may have gone on while this was read.
         var after = Touch(id, i => i.Landing == item.Landing && i.State == item.State && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
-            && (!i.IsActive || _slots.GetValueOrDefault(id) is { } now && now.Since == rest!.Since && RestsLongEnough(now)) ? i with { Landing = BacklogLanding.Landed, Worked = i.Worked || worked } : i);
+            && (!i.IsActive || KnownSlot(i) is { } now && now.Since == rest!.Since && RestsLongEnough(now)) ? i with { Landing = BacklogLanding.Landed, Worked = i.Worked || worked } : i);
         if (after is { IsFreed: true }) ServerLog.Log($"backlog: all of {id}'s work is on main and its agent rests; its files are free until it goes on");
         Settle();
     }

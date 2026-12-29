@@ -88,8 +88,6 @@ internal sealed partial class BacklogService : IDisposable
     private bool _blockedUntold;
     /// <summary>The <see cref="BacklogStore.SaveError"/> subscribers were last told of.</summary>
     private string? _toldSaveError;
-    /// <summary>Running items whose agent is not working, by item id; read at each tick (<see cref="RefreshSlots"/>).</summary>
-    private readonly Dictionary<string, BacklogSlot> _slots = new(StringComparer.Ordinal);
     /// <summary>
     /// How long each running item's agent has waited for the user, and since when it does now. Only of items this daemon
     /// started: of one handed over, the wait before that is not known.
@@ -2020,7 +2018,7 @@ internal sealed partial class BacklogService : IDisposable
     /// record each time, so a daemon that takes over knows it too, and it ends with the record. Under <c>_gate</c>.
     /// </summary>
     private BacklogSlot? SlotFor(BacklogItem item) =>
-        _slots.GetValueOrDefault(item.Id) is { } slot
+        KnownSlot(item) is { } slot
             ? item.IsFreed && slot.Kind == BacklogSlotKind.Unsure ? slot with { Free = true } : slot
             : null;
 
@@ -2028,8 +2026,17 @@ internal sealed partial class BacklogService : IDisposable
     private bool HoldsSlot(BacklogItem i) =>
         i.IsActive && !(i.State == BacklogStates.Running && SlotFor(i) is { Free: true });
 
+    /// <summary>
+    /// Running items whose terminal is not here: it may still be handed over, or be taken over late after a crash. Nothing is known of their
+    /// agents until then, so they hold their slots; what was kept of their rest is left as it is, for the look that finds the terminal.
+    /// </summary>
+    private readonly HashSet<string> _away = new(StringComparer.Ordinal);
+
+    /// <summary>The slot of an agent known to rest; null: it works, or nothing is known of it. Under <c>_gate</c>.</summary>
+    private BacklogSlot? KnownSlot(BacklogItem item) => _away.Contains(item.Id) ? null : _store.RestOf(item)?.Slot;
+
     private bool IsFinishedWaiting(BacklogItem i) =>
-        i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
+        i.State == BacklogStates.Running && KnownSlot(i) is { Finished: true };
 
     /// <summary>Reads every running item's agent, and the chats' threads, and moves the slots on.</summary>
     private void RefreshSlots()
@@ -2067,30 +2074,37 @@ internal sealed partial class BacklogService : IDisposable
 
     private void ReadSlotsInto(List<BacklogItem> wentOn, List<BacklogItem> done)
     {
-        var read = new Dictionary<string, BacklogAgentFacts?>(StringComparer.Ordinal);
+        var read = new Dictionary<string, (BacklogItem Item, BacklogAgentFacts? Facts)>(StringComparer.Ordinal);
         foreach (var i in _store.List())
         {
             if (i.State != BacklogStates.Running || i.ProcessId is not { } pid) continue;
-            try { read[i.Id] = FactsOf(pid); }
+            try { read[i.Id] = (i, FactsOf(pid)); }
             catch (Exception ex)
             {
                 // Unread is not idle: it goes on holding its slot.
-                read[i.Id] = null;
+                read[i.Id] = (i, null);
                 ServerLog.Log($"backlog: reading {i.Id}'s agent failed ({ex.GetType().Name})");
             }
         }
         lock (_gate)
         {
             var now = Now;
-            foreach (var gone in _slots.Keys.Where(id => !read.ContainsKey(id)).ToList()) _slots.Remove(gone);
+            var resting = new List<RestingAgent>();
+            _away.Clear();
             foreach (var gone in _saidBefore.Keys.Where(id => !read.ContainsKey(id)).ToList()) _saidBefore.Remove(gone);
             foreach (var gone in _asked.Keys.Where(id => !read.ContainsKey(id)).ToList()) _asked.Remove(gone);
-            foreach (var (id, facts) in read)
+            foreach (var (id, (seen, facts)) in read)
             {
-                var was = _slots.GetValueOrDefault(id);
+                var kept = _store.RestOf(seen);
+                if (kept is not null && facts is null && !IsLive(seen.ProcessId!))
+                {
+                    _away.Add(id);
+                    resting.Add(kept);
+                    continue;
+                }
+                var was = kept?.Slot;
                 var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
-                if (slot is null) _slots.Remove(id);
-                else _slots[id] = slot;
+                if (slot is not null) resting.Add(new RestingAgent(id, seen.ProcessId!, seen.DaemonInstanceId, slot));
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
                     if (freed.LandingSaid is not null) _saidBefore[id] = freed;
@@ -2108,7 +2122,7 @@ internal sealed partial class BacklogService : IDisposable
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
                 {
-                    // A daemon that took over a finished agent's terminal waits out the grace again; the agent did not work then.
+                    // The look that sees it may come long after the grace (a restart in between); the agent did not work then.
                     var free = slot.Since + IdleGrace;
                     if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free");
@@ -2118,6 +2132,8 @@ internal sealed partial class BacklogService : IDisposable
                 else if (slot is not { Free: true } && was is { Free: true })
                     ServerLog.Log($"backlog: {id}'s agent {(slot is null ? "went on" : "needs its slot")}; it holds a slot again");
             }
+            // After what became of the items: cut short in between, the next daemon sees the same change again.
+            _store.SetSlots(resting);
             _slotsReadAt = now;
         }
     }

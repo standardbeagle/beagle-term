@@ -43,6 +43,8 @@ internal sealed class BacklogStore
     private Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
     /// <summary>Oldest first, at most <see cref="MaxRuns"/>.</summary>
     private List<BacklogRun> _runs = [];
+    /// <summary>The running items whose agent rests, by item id: what the last look at the agents saw.</summary>
+    private Dictionary<string, RestingAgent> _slots = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
     /// <summary>There was a file at some time: when it is missing later, that says nothing about what was in it.</summary>
@@ -59,6 +61,7 @@ internal sealed class BacklogStore
     /// <summary>What the file does not have yet: ids put or removed since the last write that worked.</summary>
     private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unsavedSlots = new(StringComparer.Ordinal);
     private readonly HashSet<(string ItemId, DateTime StartedAt)> _unsavedRuns = [];
     private bool _unsavedPause;
     private PlanSettings _plans = PlanSettings.Default;
@@ -87,7 +90,7 @@ internal sealed class BacklogStore
         {
             Prepare();
             using var db = Open();
-            (_items, _sources, _runs, _pause) = ReadAll(db);
+            (_items, _sources, _slots, _runs, _pause) = ReadAll(db);
             _known = MarksOf(_items);
             _plans = ReadPlans(db);
             _persistent = true;
@@ -124,6 +127,8 @@ internal sealed class BacklogStore
             Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
             // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
             Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
+            // The slots of agents at rest (DESIGN.md §5.2), for the next daemon. An older build leaves them alone: no version move.
+            Exec(db, "CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY, slot_json TEXT NOT NULL)");
             // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
             Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
@@ -163,11 +168,16 @@ internal sealed class BacklogStore
         }
     }
 
-    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db) =>
-        (ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id),
-         ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
-         ReadRuns(db),
-         ReadPause(db));
+    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, Dictionary<string, RestingAgent> Slots, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db)
+    {
+        var items = ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id);
+        return (items,
+            ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
+            ReadRows<RestingAgent>(db, "SELECT slot_json FROM slots", s =>
+                s is { ItemId: { } id, Slot: not null } && items.TryGetValue(id, out var item) && item.ProcessId == s.ProcessId && item.DaemonInstanceId == s.Daemon ? id : ""),
+            ReadRuns(db),
+            ReadPause(db));
+    }
 
     /// <summary>The newest <see cref="MaxRuns"/>, oldest first, as they are added.</summary>
     private static List<BacklogRun> ReadRuns(SqliteConnection db)
@@ -220,6 +230,7 @@ internal sealed class BacklogStore
             {
                 _unsavedItems.Clear();
                 _unsavedSources.Clear();
+                _unsavedSlots.Clear();
                 _unsavedRuns.Clear();
                 _unsavedPause = _unsavedPlans = false;
             }
@@ -231,14 +242,15 @@ internal sealed class BacklogStore
                 if ((!_persistent || !isThere) && Prepare() && keepUnsaved) MarkAllUnsaved();
                 using var db = Open();
                 EnsureReadable(db);
-                var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
-                (_items, _sources, _runs, _pause) = ReadAll(db);
+                var (before, sources, slots, runs, pause) = (_items, _sources, _slots, _runs, _pause);
+                (_items, _sources, _slots, _runs, _pause) = ReadAll(db);
                 _known = MarksOf(_items);
                 if (!_unsavedPlans) _plans = ReadPlans(db);
                 _persistent = true;
                 Saved();
                 Keep(_unsavedItems, before, _items);
                 Keep(_unsavedSources, sources, _sources);
+                Keep(_unsavedSlots, slots, _slots);
                 foreach (var run in runs.Where(r => _unsavedRuns.Contains(KeyOf(r)))) KeepRun(run);
                 if (_unsavedPause) _pause = pause;
                 if (HasUnsaved) Save();
@@ -283,6 +295,7 @@ internal sealed class BacklogStore
     {
         _unsavedItems.UnionWith(_items.Keys);
         _unsavedSources.UnionWith(_sources.Keys);
+        _unsavedSlots.UnionWith(_slots.Keys);
         _unsavedRuns.UnionWith(_runs.Select(KeyOf));
         _unsavedPause = _unsavedPlans = true;
     }
@@ -316,6 +329,7 @@ internal sealed class BacklogStore
                 if (_items.TryGetValue(id, out var item)) NoteOwnRun(item);
             _unsavedItems.Clear();
             _unsavedSources.Clear();
+            _unsavedSlots.Clear();
             _unsavedRuns.Clear();
             _unsavedPause = _unsavedPlans = false;
         }
@@ -486,7 +500,7 @@ internal sealed class BacklogStore
     /// <summary>For a backlog whose file could not be opened. How long runs took is not asked: a few measures never stop an upgrade.</summary>
     private bool NothingToLose => _items.Count == 0 && _sources.Count == 0 && !_pause.Global && _pause.Projects.Count == 0;
 
-    private bool HasUnsaved => _unsavedPause || _unsavedPlans || _unsavedItems.Count + _unsavedSources.Count + _unsavedRuns.Count > 0;
+    private bool HasUnsaved => _unsavedPause || _unsavedPlans || _unsavedItems.Count + _unsavedSources.Count + _unsavedSlots.Count + _unsavedRuns.Count > 0;
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
@@ -577,6 +591,27 @@ internal sealed class BacklogStore
             _unsavedItems.Add(id);
             SaveUnlessFailing();
             return true;
+        }
+    }
+
+    /// <summary>The slot of the agent that runs the item now, as last seen by this daemon or the one before it; null: it works, or is not known.</summary>
+    public RestingAgent? RestOf(BacklogItem item)
+    {
+        lock (_lock) return _slots.TryGetValue(item.Id, out var rest) && rest.ProcessId == item.ProcessId ? rest : null;
+    }
+
+    /// <summary>What a look at the agents saw: every one that rests. Only what differs is written, so a look that saw nothing new writes nothing.</summary>
+    public void SetSlots(IReadOnlyCollection<RestingAgent> resting)
+    {
+        lock (_lock)
+        {
+            var now = resting.ToDictionary(r => r.ItemId, StringComparer.Ordinal);
+            var changed = now.Values.Where(r => _slots.GetValueOrDefault(r.ItemId) != r).Select(r => r.ItemId)
+                .Concat(_slots.Keys.Where(id => !now.ContainsKey(id))).ToList();
+            _slots = now;
+            if (changed.Count == 0 || _anothers) return;
+            _unsavedSlots.UnionWith(changed);
+            SaveUnlessFailing();
         }
     }
 
@@ -745,6 +780,7 @@ internal sealed class BacklogStore
             }
             _unsavedItems.Clear();
             _unsavedSources.Clear();
+            _unsavedSlots.Clear();
             _unsavedRuns.Clear();
             _unsavedPause = _unsavedPlans = false;
             Saved();
@@ -796,6 +832,7 @@ internal sealed class BacklogStore
         {
             foreach (var id in _unsavedItems) written[id] = SaveItem(db, id, _items.GetValueOrDefault(id));
             foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
+            foreach (var id in _unsavedSlots) SaveRow(db, "slots", "slot_json", id, _slots.GetValueOrDefault(id));
             SaveRuns(db);
             if (_unsavedPause)
             {

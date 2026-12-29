@@ -44,7 +44,6 @@ internal static class ClaudeWorktreeTrust
     {
         try
         {
-            if (!File.Exists(configFile)) return false;
             var held = await LockAsync(configFile + ".lock", waitAtMost ?? WaitAtMost, ct).ConfigureAwait(false);
             if (held is null)
             {
@@ -53,6 +52,8 @@ internal static class ClaudeWorktreeTrust
             }
             using (held)
             {
+                // Only now: while another writer replaces it, the file can be gone for a moment (Windows).
+                if (!File.Exists(configFile)) return false;
                 if (new FileInfo(configFile).Length > MaxBytes) return false;
                 if (JsonNode.Parse(SharedFile.ReadAllText(configFile)) is not JsonObject config) return false;
                 if (config["projects"] is not JsonObject projects)
@@ -89,11 +90,20 @@ internal static class ClaudeWorktreeTrust
         while (true)
         {
             if (TryMakeFolder(path)) return new HeldLock(path);
-            // Its holder touches it every few seconds while it lives.
-            if (Directory.Exists(path) && DateTime.UtcNow - Directory.GetLastWriteTimeUtc(path) > StaleAfter) Remove(path);
+            if (IsLeftBehind(path)) Remove(path);
             if (waited.Elapsed >= waitAtMost) return null;
             await Task.Delay(LookAgain, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Its holder touches it every few seconds while it lives. Looked at once: one that is gone has the time 1601, and taken for
+    /// an old one, the lock the next writer has just made would be removed.
+    /// </summary>
+    internal static bool IsLeftBehind(string path)
+    {
+        var touched = Directory.GetLastWriteTimeUtc(path);
+        return touched.Year > 1601 && DateTime.UtcNow - touched > StaleAfter;
     }
 
     private sealed class HeldLock(string path) : IDisposable

@@ -21,12 +21,16 @@
 // `jobComesHere` leave `next` alone); the agent's terminal is live throughout (the driver faults otherwise).
 // An agent that never says how its turn ended keeps its slot until all it did is on main or was given up (`landed`): nothing of the
 // item is left to do then. Should it go on after all, or its folder change, it counts again. How that is read from git: checked/backlog-ready.kdl.
+// The session server restarts, or a newer one takes over, at any moment (`restart`): the agents go on in their terminals, and who held a
+// slot holds it, and who did not does not. The daemon after it goes by what this one kept: the slots in backlog.db, and with each terminal
+// what its processes had used. An agent whose terminal ends with the server is not in this model: its item is over.
 // Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
 // A finished agent's session is closed by the daemon once nothing of it is left, and never before its slot is free (`closes`): what that takes
 // is its own model, backlog-close. Its item is over then, and the slot stays free.
 // The unprotected variant frees the slot of any idle agent: statewalk check finds
 // stopBehind, minutesPassFree. `helper-loses-slot` takes a wait with a helper at work for a wait alone: stopWithHelper. `returning-held-back`
-// lets an agent go on only when its old place is still free: stopWaiting, runEndsNoPlace.
+// lets an agent go on only when its old place is still free: stopWaiting, runEndsNoPlace. `restart-starts-the-grace-afresh` keeps
+// nothing over a restart: stopWaiting, restart.
 model "backlog-slot"
 fixture "backlog-one-slot"
 
@@ -173,6 +177,11 @@ machine "Slot" {
         clock by="PT5M"
         requires "turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds or turn is HelperWorks" bound=#true
     }
+    action "restart" environment=#true description="another session server takes over the terminals, and goes on from what this one kept" {
+        move from="Held" to="Held"
+        move from="Free" to="Free"
+        roles "agent"
+    }
 }
 
 machine "Run" {
@@ -253,4 +262,8 @@ variant "returning-held-back" expect="a-returning-agent-goes-on" description="an
             effect instance="run" from="Goes" to="None"
         }
     }
+}
+
+variant "restart-starts-the-grace-afresh" expect="an-agent-that-only-waits-holds-no-slot" description="a session server that takes over has seen nobody rest, so everyone holds a slot until its grace is over again" {
+    change "Slot.restart" "move" from="Free" to="Held"
 }

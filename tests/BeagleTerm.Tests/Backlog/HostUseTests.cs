@@ -69,6 +69,34 @@ public sealed class HostUseTests
     }
 
     [Fact]
+    public void The_next_daemon_goes_on_from_the_last_look()
+    {
+        _use.QuietSince("p", [1], _now);
+        Look(0.004);
+        var next = new HostUse { CpuOverride = _ => _cpu };
+        next.TakeOver("p", _use.Hand("p"));
+        _now = _now.AddSeconds(5);
+        Assert.Equal(T0, next.QuietSince("p", [1], _now));
+        _now = _now.AddSeconds(30);
+        _cpu += TimeSpan.FromSeconds(20); // it worked while they changed over
+        Assert.Null(next.QuietSince("p", [1], _now));
+        Assert.Null(next.Hand("q"));
+    }
+
+    /// <summary>A crash leaves the last note: its look must not be so old that hours of next to nothing read as work.</summary>
+    [Fact]
+    public void A_look_is_a_reason_for_a_crash_note_only_once_the_noted_one_is_old()
+    {
+        BeagleTerm.SessionServer.LiveUpgrade.HandedRest Noted(double minutes, double cpu, bool quiet = true) =>
+            new BeagleTerm.SessionServer.LiveUpgrade.HandedRest(new(TimeSpan.FromSeconds(cpu), T0.AddMinutes(minutes), quiet ? T0 : null), null).ForNoteFacts();
+        var age = BeagleTerm.SessionServer.LiveUpgrade.HandedRest.NoteAge.TotalMinutes;
+        var start = (age - T0.TimeOfDay.TotalMinutes % age) % age; // where a new one begins
+        Assert.Equal(Noted(start, 1), Noted(start + age - 1, 2));
+        Assert.NotEqual(Noted(start, 1), Noted(start + age, 2));
+        Assert.NotEqual(Noted(start, 1), Noted(start, 1, quiet: false));
+    }
+
+    [Fact]
     public void The_cpu_of_several_trees_counts_each_process_once_with_its_ended_children()
     {
         var host = new ProcessTreeProbe.HostSnapshot

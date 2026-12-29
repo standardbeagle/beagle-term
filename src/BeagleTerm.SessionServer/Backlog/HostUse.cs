@@ -24,7 +24,10 @@ internal sealed class HostUse
     internal static readonly TimeSpan MostLost = TimeSpan.FromSeconds(0.5);
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, (TimeSpan Cpu, DateTime At, DateTime? QuietSince)> _looks = new(StringComparer.Ordinal);
+    /// <summary>What was used by the last look, and since when it is quiet. The next daemon's first look is measured from it (<see cref="Hand"/>).</summary>
+    internal sealed record Look(TimeSpan Cpu, DateTime At, DateTime? QuietSince);
+
+    private readonly Dictionary<string, Look> _looks = new(StringComparer.Ordinal);
     private (ProcessTreeProbe.HostSnapshot? Host, DateTime At)? _snapshot;
 
     /// <summary>Test seam: the CPU the trees under these processes have used so far.</summary>
@@ -43,23 +46,36 @@ internal sealed class HostUse
     {
         lock (_gate)
         {
-            var seen = _looks.TryGetValue(id, out var last);
+            var last = _looks.GetValueOrDefault(id);
             // Two askers read the clock before they come here: the later one may have looked first.
-            if (seen && now < last.At && last.At - now < LookEvery) return last.QuietSince;
-            var known = seen && now >= last.At;
-            if (known && now - last.At < LookEvery) return last.QuietSince;
+            if (last is not null && now < last.At && last.At - now < LookEvery) return last.QuietSince;
+            // From here on: the look this one is measured from.
+            if (last is not null && now < last.At) last = null;
+            if (last is not null && now - last.At < LookEvery) return last.QuietSince;
             if (usedSoFar() is not { } cpu)
             {
                 _looks.Remove(id);
                 return null;
             }
-            var gap = now - last.At;
-            var used = cpu - last.Cpu;
-            var quiet = known && used >= -MostLost && used < (gap < LongestGap ? gap : LongestGap) * QuietShare;
-            DateTime? since = quiet ? last.QuietSince ?? last.At : null;
-            _looks[id] = (cpu, now, since);
+            DateTime? since = last is not null && IsQuiet(cpu - last.Cpu, now - last.At) ? last.QuietSince ?? last.At : null;
+            _looks[id] = new Look(cpu, now, since);
             return since;
         }
+
+        static bool IsQuiet(TimeSpan used, TimeSpan gap) => used >= -MostLost && used < (gap < LongestGap ? gap : LongestGap) * QuietShare;
+    }
+
+    /// <summary>The last look at this agent, for the daemon that takes its terminal over; null when there was none.</summary>
+    internal Look? Hand(string id)
+    {
+        lock (_gate) return _looks.GetValueOrDefault(id);
+    }
+
+    /// <summary>The other side of <see cref="Hand"/>: the processes are the same ones, so what they had used still counts.</summary>
+    internal void TakeOver(string id, Look? look)
+    {
+        if (look is null) return;
+        lock (_gate) _looks[id] = look;
     }
 
     /// <summary>The agent works, or has nothing running: its next rest is measured from its own beginning.</summary>
