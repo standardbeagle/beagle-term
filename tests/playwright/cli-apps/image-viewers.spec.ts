@@ -3,17 +3,12 @@ import { knownGap, test } from './terminal';
 import { needs } from './programs';
 import { ITERM_IMAGE, KITTY_GRAPHICS, SIXEL } from './protocols';
 
-type Viewer = {
-  name: string; program: string; command: string; starts: string | RegExp; how: 'image' | 'cells';
-  /** Why the picture is not whole again after a reattach, where that is so. */
-  reattachGap?: string;
-};
+type Viewer = { name: string; program: string; command: string; starts: string | RegExp; how: 'image' | 'cells' };
 
 /** Programs that print a picture and end. */
 const VIEWERS: Viewer[] = [
   { name: 'chafa, its own choice', program: 'chafa', command: 'chafa --size 40x15 picture.png', starts: SIXEL, how: 'image' },
-  { name: 'chafa, block characters', program: 'chafa', command: 'chafa -f symbols --symbols block --size 40x15 picture.png', starts: '\x1b[', how: 'cells',
-    reattachGap: 'a reattach loses the background colour of blanks at the end of a row' },
+  { name: 'chafa, block characters', program: 'chafa', command: 'chafa -f symbols --symbols block --size 40x15 picture.png', starts: '\x1b[', how: 'cells' },
   { name: 'timg, its own choice', program: 'timg', command: 'timg -g 40x15 picture.png', starts: SIXEL, how: 'image' },
   { name: 'timg, iTerm2 images', program: 'timg', command: 'timg -pi -g 40x15 picture.png', starts: ITERM_IMAGE, how: 'image' },
   { name: 'viu, its own choice', program: 'viu', command: 'viu -w 40 picture.png', starts: SIXEL, how: 'image' },
@@ -21,7 +16,7 @@ const VIEWERS: Viewer[] = [
   { name: 'viu, block characters', program: 'viu', command: 'viu -b -w 40 picture.png', starts: '\x1b[', how: 'cells' },
 ];
 
-for (const { name, program, command, starts, how, reattachGap } of VIEWERS) {
+for (const { name, program, command, starts, how } of VIEWERS) {
   test(`${name}: the picture shows, and is there again after a reattach`, async ({ terminal }) => {
     needs(program);
     terminal.picture();
@@ -32,8 +27,7 @@ for (const { name, program, command, starts, how, reattachGap } of VIEWERS) {
     await terminal.shows('text-after');
     await terminal.reattach();
     await terminal.shows('text-after');
-    if (reattachGap) await knownGap(reattachGap, () => terminal.showsPicture(how, 5_000));
-    else await terminal.showsPicture(how);
+    await terminal.showsPicture(how);
   });
 }
 
