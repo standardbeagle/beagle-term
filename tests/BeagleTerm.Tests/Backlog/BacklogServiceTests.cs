@@ -1520,6 +1520,37 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal("kept: uncommitted changes", s.Store.Get(second.Id)!.WorktreeState);
     }
 
+    /// <summary>Git was busy, or slow for a moment: that says nothing of the worktree, and it stayed for ever.</summary>
+    [Fact]
+    public async Task A_worktree_git_gave_no_answer_about_is_looked_at_again_a_few_times()
+    {
+        var worktrees = new FakeWorktrees(_root) { CleanupState = GitBacklogWorktrees.BranchUnread };
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        async Task Tick() { await s.TickAsync(CancellationToken.None); await s.CleanupsSettled(); }
+        async Task Later() { _time.Advance(TimeSpan.FromMinutes(6)); await Tick(); }
+
+        s.OnExited("p-" + item.Id, 0);
+        await s.CleanupsSettled();
+        Assert.Equal(GitBacklogWorktrees.BranchUnread, s.Store.Get(item.Id)!.WorktreeState);
+        // Not all at once: what keeps git busy lasts longer than a few ticks.
+        for (var i = 0; i < 10; i++) await Tick();
+        Assert.Single(worktrees.CleanedUp);
+        for (var i = 0; i < 10; i++) await Later();
+        Assert.Equal(5, worktrees.CleanedUp.Count);
+
+        var again = Add(s, "a");
+        await Tick();
+        s.OnExited("p-" + again.Id, 0);
+        await s.CleanupsSettled();
+        worktrees.CleanupState = "removed";
+        await Later();
+        Assert.Equal("removed", s.Store.Get(again.Id)!.WorktreeState);
+    }
+
     [Fact]
     public async Task A_worktree_made_for_a_start_that_failed_is_cleaned_up()
     {

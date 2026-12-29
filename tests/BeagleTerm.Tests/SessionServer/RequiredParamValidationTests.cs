@@ -71,16 +71,6 @@ public class RequiredParamValidationTests : IAsyncLifetime
         Assert.True(result.GetProperty("success").GetBoolean());
     }
 
-    // ---- AiRpcHandler: ai.create missing sessionId ----
-
-    [Fact]
-    public async Task AiCreate_MissingSessionId_ReturnsInvalidParams()
-    {
-        var response = await SendRequestAsync("ai.create", new { command = "claude" });
-
-        AssertInvalidParams(response, "sessionId");
-    }
-
     // ---- LegacyCopilotTranscripts: copilot.transcript missing sessionId ----
 
     [Fact]

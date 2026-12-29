@@ -1822,30 +1822,6 @@ internal sealed partial class SessionManagerInstance : IDisposable
     }
 
     /// <summary>
-    /// Transitions this session manager to a new state.
-    /// Returns false if the transition is not valid.
-    /// </summary>
-    public bool TryTransitionState(SessionManagerState newState)
-    {
-        lock (_ownerLock)
-        {
-            var valid = (State, newState) switch
-            {
-                (SessionManagerState.Connected, SessionManagerState.Disconnected) => true,
-                (SessionManagerState.Disconnected, SessionManagerState.Reconnecting) => true,
-                (SessionManagerState.Reconnecting, SessionManagerState.Connected) => true,
-                (SessionManagerState.Reconnecting, SessionManagerState.Failed) => true,
-                (SessionManagerState.Disconnected, SessionManagerState.Failed) => true,
-                _ => false
-            };
-
-            if (!valid) return false;
-            State = newState;
-            return true;
-        }
-    }
-
-    /// <summary>
     /// Returns reconciliation info: processes categorized as alive, exited, or lost.
     /// Alive = Running or Backgrounded; Exited = Exited with known exit code.
     /// Lost processes have no representation here (they would be missing entirely after a server restart).

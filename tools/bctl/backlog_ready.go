@@ -33,6 +33,10 @@ const backlogReadyUsage = `
                                     needs its files again. --given-up: it ends without solving its task.
                                     Say that at any time, also while it runs: its terminal goes on, its
                                     files are free once its turn is over, and its task is not marked done
+  bctl backlog stay-open ID MINUTES
+                                    A finished item's terminal closes by itself once its work is on
+                                    main and nothing is open. Keep it open for so long (at most 1440
+                                    minutes) or until its next turn; 0 takes that back
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. With --project also the
@@ -353,6 +357,24 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		return r.item(raw, "its files are free"), true
 
+	case "stay-open":
+		var minutes int
+		var err error
+		if len(flags) == 2 {
+			minutes, err = strconv.Atoi(flags[1])
+		}
+		if len(flags) != 2 || strings.HasPrefix(flags[0], "-") || err != nil || minutes < 0 {
+			return r.fail("usage: bctl backlog stay-open ID MINUTES"), true
+		}
+		raw, code := r.call("backlog.stayOpen", map[string]any{"id": flags[0], "minutes": minutes})
+		if code != 0 {
+			return code, true
+		}
+		if minutes == 0 {
+			return r.item(raw, "closes by itself again once nothing needs it"), true
+		}
+		return r.item(raw, fmt.Sprintf("its terminal stays open for %d minutes, or until its next turn", minutes)), true
+
 	case "plans":
 		project, rest := takeStringFlag(flags, "--project")
 		on, off := hasFlag(rest, "--on"), hasFlag(rest, "--off")
@@ -535,6 +557,22 @@ func backlogReadyMCPTools() []mcpTool {
 					landed = v
 				}
 				return backlogCall(s, a, "backlog.finish", map[string]any{"id": one, "landed": landed})
+			},
+		},
+		{
+			Name:        "backlog_stay_open",
+			Description: "Keep an item's terminal open when its agent is finished. Without it the terminal closes by itself once the work is on main and nothing is open. For your own item say it before your turn ends, when something is still to come that the host can't see. It ends with the time or the next turn.",
+			InputSchema: schema(map[string]map[string]any{"id": id, "minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "For how long; 0 takes it back."}}, "id", "minutes"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				minutes := int(numArg(a, "minutes", -1))
+				if minutes < 0 {
+					return "", errors.New("minutes is required: 1 to 1440, or 0 to take it back")
+				}
+				return backlogCall(s, a, "backlog.stayOpen", map[string]any{"id": one, "minutes": minutes})
 			},
 		},
 	}

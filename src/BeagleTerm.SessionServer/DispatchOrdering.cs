@@ -88,7 +88,7 @@ internal static class DispatchOrdering
     /// nothing, delete the key's transcript, answer found:false — and the connect then built a
     /// runspace for a desktop whose layout was gone; and every desktop's cold connect (the GUI
     /// bridge is ONE client) waited for every other desktop's. A new tab's connect is kept clear
-    /// of a stuck agent by being a different resource from acp.*/ai.*.
+    /// of a stuck agent by being a different resource from acp.*.
     /// </summary>
     private static readonly Policy Connect = (r, _) => KeyChain(SessionManagerRegistry.IndexKeyFor(
         r.GetStringParam("sessionKey"), r.GetStringParam("connectionUri")));
@@ -409,7 +409,7 @@ internal static class DispatchOrdering
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit", "backlog.files", "backlog.unassigned", "backlog.takeHere",
-            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
+            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
             // Git and the ledger's own locks, and what is dropped is judged at the commit the caller names.
             "backlog.branches", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch");
@@ -474,7 +474,6 @@ internal static class DispatchOrdering
         // What bare /acp offers in a project (D10): a read of the registry and the last-agent store, which locks for
         // itself. It names no conversation, so it must never queue behind one.
         Add(Unordered, "acp.agents");
-        Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");
 

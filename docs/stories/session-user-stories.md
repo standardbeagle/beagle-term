@@ -400,22 +400,21 @@ State that must survive GUI restart:
 
 **Flow:**
 1. User types `/claude` or selects Claude from command palette
-2. Frontend sends `claude:create { correlationId, cwd, sessionId }`
-3. `AiChatMessageHandler` routes through bridge -> `SessionServer.ai.create`
-4. Server spawns `claude` process with cwd and pipes
-5. Returns `claude:created { sessionId, pid, correlationId }`
+2. Frontend sends `process:spawn`, with a `correlationId`
+3. The bridge carries it to the session server as `process.spawn`
+4. Server spawns the `claude` process in that directory
+5. Returns `process:spawned`, with the same `correlationId`
 6. Desktop gains a new process of type PTY with AI chat UI
 
 **Acceptance criteria:**
 - [ ] Claude process runs on the session server (local or remote)
 - [ ] For remote sessions, Claude runs on the remote host (not GUI machine)
 - [ ] `correlationId` filters creation events to the requesting desktop
-- [ ] AI output streams via `ai.output` notifications -> `claude:output` messages
+- [ ] AI output streams via `process.output` notifications -> `process:output` messages
 - [ ] Session appears in desktop process list with correct state
 
 **Test anchors:**
 - Backend: `ClaudeSessionTests`, `ClaudeSessionManagerTests`
-- Backend: `AiSessionManagerTests`
 - Backend: `SshClaudePathIntegrationTests`
 - E2E: `slash-commands.spec.ts`
 
@@ -453,9 +452,9 @@ State that must survive GUI restart:
 **Flow:**
 1. User types message, presses Enter
 2. Frontend sends `process:input` (Claude) or `acp:input`
-3. Routes via bridge -> `SessionServer.ai.input`
+3. Routes via bridge -> `process.input` or `acp.input` on the session server
 4. Server writes to process stdin
-5. Process stdout -> `ai.output` notification -> frontend
+5. Process stdout -> `process.output` or `acp.*` notification -> frontend
 
 **Acceptance criteria:**
 - [ ] Input is written to the correct session's stdin
@@ -477,7 +476,7 @@ State that must survive GUI restart:
 
 **Flow:**
 1. AI process exits (user types `/exit` or process terminates)
-2. Server sends `ai.exited { sessionId, exitCode }`
+2. Server sends `process.exited` (Claude) or `acp.exited`
 3. Bridge forwards as `process:exited` (Claude) or `acp:exited`
 4. Frontend updates desktop process state to `exited`
 
@@ -489,7 +488,6 @@ State that must survive GUI restart:
 
 **Test anchors:**
 - Backend: `ClaudeSessionTests.Exited_FiresWhenProcessExitsNaturally`
-- Backend: `AiSessionManagerTests`
 
 ---
 
@@ -2233,7 +2231,7 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 | US-5.1 Claude session | ClaudeSessionTests | ClaudeProtocolIntegrationTests | | slash-commands |
 | US-5.2 ACP agent session | | AcpServiceLifecycleTests | | acp, acp-builtin-agents |
 | US-5.3 AI input/output | | ClaudeProtocolIntegrationTests | | slash-commands |
-| US-5.4 AI exit | ClaudeSessionTests | AiSessionManagerTests | | |
+| US-5.4 AI exit | ClaudeSessionTests | | | |
 | US-6.1 Desktop create/switch | | | desktop.test.ts | desktops, desktop-lifecycle |
 | US-6.2 Desktop close | | | desktop.test.ts | desktop-lifecycle |
 | US-6.3 Multi-process desktop | | | desktop.test.ts | pty-desktop-switch |

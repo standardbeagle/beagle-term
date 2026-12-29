@@ -18,7 +18,8 @@ internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyLis
 /// <param name="AtWork">The terminals whose agent works there at this moment.</param>
 /// <param name="InUse">Somebody has the folder open, at work or not: it is not taken from under them.</param>
 /// <param name="LastAt">When somebody was last at it, those who only came to settle it left out.</param>
-internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null)
+/// <param name="Seen">The terminal whose agent was seen on it last, and when.</param>
+internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, string? Agent, DateTime? LastAt = null, BranchSighting? Seen = null)
 {
     public static readonly BranchWorkers None = new([], false, null);
 }
@@ -99,7 +100,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 var workers = WorkersOf(project, facts);
                 // An agent can be at it for a day without a commit: it is quiet from when that agent left.
                 var touched = workers.LastAt is { } at && at > facts.ChangedAt ? facts with { ChangedAt = at } : facts;
-                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)));
+                branches.Add(new(facts, request, told, workers.Agent, BranchRule.Weigh(touched, request, workers.AtWork.Count > 0, Now, Quiet)) { Seen = workers.Seen, InUse = workers.InUse });
             }
         }
         return new(project, Now, [.. branches.OrderByDescending(b => b.Standing).ThenBy(b => b.Facts.ChangedAt)], problem, dropped, unread);
@@ -121,11 +122,35 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         if (names.Count == 0 || !IsRepository(folder)) return ([], null);
         if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
-        var read = await _reader.ReadAsync(folder, ct, names.Contains).ConfigureAwait(false);
+        // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
+        var read = await _reader.ReadAsync(folder, ct, n => names.Contains(n) || n.IndexOf('/') is > 0 and var slash && names.Contains(n[(slash + 1)..])).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
         var pending = drops.Pending(common);
-        return ([.. read.Branches.Where(b => b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+        return ([.. read.Branches.Where(b => (names.Contains(b.Name) || names.Contains(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+    }
+
+    /// <summary>
+    /// What was committed in a folder since then and left there for something else: the branches that have it, whatever they are called now,
+    /// and a commit that no branch has and that is not on main. <c>Any</c> is false where git keeps no record of it.
+    /// </summary>
+    public async Task<(IReadOnlySet<string> Names, string? Loose, bool Any, string? Problem)> LeftBehindAsync(string folder, DateTime since, CancellationToken ct)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (await BranchReader.TrailAsync(folder, since, ct).ConfigureAwait(false) is not { } trail) return (names, null, true, "git can't tell what was committed in its folder");
+        string? loose = null;
+        foreach (var (tip, on) in trail.Left.Distinct())
+        {
+            // On no branch, git writes down the whole commit.
+            var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
+            if (on is not null && !detached) names.Add(on);
+            if (await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false)) continue;
+            if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
+            names.UnionWith(holders);
+            // One that a branch had and has no more was amended, rebased or taken back there.
+            if (detached && holders.Count == 0) loose ??= tip[..12];
+        }
+        return (names, loose, trail.Any, null);
     }
 
     /// <summary>
@@ -147,7 +172,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     private static bool IsRepository(string folder) => Path.Exists(Path.Combine(folder, ".git"));
 
     /// <summary>Its name on the remote: one that differs from the branch here is listed as <c>origin/name</c>.</summary>
-    private static string NameThere(BranchFacts facts) =>
+    internal static string NameThere(BranchFacts facts) =>
         !facts.Local && facts.Remote is { } r && facts.Name.StartsWith(r + "/", StringComparison.Ordinal) ? facts.Name[(r.Length + 1)..] : facts.Name;
 
     private static (BranchRequest? Request, bool Told) RequestOf(GitHubWork? work, BranchFacts facts)
@@ -155,9 +180,25 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         if (work is null || work.State != GitHubWorkStates.Ok) return (null, work?.State == GitHubWorkStates.NotGitHub);
         var name = NameThere(facts);
         if (work.PullRequests.FirstOrDefault(p => !p.FromFork && p.Branch == name) is { } open)
-            return (new(open.Number, "open", open.Url, DateTimeOffset.FromUnixTimeMilliseconds(open.UpdatedAt).UtcDateTime), true);
+            return (AsOpen(open), true);
         if (work.Merged.FirstOrDefault(p => p.Branch == name) is { } merged) return (new(merged.Number, "merged", null, null), true);
         return (null, !work.Partial && work.PullRequestsTotal <= work.PullRequests.Count);
+    }
+
+    private static BranchRequest AsOpen(GitHubPullRequest p) =>
+        new(p.Number, "open", p.Url, DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt).UtcDateTime, p.Draft);
+
+    /// <summary>
+    /// The open request, a draft too, for one of these branches. <c>Unheard</c>: GitHub may answer later. A host without GitHub, or without a
+    /// login for it, never will; there the commits alone say whether the work is on main.
+    /// </summary>
+    public async Task<(BranchRequest? Open, bool Unheard)> OpenRequestAsync(string project, IReadOnlySet<string> names, CancellationToken ct)
+    {
+        var work = await RequestsOf(project, ct).ConfigureAwait(false);
+        if (work is null or { State: GitHubWorkStates.Error or GitHubWorkStates.RateLimited }) return (null, true);
+        if (work.PullRequests?.FirstOrDefault(p => !p.FromFork && names.Contains(p.Branch)) is { } open) return (AsOpen(open), false);
+        // One that is not on a list that was cut short may be open all the same.
+        return (null, work.State == GitHubWorkStates.Ok && (work.Partial || work.PullRequestsTotal > (work.PullRequests?.Count ?? 0)));
     }
 
     // ---- the two ways a branch goes -----------------------------------------------------------------------------------

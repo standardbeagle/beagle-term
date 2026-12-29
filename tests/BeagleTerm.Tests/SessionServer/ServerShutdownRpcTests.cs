@@ -39,8 +39,8 @@ public class ServerShutdownRpcTests
     /// <summary>
     /// A real <see cref="BeagleTerm.SessionServer.SessionServer"/> with pipe-backed clients — no
     /// listener, no bound socket. It is the seeded (test) daemon: the parameterless constructor is
-    /// the production remote daemon, whose <c>SaveState</c> — which this RPC runs — wrote the
-    /// developer's real <c>sessions.kdl</c> and opened their real transcript store. Disposal drains
+    /// the production remote daemon, which opens the
+    /// developer's real desktops and transcripts. Disposal drains
     /// the client read loops before the server goes, so no background task survives the test.
     /// </summary>
     private sealed class Harness : IAsyncDisposable

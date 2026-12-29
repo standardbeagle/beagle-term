@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 
@@ -29,6 +30,7 @@ namespace BeagleTerm.Statewalk;
 ///   lateStop                  stopDone's Stop, fired just before the last prompt
 ///   minutesPass…, quarterPasses…  the test clock moves on five (fifteen) minutes, in half minutes with a tick after each;
 ///                             a job on this host uses a whole core meanwhile (ProcessRpcHandler.HostCpuOverride)
+///   closes                    the grace passes, and BacklogService.CloseFinishedAsync ends the terminal
 ///   landed, changedByHand     what the look at git writes on the item (BacklogItem.Landing)
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
 /// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
@@ -72,11 +74,12 @@ sealed class BacklogSlotDriver : IScenarioDriver
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, new FeedPty(pid: 1), onExited: null, hasScreen: true) { ProcessTable = () => _waitsForRun ? s_waiting : s_agent, StatusClock = _time };
+        }, new FeedPty(pid: 1), onExited: (_, pid, _) => _backlog!.OnExited(pid, 129), hasScreen: true) { ProcessTable = () => _waitsForRun ? s_waiting : s_agent, StatusClock = _time };
         _term.AttachAndStartReading(null);
         _processes.SeedProcessForTest(_term);
         _token = ProcessTokens.Issue(id);
         _processes.OnlyWaits.Add(BookedRunWaits.All);
+        var main = new BacklogMain(_time);
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
         {
             NudgeOnChange = false,
@@ -84,6 +87,9 @@ sealed class BacklogSlotDriver : IScenarioDriver
             ProjectRoot = _ => _folder,
             IsLive = pid => _others.Contains(pid) || _processes.BacklogFactsOf(pid) is not null,
             FactsOf = _processes.BacklogFactsOf,
+            // Its folder has no git, so no work of its can be left; what else keeps a session open is backlog-close's to say.
+            Main = main, Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_folder, "drops"), _time), _time),
+            CloseFactsOf = _processes.CloseFactsOf, CloseTerminal = _processes.CloseFinishedAsync,
         };
         _backlog.Start = (item, _, _, _) =>
         {
@@ -106,6 +112,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
         _next = Queue("behind");
         // Two looks, as any agent gets before its first command is through: its MCP server is seen to be idle.
         await PassAsync(TimeSpan.FromMinutes(1));
+        _backlog.Runs(_term.Model.Id, "c-1");
         return _backlog.Store.Get(_item)?.State == BacklogStates.Running ? null : Reply.Fault("the fixture's item did not start");
     }
 
@@ -164,6 +171,12 @@ sealed class BacklogSlotDriver : IScenarioDriver
             case "answered":
                 _term.EndUserWait(_question!, answered: true, _time.GetUtcNow().UtcDateTime);
                 _jobHere = false;
+                break;
+            case "closes":
+                // Its slot can be free since an earlier rest: finished, it is after the grace.
+                await PassAsync(BacklogService.IdleGrace + TimeSpan.FromSeconds(30));
+                await _backlog.CloseFinishedAsync(CancellationToken.None);
+                if (!await Waits.UntilAsync(() => _backlog.Store.Get(_item)?.State == BacklogStates.Finished)) return Reply.Fault("its session did not close");
                 break;
             case "stopUnsaid": refused = await StopAsync(null); break;
             case "reminder": refused = await HookAsync("Notification", ActivityClassifier.Idle); break;
@@ -235,16 +248,17 @@ sealed class BacklogSlotDriver : IScenarioDriver
     private Reply Observe(string machine)
     {
         var item = _backlog.Store.Get(_item);
-        if (item is not { State: BacklogStates.Running } || _processes.BacklogFactsOf(_term.Model.Id) is null)
-            return Reply.Fault("the agent's terminal was closed, or its item ended");
-        var slot = _backlog.SlotOf(item);
-        var held = slot is not { Free: true };
+        var closed = item is { State: BacklogStates.Finished, Close.Step: BacklogCloseStep.Closed };
+        if (!closed && (item is not { State: BacklogStates.Running } || _processes.BacklogFactsOf(_term.Model.Id) is null))
+            return Reply.Fault("the agent's terminal was closed, or its item ended, and nobody closed its session");
+        var slot = _backlog.SlotOf(item!);
+        var held = !closed && slot is not { Free: true };
         var started = _backlog.Store.Get(_next)?.State == BacklogStates.Running;
         if (_backlog.RunningCount != (held ? 1 : 0) + (started ? 1 : 0))
             return Reply.Fault($"{_backlog.RunningCount} counted, held {held}, next started {started}");
         return machine switch
         {
-            "Turn" => slot?.Kind switch
+            "Turn" => closed ? Reply.Ok("Closed") : slot?.Kind switch
             {
                 null => Reply.Ok("Working"),
                 _ when _processes.BacklogFactsOf(_term.Model.Id) is { OnlyWaitsFor: not null } waits => Reply.Ok(waits.InBackground ? "WaitsForRun" : "WaitsInTurn"),
@@ -256,7 +270,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
             },
             "Slot" => Reply.Ok(held ? "Held" : "Free"),
             "Run" => Reply.Ok(_waitsForRun ? "Goes" : "None"),
-            "Work" => Reply.Ok(item.IsFreed ? "OnMain" : "Open"),
+            "Work" => Reply.Ok((closed ? item!.Landing == BacklogLanding.Landed : item!.IsFreed) ? "OnMain" : "Open"),
             "Next" => Reply.Ok(started ? "Started" : "Queued"),
             _ => Reply.Unsupported($"no observation for {machine}"),
         };
