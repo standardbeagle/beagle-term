@@ -108,6 +108,17 @@ pnpm test
 
 Note: the first CI run is slow (~2 min) because `dotnet run` triggers a full build.
 
+### Popular terminal programs (on demand)
+
+yazi, chafa, Neovim, fzf, btop and others, in a real BeagleTerm terminal on Linux. `pnpm test` does not run these:
+
+```bash
+cli-apps/setup.sh              # installs the programs, once
+CI=true pnpm test:cli-apps
+```
+
+What each program does in BeagleTerm, and what does not work yet: [cli-apps/README.md](cli-apps/README.md).
+
 ## Viewing Reports
 
 ```powershell

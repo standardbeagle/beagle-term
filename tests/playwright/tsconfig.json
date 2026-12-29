@@ -11,5 +11,5 @@
     "types": ["node"],
     "paths": { "$lib/*": ["../../src/BeagleTerm.Frontend/src/lib/*"] }
   },
-  "include": ["tests/**/*.ts", "fixtures/**/*.ts", "global-setup.ts"]
+  "include": ["tests/**/*.ts", "fixtures/**/*.ts", "cli-apps/**/*.ts", "global-setup.ts"]
 }
