@@ -12,7 +12,7 @@ CI=true pnpm test:cli-apps     # starts the app itself; leave CI out to use dev 
 pnpm test:cli-apps neovim      # one spec
 ```
 
-- `setup.sh` needs `curl`, `tar`, `unzip`, `bzip2` and a network. It installs nothing outside its directory. `BEAGLE_CLI_APPS_DIR` puts that directory somewhere else, for the script and the tests.
+- `setup.sh` needs `curl`, `tar`, `unzip`, `bzip2` and a network. It writes nothing outside its directory. `BEAGLE_CLI_APPS_DIR` puts that directory somewhere else, for the script and the tests; it must be empty or the script's own, without spaces in its path.
 - A program that is not installed, or that `setup.sh` could not install, is **skipped** with the reason.
 - A **known gap** is an expected failure (`knownGap` in `terminal.ts`). The program must run and must ask for the feature first; only the last check may fail. When BeagleTerm closes the gap the test reports "expected to fail, but passed": remove the `knownGap`, keep the check, and update the table.
 - A failed test leaves `traffic.json` in `test-results/cli-apps/`: what the program wrote and what the terminal answered.
@@ -37,7 +37,7 @@ With the versions `setup.sh` pins, on Linux, 2026-12-28.
 | ranger 1.9.4, `iterm2` previews | `preview_images_method` | **gap** (3) | |
 | fzf 0.77.0, text preview | | shows, follows typing | |
 | fzf with a `chafa -f sixel` preview | told | sixel, shows | shows |
-| fzf with its `fzf-preview.sh` | chafa, which cannot ask inside a preview | coloured cells, shows | not checked |
+| fzf with its `fzf-preview.sh` | chafa, which cannot ask inside a preview | coloured cells, shows (5) | not checked |
 | Neovim 0.13.0 | `COLORTERM` and questions | 24-bit colour | text shows |
 | Neovim, Ctrl+I apart from Tab | kitty keyboard | **gap**: kitty keyboard | |
 | image.nvim 1.5.1, `sixel` backend | setting | sixel, shows | shows |
@@ -57,6 +57,7 @@ With the versions `setup.sh` pins, on Linux, 2026-12-28.
 2. **iTerm2 images need a `size`, and PNG, JPEG or GIF.** The protocol makes the size optional and iTerm2 takes more formats. chafa sends TIFF without a size, so nothing shows. This is in `@xterm/addon-image` 0.9.0.
 3. **An iTerm2 image with a wrong size shows nothing.** ranger states the length of the base64 text instead of the file's. iTerm2 forgives this; the addon waits for bytes that never come.
 4. **A program that is the terminal's own command can start before the terminal has its size in pixels.** timg then asks for the cell size and waits 50 ms, which is shorter than the way to the window and back, and settles for block characters (3 of 4 runs). From a shell prompt the size is there. The tests therefore start a program once the window answers, so this one has no test: it depends on timing.
+5. **Not BeagleTerm's: `fzf-preview.sh` hangs in every terminal on a system with uutils coreutils** (Ubuntu 25.10 and later). It runs `stty size`, and that `stty` also writes the settings back, for which the system stops a background program. The test is skipped there.
 
 ## How programs find out
 

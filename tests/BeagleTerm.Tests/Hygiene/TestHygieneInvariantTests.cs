@@ -607,7 +607,8 @@ public class TestHygieneInvariantTests
         {
             var rel = Path.GetRelativePath(Corpus.RepoRoot, path).Replace('\\', '/');
             if (rel.Contains("/node_modules/", StringComparison.Ordinal) || rel.Contains("/dist/", StringComparison.Ordinal)
-                || rel.Contains("/test-results/", StringComparison.Ordinal) || rel.Contains("/playwright-report/", StringComparison.Ordinal))
+                || rel.Contains("/test-results/", StringComparison.Ordinal) || rel.Contains("/playwright-report/", StringComparison.Ordinal)
+                || rel.Contains("/cli-apps/.programs/", StringComparison.Ordinal)) // the programs cli-apps/setup.sh installs
                 continue;
             if (!isTestFile(rel) || TempHelpers.Contains(rel)) continue;
             scanned++;

@@ -29,14 +29,19 @@ for name in "${wanted[@]}"; do
   [[ " ${all[*]} " == *" $name "* ]] || { echo "setup.sh: no program '$name'; --list names them" >&2; exit 2; }
 done
 
+if [[ -d $dir && ! -d $dir/installed && $(ls -A "$dir") ]]; then
+  echo "setup.sh: $dir holds other files; name a directory for this alone in BEAGLE_CLI_APPS_DIR" >&2; exit 2
+fi
 mkdir -p "$dir"/{bin,apps,downloads,installed,failed,logs}
 dir=$(cd "$dir" && pwd)
+# The start scripts in bin/ and the programs' own build files hold this path unquoted.
+[[ $dir =~ ^[A-Za-z0-9/._@+-]+$ ]] || { echo "setup.sh: the path $dir has a space or a special character; set BEAGLE_CLI_APPS_DIR" >&2; exit 2; }
 
 # fetch <sha256> <url> <file name>: prints the path of the checked download.
 fetch() {
   local file=$dir/downloads/$3
   if ! echo "$1  $file" | sha256sum --check > /dev/null 2>&1; then
-    curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 -o "$file.part" "$2"
+    curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 -o "$file.part" "$2" || { echo "could not download $2" >&2; return 1; }
     echo "$1  $file.part" | sha256sum --check > /dev/null 2>&1 || { echo "$2 does not have the SHA-256 it is pinned to" >&2; return 1; }
     mv "$file.part" "$file"
   fi
@@ -56,16 +61,22 @@ launcher() {
 # conda <environment> <lock file>: the packages the lock names, no solving.
 conda() {
   rm -rf "${dir:?}/apps/$1"
-  "$dir/apps/micromamba/bin/micromamba" create --yes --quiet --no-rc --root-prefix "$dir/apps/conda-cache" \
+  if [[ ! -x $dir/apps/micromamba/bin/micromamba ]]; then
+    local a to
+    a=$(fetch ac4e93e4e20c41525042e7c789efc6a3a615a954dfed52afebe83ddafe4199ad \
+      https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 micromamba-2.10.0-1.tar.bz2)
+    to=$(fresh micromamba)
+    tar xjf "$a" -C "$to" bin/micromamba
+  fi
+  mamba create --yes --quiet --no-rc \
     --prefix "$dir/apps/$1" --file "$here/locks/$2"
 }
 
-micromamba() {
-  local a to
-  a=$(fetch ac4e93e4e20c41525042e7c789efc6a3a615a954dfed52afebe83ddafe4199ad \
-    https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 micromamba-2.10.0-1.tar.bz2)
-  to=$(fresh micromamba)
-  tar xjf "$a" -C "$to" bin/micromamba
+# mamba <arguments>: micromamba, whose lists and caches otherwise go to the home folder.
+mamba() {
+  local cache=$dir/apps/conda-cache
+  mkdir -p "$cache"
+  HOME=$cache XDG_CACHE_HOME=$cache "$dir/apps/micromamba/bin/micromamba" "$1" --root-prefix "$cache" "${@:2}"
 }
 
 install_yazi() { # 26.9.1
@@ -203,7 +214,7 @@ install_notcurses() { # 3.0.18; no Linux binaries are published, so it is built 
   src=$(fresh notcurses-src)
   tar xzf "$a" -C "$src" --strip-components=1
   # `run` sets the environment's compiler and flags; $CMAKE_ARGS is one of them.
-  "$dir/apps/micromamba/bin/micromamba" run --root-prefix "$dir/apps/conda-cache" --prefix "$env" bash -euc '
+  mamba run --prefix "$env" bash -euc '
     cd "$1"
     cmake -S . -B build -G Ninja $CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$2" \
       -DCMAKE_INSTALL_PREFIX="$2" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH="$2/lib" \
@@ -217,7 +228,7 @@ install_notcurses() { # 3.0.18; no Linux binaries are published, so it is built 
 }
 
 # The recipe is the version: a changed function, or lock, installs again.
-recipe() { { declare -f "install_$1"; case $1 in media|notcurses) cat "$here/locks/$1.lock";; esac; } | sha256sum | cut -d' ' -f1; }
+recipe() { { declare -f "install_$1" fetch fresh launcher; case $1 in media|notcurses) declare -f conda mamba; cat "$here/locks/$1.lock";; esac; } | sha256sum | cut -d' ' -f1; }
 
 install_one() {
   local name=$1 stamp=$dir/installed/$1 log=$dir/logs/$1.log
@@ -238,9 +249,9 @@ install_one() {
 if [[ $only_recipe ]]; then "install_$only_recipe"; exit; fi
 
 echo "Installing into $dir"
-if [[ " ${wanted[*]} " =~ ' media '|' notcurses ' && ! -x $dir/apps/micromamba/bin/micromamba ]]; then micromamba; fi
+rm -rf "${dir:?}/apps/micromamba" # the conda recipes fetch the pinned one
 # All at once: each writes only its own directories, and most of the time is downloads. The two conda environments share
-# a package cache, so they go one after the other.
+# micromamba and a package cache, so they go one after the other.
 pids=() failures=0 conda_wanted=()
 for name in "${wanted[@]}"; do
   case $name in

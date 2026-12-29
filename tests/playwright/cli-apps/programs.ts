@@ -12,8 +12,8 @@ export const pluginDir = (plugin: string): string => join(PROGRAMS_DIR, 'apps', 
 
 /** Why `command` cannot run here, or null. `from` is the setup.sh name that brings it, when that is another one. */
 function whyMissing(command: string, from: string): string | null {
-  if (process.platform !== 'linux') return 'the cli-apps suite runs on Linux only';
-  if (existsSync(join(PROGRAMS_DIR, 'bin', command)) || existsSync(pluginDir(command))) return null;
+  // setup.sh writes this last and removes it first: what a failed install left behind is not a program.
+  if (existsSync(join(PROGRAMS_DIR, 'installed', from))) return null;
   const failed = join(PROGRAMS_DIR, 'failed', `${from}.txt`);
   const why = existsSync(failed) ? readFileSync(failed, 'utf8').trim() : 'not installed';
   return `${command}: ${why} (cli-apps/setup.sh ${from})`;

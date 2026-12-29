@@ -1,4 +1,5 @@
 // e2e: linux
+import { execFileSync } from 'node:child_process';
 import { expect, test } from './terminal';
 import { needs } from './programs';
 import { SIXEL } from './protocols';
@@ -59,6 +60,10 @@ test('fzf, a sixel preview: the picture shows, also after a reattach', async ({ 
 // The script leaves the choice to chafa, which asks the terminal nothing inside a preview and so draws with characters.
 test('fzf with its own preview script: the picture shows in coloured cells', async ({ terminal }) => {
   needs('fzf', 'chafa', 'file:media');
+  // The script asks `stty size`. The stty of uutils (Ubuntu 25.10 and later) writes the settings back as well, for which
+  // the system stops it: fzf runs previews in the background. So in every terminal; GNU's only reads.
+  test.skip(execFileSync('stty', ['--version'], { encoding: 'utf8' }).includes('uutils'),
+    'fzf-preview.sh hangs in every terminal with the stty of uutils coreutils, which this machine has');
   terminal.picture();
   await terminal.run(`echo picture.png | fzf --preview 'fzf-preview.sh {}'`);
   await terminal.showsPicture('cells');

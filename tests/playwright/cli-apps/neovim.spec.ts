@@ -28,7 +28,10 @@ test('Neovim: Ctrl+I and Tab are two keys', async ({ terminal }) => {
   await terminal.shows('ready');
   await terminal.press('Tab');
   await terminal.shows('key: tab');
+  await terminal.wrote('\x1b[?u', 'its question whether kitty keyboard input works');
+  const sent = terminal.sent.length;
   await terminal.press('Control+i');
+  await expect.poll(() => terminal.sent.length, { message: 'Ctrl+I never reached the program' }).toBeGreaterThan(sent);
   await knownGap('kitty keyboard input', () => terminal.shows('key: ctrl-i', 5_000));
 });
 

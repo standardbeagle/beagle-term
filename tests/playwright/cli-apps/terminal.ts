@@ -190,6 +190,7 @@ function terminalBytes(payload: string | Buffer, type: string): string {
 /** Each test gets a terminal of its own: a new page, no other session, and nothing left behind. */
 export const test = base.extend<{ terminal: Terminal }>({
   terminal: async ({ page, tempDir }, use, testInfo) => {
+    testInfo.skip(process.platform !== 'linux', 'the cli-apps suite runs on Linux only');
     await closeAllSessions();
     await page.setViewportSize({ width: 1280, height: 900 });
     const terminal = new Terminal(page, tempDir);
