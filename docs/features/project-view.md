@@ -34,12 +34,18 @@ themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
 - Offered: a pinned project; one that something holds (unread notices, backlog items and sources, a running terminal, chat,
   operation or check); one with a folder that is really there. A folder on a drive that isn't there now counts as there.
 - Not offered: a project whose every folder is in a system temp directory, gone, or an agent's work folder (`.cache`,
-  `.local/state`, `.local/share`, the agents' own dot folders, and a folder named `scratch`, all under the home directory).
+  `.local/state`, `.local/share`, the agents' own dot folders and those named after them such as `.claude-empty-…`, and a
+  folder named `scratch`, all under the home directory).
+- One folder is one project: when its remote changes, or it gains one, the entry under the old key is listed no more. What is
+  filed under it (backlog items and sources, posts, goals, sightings, dropped branches, the pin) moves to the new key at the
+  daemon's next look; what can't be moved then stays listed where it is until it can. Posts the user has dealt with move as far
+  as the new project has room. A folder named in a request always means the project its remote says now.
 - Removed, and written to the daemon's log: temporary ones a day after their last use, ones whose folders are gone after a
   week. Never one that is pinned or held, and none while something that could hold it can't be read.
 - A checkout in a temp directory is recorded only once something is opened there.
 
-A new feature that keeps something of the user's in a project adds an `OfferReason`. The life of one project is modelled in
+A new feature that keeps something of the user's in a project adds an `OfferReason`, with a `Move` for a project whose key
+changes ([page](../states/project-listed-once.md)). The life of one project is modelled in
 `tests/Statewalk/models/project-offer.kdl` ([page](../states/project-offer.md)). In a picker, typing also finds what is not
 offered, after everything that is.
 
