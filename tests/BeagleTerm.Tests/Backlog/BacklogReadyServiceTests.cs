@@ -173,6 +173,8 @@ public sealed class BacklogReadyServiceTests : IDisposable
         await s.TickAsync(CancellationToken.None);
         Assert.Equal((BacklogStates.Ready, true), (State(s, wanted), s.Store.Get(wanted)!.MayPassLimit));
         s.SetPaused(null, false);
+        // Not before the folder of the start that came to nothing is gone.
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([busy, wanted], _started);
     }
