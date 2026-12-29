@@ -339,6 +339,12 @@ type backlogItem struct {
 	Activity    *string `json:"activity"`
 	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
 	Slot *backlogSlot `json:"slot"`
+	// Close is what becomes of the session of a finished item, in the daemon's words: what keeps it open, or that it closed itself.
+	Close *struct {
+		Step string `json:"step"`
+		Text string `json:"text"`
+	} `json:"close"`
+	LastMessage *string `json:"lastMessage"`
 	// Planning is absent on a host that starts items without a plan.
 	Planning *backlogPlanning `json:"planning"`
 	ExitCode *int             `json:"exitCode"`
@@ -491,7 +497,12 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 				note = it.Planning.note()
 			}
 			if it.Slot != nil && it.State == "running" {
+				if it.Close != nil {
+					it.Slot.Text = &it.Close.Text
+				}
 				note = it.Slot.note()
+			} else if it.Close != nil {
+				note = it.Close.Text
 			}
 			if r := deref(it.Reason); r != "" {
 				if note != "" {
@@ -569,7 +580,7 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 func init() {
 	// --project left out: pause, resume and clear mean every project.
 	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
-		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1}, "--project")
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1, "stay_open": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {
