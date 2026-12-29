@@ -3417,6 +3417,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         _clients.Clear();
 
+        // Whoever sent the stop signal may have waited only so long and started another server on this path: the socket, pid
+        // and key files there are that one's by now.
+        if (_boundSocket && SomeoneElseClaimsEndpoint())
+        {
+            _boundSocket = false;
+            AbandonListener(_listener);
+            _listener = null;
+        }
         try { _listener?.Close(); } catch { }
         try { _listener?.Dispose(); } catch { }
 
