@@ -62,6 +62,11 @@ test('at every pane width the command bar keeps its parts inside, and its height
         // Words that don't fit end in an ellipsis, inside the entry.
         return box.width <= own.width + 1 && (el.scrollWidth <= el.clientWidth || getComputedStyle(el).textOverflow === 'ellipsis');
       }), `the entry's hint in a pane of ${width} px`).toBe(true);
+      // The hint that names the way back lies over the entry: a click on it is the entry's.
+      await textarea(page).blur();
+      const wayBack = (await bar.getByTestId('focus-hint').boundingBox())!;
+      await page.mouse.click(wayBack.x + wayBack.width / 2, wayBack.y + wayBack.height / 2);
+      await expect(textarea(page), `a click on the focus hint in a pane of ${width} px`).toBeFocused();
       const heights: Record<string, number> = {};
       const whole: Record<string, number> = {};
       for (const line of ['', 'l', 'ls', `@${place.other.slice(0, 5)}`, `@${place.other}`, `@${place.other} ls`]) {

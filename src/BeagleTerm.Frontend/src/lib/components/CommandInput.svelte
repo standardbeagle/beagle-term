@@ -715,6 +715,8 @@
   let rootElement = $state<HTMLDivElement | undefined>(undefined);
   let wasExecuting = false;
   let inputFocused = $state(false);
+  /** The entry names the key that brings the keyboard to it. */
+  const focusHintShown = $derived(!busy && !inputFocused && !!hintCombo && desktopStore.isSessionReady && !linkNoteShown);
 
   // Past ten rows the textarea scrolls; the mirror behind it does not, so it has to be
   // scrolled by hand or the phantom suffix stops tracking the caret on long input.
@@ -1781,7 +1783,10 @@
       {#if stacked}{searchView.failed ? 'no match' : 'search'}{:else}{searchView.failed ? '(failed reverse-i-search)' : '(reverse-i-search)'}{/if}`<span class="rs-query" data-testid="reverse-search-query">{searchView.query}</span>':
     </span>
   {/if}
-  <div class="input-wrapper">
+  <div
+    class="input-wrapper"
+    title={focusHintShown ? `${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})` : undefined}
+  >
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
@@ -1824,21 +1829,12 @@
     ></textarea>
 
     <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
-    {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
-      <!-- For the mouse, and to name the keys: Tab goes to the input itself, and this goes once the input has the focus. -->
-      <button
-        type="button"
-        tabindex="-1"
-        data-no-tab
-        class="focus-hint"
-        class:beside-line={desktopStore.inputBuffer !== ''}
-        data-testid="focus-hint"
-        title={`${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})`}
-        onclick={() => inputElement?.focus()}
-      >
+    {#if focusHintShown}
+      <!-- Names the keys only. A click goes to the input beneath, which takes the focus; the wrapper has the tooltip. -->
+      <span class="focus-hint way-to-entry" class:beside-line={desktopStore.inputBuffer !== ''} data-testid="focus-hint">
         <kbd>{hintCombo}</kbd>
         <span class="focus-hint-label">{terminalHasKeyboard ? 'to leave the terminal' : 'to focus'}</span>
-      </button>
+      </span>
     {/if}
     {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
       <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type, or the focus leaves the
@@ -2394,6 +2390,9 @@
     bottom: 0;
     transform: none;
   }
+
+  /* Wide enough to lie over the middle of a short entry: every click there is the entry's. */
+  .way-to-entry { pointer-events: none; }
 
   .focus-hint:hover {
     opacity: 1;
