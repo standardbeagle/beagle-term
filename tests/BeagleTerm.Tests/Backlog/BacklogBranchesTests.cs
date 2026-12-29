@@ -300,7 +300,7 @@ public sealed class BacklogBranchesTests : IDisposable
     [Fact]
     public async Task An_item_that_carries_an_answer_is_not_cleared_away()
     {
-        using var s = await NewService();
+        using var s = await NewService(Path.Combine(_temp.Path, "backlog.db")); // an answer goes only on an item that is on disk
         var item = await Worked(s);
         await End(s, item);
         await Look(s);
