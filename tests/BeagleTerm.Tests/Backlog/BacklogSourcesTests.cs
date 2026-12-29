@@ -586,6 +586,35 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
     }
 
+    /// <summary>Its agent exited with 0, and before the tracker can be told, the item is called not solved and leaves or is tried again.</summary>
+    [Theory]
+    [InlineData("said")]
+    [InlineData("removed")]
+    [InlineData("tried again")]
+    public async Task NotSolved_SaidWhileItsEndWaitsForARenewal_IsKept(string then)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.RenewalDone = renewed.Task;
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+        var renewal = sources.RenewAsync(CancellationToken.None);
+        service.OnExited(item.ProcessId!, 0);
+        Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
+        if (then == "removed") Assert.Equal(BacklogService.Outcome.Done, service.Remove(item.Id));
+        if (then == "tried again") Assert.Equal(BacklogService.Outcome.Done, service.Retry(item.Id).Outcome);
+        renewed.SetResult();
+        await renewal;
+        await sources.EndingsSettled();
+
+        Assert.Empty(_fake.Completed);
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
     /// <summary>The tracker could not be told, and the item that would have been told again is removed at that moment.</summary>
     [Fact]
     public async Task RemovingAnItemAsItsReleaseFails_StillGivesTheTaskBack()

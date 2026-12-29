@@ -27,7 +27,8 @@ internal sealed partial class BacklogService
     {
         lock (_gate)
         {
-            if (_store.Get(id) is { Unsolved: true }) return false;
+            // Tried again meanwhile: its task goes back, to be claimed anew.
+            if (_store.Get(id) is { Succeeded: false }) return false;
             _completing.Add(id);
             return true;
         }
