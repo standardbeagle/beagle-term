@@ -1023,6 +1023,37 @@ describe('adding work', () => {
     expect(addWork.files.uploads()).toEqual(['u2']);
   });
 
+  it('gives no upload up while the item that names it is being added, whatever is chosen meanwhile', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await secondHost('sm2', 'me@box:22', { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('a.txt');
+    await arrived(1);
+    await click(field('submit'));
+    addWork.choose({ hostKey: 'me@box:22', project: APP });
+    await settle();
+    expect(sent('files:uploadAbort')).toEqual([]);
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await arrived(1);
+    expect(sent('files:uploadAbort').at(-1)).toMatchObject({ sessionManagerId: 'sm1', uploadId: 'u1' });
+    expect(sent('files:uploadBegin').at(-1)).toMatchObject({ sessionManagerId: 'sm2' });
+  });
+
+  it('keeps a file that came while the item was being added, and says that it did not go', async () => {
+    takeUploads();
+    await seed([], { takesFiles: true });
+    await open({ hostKey: 'local', project: APP });
+    await attach('a.txt');
+    await arrived(1);
+    await click(field('submit'));
+    addWork.files.add([new File(['ab'], 'b.txt')]);
+    await answer('backlog:add', { item: wire('n1') });
+    expect(addWork.isOpen).toBe(true);
+    expect(addWork.files.items.map((i) => i.name)).toEqual(['b.txt']);
+    expect(words(one('add-work-told'))).toContain('What the form says now was not.');
+  });
+
   it('waits for a file on its way, and says so', async () => {
     await seed([], { takesFiles: true });
     await open({ hostKey: 'local', project: APP });

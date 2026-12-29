@@ -57,8 +57,12 @@ function createAddWork() {
   const files = new ChatAttachments(tryRequest, uploadsTo(filesOn));
   function setPlace(to: PickerChoice) {
     draft.place = to;
-    const keeper = keeperOf(to.hostKey);
-    if (keeper === filesOn) return;
+    sendFilesThere();
+  }
+  /** Not while an item is being added: the uploads it names must still be there when its host takes them. */
+  function sendFilesThere() {
+    const keeper = keeperOf(draft.place.hostKey);
+    if (busy || keeper === filesOn) return;
     filesOn = keeper;
     files.retarget(uploadsTo(keeper));
   }
@@ -95,7 +99,10 @@ function createAddWork() {
     return { hostKey: 'local', project, unassignedHost: true, projectName: projectRegistry.all.find((p) => p.daemonKey === project)?.name };
   }
   /** The next piece of work is for the same project, unless `put` says otherwise; who does it and where is open again. */
-  const clear = () => Object.assign(draft, { ...emptyDraft(), place: draft.place, priority: draft.priority });
+  const clear = () => {
+    Object.assign(draft, { ...emptyDraft(), place: draft.place, priority: draft.priority });
+    files.offered = [];
+  };
 
   return {
     get isOpen() { return isOpen; },
@@ -154,7 +161,7 @@ function createAddWork() {
       // Said beside the files, where it goes away by itself once they have arrived.
       if (files.blocked) { files.note = files.blocked; return false; }
       busy = true;
-      const now = () => JSON.stringify([request(), draft.title]);
+      const now = () => JSON.stringify([request(), draft.title, files.items.map((i) => i.id)]);
       const sent = now();
       const given = files.uploads();
       const name = `“${shortened(draft.title.trim() || draft.prompt.trim().split('\n')[0] || files.items[0].name)}”`;
@@ -162,10 +169,12 @@ function createAddWork() {
       busy = false;
       const isShown = now() === sent;
       if (error) {
+        sendFilesThere();
         if (!isOpen || !isShown) error = `${name} was not added: ${error}`;
         return false;
       }
       files.given(given);
+      sendFilesThere();
       // What was typed or chosen meanwhile stays: it may be the next piece of work, or a correction that came too late.
       if (isShown) { clear(); isOpen = false; }
       else told = `${name} was added as it was when you pressed Add. What the form says now was not.`;

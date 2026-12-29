@@ -74,7 +74,7 @@
       <label><span>What should the agent do?</span>
         <textarea rows="6" maxlength={MAX_PROMPT_CHARS} bind:this={field} bind:value={addWork.prompt} data-testid="add-work-prompt"></textarea>
       </label>
-      {#if files}<QuestionFiles {files} dropping={intake.dropping} to="this work" />{/if}
+      {#if files}<QuestionFiles {files} disabled={addWork.busy} dropping={intake.dropping} to="this work" />{/if}
       {#if withTitle}
         <label><span>Title</span><input type="text" maxlength={MAX_TITLE_CHARS} bind:value={addWork.title} data-testid="add-work-title" /></label>
       {/if}
