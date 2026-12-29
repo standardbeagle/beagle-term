@@ -32,12 +32,17 @@ const measured = (page: Page): Promise<Summary> => page.evaluate(async () =>
 const TERMINALS = '.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)';
 const MARK = 'typed-here';
 
-/** The terminal typed in, told by what it printed. */
+/** The terminal typed in, told by what it printed. A split moves it, and then its screen is painted anew. */
 async function typedIn(page: Page): Promise<Locator> {
   const all = page.locator(TERMINALS);
-  for (let i = 0; i < await all.count(); i++)
-    if ((await readXtermContentIn(all.nth(i).locator('..'))).includes(MARK)) return all.nth(i);
-  throw new Error('no terminal on the screen says it is the one typed in');
+  let found: Locator | undefined;
+  await expect.poll(async () => {
+    const texts = await Promise.all((await all.all()).map((t) => readXtermContentIn(t.locator('..'))));
+    const n = texts.findIndex((text) => text.includes(MARK));
+    found = n < 0 ? undefined : all.nth(n);
+    return found ? '' : `no terminal says it is the one typed in: ${JSON.stringify(texts.map((t) => t.slice(-80)))}`;
+  }, { timeout: 20_000 }).toBe('');
+  return found!;
 }
 
 /**
