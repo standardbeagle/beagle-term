@@ -278,7 +278,14 @@ static int StartRefused(SocketInUseException ex)
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
-    ConfigurePowerShellSdk();
+    ConfigurePowerShellSdk(); // first in every PowerShell mode; writes to no Console and starts no child
+    // Next, before anything that writes to Console or can spawn a child. The ignored SIGINT/SIGQUIT
+    // this daemon inherits from the shell's background-job setup passes through exec into every PTY
+    // child, whose Ctrl+C is then dead for its whole life. And the first use of Console installs .NET's
+    // own handler, once: cleared after that it is gone for good, and SIGINT kills the daemon with no
+    // teardown. See NativeSignals.
+    NativeSignals.ClearInheritedSignalIgnores();
+
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
     LaunchDirectory.EnterDaemonDirectory();
@@ -298,14 +305,6 @@ static async Task<int> RunDaemonAsync(string[] args)
     ConfigureEmulatorTrace();
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
-
-    // FIRST, before anything that can spawn a child. The ignored SIGINT/SIGQUIT this daemon
-    // inherits from the shell's background-job setup passes through exec into every PTY child
-    // (see NativeSignals). Doing this after StartAsync left a window in which an early client
-    // could create a PTY whose shell had a dead Ctrl+C for its whole life. It also has to stay
-    // ahead of PosixSignalRegistration below: .NET then installs a real handler, and a handler —
-    // unlike SIG_IGN — is reset to default across exec, which is what the children want.
-    NativeSignals.ClearInheritedSignalIgnores();
 
     // Also before anything can spawn a child: the remote launch turns the managed debugger
     // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
@@ -443,37 +442,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     });
     _ = KeepEndpointAsync(server, publishDiscovery: false, shutdownCts.Token);
 
-    PosixSignalRegistration? sigterm = null;
-    PosixSignalRegistration? sigint = null;
-
-    try
-    {
-        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
-        {
-            Console.Error.WriteLine("Received SIGTERM, saving state...");
-            // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
-            // the next boot line otherwise follows the last request with nothing to say why.
-            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            // The ledger first: the sender may not wait for dispose (RecordAndSaveOnSignal).
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
-        {
-            Console.Error.WriteLine("Received SIGINT, saving state...");
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-    }
-    catch (PlatformNotSupportedException)
-    {
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            server.SaveState();
-            shutdownCts.Cancel();
-        };
-    }
+    using var stopSignals = StopSignals.Handle(server, shutdownCts);
 
     try
     {
@@ -488,9 +457,6 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     await DisposeDaemonAsync(server);
     handover?.Dispose();
-
-    sigterm?.Dispose();
-    sigint?.Dispose();
 
     Console.Error.WriteLine("Session server stopped.");
     return 0;
@@ -758,31 +724,7 @@ static async Task<int> RunLocalAsync(string[] args)
         shutdownCts.Cancel();
     });
 
-    PosixSignalRegistration? sigterm = null;
-    PosixSignalRegistration? sigint = null;
-
-    try
-    {
-        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
-        {
-            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
-        {
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-    }
-    catch (PlatformNotSupportedException)
-    {
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            shutdownCts.Cancel();
-        };
-    }
+    using var stopSignals = StopSignals.Handle(server, shutdownCts);
 
     if (idleSeconds > 0)
         server.EnableIdleShutdown(TimeSpan.FromSeconds(idleSeconds), () => shutdownCts.Cancel());
@@ -806,9 +748,6 @@ static async Task<int> RunLocalAsync(string[] args)
     if (!server.HandedOver && !server.Displaced && !server.SomeoneElseClaimsEndpoint()) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
-
-    sigterm?.Dispose();
-    sigint?.Dispose();
 
     Console.Error.WriteLine("Session server stopped.");
     return 0;
