@@ -44,7 +44,7 @@ internal readonly record struct ProjectStanding(bool Offered, TimeSpan? RetireAf
 /// pinned or held is ever removed. Not being offered removes nothing.</item>
 /// </list>
 /// </summary>
-/// <param name="repositoryMade">When the repository in a working tree was made, null when that can't be said; the default reads the disk.</param>
+/// <param name="repositoryMade">When the repository in a working tree was made at the latest, null when that can't be said; the default reads the disk.</param>
 internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>? repositoryMade = null)
 {
     /// <summary>How long an old key is out of use before what is filed under it moves: a remote may be switched for a moment only.</summary>
@@ -178,13 +178,19 @@ internal sealed class ProjectOffer(FolderPlaces places, Func<string, DateTime?>?
             .All(t => (repositoryMade ?? RepositoryMade)(t.Key) is { } made && made <= t.Max(c => c.LastActive));
     }
 
-    /// <summary>When the <c>.git</c> in a folder was made. On a file system that does not keep that, a later time.</summary>
-    private static DateTime? RepositoryMade(string tree)
+    /// <summary>
+    /// The latest a repository can have been made: the time of the oldest thing git wrote at the top of its directory, some of which it writes
+    /// once (<c>description</c>, <c>info</c>). The directory's own times say nothing: a changed remote is a write to it, and Linux keeps no
+    /// time of making that .NET reads. <paramref name="tree"/> is a working tree, or a bare repository that has some.
+    /// </summary>
+    internal static DateTime? RepositoryMade(string tree)
     {
         try
         {
-            var git = Path.Combine(tree, ".git");
-            return Directory.Exists(git) || File.Exists(git) ? File.GetCreationTimeUtc(git) : null;
+            var git = new DirectoryInfo(Path.Combine(tree, ".git"));
+            if (!git.Exists) git = new DirectoryInfo(tree);
+            if (!File.Exists(Path.Combine(git.FullName, "HEAD")) || !Directory.Exists(Path.Combine(git.FullName, "objects"))) return null;
+            return git.EnumerateFileSystemInfos().Min(f => f.LastWriteTimeUtc);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }

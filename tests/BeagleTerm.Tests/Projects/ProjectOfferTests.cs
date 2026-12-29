@@ -350,6 +350,22 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Equal([new ProjectMove(old, other, "app-public")], moves);
     }
 
+    [Theory]
+    [InlineData(".git")]
+    [InlineData("")] // a bare repository that has working trees
+    public void A_repository_is_as_old_as_the_oldest_thing_in_it_whatever_was_written_since(string at)
+    {
+        var tree = Folder(_home, "work/app");
+        Assert.Null(ProjectOffer.RepositoryMade(tree));
+        var git = Path.Combine(tree, at);
+        Directory.CreateDirectory(Path.Combine(git, "objects"));
+        var made = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc);
+        foreach (var file in new[] { "HEAD", "description", "config" }) File.WriteAllText(Path.Combine(git, file), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(git, "description"), made);
+
+        Assert.Equal(made, ProjectOffer.RepositoryMade(tree));
+    }
+
     [Fact]
     public void A_folder_that_is_gone_does_not_keep_the_old_key_of_the_one_that_is_there()
     {
