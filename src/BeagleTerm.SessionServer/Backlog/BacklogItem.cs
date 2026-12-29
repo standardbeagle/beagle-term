@@ -194,6 +194,10 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool IsFreed => State == BacklogStates.Running && Landing is (BacklogLanding.Landed or BacklogLanding.GivenUp);
 
+    /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
+    [JsonIgnore]
+    public bool Succeeded => State == BacklogStates.Finished && ExitCode == 0;
+
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;

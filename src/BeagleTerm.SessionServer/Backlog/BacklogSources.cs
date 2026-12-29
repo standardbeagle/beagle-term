@@ -651,12 +651,12 @@ internal sealed class BacklogSources : IDisposable
                 if (_service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true } now || byItself && now.MayBeRunning) return;
                 item = now;
                 // Its end is known here a moment before it is reported: work that succeeded is completed, not put back.
-                succeeded = now is { State: BacklogStates.Finished, ExitCode: 0 };
+                succeeded = now.Succeeded;
                 why = now.Reason is { Length: > 0 } reason ? reason : now.ExitCode is { } code and not 0 ? $"the agent exited with {code}" : why;
             }
             else if (!leaves && _service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true }) return;
             // Taken out of the backlog after a good end its source was not told of yet: still work that is done.
-            succeeded |= item is { State: BacklogStates.Finished, ExitCode: 0 };
+            succeeded |= item.Succeeded;
             // The lease stays marked held, so the renewal pass of whoever serves next gives it back.
             if (_frozen) return;
             if (!_ending.TryAdd(item.Id, false))

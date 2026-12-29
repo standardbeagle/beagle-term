@@ -204,7 +204,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (one.State == BacklogStates.Finished)
                 {
                     if (LandingAtEnd(one) is var landing && landing != one.Landing) _store.Put(one = one with { Landing = landing });
-                    if (one is { ExitCode: 0, EndedAt: { } end }) Measure(one, end);
+                    if (one is { Succeeded: true, EndedAt: { } end }) Measure(one, end);
                 }
                 changed.Add(one);
             }
@@ -220,7 +220,7 @@ internal sealed partial class BacklogService : IDisposable
             Changed?.Invoke(i);
             if (i.IsActive) continue;
             CleanUpWorktree(i);
-            if (!i.MayBeRunning) EndLease(i, i is { State: BacklogStates.Finished, ExitCode: 0 }, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
+            if (!i.MayBeRunning) EndLease(i, i.Succeeded, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
         }
         if (changed.Any(i => !i.IsActive)) TrimEnded();
         return living;
@@ -1172,13 +1172,13 @@ internal sealed partial class BacklogService : IDisposable
                 done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item) };
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
-                if (exitCode == 0) Measure(item, at);
+                if (done.Succeeded) Measure(item, at);
             }
         }
         if (done is null) return;
         Changed?.Invoke(done);
         CleanUpWorktree(done);
-        EndLease(done, exitCode == 0, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
+        EndLease(done, done.Succeeded, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
         FollowSoon();
@@ -1310,7 +1310,7 @@ internal sealed partial class BacklogService : IDisposable
     private IReadOnlyList<BacklogSourceConfig>? DismissedBy(IEnumerable<BacklogItem> leaving)
     {
         var unfinished = leaving.Where(i => i.SourceId is not null
-            && i is not { State: BacklogStates.Finished, ExitCode: 0, Lease.State: BacklogLease.Completed }).ToList();
+            && i is not { Succeeded: true, Lease.State: BacklogLease.Completed }).ToList();
         return unfinished.Count > 0 ? Dismissed?.Invoke(unfinished) : null;
     }
 
