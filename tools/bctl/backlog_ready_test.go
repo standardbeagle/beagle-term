@@ -44,6 +44,17 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}
 }
 
+func TestBacklogShowPrintsWhatAQuestionOffers(t *testing.T) {
+	list := strings.Replace(readyListJSON, `"questions":[]`, `"questions":["Keep it?","Which store?"],"choices":[{"question":"Which store?",`+
+		`"options":[{"label":"SQLite","detail":"one file"},{"label":"Files"}],"recommended":"SQLite","why":"It is there already"}]`, 1)
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a")
+	want := "Questions for the user:\n  Keep it?\n  Which store?\n    - SQLite: one file (recommended)\n    - Files\n    Why: It is there already\n"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Errorf("exit %d %q printed %q", code, errOut, out)
+	}
+}
+
 func TestBacklogStayOpenNeedsATime(t *testing.T) {
 	for _, args := range [][]string{{"stay-open", "bl_a"}, {"stay-open", "bl_a", "soon"}, {"stay-open", "bl_a", "-5"}, {"stay-open"}} {
 		c := &fakeCaller{answers: map[string][]string{}}
