@@ -7,6 +7,7 @@ import type { SerializeAddon } from '@xterm/addon-serialize';
 import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
 import { REPORT_ONLY_WINDOW_OPTIONS } from '$lib/terminal/window-options';
 import { registerColorSchemeReporting } from '$lib/terminal/color-scheme-report';
+import { drawItermImage, imageHandlerOf } from '$lib/terminal/iterm-image';
 import type { XtermModule } from '$lib/terminal/xterm-loader';
 import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -236,8 +237,10 @@ export function createPtyInstance(
 
   // OSC 1337 SetUserVar is the daemon's (OscSignals.cs keeps a bounded per-process map and sends it
   // with process:activity; see user-vars.ts). Here it is only swallowed, so it is not handed to the
-  // image addon. Registered after the addon so it runs first; anything else (an inline image) falls through.
-  terminal.parser.registerOscHandler(1337, (data) => data.startsWith('SetUserVar='));
+  // image addon. Registered after the addon so it runs first: an image the addon would refuse although iTerm2
+  // draws it is put right here (iterm-image.ts), and anything else falls through to the addon.
+  const imageHandler = imageHandlerOf(imageAddon);
+  terminal.parser.registerOscHandler(1337, (data) => data.startsWith('SetUserVar=') || drawItermImage(imageHandler, data));
 
   // OSC 52: a program (often over SSH) writing to, or asking for, the clipboard. What it may do is
   // the user's clipboard policy (Settings > Privacy); see clipboard-policy.ts.
