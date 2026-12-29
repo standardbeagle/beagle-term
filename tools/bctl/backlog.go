@@ -25,14 +25,16 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
   bctl backlog add [--project P] [--agent claude|agy] [--model M] [--effort E]
                         [--title T] [--cwd DIR]
                         [--priority urgent|high|normal|low] [--desktop D] [--cores N] [--mem MB]
-                        [--source KIND:REF] [--url URL] [--json]
+                        [--source KIND:REF] [--url URL] [--settles-branches] [--json]
                         (-- PROMPT… | --prompt-file F | stdin)
                                     Queue an agent session; prints its id. The prompt is everything
                                     after --, the file --prompt-file names (- is stdin), or stdin when
                                     neither is given (up to 16000 characters). Without --project the
                                     project is the one your working directory is in. Without --model
                                     and --effort the agent runs as its CLI is set; source list prints
-                                    the models and efforts this host takes.
+                                    the models and efforts this host takes. --settles-branches: this
+                                    item merges or drops every branch left over in the project, so it
+                                    is not held by them; one per project, and it needs no prompt.
   bctl backlog list [--project P] [--all] [--json]
                                     The queue, grouped by project: state, priority, title, what each
                                     queued item waits for, and the terminal a started one runs in.
@@ -122,12 +124,14 @@ type backlogAdd struct {
 	Project, Cwd, Agent, Model, Effort, Prompt, Title, Priority, Desktop string
 	Cores, MemMb                                                         int
 	Source                                                               backlogSource
+	// SettlesBranches: it settles all that is left over in the project; the daemon has the prompt when none is given.
+	SettlesBranches bool
 }
 
 // params validates the add and builds backlog.add's params. callerCwd is sent as cwd when neither a
 // project nor a cwd is named: the daemon resolves the project from it.
 func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
-	if strings.TrimSpace(a.Prompt) == "" {
+	if strings.TrimSpace(a.Prompt) == "" && !a.SettlesBranches {
 		return nil, errors.New("the prompt is empty (give it after --, with --prompt-file, or on stdin)")
 	}
 	if n := utf8.RuneCountInString(a.Prompt); n > backlogMaxPrompt {
@@ -155,6 +159,9 @@ func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
 		if v != "" {
 			params[k] = v
 		}
+	}
+	if a.SettlesBranches {
+		params["settlesBranches"] = true
 	}
 	if a.Project == "" && a.Cwd == "" && callerCwd != "" {
 		params["cwd"] = callerCwd
@@ -662,6 +669,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		source, flags = takeStringFlag(flags, "--source")
 		url, flags = takeStringFlag(flags, "--url")
 		promptFile, flags = takeStringFlag(flags, "--prompt-file")
+		a.SettlesBranches, flags = takeFlag(flags, "--settles-branches")
 		if len(flags) != 0 {
 			return fail("backlog add: unexpected %q (the prompt goes after --; bctl backlog --help)", strings.Join(flags, " "))
 		}
@@ -703,6 +711,8 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 				return fail("%v", err)
 			}
 			a.Prompt = strings.TrimRight(string(b), "\r\n")
+		case a.SettlesBranches && promptFile == "" && env.stdinTTY != nil && env.stdinTTY():
+			// Nobody pipes a prompt: the daemon has one for this.
 		default:
 			if promptFile == "" && env.stdinTTY != nil && env.stdinTTY() {
 				return fail("backlog add: no prompt (give it after --, with --prompt-file, or pipe it on stdin)")
