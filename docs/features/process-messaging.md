@@ -471,7 +471,7 @@ An answer with a masked field is heard with its mail like any other. Its value s
 something new (posted again, or updated with other data or actions), the terminal ends, or an hour after the mail was read. It is never on disk. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
 (Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
 
-**When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.
+**When the asker is gone for good** and its answer could not go on to the backlog ([below](#an-answer-nobody-is-left-to-hear)), the answer stays on its card and the card says the asker never received it (`answer.
 neverHeard`; the window reads "never received: its terminal ended first"). An agent that can be resumed gets the message
 when it is resumed, as any mail ([below](#an-agent-that-is-closed-and-resumed)).
 
@@ -479,6 +479,34 @@ when it is resumed, as any mail ([below](#an-agent-that-is-closed-and-resumed)).
 was given. Mailing one twice is one message (its id is the act's).
 
 Modelled in `tests/Statewalk/models/answer-is-heard.kdl`.
+
+## An answer nobody is left to hear
+
+A question belongs to the work it was asked for, not to the terminal. Each post records the backlog item its terminal ran, or
+whose conversation it had resumed, and that item's task in its tracker (`Post.Work`). When the user answers and no live process holds the asker's conversation, the answer goes on
+to the backlog (`AnswerHandoff`, called from the passes of `ConversationFollow`):
+
+- **To the asker's item.** A finished or failed one is in line again; one that waits keeps its place. Its task and its plan are not
+  rewritten: the item carries the answer (`answers` in `backlog.list`), and its next agent is started with the question and the
+  answer, word for word, after the task, and with the rule that an answer approves only what was asked. The planner reads it too.
+  When another agent is already at work on the item, that one is told in its mailbox.
+- **Or to a new item** in the question's project, titled `Answered: …`, when the asker ran no item, or that item was removed or its task is
+  closed in its tracker. Further answers to the same asker join it.
+- **When.** An answer given after the asker ended goes on at once. One the asker was given while it ran, and had not heard, waits ten
+  minutes for somebody to resume the conversation: a computer that starts again brings its terminals back one by one. Whoever
+  resumes the conversation first gets it instead, as below.
+- **Once.** The item has the answer first, under the id of the user's act; then one transaction in `posts.db` marks the post (`handed`)
+  and removes the copy kept for the asker, and its mail is taken back. A daemon that ends in between finds the act on the item and only
+  finishes the rest, before anything is given to an agent that resumes the conversation.
+- **What the window shows.** The card says beforehand that an answer goes on (`handsOn`) and afterwards to which item. A project's page
+  lists the answers nobody has taken yet (`untaken`): not read by the agent, not on an item.
+
+An item that carries an answer is not dropped when its source gives the task to somebody else (it fails, and says why), and it cannot be
+moved to another host. A dismissal is not handed on. Nor is an answer to a question whose terminal was in no project's folder: that one
+waits for a resume, as below. A question from a plain program ends with that program, and an answer with a masked value is refused once
+its asker is gone, because such a value is never saved.
+
+Modelled in `tests/Statewalk/models/answer-handoff.kdl`.
 
 ## An agent that is closed and resumed
 
@@ -497,11 +525,11 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **A fork is a new conversation** (`--fork-session`). It gets nothing.
 - **Leaving a conversation.** After `/clear`, the terminal runs another conversation, and what waits belongs to that one. When
   an agent quits to a shell that still runs, its mail stays in the shell's mailbox until the conversation is resumed elsewhere.
-- **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
+- **Nobody has resumed it.** What the user answered goes on to the backlog ([above](#an-answer-nobody-is-left-to-hear)). Everything else stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
 - **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days.
-  The user can answer them, and the answer stands on the card. While a question of its is open, what the user sent it is kept
+  The user can answer them, and the answer goes on to the backlog as above. While a question of its is open, what the user sent it is kept
   too. Mail from others is not: they are told that it was not read. Nor are BeagleTerm's own notes to it. Another agent gets
   what is kept in two ways only: the user gives it (below), or an agent was started in the same shell afterwards and its
   conversation is known. Then what the terminal still had open counts as that conversation's, and whoever resumes it gets the
@@ -543,10 +571,10 @@ Limits:
   only a Claude started with `--resume` or `--session-id` is followed there.
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
-- When an agent that is not followed ends, no other agent is given its open questions unless the user says so: the user sees
-  the answer on the card. Unread mail from others is dropped, and its senders are told ([Exit](#mail-on-disk)); so is mail
-  from the user when no question of its is open. An answer it had not heard stays on disk under its old id, where nobody reads
-  it; the Inbox still shows the question as answered.
+- When an agent that is not followed ends, no other agent is given its open questions unless the user says so: an answer
+  goes on to the backlog. Unread mail from others is dropped, and its senders are told ([Exit](#mail-on-disk)); so is mail
+  from the user when no question of its is open. An answer it had not heard goes on to the backlog when a question of its
+  was still open as it ended; otherwise it stays on disk under its old id, where nobody reads it, and the project's page lists it.
 - What a program that is no agent asked is closed when its terminal ends ("Its terminal ended, so nobody is left to hear an
   answer").
 - An `action` notice with buttons is no question here: over the bounds, an old one that nobody pressed can make room for a

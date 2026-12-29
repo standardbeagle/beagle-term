@@ -874,7 +874,7 @@ internal sealed partial class BacklogService : IDisposable
                     else
                     {
                         opening = next.ProcessId;
-                        var note = PlanNote(next) + StartNote(next);
+                        var note = PlanNote(next) + AnswersNote(next) + StartNote(next);
                         var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
                         result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
                     }
@@ -931,6 +931,10 @@ internal sealed partial class BacklogService : IDisposable
             result = BacklogStartResult.Started(opening);
         }
 
+        // It is all that has the user's answer: it stays, and says why it did not start.
+        if (result.Skipped && _store.Get(next.Id)?.UserAnswers is { Count: > 0 })
+            result = BacklogStartResult.Failed($"taken-elsewhere: {result.Reason}", final: true);
+
         if (result.Skipped)
         {
             // Normal contention: someone else took the work in its source. The item goes without a word to the user; the
@@ -967,6 +971,7 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     State = BacklogStates.Running, ProcessId = pid, DaemonInstanceId = InstanceId, Owner = _owner,
                     StartedAt = Now, EndedAt = null, ExitCode = null, Reason = null, RanIn = worktree?.Path ?? checkout,
+                    Conversation = ConversationOf(pid) ?? current.Conversation,
                 };
                 _startedProcess = pid;
                 _lastStart[current.Project] = Now;
@@ -1352,7 +1357,7 @@ internal sealed partial class BacklogService : IDisposable
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
-        string? Model = null, string? Effort = null, bool SkipPermissions = false);
+        string? Model = null, string? Effort = null, bool SkipPermissions = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1391,6 +1396,7 @@ internal sealed partial class BacklogService : IDisposable
                 HeldByUser = r.Held && r.HeldByUser,
                 Arrival = r.MovedBy is { } move ? new BacklogArrival(move, now) : null,
                 PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
+                UserAnswers = r.UserAnswers,
             };
             if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
@@ -1404,7 +1410,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, HasAnswers }
 
     /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
     /// <param name="move">
@@ -1550,7 +1556,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         lock (_gate)
         {
-            if (_store.Get(id) is not { IsWaiting: true } item || OwesItsSource(item)) return false;
+            if (_store.Get(id) is not { IsWaiting: true, UserAnswers: null } item || OwesItsSource(item)) return false;
             if (!_store.Commit(remove: [id])) return false;
         }
         ServerLog.Log($"backlog: {id} left the queue: {why}");
@@ -1717,6 +1723,14 @@ internal sealed partial class BacklogService : IDisposable
 
     private static BacklogMove? EditedIn(BacklogItem item) => item.Move is { } move ? move with { Edited = true } : null;
 
+    private BacklogItem BackAsNew(BacklogItem item) => item with
+    {
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
+        Checkout = null, RanIn = null, MayBeRunning = false,
+        Lease = OwesItsSource(item) ? item.Lease : null,
+    };
+
     /// <summary>
     /// A failed or finished item back in the queue, as if new (attempts cleared, its place kept). Its worktree stays on record
     /// until its next start, which keeps it among <see cref="BacklogItem.KeptWorktrees"/> unless it is removed. What an earlier
@@ -1730,13 +1744,7 @@ internal sealed partial class BacklogService : IDisposable
             var item = _store.Get(id);
             if (item is null) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
-            again = item with
-            {
-                State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
-                StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
-                Checkout = null, RanIn = null, MayBeRunning = false,
-                Lease = OwesItsSource(item) ? item.Lease : null,
-            };
+            again = BackAsNew(item);
             if (!_store.Commit(put: [again])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(again);

@@ -22,6 +22,24 @@ namespace BeagleTerm.SessionServer.Posts;
 /// </summary>
 internal sealed partial class PostRpcHandler
 {
+    /// <summary>What is answered to an agent that has ended goes on to the backlog (<see cref="AnswerHandoff"/>).</summary>
+    internal void HandOn(ConversationFollow follow, MessageRpcHandler messages, Func<IReadOnlyCollection<string>, IReadOnlyDictionary<string, AnswerCarrier>?> carriersOf,
+        Func<AnswersToCarry, AnswerCarrier?> carry)
+    {
+        var handoff = new AnswerHandoff(Delivery, messages.Mailboxes)
+        {
+            CarriersOf = carriersOf,
+            Carry = carry,
+            // Into the mailbox, which never waits; signed as the user's words, so they are kept when that agent ends too.
+            Tell = (pid, id, text) => messages.SendFromDaemonAsync(pid, ReplySenderName, text, typed: false, CancellationToken.None, id).GetAwaiter().GetResult().Delivered,
+        };
+        Store.HandsOn = handoff.Takes;
+        Store.ReplyWaits = messages.Mailboxes.Holds;
+        messages.Mailboxes.RepliesRead = Store.RepliesRead;
+        follow.Handoff = handoff;
+        follow.Schedule();
+    }
+
     /// <summary>The name a reply in the poster's mailbox is signed with.</summary>
     internal const string ReplySenderName = "user (notice reply)";
 
@@ -245,6 +263,13 @@ internal sealed partial class PostRpcHandler
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
+        // Nobody is left to read a mailbox: it goes on to the work itself (AnswerHandoff), or to the agent that resumes the conversation first.
+        if (Store.HandsOn(post))
+        {
+            var (result, recorded) = Deliver(Answer("event"));
+            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), Store.Answers.IsDurable) : (Failed(result, recorded), false);
+        }
+
         // A reply to a notice that asked with no question travels the options' path — queued as action
         // `answer` under the post's thread, recorded, and handed to a `notice.waitAction` — and is ALSO put
         // in the poster's mailbox, because a poster that asked in plain words is often not waiting on the
@@ -254,9 +279,10 @@ internal sealed partial class PostRpcHandler
         var about = post.Title ?? post.Summary ?? "your notice";
         var delivered = false;
         var said = string.Join("\n\n", new[] { clean, AnswerFiles.Lines(files) }.Where(s => !string.IsNullOrEmpty(s)));
+        var mailId = a.Id is null ? "r-" + Guid.NewGuid().ToString("N")[..16] : "a" + a.Id;
         while (MailReply is not null)
         {
-            delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{said}", a.Id is null ? null : "a" + a.Id, ct);
+            delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{said}", mailId, ct);
             // Not taken because its agent was resumed meanwhile: the notice is the resumed one's now.
             if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
             poster = now;
@@ -264,7 +290,7 @@ internal sealed partial class PostRpcHandler
         if (!delivered) return (a.Starting || !Store.Hears(Store.Get(post.Id) ?? post) ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
         // The agent has been told their paths, whether or not the answer is recorded below.
         taking?.Given();
-        var reply = Answer("mailbox");
+        var reply = Answer("mailbox") with { MailId = mailId };
         var (queued, answered) = Deliver(reply);
         if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
         // The mailbox has it already: a full event queue must not lose the record of what the user said. On a notice that

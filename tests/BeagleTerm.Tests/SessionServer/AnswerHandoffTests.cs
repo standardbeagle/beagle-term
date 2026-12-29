@@ -1,0 +1,232 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Posts;
+using Xunit;
+
+namespace BeagleTerm.Tests.Following;
+
+/// <summary>
+/// An answer whose asker is gone goes on to the backlog (<see cref="AnswerHandoff"/>). tests/Statewalk/models/answer-handoff.kdl walks one
+/// question on one item through every ending; these are what it leaves out: which item, the words, and what may not go.
+/// </summary>
+public sealed partial class ConversationFollowTests
+{
+    private const string App = "folder:/app";
+    private readonly List<BacklogItem> _launched = [];
+
+    /// <summary>A daemon with a backlog, wired as SessionServer wires them; again over the same files is the next one.</summary>
+    private (Rig Rig, BacklogService Backlog) HandoffDaemon()
+    {
+        var rig = new Rig(Path.Combine(_dir, "posts.db"), _time, timed: true);
+        _rigs.Add(rig);
+        rig.Run(P("peer"), "peer", "bash");
+        Directory.CreateDirectory(Path.Combine(_dir, "app"));
+        var backlog = new BacklogService(new BacklogStore(Path.Combine(_dir, "backlog.db")), _time, maxRunning: 5)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-" + _rigs.Count, ProjectRoot = _ => Path.Combine(_dir, "app"),
+            IsLive = pid => rig.Processes.TryGetLiveProcess(pid, out _),
+        };
+        backlog.Start = (item, _, _, _) =>
+        {
+            _launched.Add(item);
+            return Task.FromResult(BacklogStartResult.Started(P(item.Title)));
+        };
+        rig.Posts.Store.WorkOf = backlog.WorkOf;
+        backlog.ConversationOf = rig.Follow.ConversationRunBy;
+        rig.Follow.RunsConversation = backlog.Runs;
+        rig.Posts.Delivery.ProjectOf = (_, _) => (App, "app");
+        rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
+        rig.Posts.HandOn(rig.Follow, rig.Messages, backlog.CarriersOf, given => backlog.Carry(given, _ => BacklogAgents.Claude));
+        return (rig, backlog);
+    }
+
+    /// <summary>An item whose agent, a claude terminal of the item's name, runs.</summary>
+    private async Task<string> WorkAsync(Rig rig, BacklogService backlog, string name, BacklogSource? source = null)
+    {
+        await StartAsync(rig, name, "--session-id", Uuid);
+        var id = backlog.Add(new BacklogService.AddRequest(App, "app", BacklogAgents.Claude, "do " + name, name, null, BacklogPriority.Normal, null, null, source)).Item!.Id;
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(id, backlog.WorkOf(P(name))!.ItemId);
+        return id;
+    }
+
+    private async Task EndWorkAsync(Rig rig, BacklogService backlog, string name)
+    {
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await rig.EndAsync(P(name));
+        backlog.OnExited(P(name), 0);
+    }
+
+    private static async Task<JsonElement> ShownAsync(Rig rig, string post) =>
+        Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+
+    [Fact]
+    public async Task Handoff_TheItemStartsAgain_WithTheQuestionAndTheAnswerWordForWord_AndItsTaskAsItWas()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one", new BacklogSource("test", "task-7", null));
+        var post = await AskAsync(rig, "one", "Drop the old table?");
+        Assert.Equal(new PostWork(item, "task-7"), rig.Posts.Store.Get(post)!.Work);
+        await EndWorkAsync(rig, backlog, "one");
+        Assert.True((await ShownAsync(rig, post)).GetProperty("handsOn").GetBoolean());
+
+        Result(await AnswerAsync(rig, post, "no"));
+        await rig.PassAsync();
+
+        var carrying = Assert.Single(backlog.List());
+        Assert.Equal((item, BacklogStates.Queued, "do one"), (carrying.Id, carrying.State, carrying.Prompt));
+        var shown = await ShownAsync(rig, post);
+        Assert.Equal(item, shown.GetProperty("handed").GetProperty("itemId").GetString());
+        Assert.False(shown.TryGetProperty("untaken", out var untaken) && untaken.ValueKind == JsonValueKind.True);
+        Assert.Null(Notice(rig));
+
+        await backlog.TickAsync(CancellationToken.None);
+        var prompt = _launched[^1].Prompt;
+        Assert.StartsWith("do one\n", prompt);
+        Assert.Contains("Drop the old table?\n- \"Yes\" (yes)\n- \"No\" (no)", prompt);
+        Assert.Contains("chose \"No\" (no)", prompt);
+        Assert.Contains("approves only what its question asked", prompt);
+
+        // A later resume of the conversation hears none of it, by a wait or by mail.
+        await StartAsync(rig, "late", "--resume", Uuid);
+        Assert.Empty(await HearAsync(rig, "late"));
+        Assert.DoesNotContain(await ReadAllAsync(rig, "late"), t => t.Contains("Drop the old table?"));
+    }
+
+    [Fact]
+    public async Task Handoff_WithNoItem_OrADroppedOne_MakesOneItemInTheProject_AlsoForASecondAnswer()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var dropped = await WorkAsync(rig, backlog, "one");
+        var first = await AskAsync(rig, "one", "First?");
+        var second = await AskAsync(rig, "one", "Second?");
+        await EndWorkAsync(rig, backlog, "one");
+        Assert.Equal(BacklogService.Outcome.Done, backlog.Remove(dropped));
+
+        Result(await AnswerAsync(rig, first));
+        await rig.PassAsync();
+        Result(await AnswerAsync(rig, second, "no"));
+        await rig.PassAsync();
+
+        var made = Assert.Single(backlog.List());
+        Assert.Equal((App, "Answered: First?", BacklogStates.Queued), (made.Project, made.Title, made.State));
+        Assert.Equal([first, second], made.UserAnswers!.Select(a => a.PostId));
+        Assert.Contains("chose \"Yes\" (yes)", made.UserAnswers![0].Text);
+        Assert.Contains("chose \"No\" (no)", made.UserAnswers![1].Text);
+    }
+
+    [Fact]
+    public async Task Handoff_AReplyInWords_GoesOnWhole()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        await WorkAsync(rig, backlog, "one");
+        var post = Result(await rig.CallAsync(rig.Posts, P("one"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        await EndWorkAsync(rig, backlog, "one");
+
+        var words = "Yes, but\nkeep \"v1\" alive " + new string('x', 3000);
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = words }));
+        await rig.PassAsync();
+
+        Assert.Contains(words, Assert.Single(Assert.Single(backlog.List()).UserAnswers!).Text);
+        await StartAsync(rig, "late", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(rig, "late"));
+    }
+
+    /// <summary>What was answered while it ran waits for a resume; the one that resumes in time has it, and the item does not.</summary>
+    [Fact]
+    public async Task Handoff_AnAnswerItHadNotHeard_WaitsTenMinutesForAResume()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one");
+        Result(await AnswerAsync(rig, post));
+        Assert.True((await ShownAsync(rig, post)).GetProperty("untaken").GetBoolean());
+        await EndWorkAsync(rig, backlog, "one");
+        Assert.Null(Assert.Single(backlog.List()).UserAnswers);
+
+        _time.Advance(AnswerHandoff.ResumeWithin - TimeSpan.FromSeconds(1));
+        await StartAsync(rig, "two", "--resume", Uuid);
+        _time.Advance(AnswerHandoff.ResumeWithin);
+        await rig.PassAsync();
+        Assert.Null(Assert.Single(backlog.List()).UserAnswers);
+        Assert.Single(await HearAsync(rig, "two"));
+    }
+
+    /// <summary>Another agent is at work on the item, and began without the answer: it is told, and the item is not started twice.</summary>
+    [Fact]
+    public async Task Handoff_WhenAnotherAgentIsAtWorkOnTheItem_ThatOneIsTold()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one", "Which way?");
+        await EndWorkAsync(rig, backlog, "one");
+        // The user starts it again before answering; its terminal takes the same name, so a process of its own.
+        backlog.Start = (i, _, _, _) => Task.FromResult(BacklogStartResult.Started(P("again")));
+        rig.Run(P("again"), "again", "claude");
+        Assert.Equal(BacklogService.Outcome.Done, backlog.Retry(item).Outcome);
+        await backlog.TickAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+
+        Assert.Equal(BacklogStates.Running, Assert.Single(backlog.List()).State);
+        var told = Assert.Single(await ReadAllAsync(rig, "again"));
+        Assert.Contains("Which way?", told);
+        Assert.Contains("chose \"Yes\" (yes)", told);
+    }
+
+    /// <summary>The next daemon finds the act on the item and the post not marked: it finishes that, and nothing is there twice.</summary>
+    [Fact]
+    public async Task Handoff_CutOffBetweenTheTwoFiles_IsFinishedByTheNextDaemon_Once()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        await WorkAsync(rig, backlog, "one");
+        var post = await AskAsync(rig, "one");
+        await EndWorkAsync(rig, backlog, "one");
+        rig.Posts.Store.Answers.Fault = write => { if (write == "hand") throw new IOException("no space left"); };
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+        Assert.Single(Assert.Single(backlog.List()).UserAnswers!);
+        Assert.Null(rig.Posts.Store.Get(post)!.Handed);
+        rig.Follow.Freeze();
+        backlog.Dispose();
+
+        var (next, after) = HandoffDaemon();
+        await StartAsync(next, "late", "--resume", Uuid);
+        Assert.Empty(await HearAsync(next, "late"));
+        Assert.NotNull(next.Posts.Store.Get(post)!.Handed);
+        Assert.Single(Assert.Single(after.List()).UserAnswers!);
+    }
+
+    /// <summary>The source gave the task to somebody else: the item is all that has the answer, so it stays and says so.</summary>
+    [Fact]
+    public async Task Handoff_AnItemWithAnAnswer_IsNotDroppedWithItsSource()
+    {
+        var (rig, backlog) = HandoffDaemon();
+        var item = await WorkAsync(rig, backlog, "one", new BacklogSource("test", "task-7", null));
+        var post = await AskAsync(rig, "one");
+        await EndWorkAsync(rig, backlog, "one");
+        Result(await AnswerAsync(rig, post));
+        await rig.PassAsync();
+
+        Assert.False(backlog.RemoveQueued(item, "not ready there"));
+        backlog.Start = (_, _, _, _) => Task.FromResult(new BacklogStartResult(null, "claimed by another", Skipped: true));
+        await backlog.TickAsync(CancellationToken.None);
+        var kept = Assert.Single(backlog.List());
+        Assert.Equal(BacklogStates.Failed, kept.State);
+        Assert.Contains("claimed by another", kept.Reason);
+        Assert.Single(kept.UserAnswers!);
+    }
+
+    [Fact]
+    public void Handoff_AnAnswerTooLongForACommand_IsNamedAndNotCut()
+    {
+        var note = AnswerHandoff.NoteOf([new("e-1", "n-1", "p", "short"), new("e-2", "n-2", "p", new string('y', AnswerHandoff.MaxNoteChars))], "bl_9");
+        Assert.Contains("short", note);
+        Assert.DoesNotContain("yyy", note);
+        Assert.Contains("The answer to n-2 is too long to stand here", note);
+        Assert.Contains("bctl backlog show bl_9 --json", note);
+    }
+}

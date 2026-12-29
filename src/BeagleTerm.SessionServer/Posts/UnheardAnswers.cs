@@ -93,6 +93,7 @@ internal sealed class UnheardAnswers
             }
             also?.Invoke(db, tx);
             tx.Commit();
+            Recount();
             foreach (var line in pruned) ServerLog.Log(line);
             return AddResult.Added;
         }
@@ -154,6 +155,7 @@ internal sealed class UnheardAnswers
             Run(db, tx, "UPDATE unheard_answers SET owner = $o WHERE owner = $v", from, to);
             also?.Invoke(db, tx);
             tx.Commit();
+            Recount();
             return true;
         }
         catch (Exception ex)
@@ -228,16 +230,89 @@ internal sealed class UnheardAnswers
     internal bool RemoveOwner(string owner) => Delete(owner, (db, tx) =>
         Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $v", owner));
 
-    private bool Delete(string owner, Action<SqliteConnection, SqliteTransaction> delete)
+    /// <summary>
+    /// Removes acts that went on to a backlog item instead (<see cref="AnswerHandoff"/>), with whatever <paramref name="also"/> writes,
+    /// in one synced transaction.
+    /// </summary>
+    internal bool HandOn(string owner, IReadOnlyCollection<string> ids, Action<SqliteConnection, SqliteTransaction> also) => Delete(owner, (db, tx) =>
+    {
+        foreach (var id in ids) Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND id = $v", id, owner);
+        also(db, tx);
+    }, "hand");
+
+    /// <summary>Whether an act still waits for somebody, whoever that is by now. True when it cannot be told.</summary>
+    internal bool Holds(string eventId)
     {
         if (_open is null) return true;
         try
         {
-            Fault?.Invoke("remove");
             using var db = _open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM unheard_answers WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", eventId);
+            return cmd.ExecuteScalar() is not null;
+        }
+        catch (SqliteException ex)
+        {
+            ServerLog.Log($"unheard answers: {eventId} could not be looked up ({ex.GetType().Name})");
+            return true;
+        }
+    }
+
+    // ---- what waits, for whoever shows it ------------------------------------------------------------
+
+    private readonly Lock _counting = new();
+    private volatile IReadOnlyDictionary<(string Owner, string Surface), DateTime> _waiting = new Dictionary<(string, string), DateTime>();
+
+    /// <summary>When the oldest answer or press was given that nobody has taken from a thread yet; null: none waits there.</summary>
+    internal DateTime? OldestWaiting(string owner, string surface) => _waiting.TryGetValue((owner, surface), out var at) ? at : null;
+
+    /// <summary>What waited in these threads (owner, surface) was taken. Said on another thread, under no lock.</summary>
+    internal Action<IReadOnlyList<(string Owner, string Surface)>>? Taken { get; set; }
+
+    /// <summary>
+    /// Reads anew what waits, after every write and at the start: asked for each post that is shown, so it is not read from the
+    /// file then. Whole, so it cannot drift from the file.
+    /// </summary>
+    internal void Recount()
+    {
+        if (_open is null) return;
+        List<(string, string)> taken;
+        lock (_counting)
+        {
+            try
+            {
+                var now = new Dictionary<(string, string), DateTime>();
+                using var db = _open();
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "SELECT owner, surface, MIN(at) FROM unheard_answers WHERE json_extract(event_json, '$.type') = 'action' GROUP BY owner, surface";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    now[(r.GetString(0), r.GetString(1))] = DateTime.Parse(r.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                taken = [.. _waiting.Keys.Where(k => !now.ContainsKey(k))];
+                _waiting = now;
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"unheard answers: what waits could not be read ({ex.GetType().Name}); shown as before");
+                return;
+            }
+        }
+        if (taken.Count > 0 && Taken is { } tell) _ = Task.Run(() => tell(taken));
+    }
+
+    private bool Delete(string owner, Action<SqliteConnection, SqliteTransaction> delete, string fault = "remove")
+    {
+        if (_open is null) return true;
+        try
+        {
+            Fault?.Invoke(fault);
+            using var db = _open();
+            if (fault != "remove") Run(db, null, "PRAGMA synchronous = FULL");
             using var tx = db.BeginTransaction();
             delete(db, tx);
             tx.Commit();
+            Recount();
             return true;
         }
         catch (Exception ex)

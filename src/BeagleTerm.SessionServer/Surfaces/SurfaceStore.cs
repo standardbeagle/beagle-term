@@ -1160,6 +1160,39 @@ internal sealed partial class SurfaceStore
         return true;
     }
 
+    /// <summary>Whether an ended owner still has this act to hear: not when a reply carries it, nor when it was heard and only its row is left.</summary>
+    internal bool Owes(string ownerProcessId, string eventId)
+    {
+        lock (_unheardGate)
+        {
+            if (_removals.TryGetValue(ownerProcessId, out var heard) && heard.Contains(eventId)) return false;
+            lock (_lock) return !_owners.TryGetValue(ownerProcessId, out var o) || !o.Claimed.Contains(eventId);
+        }
+    }
+
+    /// <summary>
+    /// Acts of <paramref name="from"/>, which has ended, went on to a backlog item (<see cref="Posts.AnswerHandoff"/>): on disk first, under
+    /// the gate every act is saved and heard in, and then nobody is offered them. False when it could not be saved.
+    /// </summary>
+    internal bool HandOn(string from, IReadOnlyCollection<string> acts, Posts.PostStore posts, IReadOnlyCollection<string> answered, Posts.PostHanded to)
+    {
+        IReadOnlyList<Posts.Post> changed;
+        lock (_unheardGate)
+        {
+            if (posts.HandOn(from, acts, answered, to) is not { } marked) return false;
+            changed = marked;
+            lock (_lock)
+                if (_owners.TryGetValue(from, out var owner))
+                {
+                    owner.Events.RemoveAll(e => acts.Contains(e.EventId));
+                    owner.Values.RemoveAll(v => acts.Contains(v.Act.EventId));
+                }
+        }
+        foreach (var p in changed) posts.Announce(p);
+        HeardActs?.Invoke(from, acts);
+        return true;
+    }
+
     /// <summary>
     /// The terminals were served by a daemon that knows nothing of the acts on disk (an older build, after a rollback):
     /// what it handed over is the truth, and rows left from before it may have been heard there.

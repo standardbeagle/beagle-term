@@ -167,6 +167,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
     {
         var sb = new StringBuilder("The task:\n").Append(request.Item.Prompt).Append('\n');
         foreach (var a in request.Item.PlanAnswers ?? []) sb.Append("\nThe user was asked: ").Append(a.Question).Append("\nand answered: ").Append(a.Answer).Append('\n');
+        if (request.Item.UserAnswers is { Count: > 0 } answers) sb.Append('\n').Append(Posts.AnswerHandoff.NoteOf(answers, request.Item.Id)).Append('\n');
         if (request.Item.Plan is { } old)
         {
             sb.Append("\nIt was planned before. The old plan: ").Append(old.Summary)

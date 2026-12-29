@@ -218,7 +218,7 @@ internal sealed partial class ConversationFollow
         var taker = _rows.Get(to) ?? new AgentConversations.Row(to, "", 0, false, NameOf(to), null, Now);
         if (!Move(ended, taker, new($"The user gave you what waited for {first}, an agent that ended.", "take-over-" + card))) return false;
         // The Inbox no longer says that it waits for somebody to resume that conversation.
-        Say(ended.Conversation, null, null);
+        Say(ended.Conversation, null, handsOn: false, second: null);
         Resumed?.Invoke(ended.Process, to);
         if (!_mail.LetGo(ended.Process, () => Forget(ended))) return false;
         LetGo?.Invoke(ended.Process);

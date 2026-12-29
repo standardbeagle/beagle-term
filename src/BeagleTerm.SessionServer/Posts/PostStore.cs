@@ -90,6 +90,10 @@ internal sealed partial class PostStore
     internal Func<string, bool> AwaitsResume { get; set; } = _ => false;
     /// <summary>Whether a process can hear an answer now: a terminal that runs, or a chat while it does.</summary>
     internal Func<string, bool> IsLive { get; set; } = _ => true;
+    /// <summary>The backlog item a process runs, for what it posts (<see cref="Post.Work"/>).</summary>
+    internal Func<string, PostWork?> WorkOf { get; set; } = _ => null;
+    /// <summary>Whether an answer to a post goes on to a backlog item, since its agent has ended (<see cref="AnswerHandoff.Takes"/>).</summary>
+    internal Func<Post, bool> HandsOn { get; set; } = _ => false;
     /// <summary>False while this daemon may not have every terminal yet (<see cref="ConversationFollow.Settled"/>): "not here" is not "ended".</summary>
     internal Func<bool> Settled { get; set; } = () => true;
 
@@ -225,7 +229,8 @@ internal sealed partial class PostStore
             _persistent = _dbPath is not null;
             // Always posts.db, also while the rows still go to the old notices.db.
             OpenFile = () => Open(path);
-            Answers = new UnheardAnswers(OpenFile);
+            Answers = new UnheardAnswers(OpenFile) { Taken = AnnounceTaken };
+            Answers.Recount();
         }
         catch (Exception ex)
         {
@@ -572,6 +577,7 @@ internal sealed partial class PostStore
         Post stored;
         List<Post> evicted;
         bool full;
+        draft = draft with { Work = draft.From.ProcessId is { } poster ? WorkOf(poster) : null };
         lock (_lock)
         {
             var now = Now;
@@ -905,6 +911,53 @@ internal sealed partial class PostStore
         if (answered is not null && _table == "notices") Persist(answered);
         return UnheardAnswers.AddResult.Added;
     }
+
+    /// <summary>
+    /// What <paramref name="owner"/> was answered went on to a backlog item: the posts say so, and the acts kept for it go, in one
+    /// transaction. Null when it could not be saved; otherwise the posts that changed, for the caller to <see cref="Announce"/>.
+    /// </summary>
+    internal IReadOnlyList<Post>? HandOn(string owner, IReadOnlyCollection<string> acts, IReadOnlyCollection<string> posts, PostHanded to)
+    {
+        lock (_lock)
+        {
+            List<Post> changed = [.. _posts.Where(p => posts.Contains(p.Id)).Select(p => p with { Handed = to, UpdatedAt = Now })];
+            if (!Answers.HandOn(owner, acts, (db, tx) =>
+                {
+                    if (_persistent && _table == "posts") foreach (var p in changed) WriteRow(db, tx, p);
+                })) return null;
+            foreach (var p in changed) _posts[_posts.FindIndex(x => x.Id == p.Id)] = p;
+            return changed;
+        }
+    }
+
+    /// <summary>
+    /// Whether the user answered it, or pressed its button, and nobody has taken that yet: its agent has not read it, no backlog item
+    /// has it, or nobody was left to hear it at all.
+    /// </summary>
+    internal bool Untaken(Post n)
+    {
+        if (n is not { Handed: null, From.ProcessId: { } asker } || (n.Answer is null && n.Pressed is null)) return false;
+        if (n.Answer is { NeverHeard: true }) return true;
+        // A reply in plain words is a message: whether it was read is the mailbox's to say.
+        if (n.Answer is { Via: "mailbox" } reply) return reply.MailId is { } id && ReplyWaits(id);
+        return Answers.OldestWaiting(asker, n.AnswerThread) is { } since && (n.Answer is not { } a || a.At >= since);
+    }
+
+    /// <summary>Windows show an answer as waiting until it is taken: they are told that these were.</summary>
+    private void AnnounceTaken(IReadOnlyList<(string Owner, string Surface)> threads)
+    {
+        foreach (var (owner, thread) in threads)
+            if (LastIn(owner, thread) is { } p && (p.Answer is not null || p.Pressed is not null)) Announce(p);
+    }
+
+    /// <summary>The same for replies in plain words, by their messages.</summary>
+    internal void RepliesRead(IReadOnlyList<string> mailIds)
+    {
+        foreach (var p in List(filter: p => p.Answer?.MailId is { } id && mailIds.Contains(id))) Announce(p);
+    }
+
+    /// <summary>Whether a reply is still unread in its asker's mailbox, by the message's id.</summary>
+    internal Func<string, bool> ReplyWaits { get; set; } = _ => false;
 
     /// <summary>What an ended process left: the user's acts it has not heard, and what it posted that still asks something.</summary>
     internal sealed record Waiting(IReadOnlyList<Surfaces.SurfaceEvent> Answers, IReadOnlyList<Post> Open)
@@ -1323,6 +1376,12 @@ internal sealed partial class PostStore
         errand = n.Errand is { } e ? new { url = e.Url, state = e.State, until = e.Until, watched = e.Tells, said = e.Said } : null,
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
+        // The same, and an answer given now goes on to its backlog item, or to a new one in its project.
+        handsOn = TakesAnswer(n) && HandsOn(n) ? true : (bool?)null,
+        // The backlog item that carries its answer on.
+        handed = n.Handed is { } h2 ? new { itemId = h2.ItemId, title = h2.Title, at = h2.At } : null,
+        // It was answered, and nobody has taken the answer yet.
+        untaken = Untaken(n) ? true : (bool?)null,
         cwd = n.Cwd,
         repo = n.Repo,
     };
