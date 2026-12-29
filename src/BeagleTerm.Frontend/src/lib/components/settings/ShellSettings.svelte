@@ -84,7 +84,27 @@
   <code>winget install ajeetdsouza.zoxide</code> (Windows).
 {/snippet}
 
+{#snippet compressDesc()}
+  Terminal output from SSH hosts is compressed on its way, so busy terminals hold up your typing less on a slow
+  link. In theory the size of compressed data can tell someone who watches the encrypted connection, and can also
+  put text on your screen, something about what is shown there. Turn it off if that matters to you. Applies to a
+  host when it next connects. A host can turn it off for itself with <code>compress-output "off"</code> in its
+  <code>server.kdl</code>.
+{/snippet}
+
 <SettingGroup title="Console">
+  <SettingRow
+    label="Compress output from SSH hosts"
+    description={compressDesc}
+    modified={!settingsStore.compressOutput}
+    onReset={() => settingsStore.setCompressOutput(true)}
+    defaultText="On"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Switch checked={settingsStore.compressOutput} labelledBy={labelId} {describedBy}
+        onChange={(on) => settingsStore.setCompressOutput(on)} />
+    {/snippet}
+  </SettingRow>
   <SettingRow
     label="Smart cd (zoxide)"
     description={smartCdDesc}

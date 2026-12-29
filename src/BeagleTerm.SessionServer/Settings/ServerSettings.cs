@@ -26,6 +26,8 @@ internal sealed partial record ServerSettings
     public TimeSpan BacklogSourcePoll { get; init; } = Backlog.BacklogSources.DefaultPullInterval;
     /// <summary>Free bytes below which continuous writes are skipped; 0: never.</summary>
     public long MinFreeDiskBytes { get; init; } = DiskSpaceGuard.DefaultFloorBytes;
+    /// <summary>Whether a window that asks for compressed terminal output gets it (docs/design/typing-latency.md).</summary>
+    public bool CompressOutput { get; init; } = true;
     public HostHealthThresholds Health { get; init; } = HostHealthThresholds.Default;
 
     private static SettingsFile<ServerSettings>? _file;
@@ -59,6 +61,7 @@ internal sealed partial record ServerSettings
         new("backlog-source-poll-seconds", "BEAGLE_BACKLOG_SOURCE_POLL_SECONDS",
             (s, v) => s with { BacklogSourcePoll = TimeSpan.FromSeconds(Math.Clamp(Whole(v, 1), 15, 3600)) }),
         new("min-free-disk-mb", DiskSpaceGuard.FloorEnvVar, (s, v) => s with { MinFreeDiskBytes = Whole(v, 0) * 1024L * 1024 }),
+        new("compress-output", "BEAGLE_COMPRESS_OUTPUT", (s, v) => s with { CompressOutput = OnOff(v) }),
         new("host-psi-busy", "BEAGLE_HOST_PSI_BUSY", (s, v) => s with { Health = s.Health with { PsiBusy = Number(v) } }),
         new("disk-low-percent", "BEAGLE_DISK_LOW_PERCENT", (s, v) => s with { Health = s.Health with { DiskLowPercent = Number(v) } }),
         new("disk-low-gb", "BEAGLE_DISK_LOW_GB", (s, v) => s with { Health = s.Health with { DiskLowGb = Number(v) } }),
