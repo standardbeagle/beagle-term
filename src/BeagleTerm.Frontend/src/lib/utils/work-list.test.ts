@@ -115,6 +115,12 @@ describe('what a row offers', () => {
     // Half answered, or the plan made from it failed: the user can still say something.
     for (const p of [{ asked: true }, { answered: true }]) expect(acts(entered('question', 'x', { plan, ...p }))).toEqual(['answer']);
   });
+
+  it('one that has ended says that others wait for its files only when it changes any', () => {
+    const ended = (changesNoFile: boolean) => rowNote(row(item('a', { state: 'finished', planning: { revision: 1, plan: PLAN, landing: 'waiting', changesNoFile } })), NOW, false).text;
+    expect(ended(false)).toContain('Its work is not on main yet, so others wait for the same files');
+    expect(ended(true)).toBe('Claude');
+  });
   it('one that ended can be tried again from the window only', () => {
     const f = item('f', { state: 'failed' });
     expect(partOf(f)).toBe('failed');

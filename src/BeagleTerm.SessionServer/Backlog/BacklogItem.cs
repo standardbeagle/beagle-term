@@ -218,6 +218,10 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;
 
+    /// <summary>Its plan says that it changes nothing in the repository, and nothing it changed was seen: it is in nobody's way.</summary>
+    [JsonIgnore]
+    public bool ChangesNoFile => Plan is { ChangesNothing: true } && ChangedPaths is null or { Count: 0 };
+
     /// <summary>Its files are taken: it is ready, at work or may be, or its work is not on main yet.</summary>
     [JsonIgnore]
     public bool HoldsFiles => State == BacklogStates.Ready || (IsActive && !IsFreed) || MayBeRunning || Landing == BacklogLanding.Waiting;

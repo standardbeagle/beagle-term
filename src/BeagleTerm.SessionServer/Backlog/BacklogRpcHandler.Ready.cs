@@ -50,6 +50,7 @@ internal sealed partial class BacklogRpcHandler
             answers = i.PlanAnswers?.Select(a => new { question = a.Question, answer = a.Answer }).ToArray(),
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
+            changesNoFile = i.ChangesNoFile,
             maySettle = Service.MaySettle(i),
             // Its agent said so within its turn; carried out when that is over.
             saidDone = i is { State: BacklogStates.Running, Landing: null, LandingSaid: not null },

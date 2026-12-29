@@ -227,6 +227,8 @@ public sealed class BacklogMainTests : IDisposable
 
         s.OnExited("p-" + id, 0);
         Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        // The look at its folder says so already; no later look at main is waited for.
+        Assert.Equal(wrote ? BacklogLanding.Waiting : BacklogLanding.Landed, s.Store.Get(id)!.Landing);
         await s.WatchAsync(CancellationToken.None);
         var ended = s.Store.Get(id)!;
         Assert.Equal((wrote ? BacklogLanding.Waiting : BacklogLanding.Landed, wrote), (ended.Landing, ended.HoldsFiles));

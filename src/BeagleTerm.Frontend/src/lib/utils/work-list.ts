@@ -109,7 +109,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
     case 'entered': return enteredNote(item, now, plans);
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
-    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
+    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
   }
 }
 

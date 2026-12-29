@@ -13,6 +13,11 @@
 //
 // Safety: an item that will be started has never run (`what-will-be-started-has-not-run`), and an agent at work has its item
 // (`an-agent-at-work-has-its-item`).
+// Waiting in vain for room is no try of the agent: the item is in line again, and only what came after a terminal was asked for ends it
+// (`over-only-after-its-terminal-was-asked-for`). Left out: a start that can never work (its project has no folder here), and tries
+// that failed three times; both end it without a terminal.
+// The variant `no-room-is-a-failed-try` ends the item for it.
+//
 // The unprotected variant opens the terminal with the item on record only as starting: its
 // `running` is not saved, the daemon is killed, and the next one starts the work again.
 //
@@ -107,6 +112,10 @@ machine "Run" {
         roles "daemon"
         requires "f is Fails" bound=#true
     }
+    action "no-room" environment=#true description="no room was booked in time: the item waits for it in line, and that is no try" {
+        move from="Starting" to="Queued"
+        roles "host"
+    }
     action "no-terminal" environment=#true description="the terminal could not be opened: the item is tried again" {
         move from="Opening" to="Queued"
         roles "host"
@@ -183,6 +192,7 @@ machine "Run" {
 
 invariant "what-will-be-started-has-not-run" "(r is Queued or r is Starting) => w is Fresh"
 invariant "an-agent-at-work-has-its-item" "t is Live => (r is Running or r is Looking)"
+invariant "over-only-after-its-terminal-was-asked-for" "r is Over => not (n is Before)"
 
 variant "unprotected" expect="an-agent-at-work-has-its-item what-will-be-started-has-not-run" description="the terminal is opened without a record that it is" {
     add "Record" {
@@ -203,6 +213,15 @@ variant "unprotected" expect="an-agent-at-work-has-its-item what-will-be-started
             move from="Running" to="Queued"
             roles "host"
             requires "n is Before" bound=#true
+        }
+    }
+}
+
+variant "no-room-is-a-failed-try" expect="over-only-after-its-terminal-was-asked-for" description="a wait for room that was in vain counts as a try, and the last one ends the item" {
+    add "Run" {
+        action "no-room-again" environment=#true description="no room was booked in time, once too often" {
+            move from="Starting" to="Over"
+            roles "host"
         }
     }
 }

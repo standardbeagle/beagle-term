@@ -818,6 +818,25 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, report, Plan() with { ChangesNothing = true, ReliesOn = ["src"] });
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([busy, report], _started);
+
+        // Nothing of it has to get to main, while another one's work has to.
+        s.OnExited("p-" + report, 0);
+        s.OnExited("p-" + busy, 0);
+        Assert.Equal((BacklogLanding.Landed, BacklogLanding.Waiting), (s.Store.Get(report)!.Landing, s.Store.Get(busy)!.Landing));
+    }
+
+    [Theory]
+    [InlineData(true, false)] // its agent changed a file after all
+    [InlineData(false, true)] // or made a commit
+    public async Task What_a_plan_that_changes_nothing_did_all_the_same_has_to_land(bool changed, bool worked)
+    {
+        var s = NewService();
+        var report = Add(s);
+        Give(s, report, Plan() with { ChangesNothing = true });
+        await s.TickAsync(CancellationToken.None);
+        s.Store.Put(s.Store.Get(report)! with { ChangedPaths = changed ? ["src/one"] : [], Worked = worked });
+        s.OnExited("p-" + report, 0);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(report)!.Landing);
     }
 
     [Fact]
