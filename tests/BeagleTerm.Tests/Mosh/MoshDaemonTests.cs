@@ -125,7 +125,8 @@ public sealed class MoshDaemonTests
     /// <summary>
     /// Neither as mosh-server prints it, nor as JSON has it, nor as it is. The server is still running: SQLite removes its
     /// -wal and -shm files when the last connection closes, and what the -wal held is then in the database, which may have
-    /// been read before. So a file that went or shrank under the scan starts the whole scan again; it is never skipped.
+    /// been read before. On Windows a file cannot be read either while SQLite holds a part of it for a write. So a file that
+    /// went, shrank or was locked under the scan starts the whole scan again; it is never skipped.
     /// </summary>
     private static async Task AssertKeyIsNowhereAsync(byte[] key, string folder)
     {
@@ -137,12 +138,14 @@ public sealed class MoshDaemonTests
                 AssertNoFileHolds(key, folder);
                 return;
             }
-            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException)
+            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException || e.HResult == LockedByAnother)
             {
                 await Task.Delay(20, hang.Token);
             }
         }
     }
+
+    private const int LockedByAnother = unchecked((int)0x80070021); // ERROR_LOCK_VIOLATION
 
     private static void AssertNoFileHolds(byte[] key, string folder)
     {
