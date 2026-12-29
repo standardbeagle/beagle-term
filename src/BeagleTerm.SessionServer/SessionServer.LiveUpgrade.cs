@@ -430,7 +430,7 @@ public sealed partial class SessionServer
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return Shutdown.LiveUpgradeReadiness.Unavailable(why);
         var moving = ReadinessMoving();
-        var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
+        var shells = _sessionManagers.Values.Count(sm => !sm.IsElsewhere);
         return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells) { NotSaved = NotSavedForUpgrade() };
     }
 
@@ -447,7 +447,9 @@ public sealed partial class SessionServer
     {
         // One on another computer is held by a program of its own, which the successor attaches to as to the PTY host.
         foreach (var p in processes)
-            if (p.Connection is not HostPtyConnection { Client.IsClosed: false } && OfRemoteSession([p]))
+            if (p.Connection is Mosh.MoshPtyConnection)
+                return "a Mosh terminal is open, and its key is only in this server's memory";
+            else if (p.Connection is not HostPtyConnection { Client.IsClosed: false } && OfRemoteSession([p]))
                 return "a terminal belongs to a remote PowerShell session";
 
         var connections = processes.Select(p => (Kind: "terminal", p.Id, p.Connection))
@@ -473,11 +475,11 @@ public sealed partial class SessionServer
         static string Short(string id) => id[..Math.Min(8, id.Length)];
     }
 
-    /// <summary>Whether one of them runs in a PowerShell session on another computer, connected or waiting, rebuilt here or not yet.</summary>
+    /// <summary>Whether one of them belongs to a session on another computer (PowerShell remoting, Mosh), connected or waiting, rebuilt here or not yet.</summary>
     private bool OfRemoteSession(IReadOnlyCollection<ManagedProcess> processes) =>
         // The terminal itself says so too: its session may not have been handed to this server (ManagersToRebuild).
         processes.Any(OnAnotherComputer) || ManagersToHand(processes.Select(p => p.Model.SessionManagerId).Distinct(StringComparer.Ordinal))
-            .Any(m => m.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote));
+            .Any(m => BeagleTerm.Sessions.ConnectionKinds.IsOnAnotherComputer(m.ConnectionKind));
 
     /// <summary>
     /// Whether this handover goes over a pipe (a manifest of host sessions only, any OS) rather than over the socket
@@ -647,7 +649,7 @@ public sealed partial class SessionServer
             sessions = _sessionHandler.HandoverCandidates();
             if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, StageOf(changed), changed);
             if (!features.Contains(HandoverManifest.FeatureRemoteManagers) && (OfRemoteSession(processes) || !NothingLeft))
-                return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot keep a PowerShell session on another computer");
+                return new UpgradeOutcome(false, "format", "the new session server is an older version that cannot keep a session on another computer");
             if (hostWire && !UsesHostWire(processes, sessions)) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
             if (!hostWire && !features.Contains(HandoverManifest.FeatureMixedTerminals)
                 && processes.Select(p => p.Connection).Concat(sessions.Select(s => s.Connection)).Any(IsHosted))

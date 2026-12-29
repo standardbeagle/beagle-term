@@ -33,6 +33,12 @@ public enum HostSetupKind
     WindowsHost,
     /// <summary>The host could run the session server and has none: the user is asked before it is sent there.</summary>
     FirstInstall,
+    /// <summary>Mosh: the host has no <c>mosh-server</c>.</summary>
+    MoshServerMissing,
+    /// <summary>Mosh: the host has no UTF-8 locale, which <c>mosh-server</c> asks for.</summary>
+    MoshNoUtf8Locale,
+    /// <summary>Mosh: the sign-in worked, and no UDP comes through.</summary>
+    MoshUdpBlocked,
 }
 
 /// <summary>
@@ -60,13 +66,16 @@ public sealed record HostSetupProblem(HostSetupKind Kind, string Reason, string?
     /// <summary>For <see cref="HostSetupKind.WindowsHost"/>: the same computer over PowerShell remoting.</summary>
     public string? PsRemoteUri { get; init; }
 
+    /// <summary>For Mosh: the same host over SSH, which needs nothing more there.</summary>
+    public string? SshUri { get; init; }
+
     /// <summary>For <see cref="HostSetupKind.FirstInstall"/>: what would be sent, in the megabytes the upload counts in.</summary>
     public long? SizeMb { get; init; }
 
     public string Wire => Kind.ToString().ToLowerInvariant();
 
     /// <summary>As the window receives it, on every path (a connection's state, a failed connect, the doctor).</summary>
-    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri, sizeMb = SizeMb };
+    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri, sshUri = SshUri, sizeMb = SizeMb };
 
     /// <summary>The whole instruction: the reason, then the command or the advice.</summary>
     public string Sentence(string host) =>

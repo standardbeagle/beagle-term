@@ -255,9 +255,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const hostname = uriHost(uri);
     const stub: DesktopProcess = {
       id: processId,
-      type: 'powershell',
+      // A Mosh host has no console, only terminals: the tab is one, with the login shell (as bare `/x`, see tileArgv).
+      ...(kind === 'mosh'
+        ? { type: 'pty' as const, command: '', args: [], sessionKey: processId }
+        : { type: 'powershell' as const, command: 'pwsh' }),
       name: displayName || hostname,
-      command: 'pwsh',
       state: 'running',
       source: { kind, uri },
       ...(opts.profileId ? { connectionProfileId: opts.profileId } : {}),
@@ -283,12 +285,17 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
       if (now.presence !== 'present') {
-        void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: 'powershell' });
+        void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: stub.type });
         return;
       }
       ctx.updateProcess(now.desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       first.bound();
-      deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
+      if (stub.type === 'pty') {
+        deps.createDesktopPtyTerminal(processId, { command: stub.command, args: stub.args ?? [] },
+          { sessionManagerId: result.sessionManagerId });
+      } else {
+        deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
+      }
       opts.onConnected?.();
     }).catch((err: Error) => {
       const now = deps.standingOf(desktopId, processId);
@@ -451,7 +458,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ...(sessionKey ? { sessionKey } : {}),
       ...(options?.cwd ? { startCwd: options.cwd } : {}),
       // The host, so restore reconnects the session on the same one (as for PowerShell tabs).
-      ...(isRemoteSessionManager(sessionManagerId) && sm?.connectionUri
+      ...((isRemoteSessionManager(sessionManagerId) || sm?.connectionKind === 'mosh') && sm?.connectionUri
         ? { source: { kind: sm.connectionKind, uri: sm.connectionUri } }
         : {})
     };

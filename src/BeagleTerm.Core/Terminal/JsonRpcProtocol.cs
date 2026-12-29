@@ -59,6 +59,13 @@ public static class JsonRpcProtocol
     public const int CredentialRequired = -32040;
 
     /// <summary>
+    /// A <c>mosh://</c> connect, or a terminal of one, that needs a <c>mosh-server</c> of its own. The window signs in over SSH,
+    /// starts one and asks again with <c>mosh</c> (<see cref="BeagleTerm.Mosh.MoshStart"/>). Asked for only when it is needed, so
+    /// that coming back to a session starts nothing on the host.
+    /// </summary>
+    public const int MoshStartRequired = -32041;
+
+    /// <summary>
     /// The reply (or the request) would be a frame longer than <see cref="MaxFrameChars"/>, so it was not sent. The
     /// message says how long and what the limit is; <c>data</c> carries <c>{reason: "too-large", chars, maxChars}</c>.
     /// </summary>

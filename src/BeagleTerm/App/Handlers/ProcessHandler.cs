@@ -1,6 +1,8 @@
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Mosh;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Pty.Transport.Mosh;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
 
@@ -381,9 +383,35 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams.Remove("launch");
         }
 
+        // A Mosh session has terminals on its host and nothing else, whatever is asked for.
+        var mosh = _pipeline.RouteFor(sessionManagerId) is { IsKnown: true, Config: MoshTransportConfig overMosh } ? overMosh : null;
+        if (mosh is not null)
+        {
+            rpcParams["remote"] = new Dictionary<string, object?>();
+            rpcParams.Remove("cwdOf");
+            rpcParams.Remove("launch");
+        }
+
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
         var reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command, placement, continued);
+        if (mosh is not null && !reply.Answered && reply.Refusal?.Code == JsonRpcProtocol.MoshStartRequired)
+        {
+            try
+            {
+                using var start = await StartMosh(mosh, MoshStarter.LineOf(command, rpcParams.GetValueOrDefault("args") as string[], rpcParams.GetValueOrDefault("cwd") as string),
+                    null, GuiRequestCancellation.Token);
+                rpcParams["remote"] = new Dictionary<string, object?> { [MoshStart.Param] = start.ToParams() };
+                reply = await SpawnHoldingForDrainAsync(sessionManagerId, rpcParams, scope, ids.CorrelationId, command, placement, continued);
+            }
+            catch (Exception ex) when (ex is ConnectionFailedException or OperationCanceledException)
+            {
+                DiagnosticLog.Log($"[ProcessHandler] mosh start failed: {(ex as ConnectionFailedException)?.Detail ?? ex.GetType().Name}");
+                scope.Error(ex is ConnectionFailedException ? ErrorSanitizer.ForClient(ex) : $"Opening a terminal on {mosh.HostLabel} was cancelled");
+                return;
+            }
+            finally { rpcParams["remote"] = new Dictionary<string, object?>(); } // the key goes with the one request
+        }
         if (reply.Answered) return;
 
         if (reply.IsRefused)
@@ -417,6 +445,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         scope.ResultAs("process:spawned", spawned);
         if (continued.OnSessionManager is not null) await AnnounceContinuedAsync(continued, spawned, command, rpcParams, placement, ids.CorrelationId);
     }
+
+    /// <summary>Starts a mosh-server on a host. A test names its own.</summary>
+    internal Func<MoshTransportConfig, string?, IProgress<ConnectionProgress>?, CancellationToken, Task<MoshStart>> StartMosh { get; set; } = MoshStarter.StartAsync;
 
     private PsRemoteTransportConfig? RemoteComputerOf(string? sessionManagerId) =>
         _pipeline.RouteFor(sessionManagerId) is { IsKnown: true, Config: PsRemoteTransportConfig there } ? there : null;

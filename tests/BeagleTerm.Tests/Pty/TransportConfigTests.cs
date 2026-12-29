@@ -21,6 +21,20 @@ public class TransportConfigTests : IDisposable
     }
 
     [Fact]
+    public void Parse_MoshUri_IsTheSshEndpoint_UnderItsOwnKey()
+    {
+        var config = Assert.IsType<MoshTransportConfig>(TransportConfig.Parse("mosh://bob@myhost:2222"));
+        Assert.Equal(("myhost", "bob", 2222), (config.Hostname, config.Username, config.Port));
+        Assert.Equal("mosh:bob@myhost:2222", config.ConnectionKey);
+        Assert.Equal("mosh://bob@myhost:2222", config.Uri);
+        Assert.Equal("workspace://bob@myhost:2222", config.SshUri);
+        Assert.True(config.ServedByLocalDaemon);
+        Assert.False(config.RunsOnThisComputer);
+        Assert.Contains("over SSH", config.HostWorkRefusal);
+        Assert.NotEqual(TransportConfig.Parse(config.SshUri)!.ConnectionKey, config.ConnectionKey);
+    }
+
+    [Fact]
     public void Parse_SshUri_BasicUserHost()
     {
         var config = TransportConfig.Parse("ssh://alice@example.com") as SshTransportConfig;

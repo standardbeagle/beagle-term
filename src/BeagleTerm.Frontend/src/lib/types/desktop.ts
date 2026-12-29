@@ -58,7 +58,7 @@ export function isViewProcess(p: { type: ProcessType | string } | null | undefin
 /** The agent chat providers an `agent` process can present. */
 export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
 export type ProcessState = 'running' | 'backgrounded' | 'suspended' | 'detached' | 'exited';
-export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker' | 'psremote';
+export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker' | 'psremote' | 'mosh';
 
 export interface ProcessSource {
   kind: SourceKind;
