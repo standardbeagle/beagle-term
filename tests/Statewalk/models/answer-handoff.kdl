@@ -1,0 +1,164 @@
+// The life of a question an agent asked the user, when the agent may be gone by the time the user answers
+// (docs/features/process-messaging.md, "An answer nobody is left to hear"; AnswerHandoff, ConversationFollow, BacklogService.Answers).
+//
+// The question belongs to the backlog item the agent worked on, not to its terminal. While the agent runs, or another process has
+// resumed its conversation, that one hears the answer. When nobody does, the answer goes on to the item, which is in line again,
+// and its next agent is started with the question and the answer, word for word.
+//
+// What must hold:
+//   - an answer is acted on once: by the agent that hears it, or by the item, never both, and by the item one time;
+//   - an answer given when the agent is gone is not left lying;
+//   - neither changes with a restart, a live upgrade, two windows that answer at once, or a disk that fills between the item's
+//     file and the posts'.
+//
+// Two files are written one after the other: the item has the answer first, then the post says so and the copy kept for the agent
+// goes. HalfHanded is the time between; whatever comes next, the item's copy is found by the id of the user's act, and only the rest
+// is done, also when the conversation is resumed first.
+//
+// An answer the agent was given while it ran, and had not heard when it ended, waits ten minutes for somebody to resume the
+// conversation (Kept): a computer that starts again brings its terminals back one by one.
+//
+// Not modelled: a question without an item, or whose item was dropped, for which a new item is made (AnswerHandoffTests), and a masked
+// value, which is never saved, so that such an answer is refused once the agent is gone.
+//
+// Unprotected, the answer stays under the process that ended, or is acted on twice: see the variants.
+model "answer-handoff"
+fixture "an-item-whose-agent-asks"
+
+actor "host" role="host"
+
+machine "Daemon" {
+    state "Serving" initial=#true observe="the daemon answers"
+    instance "daemon"
+
+    action "restart" environment=#true description="the daemon goes down with every terminal, and starts again over its files" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Agent" from="Running" to="Ended"
+        effect machine="Question" from="Asked" to="AskedGone"
+        effect machine="Question" from="Offered" to="Kept"
+        effect machine="Question" from="HalfHanded" to="Handed"
+    }
+    action "liveUpgrade" environment=#true description="a newer daemon takes the terminals over" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Question" from="HalfHanded" to="Handed"
+    }
+}
+
+machine "Agent" {
+    state "NotStarted" unborn=#true observe="no such process"
+    state "Running" observe="it runs the conversation"
+    state "Ended" terminal=#true observe="no such process"
+
+    instance "a1" initial="Running"
+    instance "a2" initial="NotStarted"
+
+    action "resume" environment=#true creates=#true description="claude --resume in a new terminal, when nobody runs the conversation: what still waits is its, and nothing the item has" {
+        move from="NotStarted" to="Running"
+        roles "host"
+        requires "count(Agent, Running) == 0" bound=#true
+        effect machine="Question" from="AskedGone" to="Asked"
+        effect machine="Question" from="Kept" to="Offered"
+        effect machine="Question" from="HalfHanded" to="Handed"
+    }
+    action "exits" environment=#true description="its terminal ends" {
+        move from="Running" to="Ended"
+        roles "host"
+        effect machine="Question" from="Asked" to="AskedGone"
+        effect machine="Question" from="Offered" to="Kept"
+    }
+}
+
+machine "Question" {
+    state "Unasked" unborn=#true observe="no post"
+    state "Asked" observe="open; the agent runs and will hear the answer"
+    state "AskedGone" observe="open; the card says that an answer goes on to the backlog"
+    state "Offered" observe="answered; the agent is offered the answer once, and the card says nobody has taken it yet"
+    state "Kept" observe="answered; nobody is offered it, no item has it, and the card says nobody has taken it yet"
+    state "HalfHanded" observe="answered; the item has it, and the card does not say so yet"
+    state "Handed" terminal=#true observe="answered; the card names the item that has it, and nobody is offered it"
+    state "Heard" terminal=#true observe="answered; the agent heard it, and no item has it"
+    state "Withdrawn" terminal=#true observe="closed without an answer"
+    state "Stranded" terminal=#true observe="answered, and neither an agent nor an item will ever have it"
+    state "Twice" terminal=#true observe="answered, and acted on two times"
+
+    instance "question" initial="Unasked"
+
+    action "ask" environment=#true creates=#true description="notice.post with a question, as the agent" {
+        move from="Unasked" to="Asked"
+        roles "host"
+        requires "count(Agent, Running) == 1" bound=#true
+    }
+    action "withdraw" environment=#true description="the agent takes it back" {
+        move from="Asked" to="Withdrawn"
+        roles "host"
+    }
+    action "answer" environment=#true description="the user answers while the agent runs" {
+        move from="Asked" to="Offered"
+        roles "host"
+    }
+    action "hear" environment=#true description="the agent hears the answer" {
+        move from="Offered" to="Heard"
+        roles "host"
+    }
+    action "answerGone" environment=#true description="the user answers when nobody runs the conversation: the item has it at once" {
+        move from="AskedGone" to="Handed"
+        roles "host"
+        effect instance="item" from="Without" to="Carrying"
+    }
+    action "answerInTwoWindows" environment=#true description="the same from two windows at the same time: one is told that it was answered already" {
+        move from="AskedGone" to="Handed"
+        roles "host"
+        effect instance="item" from="Without" to="Carrying"
+    }
+    action "answerWhileTheDiskFills" environment=#true description="the same, and the posts' file does not take that the item has it" {
+        move from="AskedGone" to="HalfHanded"
+        roles "host"
+        effect instance="item" from="Without" to="Carrying"
+    }
+    action "tryAgain" environment=#true description="the disk takes writes again, and the daemon looks once more" {
+        move from="HalfHanded" to="Handed"
+        roles "host"
+    }
+    action "nobodyResumes" environment=#true description="ten minutes after the agent ended nobody has resumed the conversation" {
+        move from="Kept" to="Handed"
+        roles "host"
+        effect instance="item" from="Without" to="Carrying"
+    }
+}
+
+machine "Item" {
+    state "Without" initial=#true observe="the only item; it carries no answer"
+    state "Carrying" observe="the only item; in line again, with the answer once"
+    state "Told" terminal=#true observe="the only item; its new agent was started with the question and the answer, once"
+
+    instance "item"
+
+    action "starts" environment=#true description="there is room: the item's next agent starts" {
+        move from="Carrying" to="Told"
+        roles "host"
+    }
+}
+
+invariant "never-stranded" "count(Question, Stranded) == 0"
+invariant "acted-on-once" "count(Question, Twice) == 0"
+invariant "handed-is-on-the-item" "count(Question, Handed, HalfHanded) == 1 => count(Item, Carrying, Told) == 1"
+invariant "heard-is-not-on-the-item" "count(Question, Heard, Offered, Kept) == 1 => count(Item, Without) == 1"
+
+variant "unprotected" expect="never-stranded" description="an answer stays with the process that asked, and nobody ever reads it there" {
+    change "Question.answerGone" "move" from="AskedGone" to="Stranded"
+    remove "Question.answerGone" "effect" instance="item" from="Without"
+}
+variant "resumed-meanwhile" expect="acted-on-once" description="the copy kept for the agent is given to whoever resumes the conversation, although the item has the answer" {
+    remove "Agent.resume" "effect" machine="Question" from="HalfHanded"
+    add "Agent.resume" {
+        effect machine="Question" from="HalfHanded" to="Twice"
+    }
+}
+variant "not-known-again" expect="acted-on-once" description="after a restart nobody knows that the item has the answer, and it is handed on once more" {
+    remove "Daemon.restart" "effect" machine="Question" from="HalfHanded"
+    add "Daemon.restart" {
+        effect machine="Question" from="HalfHanded" to="Twice"
+    }
+}

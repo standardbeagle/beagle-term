@@ -5,11 +5,16 @@ namespace XTerm.Images;
 
 /// <summary>
 /// Reads an iTerm2 inline image (<c>OSC 1337;File=key=value;…:base64</c>) as it streams, the way
-/// @xterm/addon-image 0.9.0's <c>IIPHandler</c> does: header fields, the base64 body (strict
-/// alphabet, bounded by the declared <c>size</c>), the image's own dimensions (PNG, JPEG, GIF) and
-/// the size it is drawn at. Local, not in the fork. Keeps only a bounded decoded prefix — enough
-/// for the dimensions of every PNG and GIF and of a JPEG whose frame header is near the start.
+/// window does: header fields, the base64 body (strict alphabet, bounded), the image's own dimensions
+/// (PNG, JPEG, GIF, plain TIFF) and the size it is drawn at. Local, not in the fork. Keeps only a bounded
+/// decoded prefix — enough for the dimensions of every PNG and GIF and of a JPEG whose frame header is near
+/// the start — and a TIFF's directory, which chafa writes after the pixels.
 /// </summary>
+/// <remarks>
+/// The window is @xterm/addon-image 0.9.0 behind <c>iterm-image.ts</c>, which puts right what the addon
+/// refuses: a <c>size</c> that is missing or wrong, and a TIFF. It sees a sequence only up to
+/// <see cref="NormalizedTextLimit"/>. A rule changed here changes there.
+/// </remarks>
 internal sealed class InlineImageDecoder
 {
     /// <summary>Longest header field (<c>MAX_FIELDCHARS</c>).</summary>
@@ -17,6 +22,12 @@ internal sealed class InlineImageDecoder
 
     /// <summary>Decoded bytes kept for reading the dimensions.</summary>
     public const int PrefixBytes = 64 * 1024;
+
+    /// <summary>Longest text (from <c>File=</c> on) xterm.js hands the window's normalizer, its <c>PAYLOAD_LIMIT</c>.</summary>
+    public const long NormalizedTextLimit = 10_000_000;
+
+    /// <summary>Most entries of a TIFF directory that are read (<c>MAX_TAGS</c>).</summary>
+    private const int MaxTiffTags = 64;
 
     private static readonly Regex SizePattern = new("^((auto)|(\\d+?((px)|(%)){0,1}))$", RegexOptions.CultureInvariant);
 
@@ -38,6 +49,10 @@ internal sealed class InlineImageDecoder
     private readonly byte[] _prefix = new byte[PrefixBytes];
     private int _prefixLength;
     private long _decoded;
+    private long _textChars;
+    private readonly byte[] _directory = new byte[2 + MaxTiffTags * 12];
+    private int _directoryLength;
+    private long _directoryAt;
     private int _quad;
     private int _quadCount;
     private int _padding;
@@ -55,6 +70,9 @@ internal sealed class InlineImageDecoder
         Aborted = false;
         _prefixLength = 0;
         _decoded = 0;
+        _textChars = "File=".Length;
+        _directoryLength = 0;
+        _directoryAt = long.MaxValue;
         _quad = 0;
         _quadCount = 0;
         _padding = 0;
@@ -63,6 +81,7 @@ internal sealed class InlineImageDecoder
     public void Put(int c)
     {
         if (Aborted) return;
+        _textChars += c < 0x10000 ? 1 : 2; // as a JavaScript string counts
         if (_state == HeaderState.End)
         {
             PutBase64(c);
@@ -92,9 +111,7 @@ internal sealed class InlineImageDecoder
             case ':':
                 if (_state == HeaderState.Value && !StoreValue()) { Aborted = true; return; }
                 _state = HeaderState.End;
-                // The addon refuses anything not inline, without a size, or over its limit.
-                if (Inline == 0 || Size <= 0 || Size > TerminalImages.InlineImageSizeLimit)
-                    Aborted = true;
+                if (Inline == 0) Aborted = true; // a download, not a picture
                 break;
             default:
                 Append(c);
@@ -200,15 +217,17 @@ internal sealed class InlineImageDecoder
     private void Emit(byte b)
     {
         if (Aborted) return;
-        if (++_decoded > Size)
+        if (++_decoded > TerminalImages.InlineImageSizeLimit)
         {
-            Aborted = true; // more data than the header declared
+            Aborted = true;
             return;
         }
         if (_prefixLength < _prefix.Length) _prefix[_prefixLength++] = b;
+        if (_decoded == 8 && IsTiff(Prefix)) _directoryAt = U32(_prefix.AsSpan(4), Prefix[0] == 'I');
+        else if (_decoded > _directoryAt && _directoryLength < _directory.Length) _directory[_directoryLength++] = b;
     }
 
-    /// <summary>Flushes a final partial group. False when the body is malformed.</summary>
+    /// <summary>Flushes a final partial group. False when the body is malformed or the window does not draw it.</summary>
     public bool Finish()
     {
         if (Aborted) return false;
@@ -223,10 +242,59 @@ internal sealed class InlineImageDecoder
                 break;
         }
         _quadCount = 0;
-        return !Aborted && _decoded > 0;
+        return !Aborted && _decoded > 0 && (_decoded == Size || _textChars <= NormalizedTextLimit);
     }
 
     public ReadOnlySpan<byte> Prefix => _prefix.AsSpan(0, _prefixLength);
+
+    private static bool IsTiff(ReadOnlySpan<byte> d) => d.StartsWith("II*\0"u8) || d.StartsWith("MM\0*"u8);
+
+    private static uint U32(ReadOnlySpan<byte> d, bool little) => little
+        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(d)
+        : System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(d);
+
+    private static ushort U16(ReadOnlySpan<byte> d, bool little) => little
+        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(d)
+        : System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(d);
+
+    /// <summary>
+    /// The size of the TIFF just read, when the window turns it into a PNG (<c>tiffToPng</c>): one uncompressed
+    /// strip of 8-bit RGB or RGBA, top row first.
+    /// </summary>
+    public bool TryReadTiffDimensions(out long width, out long height)
+    {
+        width = height = 0;
+        if (_directoryLength < 2 || _directoryAt < 8 || _textChars > NormalizedTextLimit) return false;
+        var little = _prefix[0] == 'I';
+        var count = U16(_directory, little);
+        if (count > MaxTiffTags || _directoryLength < 2 + count * 12) return false;
+
+        long samples = 0, offset = -1, stripBytes = -1, compression = 1, photometric = -1, orientation = 1, planar = 1;
+        for (var i = 0; i < count; i++)
+        {
+            var entry = _directory.AsSpan(2 + i * 12, 12);
+            var type = U16(entry[2..], little);
+            if (U32(entry[4..], little) != 1 || type is not (3 or 4)) continue;
+            long value = type == 3 ? U16(entry[8..], little) : U32(entry[8..], little);
+            switch (U16(entry, little))
+            {
+                case 256: width = value; break;
+                case 257: height = value; break;
+                case 259: compression = value; break;
+                case 262: photometric = value; break;
+                case 273: offset = value; break;
+                case 274: orientation = value; break;
+                case 277: samples = value; break;
+                case 279: stripBytes = value; break;
+                case 284: planar = value; break;
+            }
+        }
+
+        return compression == 1 && photometric == 2 && orientation == 1 && planar == 1 && samples is (3 or 4) && offset >= 0
+            && width > 0 && height > 0 && width < TerminalImages.PixelLimit && height < TerminalImages.PixelLimit
+            && width * height < TerminalImages.PixelLimit
+            && stripBytes == width * height * samples && offset + stripBytes <= _decoded;
+    }
 
     /// <summary>The image's own pixel size (<c>imageType</c> in IIPMetrics.ts), or false when unsupported.</summary>
     public static bool TryReadDimensions(ReadOnlySpan<byte> d, out long width, out long height)

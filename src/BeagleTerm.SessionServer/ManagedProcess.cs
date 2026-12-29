@@ -3266,7 +3266,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
 
         if (cell is not null) _cell = cell;
-        PtyWinsize.Apply(_connection, cols, rows, _cell);
+        CellPixelSize.Resize(_connection, cols, rows, _cell);
         Model.Cols = cols;
         Model.Rows = rows;
         _pump.ResizeScreen(cols, rows, cell);

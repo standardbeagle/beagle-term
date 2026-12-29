@@ -80,6 +80,8 @@
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
     <!-- "Has it ended already?": the one rule the host, the session server and the window all ask. -->
     <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
+    <!-- A terminal's size in pixels, set before its program runs: by the daemon, and by the host for the terminals it holds. -->
+    <Compile Include="..\BeagleTerm.PtyHost\PtyWinsize.cs" Link="PtyHost\PtyWinsize.cs" />
     <!-- The host's server again, for terminals on another computer (RemoteTerminals/): same offsets, attach and life, another source. -->
     <Compile Include="..\BeagleTerm.PtyHost\PtyHostServer.cs" Link="RemoteTerminals\PtyHostServer.cs" />
     <Compile Include="..\BeagleTerm.PtyHost\TerminalSource.cs" Link="RemoteTerminals\TerminalSource.cs" />

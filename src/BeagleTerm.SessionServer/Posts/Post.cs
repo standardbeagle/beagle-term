@@ -99,7 +99,11 @@ internal sealed record PostSurface(string Id, string Kind, string Placement, Jso
 /// the answer stays here, and the window says the asker never received it.
 /// </summary>
 internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choices, string? Text, JsonElement? Values, string Via, DateTime At,
-    string? Label = null, bool? NeverHeard = null);
+    string? Label = null, bool? NeverHeard = null)
+{
+    /// <summary>The message a reply in plain words is in its asker's mailbox as (<see cref="Via"/> <c>mailbox</c>); null from an older build.</summary>
+    public string? MailId { get; init; }
+}
 
 /// <summary>
 /// ONE thing posted to the user (<see cref="PostStore"/>): a notice in a project's queue and a question beside a
@@ -195,6 +199,12 @@ internal sealed record Post(
     /// </summary>
     public bool Standing { get; init; } = Standing;
 
+    /// <summary>The work it was asked for, as it was when it was posted (<see cref="PostStore.WorkOf"/>); null: none is known.</summary>
+    public PostWork? Work { get; init; }
+
+    /// <summary>Its answer went on to this backlog item, since its agent had ended (<see cref="AnswerHandoff"/>).</summary>
+    public PostHanded? Handed { get; init; }
+
     /// <summary>The terminal it is about, when its poster named one; null: the poster's own.</summary>
     public PostTerminal? Terminal { get; init; }
 
@@ -265,7 +275,7 @@ internal sealed record Post(
             Html = null, From = asked.From, ReadAt = null, ClearedAt = null, SnoozedUntil = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null,
             DismissedAt = null,
             Terminal = null, Actions = [.. p.Actions.Select(a => a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal) ? a with { Effect = TerminalReference.Effect } : a)],
-            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null, Work = null, Handed = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {

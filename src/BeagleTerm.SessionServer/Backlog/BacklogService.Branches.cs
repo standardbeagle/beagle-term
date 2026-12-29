@@ -183,13 +183,13 @@ internal sealed partial class BacklogService
     private void ForgetSettled(string project, ProjectBranches now, IReadOnlySet<string> given)
     {
         var left = now.NotOnMain.Select(b => b.Facts.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (var item in _store.List().Where(i => i.Project == project && i.IsWaiting && i.Settles is { } s && !left.Contains(s.Branch)))
+        foreach (var item in _store.List().Where(i => i.Project == project && i.IsWaiting && !HasAnswers(i) && i.Settles is { } s && !left.Contains(s.Branch)))
         {
             // What could not be read is not settled for that; a drop is known either way.
             if (now.Problem is not null && !given.Contains(item.Settles!.Branch)) continue;
             if (Remove(item.Id) == Outcome.Done) ServerLog.Log($"backlog: {item.Id} is not needed any more: {item.Settles!.Branch} is merged or dropped");
         }
-        if (now.Problem is null && !now.Leftovers.Any() && SettlerOfAll(_store.List(), project) is { IsWaiting: true } all && Remove(all.Id) == Outcome.Done)
+        if (now.Problem is null && !now.Leftovers.Any() && SettlerOfAll(_store.List(), project) is { IsWaiting: true } all && !HasAnswers(all) && Remove(all.Id) == Outcome.Done)
             ServerLog.Log($"backlog: {all.Id} is not needed any more: nothing is left over in {all.ProjectName}");
     }
 
@@ -388,8 +388,8 @@ internal sealed partial class BacklogService
         List<string> gone = [];
         if (SettlerOfAll(moving, project) is { } one && SettlerOfAll(there, project) is { } other)
         {
-            if (one.IsWaiting) gone.Add(one.Id);
-            else if (other.IsWaiting) gone.Add(other.Id);
+            if (one.IsWaiting && !HasAnswers(one)) gone.Add(one.Id);
+            else if (other.IsWaiting && !HasAnswers(other)) gone.Add(other.Id);
         }
         List<BacklogItem> all = [.. moving, .. there];
         if (SettlerOfAll(all, project) is not null) gone.AddRange(CoveredBySettlerOfAll(all, project));
@@ -398,10 +398,10 @@ internal sealed partial class BacklogService
 
     /// <summary>
     /// The waiting items for one branch each that such an item makes needless: they would send a second agent to the same branches. Not one the
-    /// user wants started now, or holds back.
+    /// user wants started now, or holds back, or answered.
     /// </summary>
     private static List<string> CoveredBySettlerOfAll(IReadOnlyList<BacklogItem> items, string project) =>
-        [.. items.Where(i => i is { Settles: not null, IsWaiting: true, StartAskedAt: null, HeldAt: null } && i.Project == project).Select(i => i.Id)];
+        [.. items.Where(i => i is { Settles: not null, IsWaiting: true, StartAskedAt: null, HeldAt: null } && !HasAnswers(i) && i.Project == project).Select(i => i.Id)];
 
     /// <summary>
     /// Queues the one item that settles everything left over in a project. <c>Duplicate</c>: there is one, and it is the answer.

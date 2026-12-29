@@ -9,9 +9,7 @@ export function quarterPicture(width = 320, height = 240): Buffer {
   for (let y = 0; y < height; y++) {
     const row = Buffer.alloc(1 + width * 3); // filter byte 0, then RGB
     for (let x = 0; x < width; x++) {
-      const left = x < width / 2;
-      const rgb = y < height / 2 ? (left ? [255, 0, 0] : [0, 255, 0]) : left ? [0, 0, 255] : [255, 255, 0];
-      row.set(rgb, 1 + x * 3);
+      row.set(quarterColour(x / width, y / height), 1 + x * 3);
     }
     rows.push(row);
   }
@@ -25,6 +23,38 @@ export function quarterPicture(width = 320, height = 240): Buffer {
     chunk('IDAT', deflateSync(Buffer.concat(rows))),
     chunk('IEND', Buffer.alloc(0)),
   ]);
+}
+
+function quarterColour(x: number, y: number): number[] {
+  const left = x < 0.5;
+  return y < 0.5 ? (left ? [255, 0, 0] : [0, 255, 0]) : left ? [0, 0, 255] : [255, 255, 0];
+}
+
+/** The same picture as the TIFF chafa 1.18 sends: plain RGBA pixels, and the directory behind them. */
+export function quarterTiff(width = 320, height = 240): Buffer {
+  const pixels = Buffer.alloc(width * height * 4, 255);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) pixels.set(quarterColour(x / width, y / height), (y * width + x) * 4);
+  }
+  const SHORT = 3, LONG = 4, behind = 8 + pixels.length;
+  const entries = [
+    [256, LONG, 1, width], [257, LONG, 1, height],
+    [258, SHORT, 4, behind + 2 + 11 * 12 + 4], // 8 bits a sample, four times, at the very end
+    [262, SHORT, 1, 2], [273, LONG, 1, 8], [274, SHORT, 1, 1], [277, SHORT, 1, 4],
+    [278, LONG, 1, height], [279, LONG, 1, pixels.length], [284, SHORT, 1, 1], [338, SHORT, 1, 2],
+  ];
+  const header = Buffer.from([0x49, 0x49, 42, 0, 0, 0, 0, 0]);
+  header.writeUInt32LE(behind, 4);
+  const directory = Buffer.alloc(2 + entries.length * 12 + 4 + 8);
+  directory.writeUInt16LE(entries.length, 0);
+  entries.forEach(([tag, type, count, value], i) => {
+    directory.writeUInt16LE(tag, 2 + i * 12);
+    directory.writeUInt16LE(type, 4 + i * 12);
+    directory.writeUInt32LE(count, 6 + i * 12);
+    directory.writeUInt32LE(value, 10 + i * 12);
+  });
+  for (let i = 0; i < 4; i++) directory.writeUInt16LE(8, directory.length - 8 + i * 2);
+  return Buffer.concat([header, pixels, directory]);
 }
 
 function chunk(type: string, data: Buffer): Buffer {

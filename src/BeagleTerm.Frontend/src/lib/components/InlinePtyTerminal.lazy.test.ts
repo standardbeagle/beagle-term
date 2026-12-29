@@ -163,6 +163,7 @@ vi.mock('../terminal/xterm', async () => {
 });
 
 import InlinePtyTerminal from './InlinePtyTerminal.svelte';
+import { resetCellSizeForTests } from '$lib/terminal/cell-pixels';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { terminalFiles } from '$lib/stores/terminal-files.svelte';
@@ -1088,6 +1089,77 @@ describe('an inline terminal whose first fit had to estimate the cell size', () 
     term.render();
     expect(sent('process:resize')).toHaveLength(1);
     expect(term.renderListeners.size).toBe(0);
+  });
+});
+
+describe('the size of a cell, which a program draws pictures by', () => {
+  beforeEach(() => resetCellSizeForTests());
+  afterEach(() => { FakeTerminal.unmeasured = false; });
+
+  it('goes with the program from its start', async () => {
+    mountBlock({ executionId: 'exec-cells' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    expect(sent('process:spawn')[0]).toMatchObject({ cellWidth: 8, cellHeight: 16 });
+  });
+
+  it('is the one its first fit measured, which a reload measures again', async () => {
+    // xterm's DOM renderer rounds the width to the whole row: after a fit the same font measures a hair different.
+    const resize = FakeTerminal.prototype.resize;
+    const spy = vi.spyOn(FakeTerminal.prototype, 'resize').mockImplementation(function (this: InstanceType<typeof FakeTerminal>, ...grid: Parameters<typeof resize>) {
+      resize.apply(this, grid);
+      this._core = { _renderService: { dimensions: { css: { cell: { width: 8.02, height: 16 }, canvas: { height: 64 } } } } };
+    });
+    try {
+      mountBlock({ executionId: 'exec-cells-fit' });
+      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+      expect(FakeTerminal.instances.at(-1)!._core).toMatchObject({ _renderService: { dimensions: { css: { cell: { width: 8.02 } } } } });
+      expect(sent('process:spawn')[0]).toMatchObject({ cellWidth: 8, cellHeight: 16 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('follows once it is known, also when the grid stays the same', async () => {
+    FakeTerminal.unmeasured = true;
+    // An estimate that happens to be right.
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { font: '', measureText: () => ({ width: 8 }) } as unknown as CanvasRenderingContext2D);
+    try {
+      mountBlock({ executionId: 'exec-cells-late' });
+      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+      const { correlationId, cols, cellWidth } = sent('process:spawn')[0];
+      expect(cellWidth).toBeUndefined();
+      const term = FakeTerminal.instances.at(-1)!;
+      deliver('process:spawned', { correlationId, processId: 'proc-cells-late', pid: 9, sessionManagerId: 'sm-1' });
+      await tick();
+      expect(sent('process:resize')).toHaveLength(0);
+
+      term.render();
+      await tick();
+      expect(sent('process:resize')).toEqual([
+        expect.objectContaining({ processId: 'proc-cells-late', cols, cellWidth: 8, cellHeight: 16 })]);
+      term.render();
+      expect(sent('process:resize')).toHaveLength(1);
+    } finally {
+      context.mockRestore();
+    }
+  });
+
+  it('is told with the answer when it became known while the start was on its way', async () => {
+    FakeTerminal.unmeasured = true;
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { font: '', measureText: () => ({ width: 8 }) } as unknown as CanvasRenderingContext2D);
+    try {
+      mountBlock({ executionId: 'exec-cells-between' });
+      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+      FakeTerminal.instances.at(-1)!.render();
+      deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-cells-between', pid: 9, sessionManagerId: 'sm-1' });
+      await tick();
+      expect(sent('process:resize')).toEqual([
+        expect.objectContaining({ processId: 'proc-cells-between', cellWidth: 8, cellHeight: 16 })]);
+    } finally {
+      context.mockRestore();
+    }
   });
 });
 

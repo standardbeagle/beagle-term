@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;

@@ -58,7 +58,7 @@ public sealed class PtyHostProtocolTests
     public void UnknownFields_AreIgnored_SoAnOlderReaderKeepsWorking()
     {
         // A newer daemon adds a field; the older host reads the frame and ignores what it does not know.
-        var frame = PtyHostFrames.Control(new JsonObject { ["op"] = "resize", ["session"] = 3, ["cols"] = 100, ["rows"] = 30, ["pixelWidth"] = 800 });
+        var frame = PtyHostFrames.Control(new JsonObject { ["op"] = "resize", ["session"] = 3, ["cols"] = 100, ["rows"] = 30, ["fromTheFuture"] = 800 });
         var parsed = new PtyHostFrame(frame[4], frame[5..]).Control();
         Assert.Equal(100, parsed["cols"]!.GetValue<int>());
         Assert.Equal(3u, parsed["session"]!.GetValue<uint>());

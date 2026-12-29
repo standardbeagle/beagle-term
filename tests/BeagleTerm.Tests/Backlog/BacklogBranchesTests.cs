@@ -296,6 +296,24 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.Equal((BacklogService.Outcome.Duplicate, settler.Id), (s.SettleBranch(Project, "app", left, byUser: false) is var r ? r.Outcome : default, r.Item?.Id));
     }
 
+    /// <summary>The item is all that has the user's answer: the item that settles all branches does not take its place.</summary>
+    [Fact]
+    public async Task An_item_that_carries_an_answer_is_not_cleared_away()
+    {
+        using var s = await NewService(Path.Combine(_temp.Path, "backlog.db")); // an answer goes only on an item that is on disk
+        var item = await Worked(s);
+        await End(s, item);
+        await Look(s);
+        await Look(s, ADay);
+        var settler = Settler(s)!;
+        Assert.NotNull(s.Carry(new("p-gone", settler.Id, Project, "app", "Drop it?", "go on",
+            [new BeagleTerm.SessionServer.Posts.CarriedAnswer("e-1", "n-1", "p-gone", "QUESTION\nANSWER: no")]), _ => BacklogAgents.Claude));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.Add(new(Project, "app", BacklogAgents.Claude, "settle", "All", null, BacklogPriority.Normal, null, null, null, SettlesBranches: true)).Outcome);
+
+        Assert.Single(s.Store.Get(settler.Id)!.UserAnswers!);
+    }
+
     [Fact]
     public async Task A_branch_that_only_keeps_pictures_is_not_left_over_and_holds_no_new_work()
     {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 using XTerm;
 

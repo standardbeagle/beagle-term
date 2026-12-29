@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer;
 using Porta.Pty;
 using Xunit;

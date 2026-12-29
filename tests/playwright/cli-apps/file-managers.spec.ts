@@ -1,5 +1,5 @@
 // e2e: linux
-import { expect, knownGap, test } from './terminal';
+import { expect, test } from './terminal';
 import { needs } from './programs';
 import { ITERM_IMAGE, SIXEL } from './protocols';
 
@@ -29,5 +29,7 @@ test('ranger, iTerm2 images', async ({ terminal }) => {
   await terminal.run('ranger');
   await terminal.shows('picture.png');
   await terminal.wrote(ITERM_IMAGE, 'an iTerm2 image');
-  await knownGap('iTerm2 images with a wrong size, which is how ranger sends them', () => terminal.showsPicture('image', 5_000));
+  await terminal.showsPicture('image');
+  await terminal.reattach();
+  await terminal.showsPicture('image');
 });

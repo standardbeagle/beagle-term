@@ -55,7 +55,7 @@
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, visibleRows, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
-  import { noteCellSize } from '$lib/terminal/cell-pixels';
+  import { cellSizeKnown, noteCellSize } from '$lib/terminal/cell-pixels';
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn, cardWindow } from '$lib/utils/pty-shrink';
   import { cardCeilingPx as cardCeiling } from '$lib/utils/console-cards';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -171,7 +171,23 @@
 
   /** Tells the program the size this terminal has now. */
   function tellSize() {
-    if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows, routeManager(processId));
+    if (!processId || exited) return;
+    cellSizeTold = cellSizeKnown();
+    processStore.resizeProcess(processId, lastCols, lastRows, routeManager(processId));
+  }
+
+  /** The program was last told its size with the size of a cell in it, which it draws pictures by. Plain: nothing renders it. */
+  let cellSizeTold = false;
+
+  /**
+   * Note the size of a cell if none is known and xterm has measured one. That takes no box, so a program started unseen
+   * has it too. Never over a known one: xterm's DOM renderer rounds the width to the whole row, so the same font measures
+   * a hair different after a fit, and the daemon leaves out a picture that was placed with another size.
+   */
+  function noteMeasuredCells() {
+    if (!pty || cellSizeKnown()) return;
+    const cell = measureCellDimensions(pty.terminal);
+    if (cell.measured) noteCellSize(cell.width, cell.height);
   }
 
   /**
@@ -1008,10 +1024,13 @@
       estimateRefit?.dispose();
       estimateRefit = null;
       if (destroyed || !pty) return;
-      if (!processId) { refitOnceMeasured(); return; }
+      if (!processId) { noteMeasuredCells(); refitOnceMeasured(); return; }
       const result = refitMeasured();
       if (cellsEstimated) refitOnceMeasured();
-      if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+      if (!result) return;
+      // The same grid is still news to a program that was never told how big a cell is.
+      const sameGrid = result.cols === lastCols && result.rows === lastRows;
+      if (sameGrid && (cellSizeTold || !cellSizeKnown())) return;
       lastCols = result.cols;
       lastRows = result.rows;
       tellSize();
@@ -1626,6 +1645,9 @@
           spawnAdopted = true;
           return;
         }
+        // Before it starts: timg asks for the size of a cell once, at once.
+        noteMeasuredCells();
+        cellSizeTold = cellSizeKnown();
         spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
           desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
           desktopStore.tileStartOf(_executionId));
@@ -1693,7 +1715,8 @@
         if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
-        if (spawnAdopted && !payload.existing && lastCols > 0 && lastRows > 0) tellSize();
+        const cellsAreNews = !cellSizeTold && cellSizeKnown();
+        if ((spawnAdopted || cellsAreNews) && !payload.existing && lastCols > 0 && lastRows > 0) tellSize();
 
         const boundId = payload.processId;
         unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));

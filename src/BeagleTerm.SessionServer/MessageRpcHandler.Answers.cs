@@ -22,7 +22,7 @@ internal sealed partial class MessageRpcHandler
         var surfaces = delivery.Surfaces;
         _answerOwnerLive = isLive;
         _answerSurface = surfaces.Get;
-        delivery.Mail = (owner, e, post) => MailAnswer(owner, e, post, () => !isLive(owner) || surfaces.Holds(owner, e.EventId));
+        delivery.Mail = (owner, e, post) => MailAnswer(owner, e, post, () => isLive(owner) ? surfaces.Holds(owner, e.EventId) : delivery.Posts.Answers.Holds(e.EventId));
         surfaces.HeardActs = (_, ids) => Mailboxes.Withdraw(ids);
         surfaces.HoldMail = Mailboxes.HoldAnswers;
         surfaces.ReleasedActs = (owner, acts) =>
@@ -47,7 +47,7 @@ internal sealed partial class MessageRpcHandler
             {
                 var post = delivery.PostOf(owner, e);
                 if (!AnswerMail.Mails(post)) continue;
-                try { MailAnswer(owner, e, post, () => !_answerOwnerLive(owner) || delivery.Surfaces.Holds(owner, e.EventId)); }
+                try { MailAnswer(owner, e, post, () => _answerOwnerLive(owner) ? delivery.Surfaces.Holds(owner, e.EventId) : store.Answers.Holds(e.EventId)); }
                 catch (Exception ex) { ServerLog.Log($"answer mail: {e.EventId} for {owner} not mailed ({ex.GetType().Name})"); }
             }
         }
@@ -88,6 +88,12 @@ internal sealed partial class MessageRpcHandler
             return;
         }
         var kept = Mailboxes.EnqueueKept(new(id, id, null, sender, processId, processId, text, "mailbox", now, Answer: answer));
+        if (kept is ProcessMailboxes.EnqueueResult.Ok && !stillOwed())
+        {
+            // It went on to a backlog item meanwhile (AnswerHandoff).
+            Mailboxes.Withdraw([e.EventId]);
+            return;
+        }
         if (kept is ProcessMailboxes.EnqueueResult.Ok) ServerLog.Log($"answer mail: {e.EventId} kept for the agent that resumes {processId}");
     }
 
