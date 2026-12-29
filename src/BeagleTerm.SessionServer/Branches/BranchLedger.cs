@@ -171,7 +171,9 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         var work = await RequestsOf(project, ct).ConfigureAwait(false);
         if (work is null or { State: GitHubWorkStates.Error or GitHubWorkStates.RateLimited }) return (null, true);
-        return (work.PullRequests?.FirstOrDefault(p => !p.FromFork && names.Contains(p.Branch)) is { } open ? AsOpen(open) : null, false);
+        if (work.PullRequests?.FirstOrDefault(p => !p.FromFork && names.Contains(p.Branch)) is { } open) return (AsOpen(open), false);
+        // One that is not on a list that was cut short may be open all the same.
+        return (null, work.State == GitHubWorkStates.Ok && (work.Partial || work.PullRequestsTotal > (work.PullRequests?.Count ?? 0)));
     }
 
     // ---- the two ways a branch goes -----------------------------------------------------------------------------------

@@ -195,6 +195,15 @@ public sealed class BacklogCloseTests : IDisposable
     }
 
     [Fact]
+    public async Task A_list_of_requests_that_was_cut_short_does_not_say_that_none_is_open()
+    {
+        using var s = await NewService();
+        var item = await Finished(s);
+        _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 80);
+        KeptFor(BacklogKeepsOpen.Untold, await Look(s, item));
+    }
+
+    [Fact]
     public async Task A_repository_that_cannot_be_read_keeps_it_open()
     {
         using var s = await NewService();
