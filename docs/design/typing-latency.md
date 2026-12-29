@@ -71,6 +71,18 @@ guesses about what else is shown there. One terminal's text never changes the si
 
 WSL and local terminals are not compressed: their output never leaves the computer.
 
+What it saves and costs with Brotli's quality 4 and 256 KB remembered, measured by `CompressedOutputCostProbe` on generated output:
+
+| Output | Sent, of the plain notifications | CPU time for each MB of output |
+|---|---|---|
+| Plain text, 4 KB at a time | 14 % | 12 ms |
+| Coloured text, 4 KB at a time | 13 % | 10 ms |
+| Full-screen redraws, 4 KB at a time | 29 % | 18 ms |
+| The same three, 256 bytes at a time | 21 to 34 % | 49 to 59 ms |
+
+A line of 4 KB takes about 0.1 ms to compress and read again. 32 streams took about 13 MB. Quality 5 sends 2 percentage points less for up to
+twice the CPU time; remembering 1 MB sends no less and takes about four times the memory.
+
 ### 2. The terminal typed in goes first
 
 Planned. Replies and the focused terminal are sent before other terminals' output, and only so much output is on its way as the link carries
