@@ -93,7 +93,7 @@ const (
 
 var (
 	backlogAgents     = []string{"claude", "agy"}
-	backlogPriorities = []string{"urgent", "high", "normal", "low"}
+	backlogPriorities = []string{"urgent", "high", "normal", "medium", "low"}
 	backlogSourceKind = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
 )
 
@@ -147,6 +147,7 @@ func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
 	if a.Source.Kind == "" || !backlogSourceKind.MatchString(a.Source.Kind) {
 		return nil, fmt.Errorf("source kind %q: 1-32 of A-Z a-z 0-9 _ . -", a.Source.Kind)
 	}
+	a.Priority = backlogPriority(a.Priority)
 	params := map[string]any{"prompt": a.Prompt, "source": a.Source}
 	for k, v := range map[string]string{"project": a.Project, "agent": a.Agent, "model": a.Model, "effort": a.Effort, "title": a.Title,
 		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd} {

@@ -239,6 +239,12 @@ internal static class BacklogPriority
 
     public static readonly IReadOnlyList<string> All = [Urgent, High, Normal, Low];
 
+    /// <summary>What other trackers call <see cref="Normal"/>.</summary>
+    private const string Medium = "medium";
+
+    /// <summary>The priority somebody told, by its name here; null: none of them.</summary>
+    public static string? Named(string? told) => told == Medium ? Normal : told is not null && IsValid(told) ? told : null;
+
     /// <summary>Higher runs first.</summary>
     public static int Weight(string priority) => priority switch
     {

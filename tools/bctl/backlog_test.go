@@ -174,6 +174,7 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 		{[]string{"retry", "bl_a"}, "backlog.retry", map[string]any{"id": "bl_a"}},
 		{[]string{"move", "bl_a", "--before", "bl_b"}, "backlog.reorder", map[string]any{"id": "bl_a", "beforeId": "bl_b"}},
 		{[]string{"move", "--top", "bl_a"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "top"}},
+		{[]string{"move", "bl_a", "--top", "--priority", "medium"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "top", "priority": "normal"}},
 		{[]string{"move", "bl_a", "--bottom"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "bottom"}},
 		{[]string{"pause"}, "backlog.pause", map[string]any{}},
 		{[]string{"pause", "--project", "web"}, "backlog.pause", map[string]any{"project": "web"}},
