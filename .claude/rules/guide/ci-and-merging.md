@@ -12,8 +12,7 @@ are green and it is reviewed: the fleet's merge-batch service merges up to five 
 commit, pushes it as `merge-batch/<id>`, and `merge-batch.yml` runs every check on it once. Green: main moves to exactly that
 commit and the pull requests show as merged. Red: the batch is split until the one that breaks it is alone; it gets a comment and
 loses the label. **Never merge by hand**: `main` moving under a batch makes it start again. A labelled pull request that cannot
-join gets a comment or a notice with the reason. To run the slow jobs on a branch before that, for Windows code say:
-`gh workflow run dotnet-tests.yml --ref <branch>`. Forks' pull requests run everything themselves on GitHub-hosted machines and are
+join gets a comment or a notice with the reason. The command that runs the slow jobs on a branch before that is in `AGENTS.md`, § CI. Forks' pull requests run everything themselves on GitHub-hosted machines and are
 merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
 required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
 its job name in the service's list of jobs a batch must have run.
