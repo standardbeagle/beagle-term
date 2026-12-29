@@ -326,7 +326,7 @@ type backlogItem struct {
 	Project     string `json:"project"`
 	ProjectName string `json:"projectName"`
 	backlogStart
-	// Permissions is set when agy was to run without permission questions: whether it does, in the daemon's words.
+	// Permissions is set when agy was to ask only before risky commands: whether it does, in the daemon's words.
 	Permissions *struct {
 		Text string `json:"text"`
 	} `json:"permissions"`
@@ -1097,9 +1097,9 @@ func printBacklogSources(out io.Writer, r backlogSourcesReply) {
 				fmt.Fprintf(out, "%s  tagged %s: %s\n", s.ID, rule.Tag, rule.backlogStart)
 			}
 			if s.startsAgy() {
-				how := "asks for permission"
+				how := "asks for permission each time"
 				if s.SkipPermissions {
-					how = "runs without permission questions, in a worktree of its own"
+					how = "asks only before risky commands, in a worktree of its own"
 				}
 				fmt.Fprintf(out, "%s  agy %s\n", s.ID, how)
 			}

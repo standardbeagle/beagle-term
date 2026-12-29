@@ -1174,7 +1174,7 @@ describe('the trackers a project imports from', () => {
     const source = { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' }, ...start };
     await answer('backlog:addSource', { source });
     expect(words(one('work-source'))).toContain('New ones run with Claude, opus');
-    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity runs without permission questions, in a worktree of its own');
+    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity asks only before risky commands, in a worktree of its own');
 
     // Changed later, with what it has filled in.
     await click(one('work-source-change'));

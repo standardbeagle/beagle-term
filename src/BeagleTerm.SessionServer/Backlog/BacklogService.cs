@@ -1796,7 +1796,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// Whether the item may run without permission questions now. What its source says counts for what was imported before too; with the
+    /// Whether the item may run with <see cref="AgyAutoRules"/> now, asked only before what is risky. What its source says counts for what was imported before too; with the
     /// source gone, nobody can say that it did not have its agents ask.
     /// </summary>
     internal bool MaySkipPermissions(BacklogItem item) =>

@@ -89,7 +89,7 @@
     const waiting = plural(s.queued, 'waits', 'wait');
     return `${s.lastPullAt ? `Read ${ageText(Date.parse(s.lastPullAt), now)}, ${waiting} from it${s.skipped ? `, ${s.skipped} skipped` : ''}` : 'Not read yet'}. New ones run with ${runsWith(source)}`;
   }
-  const rulesOf = (s: BacklogSourceInfo) => [...s.rules.map((r) => `Tagged ${r.tag}: ${runsWith(r)}`), ...(givesAgy(s) ? [s.skipPermissions ? 'Antigravity runs without permission questions, in a worktree of its own' : 'Antigravity asks for permission'] : [])].join('. ');
+  const rulesOf = (s: BacklogSourceInfo) => [...s.rules.map((r) => `Tagged ${r.tag}: ${runsWith(r)}`), ...(givesAgy(s) ? [s.skipPermissions ? 'Antigravity asks only before risky commands, in a worktree of its own' : 'Antigravity asks for permission each time'] : [])].join('. ');
 </script>
 
 {#if sources.length > 0 || form || (addable.length > 0 && planAccess.mayManage)}
@@ -132,8 +132,8 @@
           {#if form.start.rules.length > 1}<small>The first rule whose tag a task has counts.</small>{/if}
           <div><button type="button" class="plan-link" data-testid="source-rule-add" onclick={addRule}>Other agent for a tag</button></div>
           {#if startsAgy}
-            <label class="check"><input type="checkbox" checked={form.start.skipPermissions} data-testid="source-skip" onchange={(e) => { if (form) form.start.skipPermissions = e.currentTarget.checked; }} /><span>Let Antigravity work without permission questions</span>
-              <small>It can then run any command as you, also outside its worktree. Only in a worktree of its own; where none can be made, it asks.</small></label>
+            <label class="check"><input type="checkbox" checked={form.start.skipPermissions} data-testid="source-skip" onchange={(e) => { if (form) form.start.skipPermissions = e.currentTarget.checked; }} /><span>Let Antigravity ask only before risky commands</span>
+              <small>It then runs commands and scripts as you and edits its worktree unasked. It asks before administrator rights, pushes that rewrite history, publishing, deletes outside the worktree and secrets. What a script does is not checked. Only in a worktree of its own; where none can be made, it asks each time.</small></label>
           {/if}
         {/if}
         <div><button type="submit" class="plan-btn primary" disabled={busy}>{form.changes ? (busy ? 'Saving' : 'Save') : busy ? 'Adding' : 'Import'}</button> <button type="button" class="plan-btn" onclick={() => { form = null; error = null; }}>Cancel</button></div>

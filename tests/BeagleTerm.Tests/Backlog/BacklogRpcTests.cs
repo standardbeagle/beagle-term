@@ -350,7 +350,7 @@ public sealed class BacklogRpcTests : IDisposable
             .GetProperty("result").GetProperty("item");
         Assert.Equal("gemini-helium-high", item.GetProperty("model").GetString());
         Assert.False(item.TryGetProperty("effort", out _));
-        Assert.Contains("without permission questions", item.GetProperty("permissions").GetProperty("text").GetString());
+        Assert.Contains("only before risky commands", item.GetProperty("permissions").GetProperty("text").GetString());
         item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = false }))
             .GetProperty("result").GetProperty("item");
         Assert.False(item.TryGetProperty("permissions", out _));
