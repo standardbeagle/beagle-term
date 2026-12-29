@@ -28,9 +28,10 @@ public sealed class ClaudeConversationAccountTests : IDisposable
         return started!.Environment;
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task AResumedConversationRunsOnTheAccountItWasStartedOn()
     {
+        Skip.IfNot(ResumePolicy.Allowed, "an elevated daemon keeps no resume records, by design");
         Assert.Equal(Folder, (await StartAsync(["--session-id", Id], Folder))[ClaudeConversationAccount.Variable]);
         // Another daemon, which was told nothing: the record on disk says it.
         Assert.Equal(Folder, (await StartAsync(["--model", "opus", "--resume", Id]))[ClaudeConversationAccount.Variable]);

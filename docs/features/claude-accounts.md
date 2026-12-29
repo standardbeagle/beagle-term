@@ -44,6 +44,7 @@ account to start on. That is one account at a time, and one with a cap in `claud
 yours. The sessions you start yourself are not capped.
 
 A conversation keeps its account for life: the daemon remembers its config folder and uses it again whenever that conversation is resumed.
+A daemon that runs as root or elevated keeps no resume records, so it remembers no account either (`BEAGLE_RESUME_ALLOW_ELEVATED=1` allows both).
 When no account has room, claude's agents wait and the backlog says why, account by account; work for `agy` goes on. An agent that is
 already running is never moved or stopped. On a host without `ai-usage`, or with a version that does not know `--agent`, agents start as they always did.
 
