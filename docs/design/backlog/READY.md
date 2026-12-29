@@ -83,6 +83,7 @@ item left them (a squash merge). An agent may also work on a branch it made itse
 terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
 it holds and for whether its work is on main. Not seen are files it never committed in such a folder, and a branch it never
 stood on. A branch that is gone counts with the last commit seen on it. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
+An item whose plan says that it changes nothing has nothing to land: it is over once its folder was looked at after its end and shows no change, commit or open file.
 When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
 
 **An agent whose terminal stays open** holds nothing either once it rests and all its work is on main, for the files and for the items

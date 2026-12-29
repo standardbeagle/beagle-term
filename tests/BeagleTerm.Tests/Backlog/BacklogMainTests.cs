@@ -227,10 +227,47 @@ public sealed class BacklogMainTests : IDisposable
 
         s.OnExited("p-" + id, 0);
         Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        // The look at its folder says so already; no later look at main is waited for.
+        Assert.Equal(wrote ? BacklogLanding.Waiting : BacklogLanding.Landed, s.Store.Get(id)!.Landing);
         await s.WatchAsync(CancellationToken.None);
         var ended = s.Store.Get(id)!;
         Assert.Equal((wrote ? BacklogLanding.Waiting : BacklogLanding.Landed, wrote), (ended.Landing, ended.HoldsFiles));
         Assert.Equal(wrote ? ["src/one/a.cs"] : [], ended.ChangedPaths);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_item_that_changes_nothing_whose_folder_is_gone_is_over_unless_its_agent_made_a_branch(bool branched)
+    {
+        var first = await NewRepos();
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, BranchesOf = _ => branched ? ["own"] : [],
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "report", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = [], ChangesNothing = true, CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        if (branched)
+        {
+            var own = Path.Combine(_temp.Path, "own");
+            await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+            await Save(own, "src/four/d.cs", "4");
+        }
+        await Git(Checkout, "worktree", "remove", "--force", folder);
+
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(branched ? BacklogLanding.Waiting : BacklogLanding.Landed, s.Store.Get(id)!.Landing);
     }
 
     [Fact]

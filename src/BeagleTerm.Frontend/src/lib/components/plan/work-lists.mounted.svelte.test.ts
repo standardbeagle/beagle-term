@@ -346,6 +346,23 @@ describe('the backlog on Next days', () => {
     expect(offered()).toBe(true);
   });
 
+  it('says of an item that changes nothing that it holds nobody\'s files, and offers only that it is not solved', async () => {
+    const report = (id: string, over: object, changesNoFile = true, maySettle = true) => wire(id, { state: 'running', processId: `p-${id}`, ...over,
+      planning: { revision: 1, plan: { ...PLAN, touches: [], changesNothing: true }, landing: null, maySettle, changesNoFile } });
+    await seed([report('rests', {}), report('wrote', {}, false), report('said', { unsolved: true }, true, false)]);
+    await render();
+    const text = () => words(one('work-detail'));
+    await click(titleOf('rests'));
+    expect(text()).toContain("Its agent has stopped. Its plan changes nothing in the repository, so it holds nobody's files.");
+    expect(text()).toContain('Not solved');
+    expect(text()).not.toContain('on main');
+    await click(titleOf('wrote'));
+    expect(text()).toContain('nothing that changes the same files can start');
+    expect(text()).toContain('It is on main');
+    await click(titleOf('said'));
+    expect(words(one('work-unsolved'))).toBe('It ends without solving its task, as was said.');
+  });
+
   it('lets the user say that a running item ends without solving its task, once', async () => {
     const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
     await seed([works(false)]);

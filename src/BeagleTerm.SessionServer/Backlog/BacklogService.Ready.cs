@@ -68,11 +68,15 @@ internal sealed partial class BacklogService
 
     /// <summary>
     /// What the user said of it holds only for what they saw: its agent may have gone on and its terminal ended before anybody looked. So it
-    /// holds its files until its folder was looked at once more (<see cref="LookAtWorkAsync"/>).
+    /// holds its files until its folder was looked at once more (<see cref="LookAtWorkAsync"/>). The same goes for a plan that says that it
+    /// changes nothing: there is nothing to land, once that look has found nothing either.
     /// </summary>
     private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
-        : item.LandingSaid is not null ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing ?? item.LandingSaid
+        : WordOn(item) is { } word ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing ?? word
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
+
+    /// <summary>What was said of an item's work: by the user or its agent, else by a plan that it has kept to. Null: only git can tell.</summary>
+    private static string? WordOn(BacklogItem i) => i.LandingSaid ?? (i is { ChangesNoFile: true, Worked: false } ? BacklogLanding.Landed : null);
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles && !i.IsBranchSettler, i.ChangedPaths ?? [],
         WorkIsOnMain(i), MayNotLook(i), i.HeldAt is not null,
@@ -638,7 +642,9 @@ internal sealed partial class BacklogService
             // Its terminal has ended and its folder is gone: nothing there can be newer than what was said of it.
             if (!before.IsActive && !Directory.Exists(wt.Path))
             {
-                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting, LandingSaid: { } word } && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
+                // A plan's word says nothing of a branch its agent made itself, which outlives the folder: git is asked about that one.
+                var ownBranch = BranchesToRead(before).Any();
+                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : WordOn(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
                 Settle();
             }
             return;
@@ -663,8 +669,11 @@ internal sealed partial class BacklogService
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
             if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
             var worked = i.Worked || work.OffMain;
-            return same && worked == i.Worked && work.Paths.SequenceEqual(i.ChangedPaths ?? []) ? i
-                : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };
+            if (!same || worked != i.Worked || !work.Paths.SequenceEqual(i.ChangedPaths ?? []))
+                i = i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };
+            // Over, and it changed nothing, as its plan said: there is nothing to wait for on main.
+            return !before.IsActive && !work.Uncommitted && i is { IsActive: false, Landing: BacklogLanding.Waiting, LandingSaid: null, ChangesNoFile: true, Worked: false }
+                ? i with { Landing = BacklogLanding.Landed } : i;
         });
         Settle();
     }

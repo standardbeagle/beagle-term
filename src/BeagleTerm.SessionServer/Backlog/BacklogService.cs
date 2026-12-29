@@ -897,17 +897,19 @@ internal sealed partial class BacklogService : IDisposable
         {
             result = BacklogStartResult.Failed($"worktree-failed: {ex.Message}");
         }
-        catch (OperationCanceledException) when (IsFrozen && inLine)
+        catch (OperationCanceledException) when (inLine)
         {
-            // Still in line for room when the hand-over came: whoever serves next asks for it again, and it is no failed try.
-            result = BacklogStartResult.Waiting(BacklogWaits.Capacity, "Waiting for capacity");
+            // Still in line for room when its time there was over (AcquireTimeout) or the hand-over came: it, or whoever serves next, asks
+            // again. Nothing was tried, so it is no failed try, however often that happens.
+            var (wait, text) = MayNotBegin(next) ?? (BacklogWaits.Capacity, "Waiting for capacity");
+            result = BacklogStartResult.Waiting(wait, text);
         }
         catch (OperationCanceledException)
         {
             // Once its terminal was asked for, a cancelled start says nothing about whether the agent runs.
             result = opening is not null
                 ? BacklogStartResult.Unsure("start-unsure: the start was cancelled before it was known whether the agent runs")
-                : BacklogStartResult.Failed("capacity: no room was booked in time");
+                : BacklogStartResult.Failed("start-cancelled: the start was cancelled before its terminal was opened");
         }
         catch (Exception ex)
         {

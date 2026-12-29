@@ -536,6 +536,29 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_that_gets_no_room_in_time_goes_on_waiting_for_it_however_often()
+    {
+        var s = NewService();
+        var item = Add(s, "a");
+        for (var i = 0; i < BacklogService.MaxAttempts + 1; i++)
+        {
+            var room = new TaskCompletionSource<IBacklogGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            s.Capacity = new FakeCapacity { Room = room.Task };
+            var tick = s.TickAsync(CancellationToken.None);
+            room.SetCanceled(); // as AcquireTimeout does
+            await tick.WaitAsync(TestTimeouts.Hang);
+            var queued = s.Store.Get(item.Id)!;
+            Assert.Equal((BacklogStates.Queued, item.Attempts, (DateTime?)null), (queued.State, queued.Attempts, queued.NotBefore));
+            Assert.Equal(BacklogWaits.Capacity, s.WaitOf(queued).Wait);
+        }
+        Assert.Empty(_started);
+
+        s.Capacity = new FakeCapacity();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+    }
+
+    [Fact]
     public async Task A_pause_while_the_tracker_is_asked_keeps_the_item_from_starting_and_gives_its_task_back()
     {
         var s = NewService();
