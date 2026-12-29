@@ -2392,7 +2392,7 @@
   }
 
   /* Wide enough to lie over the middle of a short entry: every click there is the entry's. */
-  .way-to-entry { pointer-events: none; }
+  .way-to-entry { pointer-events: none; cursor: text; }
 
   .focus-hint:hover {
     opacity: 1;
