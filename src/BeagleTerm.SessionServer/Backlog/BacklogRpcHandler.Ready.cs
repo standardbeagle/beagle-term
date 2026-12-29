@@ -196,17 +196,19 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp, CallerIdentity.Of(client, request).ProcessId);
-        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id)), "not-waiting", ct);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id), landed.GetBoolean()), "not-waiting", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
 
-    private string NothingToFinish(BacklogItem? item) => item switch
+    private string NothingToFinish(BacklogItem? item, bool landed) => item switch
     {
-        { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
+        { State: BacklogStates.Starting } => "It is just starting, so it needs its files. Say it again once it runs",
+        { IsWaiting: false, Lease.State: BacklogLease.Completed } when !landed => "Its task is closed in its tracker already. Reopen the task there, and say why",
+        { IsWaiting: false } when !landed => "Its tracker is being told that it is done. Reopen the task there, and say why",
         { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
         { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
-        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over, or let that agent say it itself: then it counts from the end of the turn",
-        { IsWaiting: true } => "It has not started, so there is no work to finish",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over, or let that agent say it itself: then it counts from the end of the turn. That it was not solved can be said at any time",
+        { IsWaiting: true } => "It has not started, so there is no work to finish. If nobody is to do it, remove it",
         _ => "That item holds no files",
     };
 

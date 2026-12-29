@@ -293,6 +293,7 @@ type backlogItem struct {
 	// Planning is absent on a host that starts items without a plan.
 	Planning *backlogPlanning `json:"planning"`
 	ExitCode *int             `json:"exitCode"`
+	Unsolved bool             `json:"unsolved"`
 	Source   *struct {
 		Kind string  `json:"kind"`
 		Ref  *string `json:"ref"`
@@ -444,6 +445,12 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 					note += "; "
 				}
 				note += r
+			}
+			if it.Unsolved {
+				if note != "" {
+					note += "; "
+				}
+				note += "not solved"
 			}
 			if it.ExitCode != nil && it.State != "queued" {
 				if note != "" {

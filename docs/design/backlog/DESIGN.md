@@ -479,7 +479,7 @@ removing a source and adding it again would drop its queued items with their pla
   60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
   its start) is released by the same sweep, except where an agent may still be at work (`start-unsure`, §5).
-- **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
+- **End.** Exit 0 → `CompleteAsync`, unless its agent or the user said that it is not solved (READY.md); that, a non-zero exit, a failed start, removal, or a restart that
   interrupted it → `ReleaseAsync` with why. Both run off the admission lock and record the outcome on
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
   in the source and says so.

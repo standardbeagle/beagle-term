@@ -34,6 +34,11 @@ allow is refused with a reason. Nothing is cut off.
 | `overlaps` | A ready or running item, one whose work is not on main yet, or one before it whose plan is looked at again, needs the same files |
 | `code-changed` | Nothing else is in the way, but main changed in the plan's area after the commit it was checked against, and an agent may look |
 
+**Ended, not solved.** Its agent or the user can say so at any time from the moment it runs until its tracker is told that it is done: in the
+window, or with `bctl backlog done ID --given-up` (`backlog.finish {landed: false}`). The word is kept on the item (`unsolved`) and wins over an
+exit code of 0, so the task goes back to be done instead of being closed. It stops nothing: the terminal goes on, and the files are held
+until the agent's turn is over. Saying that the work is on main takes it back, and so does a retry.
+
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
 

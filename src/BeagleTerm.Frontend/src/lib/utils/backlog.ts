@@ -95,6 +95,8 @@ export interface BacklogItem {
   startedAt: string | null;
   endedAt: string | null;
   exitCode: number | null;
+  /** Its agent or the user said that it ends without solving its task: that is not done, whatever the exit code. */
+  unsolved: boolean;
   /** The daemon's own name for its host (display only; the window keys hosts itself). */
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
@@ -281,6 +283,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     startedAt: str(r.startedAt),
     endedAt: str(r.endedAt),
     exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
+    unsolved: r.unsolved === true,
     host: str(r.host),
     ranIn: str(r.ranIn),
     worktree: parseWorktree(r.worktree),
@@ -604,6 +607,7 @@ export function backlogDetail(item: BacklogItem): string | null {
     case 'failed':
       return item.reason ?? 'no reason given';
     case 'finished':
+      if (item.unsolved) return 'not solved';
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
       // The state word already says "needs you": this says what for.

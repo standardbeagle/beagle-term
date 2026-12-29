@@ -169,6 +169,8 @@ internal sealed record BacklogItem
     /// null: nobody said anything, and git is asked again. With no <see cref="Landing"/> yet: its own agent said so within a turn that is not over.
     /// </summary>
     public string? LandingSaid { get; init; }
+    /// <summary>Its agent or the user said that it ends without solving its task. Whatever its exit code, that task is not done.</summary>
+    public bool Unsolved { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
     public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
@@ -202,7 +204,7 @@ internal sealed record BacklogItem
 
     /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
     [JsonIgnore]
-    public bool Succeeded => State == BacklogStates.Finished && ExitCode == 0;
+    public bool Succeeded => State == BacklogStates.Finished && ExitCode == 0 && !Unsolved;
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]

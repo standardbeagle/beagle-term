@@ -46,7 +46,8 @@ room. If you know the code, send the plan along and save that run:
 
     bctl backlog set-plan bl_3f9a0c1d2e --file plan.json     # {commit, summary, touches: [...], testedBy, questions: []}
     bctl backlog show bl_3f9a0c1d2e                          # the plan, why it is not ready, what planning used
-    bctl backlog done bl_3f9a0c1d2e                          # its work is on main; --given-up when it never will be; your own item: say it before your turn ends
+    bctl backlog done bl_3f9a0c1d2e                          # its work is on main; your own item: say it before your turn ends
+    bctl backlog done bl_3f9a0c1d2e --given-up               # it ends without solving its task: at any time, also your own item while you work
 
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
 Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:

@@ -707,7 +707,15 @@ internal sealed class BacklogSources : IDisposable
     /// <param name="again">A renewal pass may tell it later.</param>
     private async Task<bool> EndAsync(BacklogItem item, bool succeeded, string why, BacklogSourceConfig? source, bool again)
     {
+        if (succeeded && !_service.BeginCompleting(item.Id)) succeeded = false;
+        try { return await TellEndAsync(item, succeeded, why, source, again).ConfigureAwait(false); }
+        finally { if (succeeded) _service.CompletingOver(item.Id); }
+    }
+
+    private async Task<bool> TellEndAsync(BacklogItem item, bool succeeded, string why, BacklogSourceConfig? source, bool again)
+    {
         if (item.Lease is not { } lease || item.Source?.Ref is not { } reference) return true;
+        if ((_service.Store.Get(item.Id) ?? item).Unsolved) why = BacklogService.EndedUnsolved;
         var told = false;
         string state = succeeded ? BacklogLease.Completed : BacklogLease.Released;
         string note;
