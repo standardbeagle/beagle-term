@@ -45,22 +45,32 @@ export function takesOwnWords(s: { kind: string; data: Record<string, unknown> |
   return (s?.kind === 'form' || s?.kind === 'frame') && Array.isArray(s.data?.fields) && (s.data?.fields as Array<{ name?: unknown } | null>).some((f) => f?.name === OWN_WORDS);
 }
 
-/** One line for how the user answered, or null while unanswered. */
-export function answerSummary(p: Post): string | null {
-  // A protocol round says how it ended itself (RoundCard).
-  if (p.round) return null;
+/** What the user answered, in one line: the options, the button or the words. Empty when that says nothing (a round, a form). */
+export function saidOf(p: Post): string {
   const a = p.answer;
-  if (!a) return null;
+  if (!a) return p.actions.find((x) => x.id === p.pressed?.actionId)?.label ?? '';
   const attached = Array.isArray(a.values?.attachedFiles) ? a.values.attachedFiles.length : 0;
   const picked = a.choices.map((c) => p.question?.options.find((o) => o.id === c)?.label ?? c);
-  const what = [
+  return [
     ...(picked.length ? [picked.join(', ')] : []),
     ...(a.label && !picked.length ? [a.label] : []),
     ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : []),
     ...(attached ? [attached === 1 ? '1 file' : `${attached} files`] : [])
   ].join(' — ');
+}
+
+/** Why an answer still waits, and what becomes of it. */
+export const untakenWord = (p: Post): string => p.answer?.neverHeard ? 'Its agent ended before it read it.' : `${p.from.name ?? 'Its agent'} has not read it.`;
+
+/** One line for how the user answered, or null while unanswered. */
+export function answerSummary(p: Post): string | null {
+  // A protocol round says how it ended itself (RoundCard).
+  if (p.round) return p.handed ? `Your answer went on to the backlog item “${p.handed.title}”.` : null;
+  const a = p.answer;
+  if (!a) return null;
+  const what = saidOf(p);
   // The daemon says when the asker ended for good before it heard the answer: never "delivered" then.
-  const how = a.neverHeard ? 'never received: its terminal ended first' : a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
+  const how = p.handed ? `its agent had ended; passed on to the backlog item “${p.handed.title}”` : a.neverHeard ? 'never received: its terminal ended first' : a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
   // Where, when the daemon knows: the same post is shown in every window and on the phone.
   const where = whereSettled(p.resolved?.on);
   return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
@@ -89,6 +99,7 @@ export const textOf = (p: Pick<Post, 'body' | 'pressed'>): string | null => (p.p
 
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
 export function awaitsWord(p: Post): string | null {
+  if (p.answerable && p.handsOn) return 'Its agent has ended. Your answer goes on to its backlog item, or to a new one, and the next agent starts with it.';
   return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept here, and an agent that resumes its conversation gets it.' : null;
 }
 

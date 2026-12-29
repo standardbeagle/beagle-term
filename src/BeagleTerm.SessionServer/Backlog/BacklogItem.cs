@@ -173,6 +173,10 @@ internal sealed record BacklogItem
     public int PlanRevision { get; init; }
     public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }
     public PlanUse? PlanUse { get; init; }
+    /// <summary>The conversation its last agent ran, as far as told: who resumes it goes on with this task (<see cref="BacklogService.WorkOf"/>).</summary>
+    public string? Conversation { get; init; }
+    /// <summary>What the user answered to earlier agents of this task that had ended by then (<see cref="Posts.AnswerHandoff"/>): each next agent is told.</summary>
+    public IReadOnlyList<Posts.CarriedAnswer>? UserAnswers { get; init; }
     /// <summary>The user put it back to Entered, and it stays there until they let it go on.</summary>
     public DateTime? HeldAt { get; init; }
     /// <summary>They did so in a window: no agent lets it go on.</summary>

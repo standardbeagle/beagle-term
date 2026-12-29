@@ -43,6 +43,9 @@ internal sealed class FleetRunCollector : IDisposable
     /// <summary>The machines whose runs belong in the figures; null counts only the ones read so far.</summary>
     internal Func<IReadOnlyList<string>>? Expected { get; set; }
 
+    /// <summary>What the fleet's machines do now; null leaves the figures to the finished runs alone.</summary>
+    internal Func<IReadOnlyList<FleetHostNow>>? HostsNow { get; set; }
+
     private readonly Lazy<bool> _loaded;
 
     /// <param name="file">Where the history is kept; null keeps it in memory only. Read on first use, not at the daemon's start.</param>
@@ -144,7 +147,7 @@ internal sealed class FleetRunCollector : IDisposable
     public FleetRunStatsWire Stats(int days, TimeZoneInfo? zone = null)
     {
         EnsureLoaded();
-        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? ViewerFormatsBook.Here.ZoneOrUtc(), Collection());
+        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? ViewerFormatsBook.Here.ZoneOrUtc(), Collection(), HostsNow?.Invoke());
     }
 
     public void Dispose() => _cts.Cancel();

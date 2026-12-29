@@ -52,6 +52,11 @@ internal sealed partial class ConversationFollow : IDisposable
     private bool _frozen;
     private volatile bool _disposed;
     private ITimer? _again;
+    private DateTime _lookAt;
+    /// <summary>When each process that ended was first seen gone; for one that was gone before this daemon, when this daemon began.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _ended = new(StringComparer.Ordinal);
+    private readonly DateTime _since;
+    private bool _earlierNoted;
 
     public ConversationFollow(ProcessMailboxes mail, SurfaceStore surfaces, PostStore posts, TimeProvider? time = null)
     {
@@ -60,6 +65,7 @@ internal sealed partial class ConversationFollow : IDisposable
         _surfaces = surfaces;
         _posts = posts;
         _time = time ?? TimeProvider.System;
+        _since = Now;
         _rows.Load();
         _mail.Keeps = pid => AwaitsResume(pid) && _rows.Get(pid) is { Known: true };
         _mail.KeepsUsers = AwaitsResume;
@@ -154,6 +160,15 @@ internal sealed partial class ConversationFollow : IDisposable
     /// </summary>
     internal Action<string>? LetGo { get; set; }
 
+    /// <summary>Takes on what an agent that ended was answered, when nobody resumes its conversation; null: it waits for that.</summary>
+    internal AnswerHandoff? Handoff { get; set; }
+
+    /// <summary>(process, conversation), at each pass, for every process that runs one.</summary>
+    internal Action<string, string>? RunsConversation { get; set; }
+
+    /// <summary>The conversation a process runs or ran, as far as told.</summary>
+    internal string? ConversationRunBy(string processId) => _rows.Get(processId) is { Known: true } row ? row.Conversation : null;
+
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     /// <summary>
@@ -206,17 +221,18 @@ internal sealed partial class ConversationFollow : IDisposable
 
     /// <summary>
     /// A process has ended, before what it asked is closed: an agent whose conversation nobody ever told of leaves its open
-    /// questions too, under a name of their own. No process can resume that, but the user can still answer, and the answer is
+    /// questions too, and what it was answered and had not heard, under a name of their own. No process can resume that, but the user can still answer, and the answer is
     /// kept as long as any other (<see cref="MaxAge"/>).
     /// </summary>
     internal void KeepAsked(string processId)
     {
+        NoteEnd(processId);
         if (_rows.Get(processId) is not null || IsLive(processId)) return;
-        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && PostStore.StillWaits(p)
+        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && (PostStore.StillWaits(p) || (Handoff is not null && _posts.Untaken(p)))
             && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
         if (asked.Count == 0) return;
         if (!_rows.TakeUnknown(processId, asked[0].From.Name, asked[0].Cwd, Now)) return;
-        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
+        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} question(s) that are open, or whose answer it had not heard, are kept");
         Schedule();
     }
 
@@ -226,9 +242,34 @@ internal sealed partial class ConversationFollow : IDisposable
     /// </summary>
     internal bool Knows(string processId) => _rows.Get(processId) is not null;
 
+    /// <summary>One this daemon may still be given (<see cref="Settled"/>) has not ended because it is not here.</summary>
+    private void NoteEnd(string processId)
+    {
+        if (Handoff is not null && _rows.Get(processId) is not { Starting: true } && !IsLive(processId) && Settled())
+        {
+            NoteEarlierEnds();
+            _ended.TryAdd(processId, Now);
+        }
+    }
+
+    /// <summary>
+    /// Those that ended under an earlier daemon, once this one is <see cref="Settled"/>. Not at the time of the first look: an answer
+    /// given before it, which may be what brings it about, would count as given before the end, and wait for a resume.
+    /// </summary>
+    private void NoteEarlierEnds()
+    {
+        lock (_ended)
+        {
+            if (Handoff is null || _earlierNoted) return;
+            _earlierNoted = true;
+            foreach (var r in _rows.All().Where(r => !r.Starting && !IsLive(r.Process))) _ended.TryAdd(r.Process, _since);
+        }
+    }
+
     /// <summary>A process started or ended here.</summary>
     internal void Changed(string processId)
     {
+        NoteEnd(processId);
         if (_rows.Get(processId) is not { } row)
         {
             if (OnACard(processId)) Schedule();
@@ -313,6 +354,10 @@ internal sealed partial class ConversationFollow : IDisposable
             // The evidence is on disk before anything moves on the strength of it.
             if (!_rows.Save()) { LookAgain(RetryAfter); return; }
             if (!Settled()) return;
+            // What this pass can't finish asks for the next one again.
+            _again?.Dispose();
+            _again = null;
+            NoteEarlierEnds();
             if (Interlocked.Exchange(ref _onSettled, null) is { } once) once();
             foreach (var r in _rows.All())
             {
@@ -322,7 +367,9 @@ internal sealed partial class ConversationFollow : IDisposable
                     if (r.Starting && r.SeenAt < Now - StartingFor) _rows.Change(r.Process, x => x with { Starting = false }, save: false);
                     continue;
                 }
+                _ended.TryRemove(r.Process, out _);
                 if (r.Starting) _rows.Change(r.Process, x => x with { Starting = false });
+                if (r is { Known: true, Left: false }) RunsConversation?.Invoke(r.Process, r.Conversation);
                 // What it is called now is what the user is told once it has ended.
                 if (NameOf(r.Process) is { } name && name != r.Name) _rows.Change(r.Process, x => x with { Name = name });
                 if (r.SeenAt < Now - TimeSpan.FromDays(1)) _rows.Change(r.Process, x => x with { SeenAt = Now });
@@ -330,6 +377,7 @@ internal sealed partial class ConversationFollow : IDisposable
             SettleCards();
             foreach (var conversation in _rows.All().Select(r => r.Conversation).Distinct().ToList()) Follow(conversation);
             foreach (var over in _shared.Keys.Where(c => _rows.All().All(r => r.Conversation != c)).ToList()) _shared.Remove(over);
+            foreach (var pid in _ended.Keys.Where(p => _rows.Get(p) is null)) _ended.TryRemove(pid, out _);
             _rows.Save();
         }
     }
@@ -345,8 +393,10 @@ internal sealed partial class ConversationFollow : IDisposable
                 _rows.Change(r.Process, x => x with { Left = true });
 
         var holder = RowsOf(conversation).FirstOrDefault(Runs);
+        var handsOn = false;
         foreach (var from in RowsOf(conversation).Where(r => r.Process != holder?.Process && !Runs(r)))
         {
+            if (holder is null && !IsLive(from.Process)) handsOn |= HandOn(from);
             if (holder is not null)
             {
                 // A live shell's mailbox goes on; an ended process is let go in one step with whoever still mails it.
@@ -369,7 +419,22 @@ internal sealed partial class ConversationFollow : IDisposable
                 _posts.Answers.RemoveOwner(from.Process);
             }
         }
-        Say(conversation, holder, holder is null ? null : RowsOf(conversation).FirstOrDefault(r => r.Process != holder.Process && Runs(r)));
+        Say(conversation, holder, handsOn, holder is null ? null : RowsOf(conversation).FirstOrDefault(r => r.Process != holder.Process && Runs(r)));
+    }
+
+    /// <summary>
+    /// Nobody runs the conversation: what its agent was answered goes on to the backlog, at once if the agent had ended by then, else once
+    /// nobody has resumed it for a while. True: some of it is still to go.
+    /// </summary>
+    private bool HandOn(AgentConversations.Row from)
+    {
+        if (Handoff is null) return false;
+        var ended = _ended.GetOrAdd(from.Process, Now);
+        var over = ended + AnswerHandoff.ResumeWithin;
+        var result = Handoff.Pass(from.Process, from.Cwd, resumed: false, e => e.At >= ended || Now >= over);
+        if (result == AnswerHandoff.Result.Waits) LookAgain(over - Now);
+        if (result == AnswerHandoff.Result.NotNow) LookAgain(RetryAfter);
+        return result != AnswerHandoff.Result.Done;
     }
 
     private bool Forget(AgentConversations.Row row)
@@ -386,6 +451,8 @@ internal sealed partial class ConversationFollow : IDisposable
     private bool Move(AgentConversations.Row from, AgentConversations.Row to, GivenBy? why = null)
     {
         if (AddressOf(to.Process) is not { } address) return false;
+        // What a backlog item has already is not given to anybody else.
+        if (Handoff is not null && !IsLive(from.Process) && Handoff.Pass(from.Process, from.Cwd, resumed: true, _ => false) != AnswerHandoff.Result.Done) return false;
         var complete = _mail.Follow(from.Process, to.Process, address, AddressOf, out var mail);
         try { return MoveAsked(from, to, address, mail, why) && complete; }
         finally { if (mail > 0) MailArrived?.Invoke(to.Process); }
@@ -469,7 +536,7 @@ internal sealed partial class ConversationFollow : IDisposable
     /// One Inbox notice per conversation that needs a word: something waits and nobody has resumed it, or two terminals run it.
     /// Updated in place, taken back when it is over.
     /// </summary>
-    private void Say(string conversation, AgentConversations.Row? holder, AgentConversations.Row? second)
+    private void Say(string conversation, AgentConversations.Row? holder, bool handsOn, AgentConversations.Row? second)
     {
         var key = Category + "." + conversation;
         var shown = _posts.List(filter: p => p.Key == key && p.From.ProcessId is null).FirstOrDefault();
@@ -514,6 +581,8 @@ internal sealed partial class ConversationFollow : IDisposable
                     : conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
                         ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {conversation[ClaudePrefix.Length..]}"
                     : "Resume its conversation and it gets what waits.";
+                if (handsOn && answers > 0)
+                    how += $"\n\nIf nobody does within {AnswerHandoff.ResumeWithin.TotalMinutes:0} minutes, what you answered goes on to its backlog item, or to a new one.";
                 body = $"{Called(last)} ended before it read {(mail + answers == 1 ? "it" : "them")}. {how}" +
                     (last.Cwd is { } cwd ? $"\n\nIt ran in {cwd}." : "");
             }
@@ -546,7 +615,13 @@ internal sealed partial class ConversationFollow : IDisposable
 
     private void LookAgain(TimeSpan after)
     {
+        // Below nothing is "never" to a timer.
+        if (after < TimeSpan.FromMilliseconds(50)) after = TimeSpan.FromMilliseconds(50);
+        var at = Now + after;
+        // The earliest counts: a pass looks at everything, and asks again for what is still to come.
+        if (_again is not null && _lookAt > Now && _lookAt <= at) return;
         _again?.Dispose();
+        _lookAt = at;
         _again = _time.CreateTimer(_ => Schedule(), null, after, Timeout.InfiniteTimeSpan);
     }
 }

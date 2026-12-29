@@ -276,6 +276,32 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 }
 
+const statsBusyReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","timeZone":"UTC","at":1764849600000,
+ "hosts":[{"host":"buildhost3","capacityCores":32,"days":[],"total":{},"busy":{"state":"measured","cores":20,"capacityCores":32,"share":0.625,"at":1764849591000}},
+  {"host":"buildhost4","capacityCores":8,"days":[],"total":{},"busy":{"state":"unknown","reason":"its last reading is too old to count"}},
+  {"host":"basehub","capacityCores":8,"days":[],"total":{},"busy":{"state":"measured","cores":4,"capacityCores":8,"share":0.5},"leftOut":"the hub"}],
+ "fleet":{"host":"fleet","capacityCores":40,"days":[{"date":"2026-12-04","utilisation":0.31,"underWayRuns":2,"underWayUnmeasured":1}],"total":{},
+  "busy":{"state":"measured","cores":20,"capacityCores":32,"share":0.625,"at":1764849591000,"reason":"buildhost4 (its last reading is too old to count)"}},
+ "trend":{"verdict":"steady","windowDays":0},"collection":[],"storedHours":1,"retentionDays":400}`
+
+func TestFleetStats_SaysHowBusyTheMachinesAreNow_AndNamesWhatIsUnknownOrLeftOut(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsBusyReply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{
+		"Busy now: 62% (20 of 32 cores, Windows and WSL together, read 9s ago); tman's runs today, on average: 31%, 2 under way included (1 more whose CPU tman cannot see)\n",
+		"Not known now: buildhost4 (its last reading is too old to count)\n",
+		"Not in the share: basehub (the hub)\n",
+		"BUILDHOST4 (8 cores)\n  busy now: unknown: its last reading is too old to count\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stats lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","timeZone":"UTC",
  "hosts":[],
  "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,

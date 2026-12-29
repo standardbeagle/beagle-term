@@ -532,17 +532,23 @@ internal sealed class ProcessMailboxes
     /// <summary>Raised, outside the lock, with answers their recipient has read: (its process, the acts).</summary>
     internal Action<string, IReadOnlyList<string>>? AnswersHeard { get; set; }
     private readonly List<(string Process, string EventId)> _heard = [];
+    /// <summary>Raised, outside the lock, with the ids of the user's replies in plain words that were read.</summary>
+    internal Action<IReadOnlyList<string>>? RepliesRead { get; set; }
+    private readonly List<string> _repliesRead = [];
 
     /// <summary>Tells what was settled under the lock, after it.</summary>
     private void TellHeard()
     {
         List<(string Process, string EventId)> heard;
+        List<string> replies;
         lock (_lock)
         {
-            if (_heard.Count == 0) return;
-            heard = [.. _heard];
+            if (_heard.Count + _repliesRead.Count == 0) return;
+            (heard, replies) = ([.. _heard], [.. _repliesRead]);
             _heard.Clear();
+            _repliesRead.Clear();
         }
+        if (replies.Count > 0) RepliesRead?.Invoke(replies);
         foreach (var of in heard.GroupBy(h => h.Process)) AnswersHeard?.Invoke(of.Key, [.. of.Select(h => h.EventId)]);
     }
 
@@ -641,8 +647,15 @@ internal sealed class ProcessMailboxes
     internal void Withdraw(IReadOnlyCollection<string> eventIds)
     {
         if (eventIds.Count == 0) return;
+        Withdraw(i => AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId), () => _heard.RemoveAll(h => eventIds.Contains(h.EventId)));
+    }
+
+    /// <summary>What this message says was told another way: it is not mail any more.</summary>
+    internal void Withdraw(string messageId) => Withdraw(i => i.Message.Id == messageId, () => { });
+
+    private void Withdraw(Predicate<Item> Named, Action also)
+    {
         var gone = 0;
-        bool Named(Item i) => AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId);
         lock (_lock)
         {
             foreach (var box in _boxes.Values) gone += RemoveLocked(box, Named, Read, "wait");
@@ -656,9 +669,15 @@ internal sealed class ProcessMailboxes
                 SettleLocked(taken, Read, "wait");
                 gone += taken.Count;
             }
-            _heard.RemoveAll(h => eventIds.Contains(h.EventId));
+            also();
         }
         if (gone > 0) Changed?.Invoke();
+    }
+
+    /// <summary>Whether a message is still unread in a mailbox, held for a resumed agent or not.</summary>
+    internal bool Holds(string messageId)
+    {
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(i => i.Message.Id == messageId)) || _held.Values.Any(l => l.Exists(i => i.Message.Id == messageId));
     }
 
     /// <summary>Whether a message about act <paramref name="eventId"/> waits in a mailbox, held for a resumed agent or not.</summary>
@@ -697,6 +716,7 @@ internal sealed class ProcessMailboxes
             _totalChars -= i.Message.Text.Length;
             NoteLocked(i.Message, state, via);
             if (state == Read && via != "wait" && AnswerOf(i.Message) is { } answer) _heard.Add((MailboxStore.KeyOf(i.Message), answer.EventId));
+            else if (state == Read && via != "wait" && i.Message.From is { ClientId: MessageRpcHandler.DaemonClientId, Name: Posts.PostRpcHandler.ReplySenderName }) _repliesRead.Add(i.Message.Id);
         }
         _store?.Settle(gone.ConvertAll(i => i.Message), state, via, _time.GetUtcNow().UtcDateTime);
     }

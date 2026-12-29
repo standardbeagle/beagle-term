@@ -9,6 +9,7 @@ type Viewer = { name: string; program: string; command: string; starts: string |
 const VIEWERS: Viewer[] = [
   { name: 'chafa, its own choice', program: 'chafa', command: 'chafa --size 40x15 picture.png', starts: SIXEL, how: 'image' },
   { name: 'chafa, block characters', program: 'chafa', command: 'chafa -f symbols --symbols block --size 40x15 picture.png', starts: '\x1b[', how: 'cells' },
+  { name: 'chafa, iTerm2 images', program: 'chafa', command: 'chafa -f iterm --size 40x15 picture.png', starts: ITERM_IMAGE, how: 'image' },
   { name: 'timg, its own choice', program: 'timg', command: 'timg -g 40x15 picture.png', starts: SIXEL, how: 'image' },
   { name: 'timg, iTerm2 images', program: 'timg', command: 'timg -pi -g 40x15 picture.png', starts: ITERM_IMAGE, how: 'image' },
   { name: 'viu, its own choice', program: 'viu', command: 'viu -w 40 picture.png', starts: SIXEL, how: 'image' },
@@ -45,13 +46,14 @@ for (const { program, command } of [
   });
 }
 
-test('chafa, iTerm2 images', async ({ terminal }) => {
-  needs('chafa');
+// It looks up the terminal's size in pixels once, at once, and draws block characters when there is none.
+test('timg as the command a terminal starts with', async ({ terminal }) => {
+  needs('timg');
   terminal.picture();
-  await terminal.run('chafa -f iterm --size 40x15 picture.png');
+  await terminal.run('timg -g 40x15 picture.png', { atOnce: true });
   await terminal.ends();
-  await terminal.wrote(ITERM_IMAGE, 'an iTerm2 image');
-  await knownGap('iTerm2 images as TIFF without a size, which is how chafa sends them', () => terminal.showsPicture('image', 5_000));
+  await terminal.wrote(SIXEL, 'a sixel image');
+  await terminal.showsPicture('image');
 });
 
 test('kitten icat', async ({ terminal }) => {

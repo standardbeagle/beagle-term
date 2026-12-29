@@ -223,7 +223,7 @@ internal sealed class PtyHostServer
                     var options = OptionsOf(msg, Environment.CurrentDirectory);
                     _log.Write($"spawning {CommandLog.Name(options.App, options.CommandLine)} for {client.Name}");
                     IPtyConnection pty;
-                    try { pty = await PtyProvider.SpawnAsync(options, _stop.Token).ConfigureAwait(false); }
+                    try { pty = await PtyWinsize.SpawnAsync(options, _stop.Token).ConfigureAwait(false); }
                     // Its message quotes the whole command line, and the failure below logs and answers it.
                     catch (Exception ex) when (CommandLog.StartFault(options.App, options.CommandLine, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
@@ -272,7 +272,8 @@ internal sealed class PtyHostServer
                 case "resize":
                 {
                     var session = Session(msg);
-                    session.Resize(msg["cols"]?.GetValue<int>() ?? session.Cols, msg["rows"]?.GetValue<int>() ?? session.Rows);
+                    session.Resize(msg["cols"]?.GetValue<int>() ?? session.Cols, msg["rows"]?.GetValue<int>() ?? session.Rows,
+                        Pixels(msg, "xPixels"), Pixels(msg, "yPixels"));
                     break;
                 }
 
@@ -328,7 +329,10 @@ internal sealed class PtyHostServer
         }
     }
 
-    private static PtyOptions OptionsOf(JsonObject msg, string defaultFolder) => new()
+    private static ushort Pixels(JsonObject msg, string field) =>
+        (ushort)Math.Clamp(msg[field]?.GetValue<int>() ?? 0, 0, ushort.MaxValue);
+
+    private static PtyOptions OptionsOf(JsonObject msg, string defaultFolder) => new SizedPtyOptions
     {
         Name = msg["name"]?.GetValue<string>(),
         App = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app"),
@@ -339,6 +343,8 @@ internal sealed class PtyHostServer
         Rows = msg["rows"]?.GetValue<int>() ?? 24,
         InheritEnvironment = msg["inheritEnv"]?.GetValue<bool>() ?? true,
         Environment = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [],
+        XPixels = Pixels(msg, "xPixels"),
+        YPixels = Pixels(msg, "yPixels"),
     };
 
     private void BeginOpening(ITerminalSource source)
@@ -726,11 +732,11 @@ internal sealed class HostSession
         if (Volatile.Read(ref _closed) == 0) _input.Writer.TryWrite(data);
     }
 
-    public void Resize(int cols, int rows)
+    public void Resize(int cols, int rows, ushort xPixels, ushort yPixels)
     {
         if (Stdio) return;
         if (cols < 1 || rows < 1 || cols > 2000 || rows > 1000) return;
-        try { _pty.Resize(cols, rows); Cols = cols; Rows = rows; }
+        try { PtyWinsize.Apply(_pty, cols, rows, xPixels, yPixels); Cols = cols; Rows = rows; }
         catch (Exception ex) { _log.Write($"session {Id} resize failed: {ex.GetType().Name}"); }
     }
 

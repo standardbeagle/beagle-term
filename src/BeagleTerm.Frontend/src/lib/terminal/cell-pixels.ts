@@ -32,9 +32,14 @@ export function noteCellSize(width: number, height: number): void {
   cellHeight = height;
 }
 
+/** True once a size was noted: from then on every request carries it. */
+export function cellSizeKnown(): boolean {
+  return cellWidth > 0 && cellHeight > 0;
+}
+
 /** `{ cellWidth, cellHeight }` to spread into a request, or `{}` while nothing is known. */
 export function cellPixelFields(): { cellWidth?: number; cellHeight?: number } {
-  return cellWidth > 0 && cellHeight > 0 ? { cellWidth, cellHeight } : {};
+  return cellSizeKnown() ? { cellWidth, cellHeight } : {};
 }
 
 /** For tests: forget the noted size. */

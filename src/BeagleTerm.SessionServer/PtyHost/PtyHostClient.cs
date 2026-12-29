@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer.PtyHost;
@@ -199,7 +200,16 @@ internal sealed class PtyHostClient : IAsyncDisposable
             ["inheritEnv"] = false,
             ["env"] = EnvironmentFor(ownEnvironment && options.InheritEnvironment, options.Environment),
         };
+        if (options is SizedPtyOptions sized) AddPixels(request, sized.XPixels, sized.YPixels);
         return SpawnCoreAsync(request, ct);
+    }
+
+    /// <summary>The terminal's size in pixels, for a host that sets it (<see cref="PtyHostProtocol.Features.PixelSize"/>).</summary>
+    internal void AddPixels(JsonObject request, ushort xPixels, ushort yPixels)
+    {
+        if (!Has(PtyHostProtocol.Features.PixelSize)) return;
+        request["xPixels"] = xPixels;
+        request["yPixels"] = yPixels;
     }
 
     /// <summary>Asks a holder of remote terminals something the PTY host has no answer to (RemoteTerminalSource).</summary>

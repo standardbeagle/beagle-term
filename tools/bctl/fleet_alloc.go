@@ -1092,6 +1092,19 @@ type fleetRunDay struct {
 	UnmeasuredRuns      int     `json:"unmeasuredRuns"`
 	// "other" runs of hours counted while a container's standing hold was one too: up to that many of Runs are not work.
 	OtherMayBeHolds int `json:"otherMayBeHolds"`
+	// Today's runs that have not ended: in UsedCores and Utilisation, not in Runs or CPUHours. The second: whose CPU tman cannot see.
+	UnderWayRuns       int `json:"underWayRuns"`
+	UnderWayUnmeasured int `json:"underWayUnmeasured"`
+}
+
+// fleetBusy is the whole machine's processors now, Windows and WSL together; for the fleet, the machines that count.
+type fleetBusy struct {
+	State         string   `json:"state"`
+	Cores         *float64 `json:"cores"`
+	CapacityCores *float64 `json:"capacityCores"`
+	Share         *float64 `json:"share"`
+	At            *int64   `json:"at"`
+	Reason        string   `json:"reason"`
 }
 
 // faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
@@ -1109,6 +1122,8 @@ type fleetRunHostStats struct {
 	CapacityCores *float64      `json:"capacityCores"`
 	Days          []fleetRunDay `json:"days"`
 	Total         fleetRunDay   `json:"total"`
+	Busy          *fleetBusy    `json:"busy"` // nil from a daemon that does not say
+	LeftOut       string        `json:"leftOut"`
 }
 
 type fleetRunTrend struct {
@@ -1183,11 +1198,12 @@ var trendWords = map[string]string{
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
 	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", calendarDay(s.From, s.yearly()), calendarDay(s.To, s.yearly()), s.TimeZone)
+	renderBusyNow(w, s)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
 	fmt.Fprintln(w)
-	renderStatsDays(w, "fleet", s.Fleet, s.yearly())
+	renderStatsDays(w, "fleet", s.Fleet, s.yearly(), s.At)
 	t := s.Trend
 	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
 	if t.RunsPerDayBefore != nil && t.RunsPerDayRecent != nil {
@@ -1199,9 +1215,52 @@ func renderFleetStats(w io.Writer, s fleetRunStats) {
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
 	for _, h := range hosts {
 		fmt.Fprintln(w)
-		renderStatsDays(w, h.Host, h, s.yearly())
+		renderStatsDays(w, h.Host, h, s.yearly(), s.At)
 	}
 	fmt.Fprintf(w, "\n%d stored hours, kept %d days.\n", s.StoredHours, s.RetentionDays)
+}
+
+// renderBusyNow says how busy the machines are now beside today's average, and which are not in either.
+func renderBusyNow(w io.Writer, s fleetRunStats) {
+	b := s.Fleet.Busy
+	if b == nil {
+		return
+	}
+	fmt.Fprintf(w, "Busy now: %s", busyWords(b, s.At))
+	if n := len(s.Fleet.Days); n > 0 {
+		today := s.Fleet.Days[n-1]
+		fmt.Fprintf(w, "; tman's runs today, on average: %s", statsPct(today.Utilisation))
+		if today.UnderWayRuns > 0 {
+			fmt.Fprintf(w, ", %d under way included", today.UnderWayRuns)
+		}
+		if today.UnderWayUnmeasured > 0 {
+			fmt.Fprintf(w, " (%d more whose CPU tman cannot see)", today.UnderWayUnmeasured)
+		}
+	}
+	fmt.Fprintln(w)
+	if b.State == "measured" && b.Reason != "" {
+		fmt.Fprintf(w, "Not known now: %s\n", b.Reason)
+	}
+	var out []string
+	for _, h := range s.Hosts {
+		if h.LeftOut != "" {
+			out = append(out, fmt.Sprintf("%s (%s)", h.Host, h.LeftOut))
+		}
+	}
+	if len(out) > 0 {
+		fmt.Fprintf(w, "Not in the share: %s\n", strings.Join(out, "; "))
+	}
+}
+
+func busyWords(b *fleetBusy, now int64) string {
+	if b.State != "measured" || b.Cores == nil || b.CapacityCores == nil {
+		return "unknown: " + b.Reason
+	}
+	words := fmt.Sprintf("%s (%s of %s cores, Windows and WSL together", statsPct(b.Share), trimFloat(*b.Cores), trimFloat(*b.CapacityCores))
+	if b.At != nil {
+		words += fmt.Sprintf(", read %s ago", (time.Duration(now-*b.At) * time.Millisecond).Round(time.Second))
+	}
+	return words + ")"
 }
 
 // missingWork names each machine whose latest runs may not be in the figures, why when the daemon knows, and how old what
@@ -1232,12 +1291,15 @@ func (s fleetRunStats) yearly() bool {
 	return len(s.From) >= 4 && len(s.To) >= 4 && s.From[:4] != s.To[:4]
 }
 
-func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool) {
+func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool, at int64) {
 	cores := ""
 	if h.CapacityCores != nil {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
 	}
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
+	if h.Busy != nil && title != "fleet" {
+		fmt.Fprintf(w, "  busy now: %s\n", busyWords(h.Busy, at))
+	}
 	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
 	// the work's result, a success for the fleet.
 	dayWidth := 10

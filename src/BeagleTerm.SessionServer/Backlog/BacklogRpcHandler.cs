@@ -180,6 +180,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             prompt = i.Prompt,
             title = i.Title,
+            // What the user answered to earlier agents of it, which had ended: its next agent is told.
+            answers = i.UserAnswers?.Select(a => new { postId = a.PostId, text = a.Text, at = a.At }).ToArray(),
             cwd = i.Cwd,
             priority = i.Priority,
             rank = i.Rank,
@@ -408,7 +410,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(key, name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
-            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, unassignedHost));
+            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost));
         if (outcome == BacklogService.Outcome.Duplicate)
         {
             await RefuseSecondSettlerAsync(client, request, item!, ct);
@@ -751,6 +753,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Moving => RefuseAsync(client, request, "It is just coming from another host. Try again in a minute", "moving", ct),
             BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
             BacklogService.Outcome.NoHost => RefuseAsync(client, request, "No host was chosen for it, and it is planned where it will run. Choose a host first", "no-host", ct),
+            BacklogService.Outcome.HasAnswers => RefuseAsync(client, request, "It carries an answer of yours that its next agent is told here, so it can't go to another host", "has-answers", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started, so it can't be changed or moved. End its terminal to stop it, or add another item", "not-queued", ct),

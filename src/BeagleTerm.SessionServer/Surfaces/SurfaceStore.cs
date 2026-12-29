@@ -152,6 +152,15 @@ internal sealed record SurfaceEvent(
 {
     /// <summary>The masked fields among <see cref="Values"/>, which hold their values: this daemon's memory is the only place they are.</summary>
     public IReadOnlyList<string>? Masked { get; init; }
+
+    /// <summary>A piece of an answer (an interview's upload), which completes nothing by itself.</summary>
+    public bool Partial { get; init; }
+
+    /// <summary>
+    /// Saved by a daemon that hands on what nobody hears (<see cref="Posts.AnswerHandoff"/>). What an older one kept may be long settled:
+    /// it waits for a resume, as the user was told then.
+    /// </summary>
+    public bool HandsOn { get; init; }
 }
 
 /// <summary>A heard act kept for its masked value only, and since when (<see cref="SurfaceStore.ReadInMailbox"/>).</summary>
@@ -1157,6 +1166,39 @@ internal sealed partial class SurfaceStore
             if (Get(owner, id) is { } now) Announce(now); // as it is now: one closed meanwhile stays closed
         Wake(from);
         Wake(to);
+        return true;
+    }
+
+    /// <summary>Whether an ended owner still has this act to hear: not when a reply carries it, nor when it was heard and only its row is left.</summary>
+    internal bool Owes(string ownerProcessId, string eventId)
+    {
+        lock (_unheardGate)
+        {
+            if (_removals.TryGetValue(ownerProcessId, out var heard) && heard.Contains(eventId)) return false;
+            lock (_lock) return !_owners.TryGetValue(ownerProcessId, out var o) || !o.Claimed.Contains(eventId);
+        }
+    }
+
+    /// <summary>
+    /// Acts of <paramref name="from"/>, which has ended, went on to a backlog item (<see cref="Posts.AnswerHandoff"/>): on disk first, under
+    /// the gate every act is saved and heard in, and then nobody is offered them. False when it could not be saved.
+    /// </summary>
+    internal bool HandOn(string from, IReadOnlyCollection<string> acts, Posts.PostStore posts, IReadOnlyCollection<string> answered, Posts.PostHanded to)
+    {
+        IReadOnlyList<Posts.Post> changed;
+        lock (_unheardGate)
+        {
+            if (posts.HandOn(from, acts, answered, to) is not { } marked) return false;
+            changed = marked;
+            lock (_lock)
+                if (_owners.TryGetValue(from, out var owner))
+                {
+                    owner.Events.RemoveAll(e => acts.Contains(e.EventId));
+                    owner.Values.RemoveAll(v => acts.Contains(v.Act.EventId));
+                }
+        }
+        foreach (var p in changed) posts.Announce(p);
+        HeardActs?.Invoke(from, acts);
         return true;
     }
 

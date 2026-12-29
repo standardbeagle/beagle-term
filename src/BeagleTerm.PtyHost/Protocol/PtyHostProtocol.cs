@@ -81,7 +81,13 @@ public static class PtyHostProtocol
         /// </summary>
         public const string Ack = "ack";
 
-        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note, Ack];
+        /// <summary>
+        /// <c>spawn</c>/<c>resize {xPixels, yPixels}</c>: the terminal's size in pixels beside its cells, set before the
+        /// program of a <c>spawn</c> runs. Absent or 0: not known. Nothing on Windows, whose pseudoconsole has none.
+        /// </summary>
+        public const string PixelSize = "pixel-size";
+
+        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note, Ack, PixelSize];
     }
 
     /// <summary>

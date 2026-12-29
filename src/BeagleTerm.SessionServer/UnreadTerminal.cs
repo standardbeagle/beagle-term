@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;

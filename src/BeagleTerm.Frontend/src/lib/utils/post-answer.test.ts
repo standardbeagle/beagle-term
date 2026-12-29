@@ -95,6 +95,8 @@ describe('post answers', () => {
     const p = base({ question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x', neverHeard: true } });
     expect(p.answer?.neverHeard).toBe(true);
     expect(answerSummary(p)).toBe('You answered: Postgres (never received: its terminal ended first).');
+    expect(answerSummary({ ...p, handed: { itemId: 'bl_1', title: 'Move the data' } }))
+      .toBe('You answered: Postgres (its agent had ended; passed on to the backlog item “Move the data”).');
   });
 
   it('says why an unanswered question is closed', () => {
@@ -111,6 +113,7 @@ describe('post answers', () => {
 
   it('says who will hear an answer to a question whose agent has ended', () => {
     expect(awaitsWord(base({ question, answerable: true, awaitsResume: true }))).toMatch(/kept/);
+    expect(awaitsWord(base({ question, answerable: true, awaitsResume: true, handsOn: true }))).toMatch(/goes on to its backlog item/);
     expect(awaitsWord(base({ question, answerable: true }))).toBeNull();
     expect(awaitsWord(base({ question, answerable: false, awaitsResume: true }))).toBeNull();
   });

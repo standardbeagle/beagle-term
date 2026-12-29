@@ -209,6 +209,12 @@ export interface Post {
   answerWaits?: boolean;
   /** Its agent has ended and can be resumed: an answer is kept for the process that resumes it. */
   awaitsResume: boolean;
+  /** The same, and an answer given now goes on to its backlog item, or to a new one in its project. */
+  handsOn?: true;
+  /** The backlog item that carries its answer on, since its agent had ended. */
+  handed?: { itemId: string; title: string };
+  /** The user answered it, and no agent and no backlog item has taken the answer yet. */
+  untaken?: true;
   cwd: string | null;
   /** The repository its terminal was in when it asked (a surface's question), as the daemon resolved it. */
   repo: Record<string, unknown> | null;
@@ -259,6 +265,11 @@ function parseAnswer(v: unknown): PostAnswer | null {
     label: str(a.label),
     ...(a.neverHeard === true ? { neverHeard: true as const } : {})
   };
+}
+
+function parseHanded(v: unknown): Pick<Post, 'handed'> {
+  const h = objOf(v);
+  return h && typeof h.itemId === 'string' ? { handed: { itemId: h.itemId, title: str(h.title) ?? h.itemId } } : {};
 }
 
 function parseSurface(v: unknown): PostSurface | null {
@@ -355,6 +366,9 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     answerable: r.answerable === true,
     waits: WAITS.has(r.waits as PostWait) ? (r.waits as PostWait) : waitOfOldDaemon(r),
     awaitsResume: r.awaitsResume === true,
+    ...(r.handsOn === true ? { handsOn: true as const } : {}),
+    ...parseHanded(r.handed),
+    ...(r.untaken === true ? { untaken: true as const } : {}),
     cwd: str(r.cwd),
     repo: objOf(r.repo),
     round: parseRound(r.round)

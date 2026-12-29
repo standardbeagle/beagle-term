@@ -82,12 +82,13 @@ public sealed partial class ConversationFollowTests : IDisposable
         public PostRpcHandler Posts { get; }
         public ConversationFollow Follow { get; }
 
-        public Rig(string db, TimeProvider time)
+        /// <param name="timed">Posts, and what the user does, are at <paramref name="time"/> too.</param>
+        public Rig(string db, TimeProvider time, bool timed = false)
         {
             Processes = new ProcessRpcHandler(new(), _clients);
-            var posts = new PostStore(db);
+            var posts = new PostStore(db, timed ? time : null);
             Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db)));
-            Surfaces = new SurfaceRpcHandler(Messages.Resolve);
+            Surfaces = new SurfaceRpcHandler(Messages.Resolve, timed ? new SurfaceStore(() => time.GetUtcNow().UtcDateTime) : null);
             Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
             {
                 DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,

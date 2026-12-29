@@ -9,13 +9,11 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { buildBctl } from '../fixtures/bctl';
-import { closeDockedProcesses, resetAppState, runCommand, waitForSession } from '../fixtures/index';
-
-const CLIP = process.env.BEAGLE_E2E_CLIP;
+import { CLIP, filmed, say, shot } from '../fixtures/film';
+import { closeDockedProcesses, resetAppState, runCommand } from '../fixtures/index';
 
 const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {}) => page.evaluate(async ({ type, payload }) => {
   const { request } = (await import('/src/lib/stores/rpc.ts' as string)) as { request: (t: string, p: unknown, o: unknown) => Promise<unknown> };
@@ -63,27 +61,6 @@ function makeRepository(root: string, name: string) {
   return { remote, repo, tree };
 }
 
-/** Words under the picture, and time to read them; nothing without a recording. */
-async function say(page: Page, text: string, seconds = 6) {
-  if (!CLIP) return;
-  await page.evaluate((text) => {
-    const id = 'e2e-caption';
-    const el = document.getElementById(id) ?? document.body.appendChild(Object.assign(document.createElement('div'), { id }));
-    el.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483647;max-width:78%;padding:12px 20px;border-radius:10px;background:#0b1512;color:#fff;font:600 21px/1.35 system-ui;text-align:center;pointer-events:none;box-shadow:0 4px 24px #0009';
-    el.textContent = text;
-  }, text);
-  await page.waitForTimeout(seconds * 1000);
-}
-/** A film for other people does not name the machine it was made on. */
-const hideHost = (page: Page) => page.addInitScript((name) => {
-  const hide = () => {
-    const texts = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
-    for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.nodeValue?.includes(name)) t.nodeValue = t.nodeValue.replaceAll(name, 'workbench');
-  };
-  new MutationObserver(hide).observe(document, { childList: true, subtree: true, characterData: true });
-}, os.hostname());
-const shot = async (page: Page, name: string) => { if (CLIP) await page.screenshot({ path: `${CLIP}/${name}.png` }); };
-
 async function openProject(page: Page, name: string): Promise<Locator> {
   await page.getByRole('tab', { name: /^Projects/ }).click();
   await page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }).click();
@@ -112,13 +89,9 @@ test('work left on branches is shown, dropped on record, or given to an agent', 
     await expect(said).toContainText('feat/search', { timeout: 30_000 });
     await expect(said).toContainText('last changed');
 
-    const context = CLIP ? await browser.newContext({ baseURL, viewport: { width: 1280, height: 800 }, recordVideo: { dir: CLIP, size: { width: 1280, height: 800 } } }) : null;
+    const film = await filmed(browser, baseURL);
     try {
-      if (context) {
-        page = await context.newPage();
-        await hideHost(page);
-        await waitForSession(page, '/');
-      }
+      if (film) page = film;
       const list = await openProject(page, project);
       const row = (name: string) => list.getByTestId('branch').filter({ hasText: name });
       await expect(row('feat/search')).toContainText('1 commit, 1 file not committed, changed 3 days ago, by Sam', { timeout: 60_000 });
@@ -167,7 +140,7 @@ test('work left on branches is shown, dropped on record, or given to an agent', 
       await expect.poll(async () => (await mine(page)).filter((i) => i.settlesBranches).length, { timeout: 60_000 }).toBe(0);
       await say(page, 'With nothing left on a branch, new work in the project starts again.', 6);
     } finally {
-      await context?.close();
+      await film?.context().close();
     }
   } finally {
     for (const i of await mine(localPage).catch(() => [])) await ask(localPage, 'backlog:remove', { id: i.id }).catch(() => {});

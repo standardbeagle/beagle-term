@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using BeagleTerm.PtyHost;
+using BeagleTerm.PtyHost.Protocol;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
@@ -491,6 +493,55 @@ public sealed class PtyHostTests : IAsyncLifetime
         await original.KillAsync();
         original.Dispose();
     }
+
+    [SkippableFact]
+    public async Task ATerminalsSizeInPixels_IsThereWhenItsProgramStarts_AndFollowsAResize()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/python3"), "a pseudoconsole has no size in pixels; python3 reads it");
+        var (_, client) = await StartHostAsync();
+        using var connection = await client.SpawnAsync(SizeReader(), CancellationToken.None);
+        var seen = new StringBuilder();
+        await ReadUntilAsync(connection, seen, s => s.Contains("size 24 80 640 384;"), "the size at the start");
+
+        CellPixelSize.Resize(connection, 100, 30, new CellPixelSize(8.5, 17));
+        await ReadUntilAsync(connection, seen, s => s.Contains("size 30 100 850 510;"), "the size after the resize");
+        connection.Kill();
+    }
+
+    [SkippableFact]
+    public async Task AnOlderHost_ThatKnowsNoPixels_StillStartsAndResizes()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/python3"), "a pseudoconsole has no size in pixels; python3 reads it");
+        var (_, client) = await StartHostAsync("--advertise-features",
+            string.Join(',', PtyHostProtocol.Features.All.Except([PtyHostProtocol.Features.PixelSize])));
+        using var connection = await client.SpawnAsync(SizeReader(), CancellationToken.None);
+        var seen = new StringBuilder();
+        await ReadUntilAsync(connection, seen, s => s.Contains("size 24 80 0 0;"), "the size at the start");
+        CellPixelSize.Resize(connection, 100, 30, new CellPixelSize(8.5, 17));
+        await ReadUntilAsync(connection, seen, s => s.Contains("size 30 100 0 0;"), "the size after the resize");
+        connection.Kill();
+    }
+
+    /// <summary>Prints its terminal's size at once, and again whenever it changes.</summary>
+    private static PtyOptions SizeReader() => new SizedPtyOptions
+    {
+        App = "/usr/bin/python3",
+        CommandLine = ["-ISuc", """
+            import fcntl, struct, time
+            last = None
+            while True:
+                now = struct.unpack('4H', fcntl.ioctl(0, 0x5413, bytes(8)))
+                if now != last: print('size', *now, end=';\n')
+                last = now
+                time.sleep(0.02)
+            """],
+        Cols = 80,
+        Rows = 24,
+        XPixels = 640,
+        YPixels = 384,
+        Cwd = AppContext.BaseDirectory,
+        Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin" },
+    };
 
     [Fact]
     public async Task AnOlderHost_WithoutTheOptionalFeatures_StillServesThisDaemon()

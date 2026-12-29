@@ -486,6 +486,20 @@ export interface FleetRunDay {
   unmeasuredRuns?: number;
   /** `other` runs of hours counted while a container's standing hold was one too: up to that many of `runs` are not work. */
   otherMayBeHolds?: number;
+  /** Today's runs that have not ended: in `usedCores` and `utilisation`, not in `runs` or `cpuHours`. The second: those whose CPU tman cannot see. */
+  underWayRuns?: number;
+  underWayUnmeasured?: number;
+}
+
+/** The whole machine's processors now, Windows and WSL together; for the fleet, the sum of the machines that count. */
+export interface FleetBusy {
+  state: 'measured' | 'unknown' | string;
+  cores?: number;
+  capacityCores?: number;
+  share?: number;
+  at?: number;
+  /** Why it is unknown; for the fleet, which machines are missing from it. */
+  reason?: string;
 }
 
 export interface FleetRunHostStats {
@@ -494,6 +508,10 @@ export interface FleetRunHostStats {
   capacityCores?: number;
   days: FleetRunDay[];
   total: FleetRunDay;
+  /** Absent from an older daemon. */
+  busy?: FleetBusy;
+  /** Why this machine is not in the fleet's share. */
+  leftOut?: string;
 }
 
 export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-comparable' | 'not-enough-data';
