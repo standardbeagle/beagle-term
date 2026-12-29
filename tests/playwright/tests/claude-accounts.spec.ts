@@ -50,6 +50,9 @@ test.describe('Claude accounts', () => {
   test.use({ viewport: { width: 1360, height: 860 } });
   test.beforeEach(() => {
     fs.mkdirSync(path.join(dir, 'chrome-data'), { recursive: true });
+    // What claude.cmd runs there: the daemon knows an agent by its program's name, and there it is all it has.
+    const exe = path.join(dir, 'claude.exe');
+    if (process.platform === 'win32' && !fs.existsSync(exe)) fs.copyFileSync(process.execPath, exe);
     for (const f of ['opened.log', 'profiles.json', 'usage.json']) fs.rmSync(path.join(dir, f), { force: true });
     write('signed-in.json', { [folder]: OLD });
     write('chrome-data/Local State', { profile: { info_cache: { Default: { name: 'Main', user_name: 'secret@example.com' }, 'Profile 1': { name: 'ai' }, 'Profile 2': { name: 'side' } } } });
