@@ -534,7 +534,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
     {
         var store = new BacklogStore(null);
         var s = NewService(store);
-        string Asking(BacklogService of) => string.Join(' ', of.AskingUser().Select(i => i.Id));
+        string Asking(BacklogService of) => string.Join(' ', of.Store.List().Where(of.AsksUser).Select(i => i.Id));
         var id = Add(s);
         Give(s, Add(s), Plan("lib"));
         Assert.Equal("", Asking(s));
@@ -595,16 +595,22 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.AnswerPlan(id, 5, [new PlanReply("which?", "that one")]);
         Assert.True(Answered());
 
-        // Once the planner has gone an answered plan waits for an agent's, also when the planner's last try failed.
-        Assert.True(s.WaitsForPlan(s.Store.Get(id)! with { PlanAskedAt = null }));
+        // What was answered is not asked again, whether the planner has gone or its try failed.
+        Assert.False(s.AsksUser(s.Store.Get(id)! with { PlanAskedAt = null }));
         s.PlanWriter = new NoWriter();
-        Assert.False(s.WaitsForPlan(s.Store.Get(id)! with { PlanAskedAt = null }));
+        Assert.False(s.AsksUser(s.Store.Get(id)! with { PlanAskedAt = null }));
         // An answer from before it said which plan it was for is asked for again.
         Assert.False((s.Store.Get(id)! with { PlanAnswers = [new PlanReply("which?", "a"), new PlanReply("where?", "b")] }).PlanAnswered);
 
         Assert.Contains("longer", s.SetPlan(id, Plan("src") with { Questions = [new string('q', BacklogService.MaxAnswerText + 1)] }, 6).Problem);
         var many = Plan("src") with { Questions = [.. Enumerable.Range(0, BacklogService.MaxAnswers + 1).Select(i => $"q{i}")] };
         Assert.Contains("questions", s.SetPlan(id, many, 6).Problem);
+        Assert.NotNull(s.SetPlan(id, Plan("src") with { Questions = ["a\0b"] }, 6).Problem);
+        string? Offered(PlanChoices choices) => s.SetPlan(id, Plan("src") with { Questions = ["q"], Choices = [choices] }, 6).Problem;
+        Assert.Contains("options", Offered(new("q", [.. Enumerable.Range(0, 9).Select(i => new PlanOption($"o{i}"))])));
+        Assert.Contains("twice", Offered(new("q", [new("a"), new("a")])));
+        Assert.Contains("label", Offered(new("q", [new(new string('a', 81))])));
+        Assert.Contains("300", Offered(new("q", [new("a")], Why: new string('w', 301))));
     }
 
     [Fact]

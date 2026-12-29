@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -18,6 +19,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
     private readonly TestTempDir _temp = TestTempDir.Create("backlog-ready-rpc");
     private readonly BacklogService _service;
     private readonly BacklogRpcHandler _handler;
+    private readonly PostRpcHandler _posts;
 
     public BacklogReadyRpcTests()
     {
@@ -25,7 +27,17 @@ public sealed class BacklogReadyRpcTests : IDisposable
         var projects = new ProjectRegistry(null, time, home: Path.Combine(_temp.Path, "home"));
         projects.Record("/w/app", new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", false, "github.com/acme/app"), opened: false);
         _service = new BacklogService(new BacklogStore(null), time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false };
-        _handler = new BacklogRpcHandler(_service, projects);
+        _posts = new PostRpcHandler(new PostStore(null, time), new ProjectRpcHandler(projects));
+        var questions = new BacklogPlanQuestions(_service, _posts.Store);
+        _posts.AnswerItemRound = questions.Answer;
+        _handler = new BacklogRpcHandler(_service, projects) { Questions = questions };
+    }
+
+    /// <summary>The user, or whoever says so, answers the one question an item's plan asks.</summary>
+    private Task<JsonElement> AnswerAsync(string id, string text, bool window = true)
+    {
+        var round = Assert.Single(_posts.Store.List(filter: p => p.Work?.ItemId == id && p.State == Post.Open));
+        return CallAsync("post.answer", new { id = round.Id, answers = new Dictionary<string, object> { [round.Round!.Questions![0].Id] = new { choices = Array.Empty<string>(), text } } }, window);
     }
 
     public void Dispose() => _temp.Dispose();
@@ -35,13 +47,15 @@ public sealed class BacklogReadyRpcTests : IDisposable
         var sink = new MemoryStream();
         var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
         if (window) Assert.True(client.TryDeclareWindow());
-        await _handler.HandleAsync(method, client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!, CancellationToken.None);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        await (method.StartsWith("post.", StringComparison.Ordinal) ? _posts.HandleAsync(method, client, request, CancellationToken.None) : _handler.HandleAsync(method, client, request, CancellationToken.None));
         return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement.Clone())
             .First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
     }
 
     private static string? Reason(JsonElement reply) => reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
     private static JsonElement Item(JsonElement reply) => reply.GetProperty("result").GetProperty("item");
+    private JsonElement Planning(string id) => JsonSerializer.SerializeToElement(_handler.Wire(_service.Store.Get(id)!)).GetProperty("planning");
     private static object Plan(params string[] touches) => new { commit = Commit, summary = "do it", touches, testedBy = "tman testf X", questions = Array.Empty<string>() };
 
     [Fact]
@@ -120,7 +134,6 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("changed", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
         Assert.Equal("bad-request", Reason(await CallAsync("backlog.setPlan", new { id, plan = Plan("src") })));
         Assert.Equal("no-planner", Reason(await CallAsync("backlog.planNow", new { id })));
-        Assert.Equal("bad-request", Reason(await CallAsync("backlog.answerPlan", new { id, revision = 0, answers = new[] { new { question = "which?" } } }, window: true)));
         Assert.Equal("not-waiting", Reason(await CallAsync("backlog.finish", new { id, landed = true })));
         Assert.Equal("bad-request", Reason(await CallAsync("backlog.planSettings", new { project = "app", shared = new[] { new { path = "../x", merge = "y" } } })));
     }
@@ -132,15 +145,19 @@ public sealed class BacklogReadyRpcTests : IDisposable
         var asks = new { commit = Commit, summary = "do it", touches = new[] { "src" }, questions = new[] { "which?" } };
         Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
         Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 1, plan = Plan("src") })));
-        var answer = new { id, revision = 1, answers = new[] { new { question = "which?", answer = "this" } } };
-        Assert.Equal("question", Reason(await CallAsync("backlog.answerPlan", answer)));
+        Assert.True((await AnswerAsync(id!, "this", window: false)).TryGetProperty("error", out _));
+        Assert.False(_service.Store.Get(id!)!.PlanAnswered);
         Assert.Equal("question", Reason(await CallAsync("backlog.update", new { id, prompt = "Something else" })));
-        Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
+        Assert.Null(Reason(await AnswerAsync(id!, "this")));
+        Assert.True(Planning(id!).GetProperty("asked").GetBoolean());
 
         // Answered, and this host has no planner: an agent may send the plan that follows from it, but not over the next question.
         Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 2, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
         Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
-        var planning = Item(await CallAsync("backlog.answerPlan", new { id, revision = 3, answers = answer.answers }, window: true)).GetProperty("planning");
+        Assert.True(Planning(id!).GetProperty("asks").GetBoolean());
+        await AnswerAsync(id!, "this");
+        var planning = Planning(id!);
+        Assert.False(planning.GetProperty("asks").GetBoolean());
         Assert.True(planning.GetProperty("answered").GetBoolean());
         Assert.Contains("You answered", planning.GetProperty("why").GetProperty("text").GetString());
 
@@ -149,6 +166,33 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })));
         _service.PlanWriter = null;
         Assert.Equal("ready", Item(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task An_agent_goes_on_where_the_planner_failed_with_the_answer()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString()!;
+        await CallAsync("backlog.setPlan", new { id, revision = 0, plan = new { commit = Commit, summary = "do it", touches = new[] { "src" }, questions = new[] { "which?" } } });
+        _service.PlanWriter = new SlowWriter(new TaskCompletionSource<PlanAnswer>());
+        await AnswerAsync(id, "this");
+        _service.Store.Put(_service.Store.Get(id)! with { PlanAskedAt = null, PlanProblem = "The planning agent gave no answer" });
+        Assert.Equal("ready", Item(await CallAsync("backlog.setPlan", new { id, revision = 2, plan = Plan("src") })).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task A_plan_says_what_it_offers_beside_its_questions_and_what_does_not_fit_is_refused()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString()!;
+        object Asking(string recommended) => new
+        {
+            commit = Commit, summary = "do it", touches = new[] { "src" },
+            questions = new object[] { "Anything else?", new { question = "Which store?", options = new object[] { new { label = "SQLite", detail = "One file" }, "Postgres" }, recommended, why = "It is there already" } },
+        };
+        Assert.Equal("bad-plan", Reason(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Asking("MySQL") })));
+        var plan = Item(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Asking("SQLite") })).GetProperty("planning").GetProperty("plan");
+        Assert.Equal(["Anything else?", "Which store?"], plan.GetProperty("questions").EnumerateArray().Select(q => q.GetString()));
+        var choices = Assert.Single(plan.GetProperty("choices").EnumerateArray());
+        Assert.Equal(("Which store?", "SQLite", "It is there already", 2), (choices.GetProperty("question").GetString(), choices.GetProperty("recommended").GetString(), choices.GetProperty("why").GetString(), choices.GetProperty("options").GetArrayLength()));
     }
 
     [Fact]
@@ -195,7 +239,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
             // What the user has answered is not taken from them.
             _service.PlanWriter = new SlowWriter(new TaskCompletionSource<PlanAnswer>());
             id = await Asked(its);
-            await CallAsync("backlog.answerPlan", new { id, revision = 1, answers = new[] { new { question = "Paste the file?", answer = "No" } } }, window: true);
+            await AnswerAsync(id, "No");
             Assert.Equal("question", await Send(id, its, revision: 2));
         }
         finally
