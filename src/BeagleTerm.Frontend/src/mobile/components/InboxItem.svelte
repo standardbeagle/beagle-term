@@ -26,7 +26,7 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
-  import { postSection, type Post } from '$lib/stores/post-model';
+  import { asksForPlan, postSection, type Post } from '$lib/stores/post-model';
   import { postPageKey } from '$lib/stores/pages';
   import { saveText } from '../save-text';
   import { openOnPhone, openUrlOnPhone } from '../open-link';
@@ -237,10 +237,12 @@
     if (look) return look.identity;
     if (activity) return cardIdentity(cardFactsOf(activity, store.place(activity.processId), (store.showsHost?.(activity.hostKey) ?? false) ? hostLabelOf(activity.hostKey) : null));
     if (post) {
-      return cardIdentity({
+      const card = cardIdentity({
         project: post.projectName || null, branch: null, folder: null, agent: post.from.agent ?? null,
         host: (store.showsHost?.(post.hostKey) ?? false) ? hostLabelOf(post.hostKey) : null, desktop: null, given: chosenName(post.from.name, post.from.agent), pane: null, startedAt: null
       });
+      // BeagleTerm asks itself for a plan: no terminal of it runs, so there is no "Shell" either.
+      return asksForPlan(post) ? { ...card, agent: { ...card.agent, label: card.headline, mark: 'B' } } : card;
     }
     return cardIdentity({
       project: null, branch: null, folder: null, agent: null, host: (store.showsHost?.(consent?.hostKey) ?? false) ? hostLabelOf(consent?.hostKey) : null,

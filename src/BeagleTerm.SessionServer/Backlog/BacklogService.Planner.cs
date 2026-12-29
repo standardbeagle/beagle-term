@@ -91,9 +91,13 @@ internal sealed partial class BacklogService
         {
             // A plan being written without the answer is not taken any more.
             PlanRevision = item.PlanRevision + 1,
+            PlanProblem = null,
             PlanAnswers = [.. (item.PlanAnswers ?? []).Where(a => answers.All(n => n.Question != a.Question))
                 .Concat(answers.Select(a => a with { ToPlan = item.Plan?.Revision })).TakeLast(MaxAnswers)],
         });
+
+    /// <summary>What the user answered went to this host's planner, which has not failed at it: no agent writes over that.</summary>
+    internal bool WritesNextPlan(BacklogItem i) => PlanWriter is not null && (i.PlanAskedAt is not null || i.PlanProblem is null);
 
     private (Outcome, BacklogItem?) Ask(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
     {

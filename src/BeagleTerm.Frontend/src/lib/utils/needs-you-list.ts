@@ -11,7 +11,7 @@
  *
  * Pure: the store (`questions.svelte.ts`) hands it what it holds.
  */
-import { needsUser, type Post } from '$lib/stores/post-model';
+import { asksForPlan, needsUser, type Post } from '$lib/stores/post-model';
 import type { Attention, PlanHost } from '$lib/types/project-plan';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
@@ -173,7 +173,7 @@ function asItem(q: QuestionItem, hostKey: string): PlanAttentionItem {
   return {
     kind: q.kind === 'thread' ? 'waiting' : q.kind === 'request' ? 'decision' : 'question',
     title: q.title, since: q.since, key: post?.projectKey ?? null, project: post?.projectName || null, projectKey: post?.windowKey ?? null,
-    guess: false, noticeId: post?.id ?? null, surfaceId: q.kind === 'surface' ? q.surface.id : null, itemId: null, number: null, url: null, readAt: null,
+    guess: false, noticeId: post?.id ?? null, surfaceId: q.kind === 'surface' ? q.surface.id : null, itemId: post && asksForPlan(post) ? post.itemId! : null, number: null, url: null, readAt: null,
     owner: owner === null ? null : { processId: owner, name: q.asker ?? q.where ?? 'a terminal', agent: null },
     hostKey, hostLabel: hostLabelOf(hostKey, null), heldKey: q.key
   };

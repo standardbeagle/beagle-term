@@ -133,7 +133,7 @@ Something a program or agent told the person that stays until they have dealt wi
 - Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
 
 **Question**
-A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked.
+A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked. What a **plan** of a backlog item asks is one too.
 - Avoid: prompt (what a person tells an agent), dialog.
 
 **Interview**

@@ -10,10 +10,12 @@ import type { PromptCacheRecord } from './prompt-cache.svelte';
 import type { ActionPlace } from './ui-actions.svelte';
 
 export interface PlanShell {
-  /** These three answer null when it worked, else what to tell the user. */
+  /** These four answer null when it worked, else what to tell the user. */
   openTerminal(processId: string): Promise<string | null>;
   openWebPage(url: string): Promise<string | null>;
   openAttention(item: PlanAttentionItem): Promise<string | null>;
+  /** Opens the round that asks what a backlog item's plan asks, where every other question is answered. */
+  openPlanQuestion(hostKey: string, itemId: string): Promise<string | null>;
   /** Looks the terminal up first where it has to, then `show`. Null when shown, else why not. Without it, `show` alone. */
   pressShowTerminal?(processId: string, show: () => boolean): Promise<string | null>;
   /** X and Escape. */
@@ -37,6 +39,8 @@ export interface PlanShell {
   openTalk?(hostKey: string, launch: TalkLaunch): Promise<string | null>;
 }
 
+/** No round for a question that its item says it asks. */
+export const NO_ROUND = 'Its question has not come through. If this stays so, update BeagleTerm on its computer.';
 const NOWHERE = 'It cannot be opened from here.';
 let bound: PlanShell | null = null;
 
@@ -45,6 +49,7 @@ export const planShell = {
   openTerminal: (processId: string): Promise<string | null> => bound?.openTerminal(processId) ?? Promise.resolve(NOWHERE),
   openWebPage: (url: string): Promise<string | null> => bound?.openWebPage(url) ?? Promise.resolve(NOWHERE),
   openAttention: (item: PlanAttentionItem): Promise<string | null> => bound?.openAttention(item) ?? Promise.resolve(NOWHERE),
+  openPlanQuestion: (hostKey: string, itemId: string): Promise<string | null> => bound?.openPlanQuestion(hostKey, itemId) ?? Promise.resolve(NOWHERE),
   pressShowTerminal: (processId: string, show: () => boolean): Promise<string | null> =>
     bound?.pressShowTerminal?.(processId, show) ?? Promise.resolve(show() ? null : NOWHERE),
   leave: (): void => bound?.leave(),

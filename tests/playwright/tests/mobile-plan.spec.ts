@@ -86,7 +86,7 @@ if (!SCENE_FILE) {
       await expect(w.frame().getByTestId('work-refused')).toHaveCount(0);
 
       await w.frame().locator('[data-item="e-colour"] [data-work-key]').tap();
-      await expect(w.frame().getByTestId('work-answer-form')).toBeVisible();
+      await expect(w.frame().getByTestId('work-question')).toBeVisible();
       expect(await overflowing(w.frame())).toEqual([]);
       await picture(w.page, 'phone-detail');
       await tab(w, 'All projects').tap();
@@ -104,6 +104,20 @@ if (!SCENE_FILE) {
       await expect(w.page.getByTestId('mobile-plan')).toHaveCount(0);
       await expect(w.page.getByTestId('mobile-dock')).toBeVisible();
     }, {}, '/m/?scopes=agents');
+  });
+
+  test('a plan\'s question opens in the inbox, where every question is answered', async ({ browser, baseURL }) => {
+    await open(browser, baseURL, PHONE, scenes.readyWork(), async (w) => {
+      await openPages(w);
+      await tab(w, 'Next days').tap();
+      await w.frame().locator('[data-item="e-colour"]').getByTestId('work-answer').tap();
+      await expect(w.page.getByTestId('mobile-plan')).toHaveCount(0);
+      const card = w.page.getByTestId('mobile-round');
+      await expect(card).toBeInViewport();
+      await expect(card.getByTestId('post-round-option')).toHaveCount(2);
+      expect(await tooSmall(card)).toEqual([]);
+      await picture(w.page, 'phone-plan-question');
+    }, {}, '/m/?scopes=respond');
   });
 
   test('a phone that may not start agents sees the order, and why it can change nothing', async ({ browser, baseURL }) => {

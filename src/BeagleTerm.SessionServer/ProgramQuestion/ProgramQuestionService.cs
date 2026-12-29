@@ -652,7 +652,7 @@ internal sealed class ProgramQuestionService : IDisposable
     private void CloseUnconnected()
     {
         var gone = _posts.Store.List(filter: x => x.Round is not null && !RoundState.IsClosed(x)
-                && (x.Round.Bind == PostRound.BindConnection || x.From.ProcessId is null))
+                && x.Round.Bind != PostRound.BindItem && (x.Round.Bind == PostRound.BindConnection || x.From.ProcessId is null))
             .Select(x => x.Id).ToArray();
         if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
     }

@@ -270,7 +270,7 @@
       <button type="button" class="link" data-testid="post-owner-link"
         title={leadsTo.name === null ? 'Bring the terminal that asked forward' : 'Bring the terminal this is about forward'}
         onclick={() => void goToTerminal(leadsTo).then(onError)}>{goLabel(leadsTo)}</button>
-    {:else if !fromActionRun}
+    {:else if leadsTo && !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>

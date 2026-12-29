@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.SessionServer.Surfaces;
@@ -258,21 +259,21 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
-    public void APlansQuestions_AreOneWait_InItsItem()
+    public void APlansQuestions_AreOneWait_TheirRound_WithItsItem()
     {
-        var item = new BacklogItem
+        RoundQuestion Asks(string id, string text) => new(id, QuestionRound.Text, text, [], [], true, true, 0, 1, true, null, null);
+        var round = Note("n0", kind: "action", title: "2 questions about planned work", from: null) with
         {
-            Id = "b1", Project = Web.Key, ProjectName = Web.Name, Agent = BacklogAgents.Claude, Prompt = "do it", Title = "Move the cache", CreatedAt = Now,
-            Plan = new WorkPlan
-            {
-                Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Keep the old one?", "For how long?"], CheckedCommit = new string('a', 40),
-                CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-1),
-            },
+            CreatedAt = Now.AddHours(-1), Work = new PostWork("b1"),
+            Round = new PostRound(PostRound.QuestionKind, "plan:b1:1", PostRound.BindItem, Questions: [Asks("q1", "Keep the old one?"), Asks("q2", "For how long?")]),
         };
-        var (user, agents) = NeedsYou.Decide(new([Note(ask: Choice)], [], [], [item]), []);
+        var ofAgent = Note(ask: Choice) with { Work = new PostWork("b2") };
+        var (user, agents) = NeedsYou.Decide(new([ofAgent, round], [], []), []);
         Assert.Empty(agents);
-        Assert.Equal([(AttentionKinds.Question, "b1", "Keep the old one?"), (AttentionKinds.Question, null, "Done")], user.Select(i => (i.Kind, i.ItemId, i.Title)));
+        // An agent's own question names its terminal, not the item that runs in it.
+        Assert.Equal([(AttentionKinds.Question, "n0", "b1"), (AttentionKinds.Question, "n1", null)], user.Select(i => (i.Kind, i.NoticeId, i.ItemId)));
         Assert.Equal((Web.Key, Web.Name, new DateTimeOffset(Now.AddHours(-1)).ToUnixTimeMilliseconds()), (user[0].Key, user[0].Project, user[0].Since));
+        Assert.Empty(NeedsYou.Decide(new([round with { ReadAt = Now, ClearedAt = Now }], [], []), []).NeedsYou);
     }
 
     [Fact]

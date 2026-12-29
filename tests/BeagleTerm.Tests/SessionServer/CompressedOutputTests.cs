@@ -162,20 +162,58 @@ public class CompressedOutputTests
     [Fact]
     public async Task SwitchedOffAndOnAgain_TheStreamGoesOn()
     {
-        var on = true;
-        await using var link = new Link(new() { Setting = () => on });
+        await using var link = new Link(new());
+        await link.Health();
         var pump = Pump("p");
         pump.BindInitial(link.Client);
         var said = new List<byte>();
         for (var i = 0; i < 9; i++)
         {
-            on = i / 3 != 1;
-            await link.Health();
+            if (i % 3 == 0) link.Client.TakeOutputCodec(Codec(i == 3 ? "none" : CompressedOutput.Brotli));
             said.AddRange(Redraw(i));
             await Say(pump, Redraw(i));
         }
         Assert.Equal(said, (await link.Hear(9)).SelectMany(h => h.Params.GetProperty("data").GetBytesFromBase64()));
     }
+
+    private static JsonRpcRequest Codec(string codec) =>
+        JsonRpcProtocol.TryParseRequest($$$"""{"jsonrpc":"2.0","id":1,"method":"health","params":{"outputCodec":"{{{codec}}}"}}""")!;
+
+    /// <summary>Desktop shutdown asks for health with parameters of its own.</summary>
+    [Fact]
+    public async Task AHealthRequestThatSaysNothingOfIt_ChangesNothing()
+    {
+        await using var link = new Link(new());
+        await link.Health();
+        await link.Bridge.SendRequestAsync("health", new { }).WaitAsync(TestTimeouts.Hang);
+        var pump = Pump("p");
+        pump.BindInitial(link.Client);
+        await Say(pump, Redraw(1));
+        await link.Hear(1);
+        Assert.True(link.CompressedSent);
+    }
+
+    /// <summary>A login shell prints what it likes before the session server speaks.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABannerThatLooksLikeCompressedOutput_IsNone(bool fastPath)
+    {
+        var wish = new CompressedOutputWish();
+        await using var link = new Link(wish, fastPath);
+        await link.Client.WriteLineAsync("~~~ Welcome ~~~", CancellationToken.None);
+        await link.Health();
+        var pump = Pump("p");
+        pump.BindInitial(link.Client);
+        await Say(pump, Redraw(1));
+        Assert.Equal(Redraw(1), (await link.Hear(1))[0].Params.GetProperty("data").GetBytesFromBase64());
+        Assert.True(link.CompressedSent);
+        Assert.True(wish.Asked);
+    }
+
+    [Fact]
+    public void ASettingThatCannotBeRead_AsksForPlain() =>
+        Assert.False(new CompressedOutputWish { Setting = () => throw new InvalidOperationException("busy") }.Asked);
 
     [Fact]
     public async Task OutputThatCannotBeRead_EndsTheConnection_AndTheNextAsksForPlain()
@@ -184,6 +222,8 @@ public class CompressedOutputTests
         await using var link = new Link(wish);
         var ended = new TaskCompletionSource();
         link.Bridge.Disconnected += (_, _) => ended.TrySetResult();
+        await link.Client.WriteLineAsync(
+            """{"jsonrpc":"2.0","method":"$/outputStream","params":{"stream":0,"method":"output","idName":"sessionId","id":"s"}}""", CancellationToken.None);
         await link.Client.WriteLineAsync("~3 1 CwCAYQ==", CancellationToken.None);
         await ended.Task.WaitAsync(TestTimeouts.Hang);
         Assert.False(wish.Asked);
@@ -268,7 +308,7 @@ public class CompressedOutputTests
         {
             var line = lines[range];
             if (line.IsEmpty) continue;
-            if (OutputDecompressor.IsLine(line)) heard = window.Decode(line).Params;
+            if (window.IsLine(line)) heard = window.Decode(line).Params;
             else
             {
                 using var start = JsonDocument.Parse(line.ToArray());

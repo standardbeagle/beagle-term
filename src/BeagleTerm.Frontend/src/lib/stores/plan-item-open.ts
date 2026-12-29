@@ -1,4 +1,4 @@
-/** Opens a backlog item that asks something: it is answered in its detail, on the planning page that lists it. */
+/** Opens a backlog item whose question has no post (a daemon from before a plan's questions were a round): its detail shows it. */
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import { backlogStore } from './backlog.svelte';
 import { planView } from './plan-view.svelte';
