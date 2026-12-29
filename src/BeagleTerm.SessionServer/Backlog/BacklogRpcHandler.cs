@@ -179,8 +179,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             unassignedHost = i.UnassignedHost,
             model = i.Model,
             effort = i.Effort,
-            // Only for an item that is to run without permission questions: whether its last start did, in words to show.
-            permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
+            // Only for an item that is to run without permission questions: whether its last start did, in words to show. One that
+            // started without a word on it asks, whatever would be so now.
+            permissions = i.PermissionsSkipped is not null || i.IsWaiting && Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
+            // Told to ask, for a move to another host. `permissions` can't say it: a host from before 2026-12-29 has none where nobody chose.
+            asksPermissions = i.AsksPermissions ? true : (bool?)null,
             prompt = i.Prompt,
             title = i.Title,
             files = i.Files?.Select(FileWire).ToArray(),
@@ -391,7 +394,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         client.TryDeclareWindow(request);
-        // A move takes along what the item's source said.
+        // A move takes along that the item was told to ask.
         var asks = request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.False };
         var agentsHold = moved && request.GetParam("heldByUser") is { ValueKind: JsonValueKind.False };
         // What the user answered where the item was before. Nobody else speaks for them.
