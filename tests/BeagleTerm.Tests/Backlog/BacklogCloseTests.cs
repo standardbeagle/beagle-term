@@ -309,6 +309,8 @@ public sealed class BacklogCloseTests : IDisposable
 
         await Look(s, item);
         await s.CleanupsSettled();
+        // As a daemon without this rule recorded it: nobody follows that branch for this item any more.
+        s.Store.Put(s.Store.Get(item.Id)! with { BranchTips = new Dictionary<string, string> { [diag] = await Git(Checkout, "rev-parse", diag) } });
         await s.WatchAsync(CancellationToken.None);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (s.Store.Get(item.Id)!.State, s.Store.Get(item.Id)!.Landing));
@@ -406,6 +408,11 @@ public sealed class BacklogCloseTests : IDisposable
         };
         KeptFor(BacklogKeepsOpen.Request, await Look(s, item));
         await Git(Checkout, "merge", "-q", "--ff-only", "old");
+        // It had a look at one that another agent works on, which is not among those it was sent for.
+        await Beside(Checkout, "bl/0123456789-live");
+        await File.WriteAllTextAsync(Path.Combine(_temp.Path, "beside", "more.txt"), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(_temp.Path, "beside", "more.txt"), _time.GetUtcNow().UtcDateTime);
+        _seenOn[item.ProcessId!] = ["bl/0123456789-live"];
         _requests = new GitHubWork(GitHubWorkStates.Ok);
         Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
         await s.CleanupsSettled();

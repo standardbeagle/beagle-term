@@ -626,7 +626,7 @@ internal sealed partial class BacklogService
         if (item.IsActive && !RestsLongEnough(rest)) return;
         // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
         // merged and removed, only the last commit seen on one says what must be on main.
-        var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var tips = (item.BranchTips ?? new Dictionary<string, string>()).Where(t => MayBeOwn(item, t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
         var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
         var (moved, unknown) = (false, false);
         foreach (var branch in BranchesToRead(item))
@@ -665,7 +665,10 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    /// <summary>Those that its agents were seen on and that can be its own.</summary>
+    /// <summary>
+    /// Those that its agents were seen on and that can be its own. One that is only named for it (<see cref="Owns"/>) keeps its session open, and
+    /// is not among them: nothing was recorded of it.
+    /// </summary>
     private IEnumerable<string> BranchesToRead(BacklogItem item) => SeenOn(item).Where(b => MayBeOwn(item, b));
 
     private IEnumerable<string> SeenOn(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);

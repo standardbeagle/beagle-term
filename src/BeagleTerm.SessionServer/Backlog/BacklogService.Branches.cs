@@ -256,8 +256,10 @@ internal sealed partial class BacklogService
         return branch => own.Contains(branch) || BacklogBranchName.IsFor(branch, item.Id);
     }
 
-    /// <summary>Not when it is named for another item; one that came to settle branches was sent to just those.</summary>
-    private static bool MayBeOwn(BacklogItem item, string branch) => item.IsBranchSettler || !BacklogBranchName.IsForAnother(branch, item.Id);
+    /// <summary>Not when it is named for another item, unless this one was sent, or asked, to settle that very branch.</summary>
+    private static bool MayBeOwn(BacklogItem item, string branch) => !BacklogBranchName.IsForAnother(branch, item.Id)
+        || item.Settles?.Branch == branch || item.ToSettle?.Contains(branch) == true
+        || item.AskedToSettle?.Any(a => a.StartsWith(branch + " ", StringComparison.Ordinal)) == true;
 
     /// <summary>
     /// What became of an ended item's work, on the item: a plan has it watched already (<see cref="WatchAsync"/>), one without a plan learns it
