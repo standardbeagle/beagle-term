@@ -187,6 +187,44 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal((BacklogStates.Finished, exitCode), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.ExitCode));
     }
 
+    /// <summary>As the daemon is wired: a finished session's terminal is ended for real, unless somebody has typed in it since it was looked at.</summary>
+    [Fact]
+    public async Task A_closing_item_ends_its_terminal_and_is_done_unless_somebody_has_turned_to_it()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var processes = daemon.ProcessHandlerForTests;
+        var backlog = daemon.BacklogForTests;
+        backlog.NudgeOnChange = false;
+        var ended = new TaskCompletionSource<BacklogItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.Changed = i => { if (i.State == BacklogStates.Finished) ended.TrySetResult(i); };
+        var process = new ManagedProcess(new ProcessModel
+        {
+            Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, new EndingPty(129), onExited: processes.OnProcessExited, hasScreen: true);
+        processes.SeedProcessForTest(process);
+        process.AttachAndStartReading(null);
+        backlog.Store.Put(_item with
+        {
+            State = BacklogStates.Running, StartedAt = DateTime.UtcNow, DaemonInstanceId = backlog.InstanceId,
+            Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, DateTime.UtcNow),
+        });
+
+        var before = backlog.CloseFactsOf!("p-bl")!;
+        process.Draft.ObserveUser("a"u8);
+        Assert.True(backlog.CloseFactsOf("p-bl")!.Typing);
+        Assert.False(await backlog.CloseTerminal!("p-bl", before.Mark));
+        process.Draft.ObserveUser([0x15]); // erased again: nothing is left to see but that somebody was there
+        Assert.False(backlog.CloseFactsOf("p-bl")!.Typing);
+        Assert.False(await backlog.CloseTerminal("p-bl", before.Mark));
+        Assert.True(processes.TryGetLiveProcess("p-bl", out _));
+
+        Assert.True(await backlog.CloseTerminal("p-bl", backlog.CloseFactsOf("p-bl")!.Mark));
+        var item = await ended.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(item is { Succeeded: true, ExitCode: null, Close.Step: BacklogCloseStep.Closed });
+        Assert.Null(backlog.CloseFactsOf("p-bl"));
+    }
+
     /// <summary>
     /// A server that is told to end takes the agents down with it: one started now would be killed at its start, and its item
     /// would be over (tests/Statewalk/models/checked/backlog-ending.kdl).
@@ -313,7 +351,11 @@ public sealed class BacklogTerminalStartTests : IDisposable
                 binder: null, args: [exitCode], culture: null)!);
         }
         public void LastOutputRead() => _output.Close();
-        public void Kill() => _output.Close();
+        public void Kill()
+        {
+            if (!_ended) End();
+            _output.Close();
+        }
         public void Resize(int c, int r) { }
         public void Dispose() => _output.Close();
     }

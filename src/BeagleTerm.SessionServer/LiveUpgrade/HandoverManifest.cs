@@ -400,7 +400,7 @@ internal sealed record HandedWork(string Id, string What, DateTime Since);
 internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null, long? AnswersSinceMark = null);
 
 /// <summary>What the agent's Stop said beside its background tasks (<c>ManagedProcess.StopAccount</c>).</summary>
-internal sealed record HandedStop(int? WakeUps, bool? Asked, DateTime At);
+internal sealed record HandedStop(int? WakeUps, bool? Asked, DateTime At, string? Said = null);
 
 /// <summary>An RPC report; <see cref="MovedAt"/> is the last key that moved about its question without answering it.</summary>
 internal sealed record HandedReport(string State, string? Evidence, DateTime At, DateTime? MovedAt = null);

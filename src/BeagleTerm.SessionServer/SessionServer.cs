@@ -1756,6 +1756,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             ActivityOf = _processHandler.ActivityStateOf,
             WhyOf = _processHandler.BacklogWhyOf,
             FactsOf = RestFactsOf,
+            CloseFactsOf = _processHandler.CloseFactsOf,
+            CloseTerminal = _processHandler.CloseFinishedAsync,
             ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
@@ -1862,11 +1864,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         var backlog = _backlogHandler.Service;
         DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
         var lastAt = times.Max();
-        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
+        var seen = last is null ? null : new Branches.BranchSighting(last.ProcessId, last.LastSeen);
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt, seen);
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt, seen);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>

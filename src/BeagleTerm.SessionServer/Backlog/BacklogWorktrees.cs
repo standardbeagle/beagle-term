@@ -153,6 +153,9 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         return main.ExitCode == 0 ? main.Stdout.Trim() : tree;
     }
 
+    /// <summary>Git gave no answer, which says nothing of the worktree: it is asked again (<see cref="BacklogService"/>).</summary>
+    internal const string BranchUnread = "kept: its branch could not be read";
+
     public async Task<string> CleanupAsync(BacklogWorktree wt, CancellationToken ct)
     {
         if (!Directory.Exists(wt.Path))
@@ -165,7 +168,7 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         if (await RepositoryGit.CommonAsync(wt.Path, ct).ConfigureAwait(false) is not { } repository) return "kept: its repository could not be read";
         // Its agent can have gone on to another branch in it: the branch it was made for is looked at too, and goes only as it was then.
         var (tip, told) = await RepositoryGit.CommitAsync(wt.Path, "refs/heads/" + wt.Branch, ct).ConfigureAwait(false);
-        if (!told) return "kept: its branch could not be read";
+        if (!told) return BranchUnread;
         if (await WhatItHoldsAsync(wt, tip, ct).ConfigureAwait(false) is { } holds) return "kept: " + holds;
         // Named, not found: where only named bare repositories are allowed (safe.bareRepository), git does not take the folder for one.
         var named = "--git-dir=" + repository;

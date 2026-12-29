@@ -1,0 +1,190 @@
+// When the session of a finished backlog item closes itself (BacklogCloseRule, BacklogClose.Next, BacklogService.CloseFinishedAsync;
+// docs/design/backlog §5.4). An agent that had finished sat at its prompt until the user closed it by hand, dozens of them at a time.
+//
+// One item with a claude terminal of its own, fixture: backlog-one-close. Its agent works and ends its turn, with a background job or
+// without; what it did is on main, or a commit, a file or an open pull request is left; and one thing at a time may keep it open besides:
+// a question it posted, a message it has not read, a line the user is typing, a window that holds its terminal, its own word to stay open, or
+// the word that it did not solve its task. Then minutes pass, and the daemon looks.
+//
+// Safety: it closes only when nothing at all is left (one invariant for each reason, one variant that takes that reason out), and an agent
+// that is finished with nothing left does not stay open (`minutesPassClosed` is the only way time passes there). The word to stay open ends
+// with the next turn or its time (`stayPasses`); all the others end when their cause does. A closed item counts as done, whatever code the
+// ended program gave, keeps its last message and its conversation, and is never open again by itself.
+// The steps between the look and the program's end (a key or a message that comes in meanwhile): checked/backlog-close-race.kdl.
+model "backlog-close"
+fixture "backlog-one-close"
+
+actor "agent" role="agent"
+
+machine "Session" {
+    state "Open" initial=#true observe="its terminal runs, and the item says why once its agent rests"
+    state "Closed" terminal=#true observe="the daemon ended its terminal: the item is finished and done, with its last message and its conversation"
+    instance "session"
+
+    action "minutesPassClosed" environment=#true description="five minutes pass, and nothing keeps it open" {
+        move from="Open" to="Closed"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Done and work is OnMain and keeps is Nothing" bound=#true
+    }
+    action "minutesPassOpen" environment=#true description="five minutes pass, and something keeps it open" {
+        move from="Open" to="Open"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Working or turn is Behind or work is Commit or work is File or work is Request or keeps is Question or keeps is Mail or keeps is Typing or keeps is Window or keeps is Stay or keeps is Unsolved" bound=#true
+    }
+}
+
+machine "Turn" {
+    state "Working" initial=#true observe="its agent works"
+    state "Done" terminal=#true observe="its Stop said: nothing runs, nothing scheduled, nothing asked"
+    state "Behind" observe="its turn is over, a background job of its still runs"
+    instance "turn"
+
+    action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
+        move from="Working" to="Done"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "stopBehind" environment=#true description="Stop: a background shell still runs" {
+        move from="Working" to="Behind"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "prompt" environment=#true description="UserPromptSubmit: it goes on, which ends its word to stay open" {
+        move from="Done" to="Working"
+        move from="Behind" to="Working"
+        roles "agent"
+        requires "session is Open" bound=#true
+        effect instance="keeps" from="Stay" to="Nothing"
+    }
+}
+
+machine "Work" {
+    state "OnMain" initial=#true terminal=#true observe="its commits are on main, or it has none, and no file is uncommitted"
+    state "Commit" observe="a commit of its is not on main"
+    state "File" observe="a file in its worktree is not committed, or not tracked"
+    state "Request" observe="its commits are on main, and a pull request of its is open, as a draft"
+    instance "work"
+
+    action "commit" environment=#true description="it commits" {
+        move from="OnMain" to="Commit"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "leaveFile" environment=#true description="it writes a file and does not commit it" {
+        move from="OnMain" to="File"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "openRequest" environment=#true description="it opens a draft pull request" {
+        move from="OnMain" to="Request"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "settled" environment=#true description="the commit is merged, the file is gone, the request is closed" {
+        move from="Commit" to="OnMain"
+        move from="File" to="OnMain"
+        move from="Request" to="OnMain"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+}
+
+machine "Keeps" {
+    state "Nothing" initial=#true terminal=#true observe="nothing else keeps it open"
+    state "Question" observe="a question it posted waits for the user"
+    state "Mail" observe="a message in its mailbox is not read"
+    state "Typing" observe="the user has begun a line in its terminal"
+    state "Window" observe="a window holds its terminal"
+    state "Stay" observe="its agent asked to stay open for an hour"
+    state "Unsolved" observe="it was said that it did not solve its task"
+    instance "keeps"
+
+    action "ask" environment=#true description="it posts a question" {
+        move from="Nothing" to="Question"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "message" environment=#true description="another agent sends it a message" {
+        move from="Nothing" to="Mail"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "type" environment=#true description="the user types into its terminal and does not send it" {
+        move from="Nothing" to="Typing"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "open" environment=#true description="the user opens its terminal in a window" {
+        move from="Nothing" to="Window"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "stayOpen" environment=#true description="backlog.stayOpen for an hour" {
+        move from="Nothing" to="Stay"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "giveUp" environment=#true description="backlog.finish: its task is not solved" {
+        move from="Nothing" to="Unsolved"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "over" environment=#true description="answered, read, erased, or the window let go of it" {
+        move from="Question" to="Nothing"
+        move from="Mail" to="Nothing"
+        move from="Typing" to="Nothing"
+        move from="Window" to="Nothing"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+    action "stayPasses" environment=#true description="an hour passes while its agent works" {
+        move from="Stay" to="Nothing"
+        roles "agent"
+        clock by="PT1H"
+        requires "session is Open and turn is Working" bound=#true
+    }
+}
+
+invariant "closes-only-after-its-turn" "session is Closed => turn is Done"
+invariant "closes-only-with-its-commits-on-main" "session is Closed => not (work is Commit)"
+invariant "closes-only-with-its-files-committed" "session is Closed => not (work is File)"
+invariant "closes-only-without-an-open-request" "session is Closed => not (work is Request)"
+invariant "an-open-question-keeps-it-open" "session is Closed => not (keeps is Question)"
+invariant "an-unread-message-keeps-it-open" "session is Closed => not (keeps is Mail)"
+invariant "a-line-being-typed-keeps-it-open" "session is Closed => not (keeps is Typing)"
+invariant "a-window-on-it-keeps-it-open" "session is Closed => not (keeps is Window)"
+invariant "its-word-to-stay-keeps-it-open" "session is Closed => not (keeps is Stay)"
+invariant "an-unsolved-task-keeps-it-open" "session is Closed => not (keeps is Unsolved)"
+
+variant "closes-over-a-job" expect="closes-only-after-its-turn" description="a turn that is over counts as finished, whatever still runs behind it" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="(turn is Done or turn is Behind) and work is OnMain and keeps is Nothing"
+}
+variant "closes-over-a-commit" expect="closes-only-with-its-commits-on-main" description="nobody asks whether its commits are on main" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and (work is OnMain or work is Commit) and keeps is Nothing"
+}
+variant "closes-over-a-file" expect="closes-only-with-its-files-committed" description="nobody looks for files that are not committed" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and (work is OnMain or work is File) and keeps is Nothing"
+}
+variant "closes-over-a-request" expect="closes-only-without-an-open-request" description="commits on main are enough, whatever request is open" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and (work is OnMain or work is Request) and keeps is Nothing"
+}
+variant "closes-over-a-question" expect="an-open-question-keeps-it-open" description="a posted question is not looked for" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Question)"
+}
+variant "closes-over-a-message" expect="an-unread-message-keeps-it-open" description="its mailbox is not looked at" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Mail)"
+}
+variant "closes-over-a-line" expect="a-line-being-typed-keeps-it-open" description="what the user is typing is not looked at" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Typing)"
+}
+variant "closes-under-a-window" expect="a-window-on-it-keeps-it-open" description="a terminal in a window is ended all the same" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Window)"
+}
+variant "closes-against-its-word" expect="its-word-to-stay-keeps-it-open" description="nobody can ask for more time" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Stay)"
+}
+variant "closes-unsolved" expect="an-unsolved-task-keeps-it-open" description="a task that was not solved closes like one that was" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Unsolved)"
+}

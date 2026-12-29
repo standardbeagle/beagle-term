@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// Has Claude Code trust one worktree this server made, so that its agent does not begin at "Trust this repository?"
-/// (docs/design/backlog/DESIGN.md §5.4). Claude has no option for it; its documentation names the record,
+/// (docs/design/backlog/DESIGN.md §5.5). Claude has no option for it; its documentation names the record,
 /// <c>projects["&lt;path&gt;"].hasTrustDialogAccepted</c> in <c>.claude.json</c>. That of a worktree covers the worktree alone:
 /// the checkout it was made from is asked about as before (2.1.358).
 ///

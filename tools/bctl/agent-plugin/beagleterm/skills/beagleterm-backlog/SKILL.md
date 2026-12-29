@@ -60,6 +60,7 @@ room. If you know the code, send the plan along and save that run:
     bctl backlog show bl_3f9a0c1d2e                          # the plan, why it is not ready, what planning used
     bctl backlog done bl_3f9a0c1d2e                          # its work is on main; your own item: say it before your turn ends
     bctl backlog done bl_3f9a0c1d2e --given-up               # it ends without solving its task: at any time, also your own item while you work
+    bctl backlog stay-open bl_3f9a0c1d2e 90                  # keep its terminal open for 90 minutes once it is finished; 0 takes it back
 
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
 Work that changes nothing in the repository, such as a report kept elsewhere, says `"changesNothing": true` in place of `touches` and runs beside any item.
@@ -94,10 +95,12 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
 - **starting** - its terminal is being made; it cannot be removed for that moment.
 - **running** - its agent runs in a terminal (`processId`); `activity` is working, needs-input or ready.
   An idle one has a `slot`: `held: false` with "finished, waiting for you", or `held: true` with why it still counts
-  (it asked something, a background job runs, or it did not say that it is done) and `idleSince`. Its terminal is never
-  closed for it. If your own work is done, end your turn with a statement and no leftover background job; a closing
+  (it asked something, a background job runs, or it did not say that it is done) and `idleSince`. A finished one's
+  terminal closes by itself once its work is on main and nothing is open: no draft or open pull request, uncommitted file, unread
+  message, begun line or window. `close.text` says what keeps it open. Something still to come that the host can't see? Say
+  `stay-open` before your turn ends (`backlog_stay_open`). If your own work is done, end your turn with a statement and no leftover background job; a closing
   question keeps the slot for 15 minutes, a posted card gives it up at once. An agy doesn't say whether it asked something, so its place is free only after 15 minutes.
-- **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
+- **finished** - the agent exited (`exitCode`), or its terminal closed by itself (`close`); `lastMessage` is what it said last. Hidden from the list unless `--all`.
 - **finished**, work not on main yet - other items that change more than three of the same files wait until it is (`planning.landing`).
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 

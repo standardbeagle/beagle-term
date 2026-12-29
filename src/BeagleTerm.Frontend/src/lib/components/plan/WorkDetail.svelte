@@ -164,6 +164,7 @@
       {:else}<div class="acts"><button type="button" class="plan-btn" data-testid="work-end-unsolved" disabled={busy} title={`Its task is not marked done. The terminal goes on${planning?.changesNoFile ? '' : ', and its files are held until the agent has stopped'}`} onclick={() => workActs.settle(row, false)}>Ends, not solved</button></div>{/if}
     {/if}
 
+    {#if item.lastMessage}<h4>What its agent said last</h4><p class="asked" data-testid="work-last-message">{item.lastMessage}</p>{/if}
     {#if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
     {#if item.files}
       <h4>Attached files</h4>
