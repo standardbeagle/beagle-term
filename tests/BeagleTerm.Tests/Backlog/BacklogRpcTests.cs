@@ -4,6 +4,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
@@ -30,7 +31,7 @@ public sealed class BacklogRpcTests : IDisposable
         _projects.Record("/w/bt", Repo("/w/bt", "github.com/acme/beagle-term"), opened: false);
         _projects.Record("/w/one/app", Repo("/w/one/app", "github.com/acme/app"), opened: false);
         _projects.Record("/w/two/app", Repo("/w/two/app", "github.com/jdoe/app"), opened: false);
-        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true };
+        var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false, HasAgent = _ => true, Files = new BacklogFiles(Path.Combine(_root, "backlog-files"), _time) };
         _handler = new BacklogRpcHandler(service, _projects);
     }
 
@@ -66,6 +67,59 @@ public sealed class BacklogRpcTests : IDisposable
 
     private static string? Reason(JsonElement reply) =>
         reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
+
+    private PasteRpcHandler TakeFiles()
+    {
+        var paste = new PasteRpcHandler(Path.Combine(_root, "pasted-images"), _time);
+        _handler.Uploads = paste;
+        return paste;
+    }
+
+    private static string Uploaded(PasteRpcHandler paste, string name, string? question = BacklogFiles.UploadKey)
+    {
+        var id = paste.Begin(PasteRpcHandler.SafeName(name), 3, question, null)!;
+        Helpers.PasteUploads.Finish(paste, id, [1, 2, 3]);
+        return id;
+    }
+
+    [Fact]
+    public async Task Attached_files_become_the_items_own_and_go_with_it()
+    {
+        var peer = NewPeer(window: true);
+        Assert.False((await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("takesFiles").GetBoolean());
+        var paste = TakeFiles();
+        Assert.True((await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("takesFiles").GetBoolean());
+
+        var upload = Uploaded(paste, "shot.png");
+        var added = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", files = new[] { new { uploadId = upload } } })).GetProperty("result").GetProperty("item");
+        var id = added.GetProperty("id").GetString()!;
+        Assert.Equal("shot.png", added.GetProperty("title").GetString()); // files alone are a task
+        Assert.Equal("shot.png", added.GetProperty("files")[0].GetProperty("name").GetString());
+        var file = Assert.Single((await CallAsync(peer, "backlog.files", new { id })).GetProperty("result").GetProperty("files").EnumerateArray());
+        var path = file.GetProperty("path").GetString()!;
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(path));
+        Assert.StartsWith(Path.Combine(_root, "backlog-files", id), path);
+
+        // An upload is one item's.
+        Assert.Equal(AnswerFiles.GoneReason, Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", files = new[] { new { uploadId = upload } } })));
+        Assert.Null(Reason(await CallAsync(peer, "backlog.remove", new { id })));
+        Assert.False(File.Exists(path));
+        Assert.NotNull(Reason(await CallAsync(peer, "backlog.files", new { id })));
+    }
+
+    [Fact]
+    public async Task A_refused_add_leaves_the_files_to_the_draft()
+    {
+        var (peer, paste) = (NewPeer(), TakeFiles());
+        var mine = new { uploadId = Uploaded(paste, "a.txt") };
+        // One for an answer, one for nothing, and none at all.
+        foreach (var other in new[] { Uploaded(paste, "x.txt", AnswerFiles.PostKey("p1")), Uploaded(paste, "x.txt", null), new string('0', 32) })
+            Assert.Equal(AnswerFiles.GoneReason, Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", files = new[] { mine, new { uploadId = other } } })));
+        Assert.NotNull(Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "gpt", files = new[] { mine } })));
+        Assert.Empty(_handler.Service.List());
+        Assert.Null(Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", files = new[] { mine } })));
+        Assert.Single(Assert.Single(_handler.Service.List()).Files!);
+    }
 
     [Fact]
     public async Task An_add_without_an_agent_stays_open_and_takes_no_model()

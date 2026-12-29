@@ -55,6 +55,15 @@ public sealed class AgyPlanWriterTests : IDisposable
     });
 
     [Fact]
+    public void Pictures_are_one_more_folder_it_may_read_and_only_when_there_are_some()
+    {
+        var with = string.Join('\n', AgyPlanWriter.Arguments("/w/copy", "/t/own", "/t/pictures"));
+        Assert.Contains("read_file(/t/pictures", with);
+        Assert.DoesNotContain("pictures", string.Join('\n', AgyPlanWriter.Arguments("/w/copy", "/t/own")));
+        Assert.Contains("/t/pictures", AgyPlanWriter.AgentFile("/w/copy", "s", "/t/pictures"));
+    }
+
+    [Fact]
     public async Task It_asks_from_a_folder_of_its_own_with_one_tool_and_leaves_nothing_behind()
     {
         if (OperatingSystem.IsWindows()) return; // not used there

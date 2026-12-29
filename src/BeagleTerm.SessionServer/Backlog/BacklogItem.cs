@@ -83,6 +83,8 @@ internal sealed record BacklogItem
     public bool? PermissionsSkipped { get; init; }
     public required string Prompt { get; init; }
     public required string Title { get; init; }
+    /// <summary>What the user attached to it when it was added (<see cref="BacklogFiles"/>). Never changed afterwards.</summary>
+    public IReadOnlyList<BacklogFile>? Files { get; init; }
     public string? Cwd { get; init; }
     public string Priority { get; init; } = BacklogPriority.Normal;
     public double Rank { get; init; }
