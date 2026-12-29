@@ -252,6 +252,8 @@ test('work that waits is changed on its project’s page, and who asked to be to
     await shot(page, 'project-work-waiting');
 
     // Dragged above one of another priority, it takes that priority.
+    // The rows slide to their new places first: measured on the way, the drop would land between two others.
+    await expect.poll(() => page.getByTestId('work-entered').evaluate((el) => el.getAnimations({ subtree: true }).filter((x) => x.playState === 'running' && x.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
     const from = (await page.getByTestId('work-entered').getByTestId('work-drag').nth(2).boundingBox())!;
     const to = (await row('Three').boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
