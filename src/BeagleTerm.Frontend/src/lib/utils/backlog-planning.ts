@@ -72,6 +72,8 @@ export interface ItemPlanning {
   used: PlanUsage | null;
   /** `waiting`: the agent is done, and its work is not on main yet. */
   landing: string | null;
+  /** Its plan says that it changes nothing, and nothing it changed was seen: it holds nobody's files. An older daemon does not say it. */
+  changesNoFile: boolean;
   /** Its agent has ended or stopped: the user may say that its work is on main, or was given up. */
   maySettle: boolean;
 }
@@ -156,6 +158,7 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
     }),
     used: parseUsage(r.used),
     landing: str(r.landing),
+    changesNoFile: r.changesNoFile === true,
     // An older daemon says it only of an agent that has ended.
     maySettle: r.maySettle === true || r.landing === 'waiting'
   };

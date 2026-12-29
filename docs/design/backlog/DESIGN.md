@@ -135,7 +135,8 @@ retry, or an item's terminal exiting. Ticks never overlap.
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
    `starting`, and start the terminal (§5). The booking is bound to the new terminal, or released if
-   the start fails.
+   the start fails. No room in that time is no failed try: the item is in line again and waits with `waitingFor: capacity`, and the
+   next tick asks once more.
 5. Repeat until something blocks. One start runs at a time.
 
 The seam, in `Backlog/BacklogCapacity.cs`:

@@ -73,6 +73,19 @@ public sealed class BacklogReadyRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_that_changes_nothing_says_so_until_a_change_of_it_was_seen()
+    {
+        async Task<bool> NoFile(string id) => (await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == id).GetProperty("planning").GetProperty("changesNoFile").GetBoolean();
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "Report" })).GetProperty("id").GetString()!;
+        Assert.False(await NoFile(id));
+        await CallAsync("backlog.setPlan", new { id, revision = 0, plan = new { commit = Commit, summary = "read", touches = Array.Empty<string>(), changesNothing = true } });
+        Assert.True(await NoFile(id));
+        _service.Store.Put(_service.Store.Get(id)! with { ChangedPaths = ["src/one"] });
+        Assert.False(await NoFile(id));
+    }
+
+    [Fact]
     public async Task Medium_is_normal_wherever_a_priority_is_told()
     {
         async Task<string?> Priority(string method, object args) => Item(await CallAsync(method, args)).GetProperty("priority").GetString();
