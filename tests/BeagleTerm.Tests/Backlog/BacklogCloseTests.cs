@@ -407,9 +407,9 @@ public sealed class BacklogCloseTests : IDisposable
                 "yes", null, [], new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, [])],
         };
         KeptFor(BacklogKeepsOpen.Request, await Look(s, item));
-        await Git(Checkout, "merge", "-q", "--ff-only", "old");
         // It had a look at one that another agent works on, which is not among those it was sent for.
         await Beside(Checkout, "bl/0123456789-live");
+        await Git(Checkout, "merge", "-q", "--ff-only", "old");
         await File.WriteAllTextAsync(Path.Combine(_temp.Path, "beside", "more.txt"), "x");
         File.SetLastWriteTimeUtc(Path.Combine(_temp.Path, "beside", "more.txt"), _time.GetUtcNow().UtcDateTime);
         _seenOn[item.ProcessId!] = ["bl/0123456789-live"];
