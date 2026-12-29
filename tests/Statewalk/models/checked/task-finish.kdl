@@ -11,7 +11,8 @@
 // read: nothing is deleted and the card says what would be lost, but the agent has ended.
 //
 // Not covered: a loss the user has agreed to, which the host compares with what each read finds, and an agent that ended
-// by itself before Finish was pressed.
+// by itself before Finish was pressed. Nor an answer that is lost: the host goes on, and the next Finish finds the folder gone and
+// git without the worktree, which is the answer "done".
 // Check and TLC only: the driver's daemon has no git repository. GitWorktreeRpcTests drives the cases against real git and,
 // on Windows, a program that holds the folder; tasks.test.ts drives what the window asks.
 model "task-finish"
