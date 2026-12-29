@@ -73,7 +73,7 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
-import { consoleStore } from '$lib/stores/console.svelte';
+import { cliOf, consoleStore } from '$lib/stores/console.svelte';
 import { findSessionProcess } from '$lib/utils/object-actions';
 import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { paneTabs } from './pane-tabs.svelte';
@@ -577,6 +577,8 @@ function createDesktopStore() {
     if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
     // A command run in its own pane is named by its whole line, which can be longer than a name is kept.
     process = { ...process, name: clipName(process.name) };
+    // A desktop's first shell is its console as it is added, as its daemon marks it (CliRoles.Assign).
+    if (process.type === 'powershell' && !process.cliRole && !cliOf(desktops.find((d) => d.id === desktopId))) process = { ...process, cliRole: 'cli' };
     updateDesktop(desktopId, (d) => ({
       ...d,
       processes: [...d.processes, process],

@@ -133,6 +133,14 @@ describe('connectionStatus lifecycle', () => {
     expect(proc!.connectionStatus).toBe('Connecting to Ubuntu...');
   });
 
+  it('the first shell added to a desktop is its console, a later one is not', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-1', 'local', null);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-1');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-1');
+    expect(desktopStore.desktops[0].processes.map((p) => p.cliRole)).toEqual(['cli', undefined]);
+  });
+
   it('multiple progress messages update in sequence (latest wins)', () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
