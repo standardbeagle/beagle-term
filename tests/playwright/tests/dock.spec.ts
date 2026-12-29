@@ -1,6 +1,6 @@
 // e2e: windows: drives WSL
 import { test, expect } from '../fixtures/shared';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 import {
   leaveOneShell, resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
   getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
@@ -17,6 +17,21 @@ import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock,
  * load-bearing assertions here are that a docked process keeps running and comes back whole,
  * not merely that a card appears.
  */
+
+/**
+ * Docks the row after the first, by the menu, and returns its process id. Needs three rows. The rail draws the
+ * desktop's console first wherever it stands in the list, so a first row that lost its place could look unmoved; and a
+ * last row is where one put back at the end would be.
+ */
+async function dockMiddleRow(page: Page, rows: Locator): Promise<string> {
+  expect(await rows.count()).toBeGreaterThanOrEqual(3);
+  const id = await rows.nth(1).getAttribute('data-process-id');
+  expect(id).toBeTruthy();
+  await contextMenuAction(page, 1, /Dock to right rail/);
+  await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+  await expect(dockCards(page).first()).toHaveAttribute('data-process-id', id!);
+  return id!;
+}
 
 test.describe('Process docking', () => {
   // These tests dock "the first process": a terminal an earlier spec left first goes back into its shell when its
@@ -67,15 +82,12 @@ test.describe('Process docking', () => {
     test.setTimeout(120_000);
 
     await addSecondProcess(page);
+    await addSecondProcess(page);
     const rows = page.locator('.children[data-active] [data-testid="process-row"]');
     const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
-    // The FIRST process: one that came back anywhere else would show.
     const before = await order();
-    await contextMenuAction(page, 0, /Dock to right rail/);
-    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
+    const id = await dockMiddleRow(page, rows);
     const card = dockCards(page).first();
-    const id = await card.getAttribute('data-process-id');
-    expect(id).toBeTruthy();
 
     // The card itself — not the ↗ — is the way back. There is no "look without undocking".
     await card.locator('.dock-name').click();
@@ -206,19 +218,17 @@ test.describe('Process docking', () => {
     test.setTimeout(120_000);
 
     await addSecondProcess(page);
+    await addSecondProcess(page);
     const rows = page.locator('.children[data-active] [data-testid="process-row"]');
     const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
 
     const before = await order();
-    // Dock the FIRST process by the menu: one brought back anywhere else would show.
-    await contextMenuAction(page, 0, /Dock to right rail/);
-    await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
-    const first = await dockCards(page).first().getAttribute('data-process-id');
+    const byMenu = await dockMiddleRow(page, rows);
 
     // The process in front has the keyboard (its command input): send it to the dock.
     const front = await rows.evaluateAll((els) => els.find((e) => e.hasAttribute('data-foreground'))?.getAttribute('data-process-id'));
     expect(front).toBeTruthy();
-    expect(front).not.toBe(first);
+    expect(front).not.toBe(byMenu);
     await textarea(page).focus();
     await page.keyboard.press('Control+Shift+D');
     await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
@@ -229,24 +239,24 @@ test.describe('Process docking', () => {
     // Into the dock: the most recently docked card has the keyboard.
     await page.keyboard.press('Control+Shift+F');
     const frontCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`));
-    const firstCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`));
+    const byMenuCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${byMenu}"]`));
     await expect(frontCard).toBeFocused({ timeout: 5_000 });
     await expect(frontCard).toHaveAttribute('tabindex', '0');
-    await expect(firstCard).toHaveAttribute('tabindex', '-1');
+    await expect(byMenuCard).toHaveAttribute('tabindex', '-1');
 
     // Up walks to the other card; Down and Up again prove the walk goes both ways.
     await page.keyboard.press('ArrowUp');
-    await expect(firstCard).toBeFocused();
+    await expect(byMenuCard).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(frontCard).toBeFocused();
     await page.keyboard.press('ArrowUp');
-    await expect(firstCard).toBeFocused();
+    await expect(byMenuCard).toBeFocused();
 
-    // Enter: the first process leaves the dock, comes to the front, and keeps its place in the list.
+    // Enter: the process docked by the menu leaves the dock, comes to the front, and keeps its place in the list.
     await page.keyboard.press('Enter');
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
     await expect(dockCards(page).first()).toHaveAttribute('data-process-id', front!);
-    await expect(rows.and(page.locator(`[data-process-id="${first}"]`))).toHaveAttribute('data-foreground', /.*/);
+    await expect(rows.and(page.locator(`[data-process-id="${byMenu}"]`))).toHaveAttribute('data-foreground', /.*/);
     expect(await order()).toEqual(before);
 
     // Esc from the dock goes back without changing anything.
