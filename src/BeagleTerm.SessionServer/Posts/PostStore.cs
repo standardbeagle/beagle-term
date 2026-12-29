@@ -1173,6 +1173,41 @@ internal sealed partial class PostStore
         lock (_lock) return _posts.Where(n => n.ReadAt is null || Snoozed(n)).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>
+    /// A project has another key now: its posts go along, those the user still has to see first, then the latest, and what they have
+    /// dealt with only as far as there is room, because the move itself removes nothing. The rest stays under the old key. Of two
+    /// posts under one <see cref="Post.Key"/>, the one that still waits, else the later, keeps it.
+    /// </summary>
+    public void MoveProject(string from, string to, string toName)
+    {
+        List<Post> changed = [];
+        lock (_lock)
+        {
+            var room = _maxPerProject - _posts.Count(n => n.ProjectKey == to);
+            foreach (var old in _posts.Where(n => n.ProjectKey == from).OrderByDescending(Kept).ThenByDescending(n => n.UpdatedAt).ToList())
+            {
+                if (room-- <= 0 && !Kept(old)) break;
+                var moved = old with { ProjectKey = to, ProjectName = toName };
+                if (old.Key is not null && _posts.Find(n => n.ProjectKey == to && n.Key == old.Key) is { } other)
+                {
+                    if ((Kept(old), old.UpdatedAt).CompareTo((Kept(other), other.UpdatedAt)) > 0) Set(other, other with { Key = null });
+                    else moved = moved with { Key = null };
+                }
+                Set(old, moved);
+            }
+        }
+        foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        if (changed.Count > 0) ServerLog.Log($"post store: {changed.Count(n => n.ProjectKey == to)} posts of {from} moved to {to}");
+
+        bool Kept(Post n) => n.ReadAt is null || Snoozed(n) || StillWaits(n) || ErrandWaits(n);
+        void Set(Post was, Post now)
+        {
+            _posts[_posts.IndexOf(was)] = now;
+            changed.RemoveAll(n => n.Id == now.Id);
+            changed.Add(now);
+        }
+    }
+
     // ---- persistence ------------------------------------------------------------------------------
 
     private bool HasRoom(string what)

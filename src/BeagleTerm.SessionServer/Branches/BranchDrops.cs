@@ -83,6 +83,13 @@ internal sealed class BranchDrops(string directory, TimeProvider? time = null)
         return gone;
     }
 
+    /// <summary>A project has another key now, and its drops go along. Throws when the disk does not take one; those before it have moved.</summary>
+    public void MoveProject(string from, string to)
+    {
+        lock (_lock)
+            foreach (var drop in List().Where(d => d.Project == from)) Write(drop with { Project = to });
+    }
+
     /// <summary>
     /// Removes what is older than <see cref="Kept"/>: the bundle first, so none is left that no record names. A drop whose branch is still
     /// there stays: without its record the branch would be a leftover again.

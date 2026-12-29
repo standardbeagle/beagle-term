@@ -312,7 +312,8 @@ internal sealed partial class BacklogService
         lock (_gate)
         {
             var items = _store.List();
-            var same = items.Where(i => i.Project == project && i.Settles?.Branch == work.Facts.Name).ToList();
+            // By its commit too: the look may have begun before the project got another key.
+            var same = items.Where(i => i.Settles?.Branch == work.Facts.Name && (i.Project == project || i.Settles.Tip == work.Facts.Tip)).ToList();
             if (same.FirstOrDefault(i => i.IsWaiting || i.IsActive) is { } under) return (Outcome.Duplicate, under);
             if (!byUser && same.Any(i => i.Settles!.Tip == work.Facts.Tip)) return (Outcome.Duplicate, null);
             item = new BacklogItem

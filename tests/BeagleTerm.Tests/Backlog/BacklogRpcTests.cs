@@ -106,6 +106,23 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task Add_from_a_folder_files_under_the_project_its_remote_says_now_not_the_one_it_was_recorded_under()
+    {
+        var folder = ProjectRegistry.NormalizeFolder(Directory.CreateDirectory(Path.Combine(_root, "app")).FullName)!;
+        var elsewhere = Path.Combine(_root, "app-2");
+        // Two folders of the old project, so nothing in the registry tells that this one has moved on.
+        _projects.Record(folder, Repo(folder, "github.com/acme/app-private"), opened: true);
+        _projects.Record(elsewhere, Repo(elsewhere, "github.com/acme/app-private"), opened: true);
+        _handler.ResolveRepo = _ => Repo(folder, "github.com/acme/app-public");
+
+        var item = (await CallAsync(NewPeer(), "backlog.add", new { project = folder, prompt = "x" })).GetProperty("result").GetProperty("item");
+
+        Assert.Equal("origin:github.com/acme/app-public", item.GetProperty("project").GetString());
+        var listed = await CallAsync(NewPeer(), "backlog.list", new { project = folder });
+        Assert.Single(listed.GetProperty("result").GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
     public async Task An_item_removed_as_another_change_to_it_is_announced_is_last_said_gone()
     {
         var window = NewPeer();

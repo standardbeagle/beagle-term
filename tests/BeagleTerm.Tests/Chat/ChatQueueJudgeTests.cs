@@ -369,6 +369,12 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
         var path = Path.Combine(_dir.Path, "modes", ThreadJudgeModes.FileName);
         Assert.True(new ThreadJudgeModes(path).Set("origin:a", ThreadJudgeModes.Off));
         var modes = new ThreadJudgeModes(path);
+        // The project gets another key: nothing of it goes to a model there either, unless the user chose so.
+        modes.MoveProject("origin:a", "origin:moved");
+        Assert.Equal(ThreadJudgeModes.Off, new ThreadJudgeModes(path).Get("origin:moved", ThreadJudgeModes.Ask));
+        Assert.True(modes.Set("origin:moved", ThreadJudgeModes.Auto));
+        modes.MoveProject("origin:a", "origin:moved");
+        Assert.Equal(ThreadJudgeModes.Auto, modes.Get("origin:moved", null));
         Assert.Equal(ThreadJudgeModes.Off, modes.Get("origin:a", ThreadJudgeModes.Auto));
         Assert.Equal(ThreadJudgeModes.Auto, modes.Get("origin:b", ThreadJudgeModes.Auto));
         Assert.Equal(ThreadJudgeModes.Ask, modes.Get(null, "sometimes"));

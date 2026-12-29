@@ -18,6 +18,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>The projects this host lists (<see cref="ProjectOffer"/>), the same for every answer; wired by the daemon.</summary>
     internal Func<IReadOnlyList<ProjectEntry>> Projects { get; init; } = () => [];
+    /// <summary>Has the registry look again at which projects are worth listing, if it is time; the task ends with it.</summary>
+    internal Func<Task> Review { get; init; } = () => Task.CompletedTask;
     /// <summary>Every live terminal of this host and where it stands, its repository in error where that did not answer; wired by the daemon.</summary>
     internal Func<CancellationToken, Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>>> Everywhere { get; init; } =
         _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([]);

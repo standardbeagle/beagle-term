@@ -147,6 +147,49 @@ public sealed partial class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_post_that_names_a_folder_is_filed_under_the_project_its_remote_says_now()
+    {
+        var rig = NewRig();
+        var folder = Repo("app");
+        void Remote(string origin) => File.WriteAllText(Path.Combine(folder, ".git", "config"), $"[remote \"origin\"]\n\turl = https://github.com/acme/{origin}.git\n");
+        async Task<string?> Post() => Result(await CallAsync(rig, rig.Agent, "post.post", new { project = folder, title = "Done" }))
+            .GetProperty("post").GetProperty("projectKey").GetString();
+        Remote("app-private");
+        Assert.Equal("origin:github.com/acme/app-private", await Post());
+        Remote("app");
+        Assert.Equal("origin:github.com/acme/app", await Post());
+    }
+
+    [Fact]
+    public void Posts_go_along_when_their_project_gets_another_key_and_the_move_removes_none()
+    {
+        var path = Path.Combine(_root, "posts.db");
+        var store = new PostStore(path, _time, maxPerProject: 3);
+        Post Add(string project, string title, string? key = null, bool read = false)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            var post = store.Add(new Post("", project, project, "info", "info", null, key, title, "b", null, [], new PostFrom(null, "n", null), default, default, null, null), out _);
+            if (read) store.MarkRead([post.Id], null);
+            return post;
+        }
+        var oldest = Add("old", "oldest", read: true);
+        var waits = Add("old", "waits", key: "k");
+        var latest = Add("old", "latest", read: true);
+        var there = Add("new", "there", key: "k", read: true);
+
+        store.MoveProject("old", "new", "New");
+        store.MoveProject("old", "new", "New");
+
+        foreach (var s in new[] { store, new PostStore(path, _time, maxPerProject: 3) })
+        {
+            Assert.Equal(["there", "latest", "waits"], s.List("new").Select(p => p.Title));
+            Assert.Equal([oldest.Id], s.List("old").Select(p => p.Id));
+            Assert.Equal(("New", "k", null), (s.Get(waits.Id)!.ProjectName, s.Get(waits.Id)!.Key, s.Get(there.Id)!.Key));
+            Assert.Equal(latest.CreatedAt, s.Get(latest.Id)!.CreatedAt);
+        }
+    }
+
+    [Fact]
     public async Task A_terminal_nobody_knows_is_an_error_to_the_poster_and_nothing_is_posted()
     {
         var rig = NewRig();

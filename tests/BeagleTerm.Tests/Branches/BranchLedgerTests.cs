@@ -38,6 +38,16 @@ public sealed class BranchLedgerTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
+    [Fact]
+    public void Drops_go_along_when_their_project_gets_another_key()
+    {
+        BranchDrop Drop(string id, string project) => new("drop_" + id, project, "/r/.git", id, "abc", "why", "me", _time.GetUtcNow().UtcDateTime, null);
+        _drops.Write(Drop("a", "old"));
+        _drops.Write(Drop("b", "other"));
+        _drops.MoveProject("old", "new");
+        Assert.Equal([("a", "new"), ("b", "other")], _drops.List().OrderBy(d => d.Branch).Select(d => (d.Branch, d.Project)));
+    }
+
     private static async Task<string> Git(string dir, params string[] args)
     {
         var r = await ProcessRunner.RunCappedAsync("git",

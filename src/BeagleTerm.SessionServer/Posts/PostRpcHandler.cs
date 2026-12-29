@@ -234,7 +234,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     {
         if (reference is not null)
         {
-            var (entry, ambiguous) = _projects.Registry.Find(reference);
+            var (entry, ambiguous) = _projects.Registry.FindNow(reference, path => _projects.ResolveRepo(path),
+                (path, repo) => _projects.Registry.Record(path, repo, opened: true));
             if (entry is not null && _projects.Registry.Use(entry.Key) is not null) return new(entry.Key, entry.Name, null, null);
             if (ambiguous.Count > 0)
                 return new(null, null, "ambiguous", "That names more than one project",

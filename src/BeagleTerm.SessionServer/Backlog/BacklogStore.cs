@@ -624,6 +624,38 @@ internal sealed class BacklogStore
         trim.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// A project's measured runs under its new key, in the file and here. False when the file does not take it, and then nothing
+    /// is changed. A row is written once and never again, so this is the only change to one.
+    /// </summary>
+    public bool MoveRuns(string from, string to)
+    {
+        lock (_lock)
+        {
+            if (_anothers || _path is not null && (!_persistent || _writesHeld)) return false;
+            if (_runs.TrueForAll(r => r.Project != from)) return true;
+            try
+            {
+                if (_path is not null)
+                {
+                    using var db = Open();
+                    using var cmd = db.CreateCommand();
+                    cmd.CommandText = "UPDATE runs SET run_json = json_set(run_json, '$.project', $to) WHERE json_extract(run_json, '$.project') = $from";
+                    cmd.Parameters.AddWithValue("$from", from);
+                    cmd.Parameters.AddWithValue("$to", to);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch (SqliteException ex)
+            {
+                NotSaved(ex, "not written");
+                return false;
+            }
+            _runs = [.. _runs.Select(r => r.Project == from ? r with { Project = to } : r)];
+            return true;
+        }
+    }
+
     private static BacklogRun? StoredRun(SqliteConnection db, BacklogRun run)
     {
         using var cmd = db.CreateCommand();

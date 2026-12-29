@@ -1776,6 +1776,49 @@ internal sealed partial class BacklogService : IDisposable
         return Outcome.Done;
     }
 
+    /// <summary>
+    /// A project has another key now: its items, the running ones too, its sources and its measured runs go along. A pause goes
+    /// along with items that wait, so that none starts by moving, and to a project that has none of its own; otherwise it ends, so
+    /// that an old one does not stop a project in use. Throws when the file does not take it: nothing is changed then.
+    /// </summary>
+    public void MoveProject(string from, string to, string toName)
+    {
+        List<BacklogItem> items;
+        List<BacklogSourceConfig> sources;
+        BacklogPause? pause = null;
+        var look = false;
+        lock (_gate)
+        {
+            var all = _store.List();
+            items = [.. all.Where(i => i.Project == from).Select(i => i with { Project = to, ProjectName = toName })];
+            sources = [.. _store.Sources().Where(s => s.Project == from).Select(s => s with { Project = to, ProjectName = toName })];
+            if (_store.Pause is var was && was.Projects.Contains(from))
+            {
+                var set = new HashSet<string>(was.Projects, StringComparer.Ordinal);
+                set.Remove(from);
+                if (items.Exists(i => i.IsWaiting || i.State == BacklogStates.Starting) || all.All(i => i.Project != to)) set.Add(to);
+                pause = was with { Projects = set };
+            }
+            // Before the items: should those not be saved, the next try finds both.
+            if (!_store.MoveRuns(from, to)) throw new IOException("the backlog's measured runs could not be saved");
+            if (items.Count + sources.Count > 0 || pause is not null)
+                if (!_store.Commit(put: items, sources: sources, pause: pause)) throw new IOException("the backlog could not be saved");
+            if (_lastStart.Remove(from, out var last) && (!_lastStart.TryGetValue(to, out var other) || other < last)) _lastStart[to] = last;
+            // What held them back is still there under the new key: nothing starts beside unfinished work until that is looked at.
+            if (items.Count > 0)
+            {
+                look = HoldUntilSeen(to);
+                if (_heldByBranches.Contains(from) && !_heldByBranches.Contains(to)) (_heldByBranches, look) = (_heldByBranches.Append(to).ToHashSet(StringComparer.Ordinal), true);
+            }
+        }
+        if (items.Count + sources.Count == 0 && pause is null) return;
+        ServerLog.Log($"backlog: {items.Count} items and {sources.Count} sources of {from} moved to {to}");
+        foreach (var item in items) Changed?.Invoke(item);
+        if (look) FollowSoon();
+        StateChanged?.Invoke();
+        Nudge();
+    }
+
     // ---- reads ------------------------------------------------------------------------------------------------
 
     public IReadOnlyList<BacklogItem> List() => _store.List();
@@ -1853,7 +1896,9 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>Why an item that was taken to start may not begin after all, or null.</summary>
     private (string Wait, string Text)? MayNotBegin(BacklogItem item) =>
-        ServerEnds() ? (BacklogWaits.NoSession, ServerEndsText) : _displaced ? (BacklogWaits.NoSession, AnotherServesText) : PausedNow(item);
+        ServerEnds() ? (BacklogWaits.NoSession, ServerEndsText) : _displaced ? (BacklogWaits.NoSession, AnotherServesText)
+            // Its project may have got another key since it was taken, and its pause with it.
+            : PausedNow(item with { Project = (_store.Get(item.Id) ?? item).Project });
 
     /// <summary>
     /// A pause, or the server's end, came while the item was getting ready to start: it goes back to the queue, and it is no
