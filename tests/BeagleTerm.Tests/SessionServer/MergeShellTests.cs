@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -192,7 +193,7 @@ public sealed class MergeShellTests : IAsyncLifetime
     {
         await Shell("main");
         var spare = await Shell("spare");
-        for (var i = 0; i < ConsoleProcess.MaxHistoryEntries + 5; i++) spare.Console.AppendOutput($"{i}", "s1");
+        for (var i = 0; i < ConsoleProcess.MaxHistoryEntries + 5; i++) spare.Console.AppendOutput($"{i}");
         Assert.False(spare.Console.HoldsAll);
 
         Assert.True((await Merge("spare", "main")).GetProperty("result").GetProperty("merged").GetBoolean());
