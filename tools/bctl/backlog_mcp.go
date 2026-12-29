@@ -111,8 +111,14 @@ func backlogMCPTools() []mcpTool {
 				var r string
 				if len(params) > 0 {
 					params["id"] = itemID
-					if r, err = backlogCall(s, a, "backlog.update", params); err != nil || !here {
-						return r, err
+					if r, err = backlogCall(s, a, "backlog.update", params); err != nil {
+						return "", err
+					}
+					if err := checkAssigned(json.RawMessage(r), params); err != nil {
+						return "", err
+					}
+					if !here {
+						return r, nil
 					}
 				}
 				return backlogCall(s, a, "backlog.takeHere", map[string]any{"id": itemID})

@@ -252,6 +252,22 @@ func takeAssignment(args []string) (map[string]any, []string, error) {
 	return params, args, nil
 }
 
+// checkAssigned refuses an answer whose item does not start on what was asked: a session server from before "assign" changes nothing and says so to nobody.
+func checkAssigned(raw json.RawMessage, asked map[string]any) error {
+	var r struct {
+		Item map[string]any `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("the session server's answer can't be read: %v", err)
+	}
+	for _, name := range []string{"agent", "model", "effort"} {
+		if want, ok := asked[name]; ok && r.Item[name] != want {
+			return fmt.Errorf("its %s was not changed: this host's session server is too old for that", name)
+		}
+	}
+	return nil
+}
+
 // backlogTagRule sends a source's items with Tag to an agent, model and effort of their own.
 type backlogTagRule struct {
 	Tag string `json:"tag"`
@@ -781,6 +797,9 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 			a["id"] = rest[0]
 			if raw, code = call("backlog.update", a); code != 0 {
 				return code
+			}
+			if err := checkAssigned(raw, a); err != nil {
+				return fail("backlog assign: %v", err)
 			}
 		}
 		if here {

@@ -437,7 +437,6 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 }
 
 func TestBacklogAssign(t *testing.T) {
-	const left = `{"item":{"id":"bl_1","state":"entered","priority":"normal"}}`
 	for _, tc := range []struct {
 		args         []string
 		update, take bool
@@ -448,7 +447,13 @@ func TestBacklogAssign(t *testing.T) {
 		{[]string{"assign", "bl_1", "--effort", "default", "--here"}, true, true, map[string]any{"id": "bl_1", "effort": nil}},
 		{[]string{"assign", "bl_1", "--here"}, false, true, nil},
 	} {
-		c := &fakeCaller{answers: map[string][]string{"backlog.update": {left}, "backlog.takeHere": {left}}}
+		item := map[string]any{"state": "entered", "priority": "normal"}
+		for k, v := range tc.want {
+			item[k] = v
+		}
+		item["id"] = "bl_1"
+		b, _ := json.Marshal(map[string]any{"item": item})
+		c := &fakeCaller{answers: map[string][]string{"backlog.update": {string(b)}, "backlog.takeHere": {string(b)}}}
 		code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), tc.args...)
 		if code != 0 || out != "bl_1\n" {
 			t.Fatalf("%v: exit %d out %q err %q", tc.args, code, out, errOut)
@@ -464,6 +469,16 @@ func TestBacklogAssign(t *testing.T) {
 		c := &fakeCaller{}
 		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), args...); code == 0 {
 			t.Errorf("%v was taken", args)
+		}
+	}
+}
+
+func TestBacklogAssignSaysWhenAnOlderDaemonChangedNothing(t *testing.T) {
+	for _, agent := range []string{"agy", "any"} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.update": {`{"item":{"id":"bl_1","state":"entered","priority":"normal","agent":"claude"}}`}}}
+		code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "assign", "bl_1", "--agent", agent, "--here")
+		if code == 0 || out != "" || !strings.Contains(errOut, "too old") || c.last("backlog.takeHere") != nil {
+			t.Errorf("%s: exit %d out %q err %q", agent, code, out, errOut)
 		}
 	}
 }
