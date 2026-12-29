@@ -385,6 +385,11 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
   ];
 }
 
+/** Says something in the transcript that neither the user nor the agent wrote. */
+export function systemNote(session: Pick<AiChatSession, 'messages'>, content: string): void {
+  session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'system', content, timestamp: new Date() }];
+}
+
 /**
  * The activity state of one chat, from the shared session alone. Used by the chat's own ring
  * (AiChat) and by the overlay's tab rings, so a tab and the chat it opens always agree.

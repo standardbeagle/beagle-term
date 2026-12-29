@@ -1,5 +1,5 @@
-// A chat's answer that the host refuses after the question is over, or after the next one was asked (AcpChat.svelte
-// `answeredPermission`, ClaudeChat.svelte `answeredPrompt`).
+// A chat's answer that the host refuses after the question is over, or after the next one was asked
+// (acp-prompts.svelte.ts `answeredPermission`, claude-prompts.svelte.ts `answeredPrompt`).
 //
 // The dialog closes with the click, so an answer that did not arrive puts its question back: the agent still waits on it.
 // It was put back whatever had happened since. A question the phone had answered first came back and could not be
