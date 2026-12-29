@@ -176,7 +176,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 
 - Plans are written without being asked while the machine has spare room, and only for the next items of each project to start: two more than there are
   free places (`PlanTurn`). A plan written long before its start meets other code than it was written for. While no place is free, planned items that wait
-  for others count too, but only beside one that is ready or being planned: a project with nothing that could start has its next item planned, so it is never passed for ever. An item whose plan is out of date is looked at wherever it is in line, because it keeps its files from others until then. There is no limit per day. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
+  for others count too, but only beside one that is ready or being planned: a project with nothing that could start has its next item planned, so it is never passed for ever. An item whose plan is out of date is looked at wherever it is in line, because it keeps its files from others until then. There is no limit per day. Planning nobody asked for stops while the AI accounts of this host would all run out before one refills, even at the slower pace measured
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
 - Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.

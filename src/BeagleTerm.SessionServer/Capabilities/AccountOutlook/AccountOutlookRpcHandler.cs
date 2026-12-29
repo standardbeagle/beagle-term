@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 internal sealed class AccountOutlookRpcHandler : CapabilityHandler
 {
     /// <param name="Failed">The latest try gave nothing: the accounts are those of an earlier one.</param>
-    private sealed record Held(DateTimeOffset TriedAt, int Failures, bool Failed, IReadOnlyList<Account> Accounts);
+    private sealed record Held(DateTimeOffset TriedAt, int Failures, bool Failed, IReadOnlyList<Account> Accounts, IReadOnlyDictionary<string, AccountUse> Uses);
 
     private readonly AiUsageCli _cli;
     private readonly TimeProvider _time;
@@ -45,7 +45,7 @@ internal sealed class AccountOutlookRpcHandler : CapabilityHandler
         var failures = reading is { TurnedAway: false } ? 0 : (before?.Failures ?? 0) + 1;
         IReadOnlyList<Account> known = before?.Accounts ?? [];
         return _last = new Held(_time.GetUtcNow(), failures, reading is null,
-            reading is null ? known : AccountOutlookRules.Keep(known, reading.Accounts));
+            reading is null ? known : AccountOutlookRules.Keep(known, reading.Accounts), reading?.Uses ?? before?.Uses ?? new Dictionary<string, AccountUse>());
     }
 
     private async Task HandleOutlook(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -60,6 +60,13 @@ internal sealed class AccountOutlookRpcHandler : CapabilityHandler
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, AccountOutlookCapabilityMethods.Outlook, ex, ct);
         }
+    }
+
+    /// <summary>Whether <paramref name="provider"/>'s accounts on this host run out before one of them refills (<see cref="AccountOutlookRules.ShortageOf"/>).</summary>
+    internal async Task<AccountShortage?> ShortageAsync(string provider, CancellationToken ct)
+    {
+        var accounts = (await OutlookAsync(ct).ConfigureAwait(false)).Accounts;
+        return _last is { } held ? AccountOutlookRules.ShortageOf(accounts, held.Uses, provider, _time.GetUtcNow().ToUnixTimeMilliseconds()) : null;
     }
 
     internal async Task<AccountOutlookResponse> OutlookAsync(CancellationToken ct)

@@ -13,9 +13,10 @@
 #
 # What it does, in run-e2e.ps1's shape (fixtures once, a fresh backend for every batch of 8, one
 # journal), adapted to a SHARED machine rather than a dedicated box:
-#   * one E2E stack per machine at a time (a lock under ~/.local/state/beagle-e2e): the instance's
-#     local daemon socket and the Docker fixtures' names and ports are machine-wide. A second run
-#     waits for the first (BEAGLE_E2E_LOCK_WAIT_MIN, 30) and says whose it is;
+#   * one E2E stack per instance (BEAGLE_E2E_INSTANCE, `e2e`) and machine at a time, and one run with the Docker
+#     fixtures per machine: the instance's local daemon socket and the fixtures' names and ports are machine-wide. Each
+#     has a lock under ~/.local/state/beagle-e2e. A second run waits for the first (BEAGLE_E2E_LOCK_WAIT_MIN, 30) and
+#     says whose it is. When only the fixtures stay taken, the specs that need them are left out and named as notRun;
 #   * free ports for the backend and the frontend, never 5280/5273 (a developer's dev servers);
 #   * every app location (data, state, logs, crash, transcripts, plugins, history) under the run's
 #     own temp root, removed at the end; BEAGLE_PATHS_FILE names a missing file, as in CI;
@@ -25,6 +26,7 @@
 # batches.jsonl, a failing batch's playwright report), and failed tests in test-results/e2e/failures.jsonl.
 # BEAGLE_E2E_STOP_AFTER_MIN=<n>: the tests end when the run (build included, the wait for the machine not) is this old.
 # The specs not run to their end are printed and in run.json as notRun, and such a run is not green: 2, or 1 with a failure.
+# run.json has the exit code as `exit`, and `notJudged` when the machine and not the code ended the run (a lock, Docker, a download).
 # Exit: 0 green, 1 tests failed, 2 stopped by its infrastructure, refused its settings or had no spec to run (no verdict), 4 build failed.
 
 $ErrorActionPreference = 'Continue'
@@ -63,23 +65,63 @@ if ("$env:BEAGLE_E2E_WORKERS".Trim() -notin '', '1') {
     exit 2
 }
 
-# ── One E2E stack per machine ────────────────────────────────────────────────────────────
+# ── The journal ──────────────────────────────────────────────────────────────────────────
+$e2eRoot = Join-Path $repo 'test-results/e2e'
+$runDir = Join-Path $e2eRoot $runId
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+$run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::MachineName; state = 'running'; reason = $null
+                   pid = $PID; startedAt = $began.ToString('o'); endedAt = $null
+                   commit = (& git -C $repo rev-parse --short HEAD 2>$null); dirty = [bool](& git -C $repo status --porcelain 2>$null)
+                   batchSize = $null; specs = $specs; leftOut = $windowsOnly; fixtures = $null; ports = $null
+                   buildMinutes = $null; setupMinutes = $null; waitMinutes = $null; notRun = @()
+                   notJudged = $false; exit = $null }
+function Write-Run { $run | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $runDir 'run.json') }
+Write-Run
+
+# ── One E2E stack per instance, one user of the fixtures ─────────────────────────────────
+$instance = if ($env:BEAGLE_E2E_INSTANCE) { $env:BEAGLE_E2E_INSTANCE } else { 'e2e' }
 $stateDir = Join-Path $HOME '.local/state/beagle-e2e'
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-$lockPath = Join-Path $stateDir 'linux-stack.lock'
 $lockWaitMin = if ($env:BEAGLE_E2E_LOCK_WAIT_MIN) { [int]$env:BEAGLE_E2E_LOCK_WAIT_MIN } else { 30 }
 $lockDeadline = (Get-Date).AddMinutes($lockWaitMin)
-$lock = $null
-while (-not $lock) {
-    try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
-    catch {
-        if ((Get-Date) -gt $lockDeadline) { Say "another E2E stack still holds this machine after $lockWaitMin min ($(Get-Content "$lockPath.owner" -ErrorAction SilentlyContinue))" Red; exit 2 }
-        Say "another E2E stack runs on this machine ($(Get-Content "$lockPath.owner" -ErrorAction SilentlyContinue)); waiting" Yellow
-        Start-Sleep -Seconds 20
+$script:locks = [ordered]@{}
+# Whether this run has the lock now. Not in time: $run.reason says who has it.
+function Enter-Lock([string]$Name, [string]$What) {
+    $path = Join-Path $stateDir $Name
+    while ($true) {
+        try { $script:locks[$path] = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None'); break }
+        catch {
+            $owner = Get-Content "$path.owner" -ErrorAction SilentlyContinue
+            if ((Get-Date) -gt $lockDeadline) { $run.reason = "another E2E $What still holds this machine after $lockWaitMin min ($owner)"; Say $run.reason Red; return $false }
+            Say "another E2E $What runs on this machine ($owner); waiting" Yellow
+            Start-Sleep -Seconds 20
+        }
     }
+    "pid $PID run $runId in $repo since $((Get-Date).ToString('s'))" | Set-Content "$path.owner"
+    $true
+}
+function Exit-Locks {
+    foreach ($path in @($script:locks.Keys)) { Remove-Item "$path.owner" -ErrorAction SilentlyContinue; $script:locks[$path].Dispose() }
+}
+$fixtureSpecs = @($specs | Where-Object { Test-E2eUsesFixtures (Join-Path $playwrightDir "tests/$_") })
+$fixturesTaken = $null   # why the specs that need the fixtures are not run
+$mayRun = Enter-Lock $(if ($instance -eq 'e2e') { 'linux-stack.lock' } else { "linux-stack-$instance.lock" }) 'stack'
+if ($mayRun -and $fixtureSpecs -and -not (Enter-Lock 'linux-fixtures.lock' 'run with the Docker fixtures')) {
+    $fixturesTaken = "$($run.reason); not run: $($fixtureSpecs -join ' ')"
+    $run.reason = $null
+    $specs = @($specs | Where-Object { $_ -notin $fixtureSpecs })
+    $run.notRun = $fixtureSpecs
+    if (-not $specs) { $mayRun = $false; $run.reason = $fixturesTaken }
+}
+$run.waitMinutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
+if (-not $mayRun) {
+    $run.state = 'aborted'; $run.notJudged = $true; $run.exit = 2; $run.endedAt = (Get-Date).ToString('o')
+    Write-Run
+    Say "RUN STOPPED: $($run.reason); journal $runDir" Red
+    Exit-Locks
+    exit 2
 }
 $worksSince = Get-Date
-"pid $PID run $runId in $repo since $((Get-Date).ToString('s'))" | Set-Content "$lockPath.owner"
 
 # ── The run's own everything ─────────────────────────────────────────────────────────────
 $tmpBase = if ($env:TMPDIR) { $env:TMPDIR } else { [IO.Path]::GetTempPath() }
@@ -113,15 +155,7 @@ New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
 $env:BEAGLE_ACP_COMMAND = "node $([IO.Path]::GetFullPath((Join-Path $repo 'tests/BeagleTerm.Tests/Fixtures/mock-acp.js')))"
 $env:BEAGLE_E2E_AGENT_SHIMS = Join-Path $playwrightDir 'fixtures/agent-shims'
 
-$e2eRoot = Join-Path $repo 'test-results/e2e'
-$runDir = Join-Path $e2eRoot $runId
-New-Item -ItemType Directory -Force -Path $runDir | Out-Null
-$run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::MachineName; state = 'running'; reason = $null
-                   pid = $PID; startedAt = $began.ToString('o'); endedAt = $null
-                   commit = (& git -C $repo rev-parse --short HEAD 2>$null); dirty = [bool](& git -C $repo status --porcelain 2>$null)
-                   batchSize = $null; specs = $specs; leftOut = $windowsOnly; fixtures = $null; ports = "$backendPort/$frontendPort"
-                   buildMinutes = $null; setupMinutes = $null; waitMinutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1); notRun = @() }
-function Write-Run { $run | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $runDir 'run.json') }
+$run.ports = "$backendPort/$frontendPort"
 Write-Run
 
 # ── Processes this run starts, each the leader of its own process group ──────────────────
@@ -150,7 +184,7 @@ $daemonDll = Join-Path $repo 'src/BeagleTerm.SessionServer/bin/Debug/net10.0/Bea
 function Stop-LocalDaemon {
     if (-not (Test-Path $daemonDll)) { return }
     $saved = $env:BEAGLETERM_INSTANCE, $env:UID
-    try { $env:BEAGLETERM_INSTANCE = 'e2e'; $env:UID = 'beagle-e2e'; & dotnet $daemonDll --stop-local *> $null }
+    try { $env:BEAGLETERM_INSTANCE = $instance; $env:UID = 'beagle-e2e'; & dotnet $daemonDll --stop-local *> $null }
     finally { $env:BEAGLETERM_INSTANCE, $env:UID = $saved }
 }
 function Restart-Backend {
@@ -159,7 +193,7 @@ function Restart-Backend {
     $log = Join-Path $root 'backend.log'
     $started = Get-Date
     [void](Start-Group 'backend' $log @('pwsh', '-NoProfile', '-File', (Join-Path $PSScriptRoot 'start-backend-e2e.ps1'),
-        '-Port', "$backendPort", '-FrontendPort', "$frontendPort", '-NoBuild'))
+        '-Port', "$backendPort", '-Instance', $instance, '-FrontendPort', "$frontendPort", '-NoBuild'))
     if (Wait-Url "http://127.0.0.1:$backendPort/health" 300) {
         Say ("backend (:{0}) healthy after {1:n0}s" -f $backendPort, ((Get-Date) - $started).TotalSeconds) DarkGray; return $true
     }
@@ -200,27 +234,26 @@ function Invoke-Run {
     if (-not $dl.WaitForExit($browserMin * 60000)) {
         & pkill -KILL -P $dl.Id 2>$null; & kill -KILL $dl.Id 2>$null   # its downloader is a child process
         $run.reason = "the Playwright browser download did not finish in $browserMin min (BEAGLE_E2E_BROWSER_INSTALL_MIN)"
-        Say $run.reason Red; $script:result = 2; return
+        Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return
     }
     if ($dl.ExitCode -ne 0) {
         # Both: Playwright writes "Failed to install browsers" and its cause to standard output, not to standard error.
         Get-Content $dlLog, "$dlLog.err" -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
         $run.reason = "playwright install chromium-headless-shell failed (exit $($dl.ExitCode))"
-        Say $run.reason Red; $script:result = 2; return
+        Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return
     }
 
     # ── Fixtures, once, when a selected spec drives them ──────────────────────────────────
-    $fixtureSpecs = @($specs | Where-Object { Test-E2eUsesFixtures (Join-Path $playwrightDir "tests/$_") })
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'
-    if ($fixtureSpecs) {
+    if ($fixtureSpecs -and -not $fixturesTaken) {
         & docker info *> $null
-        if ($LASTEXITCODE -ne 0) { $run.reason = "docker does not answer, and $($fixtureSpecs.Count) selected spec(s) need its fixtures"; Say $run.reason Red; $script:result = 2; return }
+        if ($LASTEXITCODE -ne 0) { $run.reason = "docker does not answer, and $($fixtureSpecs.Count) selected spec(s) need its fixtures"; Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return }
         $script:fixturesUp = $true   # from the first on: a setup that fails half way leaves containers too
         New-Item -ItemType File -Force -Path (Join-Path $runDir 'fixtures-up') | Out-Null   # for whoever cleans up after a killed run
         foreach ($f in 'ssh', 'docker') {
             Say "setting up the $f fixture (once for this run)" Cyan
             & bash (Join-Path $playwrightDir "fixtures/$f/setup.sh") 2>&1 | Select-Object -Last 4 | ForEach-Object { "    $_" }
-            if ($LASTEXITCODE -ne 0) { $run.reason = "$f fixture setup failed (exit $LASTEXITCODE)"; Say $run.reason Red; $script:result = 2; return }
+            if ($LASTEXITCODE -ne 0) { $run.reason = "$f fixture setup failed (exit $LASTEXITCODE)"; Say $run.reason Red; $run.notJudged = $true; $script:result = 2; return }
         }
         $run.fixtures = 'up'
     } else { $run.fixtures = 'not needed' }
@@ -241,13 +274,13 @@ function Invoke-Run {
     $total = [math]::Ceiling($specs.Count / $batchSize)
     Say "run $runId on $([Environment]::MachineName): $($specs.Count) spec file(s), $total batch(es) of $batchSize, backend :$backendPort frontend :$frontendPort, fixtures $($run.fixtures); journal $runDir" Cyan
     Write-Run
-    $sum = @{ passed = 0; failed = 0; skipped = 0 }; $failedBatches = 0
+    $sum = @{ passed = 0; failed = 0; skipped = 0 }; $failedBatches = 0; $late = @()
     Set-Location $playwrightDir
     $stopAfter = if ($env:BEAGLE_E2E_STOP_AFTER_MIN) { [double]$env:BEAGLE_E2E_STOP_AFTER_MIN } else { 0 }
     for ($n = 1; $n -le $total; $n++) {
         # Under a minute is no time for a batch: its backend has to start first.
         $leftSeconds = if ($stopAfter) { [int]($stopAfter * 60 - ((Get-Date) - $worksSince).TotalSeconds) } else { 0 }
-        if ($stopAfter -and $leftSeconds -lt 60) { $run.notRun = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
+        if ($stopAfter -and $leftSeconds -lt 60) { $late = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
         $batch = @($specs[(($n - 1) * $batchSize)..([Math]::Min($n * $batchSize, $specs.Count) - 1)] | ForEach-Object { "tests/$_" })
         if (-not (Restart-Backend)) { $run.reason = "the backend did not come up before batch $n"; $script:result = 2; return }
         Say "batch $n/$total`: $($batch -join ' ')" Cyan
@@ -285,10 +318,11 @@ function Invoke-Run {
         if ($code -ne 0 -and -not ($cutOff -and [int]$record.failed -eq 0)) { $failedBatches++ }
         Say "batch $n/$total exit $code in $($record.minutes) min: passed $($record.passed) failed $($record.failed) skipped $($record.skipped)" $(if ($code -eq 0) { 'Green' } else { 'Red' })
         foreach ($f in $record.failures) { Write-Host "  x batch ${n}: $($f.file) > $($f.title)" -ForegroundColor Red }
-        if ($cutOff) { $run.notRun = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
+        if ($cutOff) { $late = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
     }
+    $run.notRun = @($run.notRun) + $late
     if ($run.notRun) {
-        $run.reason = "out of time after $stopAfter min; not run, or not to the end: $($run.notRun -join ' ')"
+        $run.reason = @(if ($late) { "out of time after $stopAfter min; not run, or not to the end: $($late -join ' ')" }; $fixturesTaken) -ne $null -join '. '
         Say $run.reason Yellow
     }
     $run.state = 'done'
@@ -302,6 +336,8 @@ $script:result = 2
 try {
     # Out-Host streams each line as it comes: the hub follows "[e2e] batch n/N exit" live.
     Invoke-Run | Out-Host
+} catch {
+    $run.reason = "the script failed: $($_.Exception.Message)"
 } finally {
     Set-Location $repo
     Stop-Group 'backend'
@@ -314,6 +350,7 @@ try {
     if ($run.state -eq 'running') { $run.state = 'aborted' }
     if ($run.state -eq 'aborted') { Say "RUN STOPPED: $($run.reason)" Red }
     $run.endedAt = (Get-Date).ToString('o')
+    $run.exit = $script:result
     Write-Run
     # The run's own logs (backend, frontend, the GUI's debug log and the local daemon's) are kept with the journal
     # when the run did not pass: the temp root goes, and a failure is read from these.
@@ -327,7 +364,6 @@ try {
         }
     }
     Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
-    Remove-Item "$lockPath.owner" -ErrorAction SilentlyContinue
-    if ($lock) { $lock.Dispose() }
+    Exit-Locks
 }
 exit $script:result

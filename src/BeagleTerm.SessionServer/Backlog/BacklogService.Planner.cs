@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -20,7 +21,7 @@ internal sealed partial class BacklogService
     public IPlanWriter? SparePlanWriter { get; set; }
 
     /// <summary>The same question as <see cref="AskAccountShort"/>, for the spare one's account.</summary>
-    public Func<CancellationToken, Task<bool>>? AskSpareShort { get; set; }
+    public Func<CancellationToken, Task<AccountShortage?>>? AskSpareShort { get; set; }
 
     private volatile bool _spareWrites;
 
@@ -30,8 +31,8 @@ internal sealed partial class BacklogService
     /// <summary>What <c>~</c> means in a task that names a file.</summary>
     public string Home { get; init; } = FileRpcHandler.HomeDirectory;
 
-    /// <summary>Asks whether the AI account the planner uses would run out before it refills. Null: nothing here can tell, and planning goes on.</summary>
-    public Func<CancellationToken, Task<bool>>? AskAccountShort { get; set; }
+    /// <summary>Asks whether the AI accounts the planner may use would all run out before one refills; the answer null is no. Null: nothing here can tell, and planning goes on.</summary>
+    public Func<CancellationToken, Task<AccountShortage?>>? AskAccountShort { get; set; }
 
     private volatile bool _accountShort;
 
@@ -46,19 +47,20 @@ internal sealed partial class BacklogService
         // A ready one whose plan is out of date may be so only because the account was short.
         var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i.State == BacklogStates.Ready && ChangedSince(i).Count > 0).ToList();
         if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.PlanAskedAt is not null)) return;
-        bool now;
-        var spare = false;
+        AccountShortage? shortage;
+        bool now, spare = false;
         try
         {
-            now = await ask(ct).ConfigureAwait(false);
-            if (now && hasSpare) (now, spare) = AskSpareShort is { } askSpare && await askSpare(ct).ConfigureAwait(false) ? (true, false) : (false, true);
+            shortage = await ask(ct).ConfigureAwait(false);
+            now = shortage is not null;
+            if (now && hasSpare) (now, spare) = AskSpareShort is { } askSpare && await askSpare(ct).ConfigureAwait(false) is not null ? (true, false) : (false, true);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServerLog.Log($"backlog: what the AI account has left could not be asked ({ex.GetType().Name})");
             return;
         }
-        if (spare != _spareWrites) ServerLog.Log($"backlog: plans are written by {(spare ? "the spare planner, as the AI account is short" : "the usual planner again")}");
+        if (spare != _spareWrites) ServerLog.Log($"backlog: plans are written by {(spare ? $"the spare planner, as {string.Join(", ", shortage!.Names)} would run out before a refill" : "the usual planner again")}");
         _spareWrites = spare;
         if (now == _accountShort) return;
         _accountShort = now;

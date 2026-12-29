@@ -13,10 +13,17 @@
 // The user may start one ready item over the cap ("Start now" in a window). Only that item passes, one start at a time as ever, and
 // the next one waits until the count is under the cap again. An agent that asks for a start only puts the item first.
 //
+// Without a set number the AI accounts count too: `m` is the account in use, `n` another one this host is signed in to, `g` what the
+// scheduler makes of them. Work is held only while both are short (AccountOutlookRules.ShortageOf); one whose reading is old is left out.
+// Reading them and holding is one step here (Judged): what changes later is seen at the next look, a minute on. Two agents always may
+// run, so only `c` is held, which stands for one beyond them; the user's word passes this as it passes the cap.
+//
 // Safety: no terminal opens while the count is at the cap, but for the one the user let pass (`a-start-stays-under-the-cap`). That an agent that works is never
 // stopped to get there is in the moves: none leads from Works but its own.
+// Nor is work held while an account that was read has room (`no-hold-beside-room`).
 // The variants: a start does not count again (`unprotected`): rest-a, leave-a, weigh-b, go-on-a, count-b, open-b-over; and an agent's
-// word passes the cap like the user's (`any-word`).
+// word passes the cap like the user's (`any-word`); and one short account is enough to hold work, as it was until December 2026
+// (`any-account-short`): burn-m, judge, hold-beside-room.
 model "backlog-places"
 fixture "one-place-three-items"
 
@@ -117,7 +124,7 @@ machine "Third" {
     action "weigh-c" description="the scheduler sees a free place, or the user's word, and no other start is under way" {
         move from="Queued" to="Weighed"
         roles "daemon"
-        requires "(a is Away and b is Away) or (u is ByUser and not (b is Weighed or b is Counted))" bound=#true
+        requires "(a is Away and b is Away and g is Open) or (u is ByUser and not (b is Weighed or b is Counted))" bound=#true
     }
     action "count-c" description="everything is ready: the places are counted once more" {
         move from="Weighed" to="Counted"
@@ -161,6 +168,87 @@ machine "Word" {
     }
 }
 
+machine "InUse" {
+    state "Lasts" initial=#true terminal=#true observe="at the pace measured it lasts until it refills"
+    state "RunsOut" terminal=#true observe="it would be used up before"
+    instance "m"
+
+    action "burn-m" environment=#true description="the work on it grows" {
+        move from="Lasts" to="RunsOut"
+        roles "agent"
+        requires "not (g is Judged)" bound=#true
+    }
+    action "refill-m" environment=#true description="its week starts anew, or the work slows down" {
+        move from="RunsOut" to="Lasts"
+        roles "daemon"
+        requires "not (g is Judged)" bound=#true
+    }
+}
+
+machine "Other" {
+    state "Room" initial=#true terminal=#true observe="with what it has left, both together last until one refills"
+    state "RunsOut" terminal=#true observe="also with it, both are used up before"
+    state "Old" terminal=#true observe="it could not be read now, so it does not count"
+    instance "n"
+
+    action "burn-n" environment=#true description="it is used too, or reaches the user's cap" {
+        move from="Room" to="RunsOut"
+        roles "agent"
+        requires "not (g is Judged)" bound=#true
+    }
+    action "refill-n" environment=#true description="its week starts anew" {
+        move from="RunsOut" to="Room"
+        roles "daemon"
+        requires "not (g is Judged)" bound=#true
+    }
+    action "lose-n" environment=#true description="its reading fails, or its sign-in ends" {
+        move from="Room" to="Old"
+        move from="RunsOut" to="Old"
+        roles "daemon"
+        requires "not (g is Judged)" bound=#true
+    }
+    action "read-n" environment=#true description="it is read again, and has room" {
+        move from="Old" to="Room"
+        roles "daemon"
+        requires "not (g is Judged)" bound=#true
+    }
+}
+
+machine "Accounts" {
+    state "Open" initial=#true terminal=#true observe="the accounts hold nothing back"
+    state "Judged" observe="they were found short, and the queue is told"
+    state "Held" terminal=#true observe="the wait names the accounts and how long they last"
+    instance "g"
+
+    action "judge" description="the accounts are looked at and found short" {
+        move from="Open" to="Judged"
+        roles "daemon"
+        requires "m is RunsOut and not (n is Room)" bound=#true
+    }
+    action "hold" description="no more agents start on them" {
+        move from="Judged" to="Held"
+        roles "daemon"
+        requires "m is RunsOut and not (n is Room)" bound=#true
+    }
+    action "hold-beside-room" description="no more agents start, although an account has room" {
+        move from="Judged" to="Held"
+        roles "daemon"
+        requires "m is Lasts or n is Room" bound=#true
+        effect instance="w" from="None" to="Stood"
+    }
+    action "let-go" description="the next look finds room" {
+        move from="Held" to="Open"
+        roles "daemon"
+        requires "m is Lasts or n is Room" bound=#true
+    }
+}
+
+machine "Waste" {
+    state "None" initial=#true terminal=#true observe="work was held only while every account that was read is short"
+    state "Stood" observe="work was held while an account had room"
+    instance "w"
+}
+
 machine "Cap" {
     state "Kept" initial=#true terminal=#true observe="every terminal opened into a free place"
     state "Broken" observe="a terminal opened while the count was at the cap"
@@ -168,6 +256,7 @@ machine "Cap" {
 }
 
 invariant "a-start-stays-under-the-cap" "o is Kept"
+invariant "no-hold-beside-room" "w is None"
 
 variant "unprotected" expect="a-start-stays-under-the-cap" description="a start does not count again before it opens the terminal" {
     remove "Second.count-b" "requires" from="a is Away"
@@ -175,6 +264,10 @@ variant "unprotected" expect="a-start-stays-under-the-cap" description="a start 
 }
 
 variant "any-word" expect="a-start-stays-under-the-cap" description="whoever asks for a start passes the cap" {
-    change "Third.weigh-c" "requires" from="(a is Away and b is Away) or (u is ByUser and not (b is Weighed or b is Counted))" to="(a is Away and b is Away) or (not (u is None) and not (b is Weighed or b is Counted))"
+    change "Third.weigh-c" "requires" from="(a is Away and b is Away and g is Open) or (u is ByUser and not (b is Weighed or b is Counted))" to="(a is Away and b is Away and g is Open) or (not (u is None) and not (b is Weighed or b is Counted))"
     change "Third.count-c" "requires" from="(a is Away and b is Away) or u is ByUser" to="(a is Away and b is Away) or not (u is None)"
+}
+
+variant "any-account-short" expect="no-hold-beside-room" description="one account that runs out holds the work, whatever another has left" {
+    change "Accounts.judge" "requires" from="m is RunsOut and not (n is Room)" to="m is RunsOut or n is RunsOut"
 }

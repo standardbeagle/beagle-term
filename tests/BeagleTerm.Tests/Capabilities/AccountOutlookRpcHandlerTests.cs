@@ -77,10 +77,77 @@ public sealed class AccountOutlookRpcHandlerTests
         var account = Assert.Single((await Ask()).Accounts);
         Assert.Equal((At + emptyFrom * Hour, At + emptyUntil * Hour), (account.EmptyFrom, account.EmptyUntil));
         // Only a certain end stops work nobody asked for; another provider's account never does.
-        Assert.Equal(emptyUntil is not null, AccountOutlookRules.WouldRunOut([account], "claude"));
-        Assert.False(AccountOutlookRules.WouldRunOut([account], "codex"));
-        Assert.True(AccountOutlookRules.WouldRunOut([account with { LeftPct = 0 }], "claude"));
-        Assert.False(AccountOutlookRules.WouldRunOut([account with { LeftPct = null, EmptyFrom = null, EmptyUntil = null }], "claude"));
+        var shortage = await Shortage();
+        Assert.Equal(emptyUntil is { } h ? Start.AddHours(h) : null, shortage?.LastsUntil);
+        if (shortage is not null) Assert.Equal((Start.AddHours(50), "alice"), (shortage.RefillsAt, Assert.Single(shortage.Names)));
+        Assert.Null(await Shortage("codex"));
+    }
+
+    private Task<AccountShortage?> Shortage(string provider = "claude") => _handler.ShortageAsync(provider, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+    private void SaysOnHub(params string[] accounts)
+    {
+        var json = $$"""{"at":{{_time.GetUtcNow().ToUnixTimeMilliseconds()}},"here":"hub","accounts":[{{string.Join(',', accounts)}}]}""";
+        _answer = _ => Task.FromResult<HostToolOutput?>(new(json, 0));
+    }
+
+    /// <summary>A Claude account with a week only. <paramref name="ends"/>: when it runs out at the slower pace, in hours; -1: in use, and it lasts; null: not in use.</summary>
+    private static string Claude(string name, double used, int refill, int? ends = null, string hosts = "\"hub\"", string extra = "") =>
+        $$"""{"id":"claude:{{name}}","tool":"claude","label":"{{name}}@example.com","hosts":[{{hosts}}],"windows":[{{Window("week", used, At + refill * Hour)}}]{{extra}}"""
+        + (ends is not { } e ? "" : e < 0 ? ""","use":{"now":true}""" : $$""","use":{"now":true,"emptyAt":{"from":{{At + e * Hour / 2}},"to":{{At + e * Hour}} } }""") + "}";
+
+    /// <summary>28 December 2026: one account that would run out stopped the queue while another had 98 % left.</summary>
+    [Theory]
+    [InlineData("\"hub acct:bob\"", "", false)]
+    [InlineData("\"hub\"", "", false)]
+    [InlineData("\"far\"", "", true)] // Only another host is signed in to it.
+    [InlineData("\"hub win\"", "", true)] // Nor can this side of the computer use the other's.
+    [InlineData("", "", true)]
+    [InlineData("\"hub\"", ",\"loginEnds\":{\"hub\":1}", true)] // That sign-in has ended.
+    [InlineData("\"hub\"", ",\"away\":{\"readAt\":1766400000000}", true)] // An old reading.
+    [InlineData("\"hub\"", ",\"capPct\":5", true)] // The user keeps the rest for themselves.
+    public async Task OneAccountThatRunsOut_IsNoShortage_WhileAnotherThisHostMayUseHasRoom(string hosts, string extra, bool isShort)
+    {
+        SaysOnHub(Claude("alice", 33, 80, ends: 33), Claude("bob", 2, 150, hosts: hosts, extra: extra));
+        Assert.Equal(isShort, await Shortage() is not null);
+    }
+
+    [Theory]
+    [InlineData(80, 50, 30L)] // 50 % in 20 hours; the cap leaves bob 25 %, which is 10 hours more.
+    [InlineData(29, 50, null)] // alice refills before.
+    [InlineData(80, 75, 20L)] // bob is at the cap.
+    public async Task AccountsAreTakenTogether_AtThePaceMeasured_UpToTheCap(int refill, int bobUsed, long? until)
+    {
+        SaysOnHub(Claude("alice", 50, refill, ends: 20), Claude("bob", bobUsed, 100, extra: ",\"capPct\":75"));
+        var shortage = await Shortage();
+        Assert.Equal(until is { } h ? Start.AddHours(h) : null, shortage?.LastsUntil);
+        if (shortage is not null) Assert.Equal(["alice", "bob"], shortage.Names);
+    }
+
+    [Fact]
+    public async Task TwoInUse_AddTheirPaces_AndOneThatLastsIsEnough()
+    {
+        // 2 % and 1 % an hour, 90 % left.
+        SaysOnHub(Claude("alice", 60, 90, ends: 20), Claude("bob", 50, 100, ends: 50));
+        Assert.Equal(Start.AddHours(30), (await Shortage())?.LastsUntil);
+        _time.Advance(AccountOutlookRules.Fresh);
+        SaysOnHub(Claude("alice", 60, 90, ends: 20), Claude("bob", 99.5, 100, ends: -1));
+        Assert.NotNull(await Shortage());
+        _time.Advance(AccountOutlookRules.Fresh);
+        SaysOnHub(Claude("alice", 60, 90, ends: 20), Claude("bob", 50, 100, ends: -1));
+        Assert.Null(await Shortage());
+    }
+
+    [Fact]
+    public async Task WithNothingLeftOnAnyAccount_TheFirstRefillIsSaid_AndOldFiguresStopNobody()
+    {
+        SaysOnHub(Claude("alice", 100, 80), Claude("bob", 85, 60, extra: ",\"capPct\":85"));
+        var shortage = await Shortage();
+        Assert.Equal((null, Start.AddHours(60)), (shortage!.LastsUntil, shortage.RefillsAt));
+        Assert.DoesNotContain("@", string.Join(' ', shortage.Names));
+        _time.Advance(AccountOutlookRules.Fresh);
+        _answer = _ => Task.FromResult<HostToolOutput?>(null);
+        Assert.Null(await Shortage());
     }
 
     [Fact]
