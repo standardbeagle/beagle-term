@@ -8,7 +8,9 @@
    *   short hold, so a swipe still scrolls; from the handle on the left it starts at once.
    * - Controls inside an item (buttons, inputs, a terminal) are never a drag start.
    * - The dragged item follows the pointer, lifted (shadow, slight scale). The others slide aside
-   *   as it crosses their middles (animate:flip). On release it settles into its slot.
+   *   as it crosses their middles. On release it settles into its slot.
+   * - Items slide when the order changes, or one comes or goes, and at no other time (`slide`): an item that
+   *   grew a line, or a list that got a scrollbar, is laid out anew at once.
    * - One `onReorder` per drag, on release, never one per row passed. A cancelled drag changes
    *   nothing.
    * - Alt+Up / Alt+Down on a focused item moves it one place.
@@ -22,8 +24,7 @@
    * in its order and stores what `onReorder` hands back.
    */
   import type { Snippet } from 'svelte';
-  import { flushSync } from 'svelte';
-  import { flip } from 'svelte/animate';
+  import { flushSync, untrack } from 'svelte';
   import { cubicOut } from 'svelte/easing';
   import { dropIndex, moveBy, moveTo } from '$lib/utils/drag-sort';
   import { SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
@@ -103,6 +104,35 @@
     const rest = items.filter((x) => !dragOrder!.includes(key(x)));
     return [...ordered, ...rest];
   });
+
+  const SLIDE_MS = 200;
+  /** When the slide of the latest change of order is over (`performance.now()`). Plain: nothing draws it. */
+  let slideUntil = 0;
+  let lastOrder: string | null = null;
+  const order = $derived(shown.map(key).join('\u001f'));
+  // Before the rows are drawn in their new order: `slide` asks right after.
+  $effect.pre(() => {
+    const now = order;
+    untrack(() => {
+      if (lastOrder !== null && now !== lastOrder) slideUntil = performance.now() + SLIDE_MS;
+      lastOrder = now;
+    });
+  });
+
+  /**
+   * From where the item was to where it is, at its own size. Svelte asks this of every item whose box is not what it
+   * was, each time `items` is a new array, and the dock's is one with every word its terminals say. Its own `flip` also
+   * scales between the two sizes, so a line or a scrollbar that came stretched and slid the whole column.
+   */
+  function slide(_: Element, { from, to }: { from: DOMRect; to: DOMRect }, { held }: { held: boolean }) {
+    const left = slideUntil - performance.now();
+    const [dx, dy] = [from.left - to.left, from.top - to.top];
+    return {
+      duration: held ? 0 : Math.max(0, left),
+      easing: cubicOut,
+      css: (_t: number, u: number) => `transform: translate(${u * dx}px, ${u * dy}px);`
+    };
+  }
 
   function press(e: PointerEvent, id: string, fromHandle: boolean): void {
     if (!sortable || e.button > 0) return;
@@ -196,7 +226,7 @@
       role="listitem"
       data-sortable-id={id}
       style:transform={dragId === id ? `translate(${dragDx}px, ${dragDy}px) scale(1.02)` : null}
-      animate:flip={{ duration: dragId === id ? 0 : 200, easing: cubicOut }}
+      animate:slide={{ held: dragId === id }}
       onpointerdown={(e) => press(e, id, false)}
       onkeydown={(e) => keydown(e, id)}
     >

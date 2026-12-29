@@ -248,22 +248,6 @@ public readonly struct AnsiToken
     }
 
     /// <summary>
-    /// Returns true if this token indicates a TUI mode feature
-    /// </summary>
-    public bool IsTuiIndicator => Type is
-        AnsiTokenType.AlternateScreenOn or
-        AnsiTokenType.MouseTrackingOn or
-        AnsiTokenType.CursorPositionRequest or
-        AnsiTokenType.ApplicationCursorKeys;
-
-    /// <summary>
-    /// Returns true if this token indicates return to normal mode
-    /// </summary>
-    public bool IsNormalModeIndicator => Type is
-        AnsiTokenType.AlternateScreenOff or
-        AnsiTokenType.MouseTrackingOff;
-
-    /// <summary>
     /// Extracts row and column from cursor position sequences
     /// </summary>
     public (int row, int col)? GetCursorPosition()

@@ -75,11 +75,6 @@ public sealed class WatchRuleEngine(TimeProvider? clock = null)
         _rules[rule.Id] = rule;
     }
 
-    public void RemoveRule(string ruleId)
-    {
-        _rules.TryRemove(ruleId, out _);
-    }
-
     public void SetRuleEnabled(string ruleId, bool enabled)
     {
         if (_rules.TryGetValue(ruleId, out var rule))

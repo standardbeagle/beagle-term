@@ -158,19 +158,6 @@ public sealed class PtySessionManager : IDisposable
     }
 
     /// <summary>
-    /// Lists all active sessions
-    /// </summary>
-    /// <returns>A read-only list of all sessions</returns>
-    /// <remarks>
-    /// Returns a snapshot of sessions at the time of call. Some sessions may exit concurrently.
-    /// </remarks>
-    public IReadOnlyList<PtySession> ListSessions()
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
-        return _sessions.Values.ToList();
-    }
-
-    /// <summary>
     /// Gets the count of active sessions
     /// </summary>
     public int SessionCount => _sessions.Count;
