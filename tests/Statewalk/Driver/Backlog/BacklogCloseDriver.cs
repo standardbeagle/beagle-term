@@ -13,21 +13,26 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/backlog-close.kdl against a BacklogService wired as the daemon wires it: to a ProcessRpcHandler that holds the item's claude terminal
 /// (a <see cref="FeedPty"/>), and to a BranchLedger over a real repository in which the item has a worktree. One test clock for all.
+/// Two more items are in the same project: one whose agent works beside it all the time, in a worktree of its own, and one whose plan needs the first
+/// one's work.
 ///
-/// Bindings, each followed by one service tick and one look at what may close:
+/// Bindings, each followed by one service tick and, but for those that say otherwise, one look at what may close:
 ///   prompt, stopDone, stopBehind  process.reportActivity, as <c>bctl activity hook</c> sends it with the terminal's own token
 ///   commit, leaveFile, openRequest, settled   git in the worktree, a merge into main, and what GitHub answers
 ///   ask, message                  the answers of the notice store and the mailbox to "is there one?"
 ///   type, open                    a key of the user's, and a window's claim of the terminal
 ///   stayOpen, giveUp              BacklogService.StayOpen and SetLanding, as backlog.stayOpen and backlog.finish call them
-///   over                          each of those taken back
+///   over                          each of those taken back (a tick, no look)
+///   branchBeside                  git: a worktree outside the usual folder, on a branch named for the item beside it, with a commit (a tick, no look)
+///   nextStarts                    two minutes, then BacklogService.WatchAsync and a tick, without the look at what may close
 ///   minutesPass…, stayPasses      the test clock moves on in half minutes, with a tick and a look after each
-/// Observed: whether the terminal's program was ended, and what the item says of it.
+/// Observed: whether the terminal's program was ended, what the item says of it, and whether the item that waits for it has started.
 /// </summary>
 sealed class BacklogCloseDriver : IScenarioDriver
 {
     public const string Fixture = "backlog-one-close";
     private const string Said = "Merged and deployed.";
+    private const string Project = "folder:/app";
 
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
@@ -38,7 +43,8 @@ sealed class BacklogCloseDriver : IScenarioDriver
     private readonly string _token;
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sw-close-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly BacklogService _backlog;
-    private string _item = "";
+    private string _item = "", _beside = "", _next = "";
+    private bool _branchBeside;
     private string _keeps = "Nothing", _work = "OnMain";
     private int _files;
     private GitHubWork _requests = new(GitHubWorkStates.Ok);
@@ -67,7 +73,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
         _processes.SeedProcessForTest(_term);
         _token = ProcessTokens.Issue(id);
         var main = new BacklogMain(_time);
-        _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
+        _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 3, plansFirst: true)
         {
             NudgeOnChange = false,
             InstanceId = "statewalk",
@@ -79,11 +85,12 @@ sealed class BacklogCloseDriver : IScenarioDriver
             {
                 FoldersOf = _ => [Checkout], RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(_requests),
             },
-            IsLive = _processes.RunsOrEndIsUntold,
-            FactsOf = pid => _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
+            // Only the first item has a terminal; the agents of the others are at work all the time.
+            IsLive = pid => pid != id || _processes.RunsOrEndIsUntold(pid),
+            FactsOf = pid => pid != id ? new BacklogAgentFacts("working", OwnWord: true) : _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
             CloseFactsOf = _processes.CloseFactsOf,
             CloseTerminal = _processes.CloseFinishedAsync,
-            Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Started(id)),
+            Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started(item.Title == "work" ? id : "p-" + item.Id)),
         };
     }
 
@@ -92,11 +99,24 @@ sealed class BacklogCloseDriver : IScenarioDriver
         await GitAsync(Checkout, "init", "-q", "-b", "main");
         await GitAsync(Checkout, "commit", "-q", "--allow-empty", "-m", "first");
         if (await HookAsync("UserPromptSubmit", ActivityClassifier.Working) is { } refused) return Reply.Fault($"the fixture's prompt was refused: {refused.Code}");
-        _item = _backlog.Add(new BacklogService.AddRequest("folder:/app", "app", BacklogAgents.Claude, "do it", "work", null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var head = (await RepositoryGit.CommitAsync(Checkout, "HEAD", CancellationToken.None)).Sha!;
+        _item = Add("work", head, "work");
+        _beside = Add("beside", head, "diag");
+        _next = Add("next", head, "next", _item);
         await LookAsync();
         if (Item is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the fixture's item did not start in a worktree");
+        if (_backlog.Store.Get(_beside) is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the item beside it did not start in a worktree");
         _backlog.Runs(_term.Model.Id, "c-1");
         return null;
+    }
+
+    /// <summary>An item with a plan: only of one that has a plan does the daemon follow what of its work is on main while its agent rests.</summary>
+    private string Add(string title, string head, string touches, params string[] needs)
+    {
+        var id = _backlog.Add(new BacklogService.AddRequest(Project, "app", BacklogAgents.Claude, "do it", title, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        var plan = new WorkPlan { Revision = 0, Summary = "x", Touches = [touches], DependsOn = needs, CheckedCommit = head, CheckedAt = now, WrittenBy = "agent", WrittenAt = now };
+        return _backlog.SetPlan(id, plan, 0).Problem is { } problem ? throw new InvalidOperationException($"the plan of {title} was not taken: {problem}") : id;
     }
 
     public void Dispose()
@@ -144,6 +164,15 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 _requests = new GitHubWork(GitHubWorkStates.Ok);
                 _work = "OnMain";
                 break;
+            case "branchBeside":
+                var other = _backlog.Store.Get(_beside)!.Worktree!;
+                var folder = Path.Combine(_root, "elsewhere", "diag");
+                await GitAsync(other.Path, "worktree", "add", "-q", "-b", other.Branch + "-diag2", folder);
+                await File.WriteAllTextAsync(Path.Combine(folder, "diag.txt"), "diag\n");
+                await GitAsync(folder, "add", "-A");
+                await GitAsync(folder, "commit", "-q", "-m", "diag");
+                _branchBeside = true;
+                break;
             case "ask": _keeps = "Question"; break;
             case "message": _keeps = "Mail"; break;
             case "type":
@@ -167,15 +196,26 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 if (_keeps == "Window" && !_term.DetachIf(_window.Client)) return Reply.Fault("the window did not hold the terminal");
                 _keeps = "Nothing";
                 break;
+            case "nextStarts":
+                // The daemon does this beside the look at what may close, on a timer of its own.
+                await _backlog.TickAsync(CancellationToken.None);
+                _time.Advance(TimeSpan.FromMinutes(2));
+                await _backlog.TickAsync(CancellationToken.None);
+                await _backlog.WatchAsync(CancellationToken.None);
+                await _backlog.TickAsync(CancellationToken.None);
+                return Reply.Done();
             case "minutesPassClosed" or "minutesPassOpen": await PassAsync(TimeSpan.FromMinutes(5)); break;
             case "stayPasses": await PassAsync(TimeSpan.FromHours(1)); break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
         if (refused is not null) return refused;
-        await LookAsync();
+        // After these two nothing may be left that keeps it open, and in the model it closes as time passes: the next look is that one's.
+        if (r.Action is "over" or "branchBeside") await _backlog.TickAsync(CancellationToken.None);
+        else await LookAsync();
         if (_keeps == "Stay" && !(Item.StayOpen is { } stay && stay.Until > _time.GetUtcNow().UtcDateTime)) _keeps = "Nothing";
         // The end of a program is told once its output has been read.
         if (_pty.Ended && !await Waits.UntilAsync(() => Item.State == BacklogStates.Finished)) return Reply.Fault("its program was ended, and its item goes on");
+        if (_pty.Ended) await _backlog.CleanupsSettled();
         return Reply.Done();
     }
 
@@ -244,6 +284,13 @@ sealed class BacklogCloseDriver : IScenarioDriver
             "Keeps" => says is "Mail" or "Typing" or "Window" or "Stay" or "Unsolved" && says != _keeps
                 ? Reply.Fault($"kept open for {says}, not for {_keeps}")
                 : Reply.Ok(_keeps),
+            "Beside" => _backlog.Store.Get(_beside) is { State: BacklogStates.Running } ? Reply.Ok(_branchBeside ? "Branch" : "Nothing") : Reply.Fault("the item beside it ended"),
+            "Next" => _backlog.Store.Get(_next)!.State switch
+            {
+                BacklogStates.Running => Reply.Ok("Started"),
+                BacklogStates.Entered => Reply.Ok("Waits"),
+                var state => Reply.Fault($"the item that waits for it is {state}"),
+            },
             _ => Reply.Unsupported($"no observation for {machine}"),
         };
     }
