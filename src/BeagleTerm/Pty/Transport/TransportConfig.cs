@@ -27,14 +27,18 @@ public static class TransportConfigProfileFactory
                 return null;
 
             case "ssh":
+            case MoshTransportConfig.Scheme:
                 if (string.IsNullOrEmpty(profile.Hostname))
                     throw new ArgumentException("SSH profile requires a hostname");
 
                 // An SSH profile connects through the session server, so it is the workspace
-                // config: the raw ssh:// one has no bridge manager and would be refused.
-                return new WorkspaceTransportConfig
+                // config: the raw ssh:// one has no bridge manager and would be refused. A Mosh
+                // profile signs in the same way, so it is the same fields.
+                SshEndpointConfig endpoint = profile.TransportKind.Equals("ssh", StringComparison.OrdinalIgnoreCase)
+                    ? new WorkspaceTransportConfig { Hostname = profile.Hostname }
+                    : new MoshTransportConfig { Hostname = profile.Hostname };
+                return endpoint with
                 {
-                    Hostname = profile.Hostname,
                     Port = profile.Port,
                     // A profile imported from ~/.ssh/config stores 22 when the import found no
                     // Port — the same placeholder Parse makes, so it gets the same treatment: the

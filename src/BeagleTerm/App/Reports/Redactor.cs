@@ -42,6 +42,7 @@ internal sealed partial class Redactor
         s = AuthorizationHeader().Replace(s, "${name}: <redacted>");
         s = BearerToken().Replace(s, "Bearer <redacted>");
         s = KnownTokenShape().Replace(s, "<redacted token>");
+        s = MoshKey().Replace(s, "${before}<redacted>");
         s = SecretAssignment().Replace(s, m => $"{m.Groups["name"].Value}{m.Groups["sep"].Value}{m.Groups["q"].Value}<redacted>{m.Groups["q"].Value}");
         s = UrlCredentials().Replace(s, "${scheme}<redacted>@");
 
@@ -84,6 +85,11 @@ internal sealed partial class Redactor
     // sk-..., Slack xox*-, AWS access key ids, and JWTs.
     [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b")]
     private static partial Regex KnownTokenShape();
+
+    // What mosh-server prints (MOSH CONNECT <port> <key>) and what mosh-client reads (MOSH_KEY=<key>), and the request
+    // that takes one to the session server ("mosh":{"port":…,"addresses":[…],"key":"…"}).
+    [GeneratedRegex(@"(?<before>MOSH[ _]CONNECT\s+\d+\s+|MOSH_KEY\s*[=:]\s*[""']?|""mosh""\s*:\s*\{[^{}]*""key""\s*:\s*"")[A-Za-z0-9+/]{8,}={0,2}", RegexOptions.IgnoreCase)]
+    private static partial Regex MoshKey();
 
     // NAME=value or "name": "value" where the name says it is a secret. The value runs to the end of
     // the token, or to its closing quote; the quote is kept so a JSON document stays parseable.
