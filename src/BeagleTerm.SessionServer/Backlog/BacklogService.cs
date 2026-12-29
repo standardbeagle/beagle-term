@@ -348,6 +348,9 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>An item was added or changed (outside the lock).</summary>
     public Action<BacklogItem>? Changed { get; set; }
 
+    /// <summary>The backlog was looked at once more: what follows it brings itself in line.</summary>
+    internal Action? Looked { get; set; }
+
     /// <summary>An item was removed (outside the lock).</summary>
     public Action<string>? Removed { get; set; }
 
@@ -434,6 +437,7 @@ internal sealed partial class BacklogService : IDisposable
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             }
             BroadcastWaits();
+            Looked?.Invoke();
             CloseFinishedSoon();
         }
         finally { _tick.Release(); }

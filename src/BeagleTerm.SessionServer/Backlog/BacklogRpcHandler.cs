@@ -30,7 +30,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
-/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
+/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>,
 /// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too), <c>backlog.stayOpen {id, minutes}</c> (its terminal does not close by itself for so long, or until its next turn; 0 takes that back) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
@@ -64,6 +64,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>What the user last chose when adding from a window; in memory unless the daemon gives it a file.</summary>
     internal BacklogChoices Choices { get; init; } = new(null);
 
+    /// <summary>Asks the user what a plan asks; null: nobody is asked here (tests).</summary>
+    internal BacklogPlanQuestions? Questions { get; init; }
+
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
 
@@ -84,14 +87,23 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         _projects = projects;
         if (sources is not null) sources.Changed = () => Announcements.Say(BroadcastSources);
         // As it stands when it is said: another thread may have changed or removed it since.
-        Service.Changed = i => Announcements.Say(() =>
+        Service.Changed = i =>
         {
-            if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
-        });
-        Service.Removed = id => Announcements.Say(() =>
+            Questions?.Sync(i.Id);
+            Announcements.Say(() =>
+            {
+                if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
+            });
+        };
+        Service.Removed = id =>
         {
-            if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
-        });
+            Questions?.Sync(id);
+            Announcements.Say(() =>
+            {
+                if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
+            });
+        };
+        Service.Looked = () => Questions?.SyncAll();
         Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
@@ -110,7 +122,6 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.clear", HandleClear);
         On("backlog.setPlan", HandleSetPlan);
         On("backlog.planNow", HandlePlanNow);
-        On("backlog.answerPlan", HandleAnswerPlan);
         On("backlog.start", HandleStart);
         On("backlog.hold", HandleHold);
         On("backlog.finish", HandleFinish);

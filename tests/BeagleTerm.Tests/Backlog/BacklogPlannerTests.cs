@@ -297,7 +297,7 @@ public sealed class BacklogPlannerTests : IDisposable
         var item = new BacklogItem
         {
             Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now,
-            Plan = Plan("src") with { Questions = ["which one?", "how many?"], DependsOn = ["gone"] }, PlanAnswers = [new PlanReply("how many?", "two")],
+            Plan = Plan("src") with { Questions = ["which one?", "how many?"], DependsOn = ["gone"] }, PlanAnswers = [new PlanReply("how many?", "two", 0), new PlanReply("which one?", "of an older plan", 7)],
         };
         var asked = ClaudePlanWriter.Question(new PlanRequest(item, [], SharedFiles.For([])));
         Assert.Contains("has not answered yet: which one?", asked);
@@ -653,6 +653,38 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
         Assert.Equal(["src/that one"], s.Store.Get(id)!.Plan!.Touches);
+    }
+
+    [Fact]
+    public async Task A_try_that_failed_after_the_answer_is_made_again()
+    {
+        PlanAnswer next = new(Plan("src/x") with { Questions = ["which?"] });
+        var writer = new Writer(_ => next);
+        var s = NewService(writer);
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        s.AnswerPlan(id, 1, [new PlanReply("which?", "this one")]);
+        next = new(null, "The planning agent gave no answer");
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal("The planning agent gave no answer", s.Store.Get(id)!.PlanProblem);
+        next = new(Plan("src/x"));
+        for (var i = 0; i < 5 && s.Store.Get(id)!.State != BacklogStates.Ready; i++)
+        {
+            _time.Advance(s.PlanChecks.Apart);
+            await s.PlanNextAsync(CancellationToken.None);
+        }
+        Assert.Equal((BacklogStates.Ready, 3), (s.Store.Get(id)!.State, writer.Asked.Count));
+    }
+
+    [Fact]
+    public void A_question_may_come_with_options_a_recommendation_and_why()
+    {
+        var (plan, _) = ClaudePlanWriter.Read("""{"summary":"s","touches":["a"],"questions":["plain?",{"question":"Which?","options":[{"label":"A","detail":"first"},"B"],"recommended":"A","why":"simpler"},{"question":"Bare?","options":[],"recommended":null}]}""", Head, Now, "m");
+        Assert.Equal(["plain?", "Which?", "Bare?"], plan!.Questions);
+        var choices = Assert.Single(plan.Choices!);
+        Assert.Equal(("Which?", "A", "simpler"), (choices.Question, choices.Recommended, choices.Why));
+        Assert.Equal([new PlanOption("A", "first"), new PlanOption("B")], choices.Options);
+        Assert.Null(ClaudePlanWriter.Read("""{"summary":"s","touches":["a"],"questions":[7]}""", Head, Now, "m").Plan);
     }
 
     [Fact]

@@ -22,7 +22,10 @@ internal sealed partial class BacklogRpcHandler
             since = planning && i.PlanLooks is [.., var began] ? Ms(began) : (long?)null,
             asked = i.PlanAskedAt is not null,
             answered = i.PlanAnswered,
-            waits = Service.WaitsForPlan(i),
+            // The same, for a client from before 2027.
+            waits = i.PlanAnswered,
+            // Its question waits for the user, in the post that names the item.
+            asks = Service.AsksUser(i),
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
             why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = NotReadyText(why, i) } : null,
@@ -44,6 +47,7 @@ internal sealed partial class BacklogRpcHandler
                 refactorFirst = p.RefactorFirst is { } r ? new { what = r.What, serves = r.Serves } : null,
                 dependsOn = p.DependsOn,
                 questions = p.Questions,
+                choices = p.Choices?.Select(c => new { question = c.Question, options = c.Options.Select(o => new { label = o.Label, detail = o.Detail }).ToArray(), recommended = c.Recommended, why = c.Why }).ToArray(),
                 writtenBy = p.WrittenBy,
                 writtenAt = Ms(p.WrittenAt),
             } : null,
@@ -85,7 +89,7 @@ internal sealed partial class BacklogRpcHandler
             NotReady.NoHost => BacklogService.NoHostText,
             NotReady.NoPlan => "No plan yet",
             NotReady.PlannedAgain => "Its plan is written again",
-            NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
+            NotReady.Question => item.PlanAnswered ? "You answered; it waits for a new plan" : Service.AsksUser(item) ? "The plan has a question for you" : "Its plan is written again",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
             NotReady.WaitsFor when item.Plan is null => $"It is planned once the work of {other} is on main{rests}",
             NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
@@ -127,10 +131,10 @@ internal sealed partial class BacklogRpcHandler
         client.TryDeclareWindow(request);
         if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
         // Another plan would take the question away before the user has seen it. Once answered, an agent may go on where the
-        // host has no planner of its own; where it has, the answer went to that one. What the planner asked, whoever added the item may know.
-        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null)
+        // host has no planner of its own, or that one failed; else the answer went to it. What the planner asked, whoever added the item may know.
+        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.WritesNextPlan(asks))
             && !asks.MayReplaceQuestion(CallerIdentity.Of(client, request)))
-            await RefuseAsync(client, request, Service.WaitsForPlan(asks) ? "The user has answered, and this host writes the next plan itself"
+            await RefuseAsync(client, request, asks.PlanAnswered ? "The user has answered, and this host writes the next plan itself"
                 : "Its plan has a question for the user, who answers it in the window", "question", ct);
         else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
     }
@@ -141,21 +145,6 @@ internal sealed partial class BacklogRpcHandler
         client.TryDeclareWindow(request);
         if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans. Write it yourself: bctl backlog set-plan", "no-planner", ct);
         else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
-    }
-
-    private async Task HandleAnswerPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
-    {
-        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        client.TryDeclareWindow(request);
-        if (!client.IsWindow)
-        {
-            await RefuseAsync(client, request, "The user answers a plan's question, in the window", "question", ct);
-            return;
-        }
-        var answers = Pairs(request.GetParam("answers"), "question", "answer", BacklogService.MaxAnswers, BacklogService.MaxAnswerText);
-        if (GetIntParam(request, "revision") is not { } revision || answers is not { Count: > 0 })
-            await RefuseAsync(client, request, "Give the plan's revision, and an answer to its question", "bad-request", ct);
-        else await AnswerAsync(client, request, () => With(Service.AnswerPlan(id, revision, [.. answers.Select(a => new PlanReply(a.First, a.Second))])), ct);
     }
 
     private async Task HandleStart(ServerClient client, JsonRpcRequest request, CancellationToken ct)

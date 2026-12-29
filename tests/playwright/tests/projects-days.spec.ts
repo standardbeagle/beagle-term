@@ -172,7 +172,7 @@ if (SCENE_FILE) {
         await w.frame().getByTestId('work-entered').scrollIntoViewIfNeeded();
         await picture(w.page, `work-entered-${size.name}`);
         await w.press(mover(w, 'e-colour'));
-        await expect(w.frame().getByTestId('work-answer-form')).toBeVisible();
+        await expect(w.frame().getByTestId('work-question')).toBeVisible();
         await check('a plan with a question', w.frame());
         await picture(w.page, `work-detail-${size.name}`);
         await w.page.keyboard.press('Escape');

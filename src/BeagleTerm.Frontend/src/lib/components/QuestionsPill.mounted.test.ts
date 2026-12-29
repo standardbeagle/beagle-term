@@ -131,7 +131,7 @@ describe('QuestionsPill', () => {
   });
 
   it('opens the item whose plan asks, and the queue when that cannot be opened', () => {
-    const item = { itemId: 'b1', owner: null };
+    const item = { itemId: 'b1', noticeId: null, owner: null };
     fake.items = [{ kind: 'listed', key: 'l', title: 'Keep the old format?', since: Date.now(), item }] as never;
     render();
     const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;

@@ -43,7 +43,7 @@ public sealed record AttentionOwner(
 /// <param name="Guess">Read off a screen by a model, not said by the program. Show it as a guess.</param>
 /// <param name="NoticeId">The notice to answer or open.</param>
 /// <param name="SurfaceId">The card to answer, in the terminal <paramref name="Owner"/>.</param>
-/// <param name="ItemId">The backlog item whose plan asks; it is answered in that item (<c>backlog.answerPlan</c>).</param>
+/// <param name="ItemId">The backlog item whose plan asks. A daemon from before 2027 gives it without <paramref name="NoticeId"/>, and has no notice of it.</param>
 /// <param name="Number">The pull request.</param>
 /// <param name="ReadAt">When GitHub was read for it, epoch ms: how old the statement is.</param>
 /// <param name="Owner">The terminal it is in, or one that works on it; null: no owner yet.</param>

@@ -248,6 +248,8 @@ export interface PlanScene {
   listed?: Record<string, unknown>;
   /** What this computer's `project:list` answers: a project its registry holds is one that work can be added to. */
   registered?: { projects: Array<Record<string, unknown>> };
+  /** What this computer's `post:list` answers. */
+  posts?: Array<Record<string, unknown>>;
   /** What `goal:list` answers, and what the page changed of it (goal-fixtures.ts); made with the first question. */
   goals?: PlanHost<GoalsResult>[];
   /** Hosts that have not got the last change of the goals. */
@@ -508,7 +510,7 @@ function readyWork(): PlanScene {
     items: [
       ...line.map((p) => ({ id: p.id, project: p.project, projectName: p.projectName, title: p.title, agent: p.agent, priority: p.priority, state: p.state,
         ...(p.state === 'running' ? { startedAt: new Date(p.startedAt!).toISOString(), activity: 'working', processId: 'p-auth', attempts: 1 } : { planning: { revision: 3, plan: plans[p.id], used } }) })),
-      { id: 'e-colour', ...tide, title: 'Colours for people who mix up red and green', state: 'entered', planning: { revision: 4, used,
+      { id: 'e-colour', ...tide, title: 'Colours for people who mix up red and green', state: 'entered', planning: { revision: 4, used, asks: true,
         plan: plan('Two palettes; the person picks one in the settings.', ['src/map/colours.ts'], { questions: ['Should the new palette be the one everybody gets at first?'] }),
         why: why('question', 'A question about it is open') } },
       { id: 'e-mail', title: 'Reset a password by e-mail', state: 'entered', planning: { revision: 1, now: true, since: NOW - 4 * MIN, why: why('no-plan', 'It has no plan yet') } },
@@ -523,9 +525,19 @@ function readyWork(): PlanScene {
     paused: { global: false, projects: [] }, maxRunning: 2, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
     plans: { onItsOwn: true, writer: true, accountShort: false, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
   };
+  s.posts = [{
+    id: 'n-colour', projectKey: TIDEPOOL, projectName: 'tidepool', kind: 'action', severity: 'info', demand: 'decide', category: 'beagleterm.plan', state: 'open', answerable: true,
+    title: 'Should the new palette be the one everybody gets at first?', summary: null,
+    body: 'For the plan of “Colours for people who mix up red and green”.\n\nTwo palettes; the person picks one in the settings.',
+    itemId: 'e-colour', from: { processId: null, name: 'BeagleTerm', agent: null }, createdAt: new Date(NOW - 2 * HOUR).toISOString(), updatedAt: new Date(NOW - 2 * HOUR).toISOString(),
+    readAt: null, actions: [], round: { protocol: 'question', id: 'plan:e-colour:4', state: 'open', bind: 'item', questions: [{
+      id: 'q1', kind: 'choice', prompt: null, freeText: true, multiline: true, min: 0, max: 1, required: true, recommended: ['o1'], why: 'Most people never open the settings',
+      options: [{ id: 'o1', label: 'Yes, for everybody', detail: 'The old one stays in the settings' }, { id: 'o2', label: 'Only for those who pick it' }]
+    }] }
+  }];
   // The daemon lists the question of a plan with what else waits for the user, and counts it for its project.
   const o = s.overview[0].result!;
-  const asks = waiting('question', 'Should the new palette be the one everybody gets at first?', { since: NOW - 2 * HOUR, key: TIDEPOOL, project: 'tidepool', itemId: 'e-colour' });
+  const asks = waiting('question', 'Should the new palette be the one everybody gets at first?', { since: NOW - 2 * HOUR, key: TIDEPOOL, project: 'tidepool', itemId: 'e-colour', noticeId: 'n-colour' });
   s.overview[0].result = {
     ...o, attention: { ...o.attention, needsYou: [asks, ...o.attention.needsYou], needsYouTotal: o.attention.needsYouTotal + 1 },
     projects: o.projects.map((p) => (p.key === TIDEPOOL ? { ...p, counts: { ...p.counts, needsYou: p.counts.needsYou + 1 } } : p))
