@@ -44,8 +44,8 @@ test('a docked program\'s status, progress and last lines show on its card', asy
   // By name, never `.last()`: until the /x block renders, the last block is `git --version`, itself
   // an inline terminal that stays live (and dockable) for the ~2s ConPTY drain after it exits —
   // and the git block was what got docked.
-  // Its header shows the place it runs in; the command line is in its accessible name.
-  const ptyBlock = blocks.filter({ has: page.locator('[aria-label*="/x pwsh"]') });
+  // Its header says the command line only until the daemon names the program ("PowerShell").
+  const ptyBlock = blocks.and(page.locator('[data-command^="/x pwsh"]'));
   await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
   await ptyBlock.locator('[data-testid="pane-dock"]').click();
 
