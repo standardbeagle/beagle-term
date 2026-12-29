@@ -1022,7 +1022,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     ///     proven gone kills by PID. An answering daemon of an older build is alive and holding
     ///     sessions, and killing it because this client did not recognise its health shape is the
     ///     loss the confirmation gate exists to prevent. When the socket is still there (or the
-    ///     probe could not tell), the caller asks — see <see cref="ShouldForceRestartAsync"/> —
+    ///     probe could not tell), the caller asks — see <see cref="DecideForceRestartAsync"/> —
     ///     and a refusal leaves the daemon running. This kind still must not be <c>None</c>:
     ///     <c>None</c> also means "verify passed", so an unclassified failure would be read as
     ///     success and the daemon left in place with nobody ever offered the choice.</item>
@@ -2045,17 +2045,6 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal static bool ParseDeployLockAcquired(string? output) =>
         output is not null && output.Contains(DeployLockHeldMarker, StringComparison.Ordinal);
-
-    /// <summary>
-    /// Decides, after a failed verify, whether the daemon should be force-restarted. Only a
-    /// timeout costs a socket re-probe; every other kind is decided from the failure alone.
-    /// </summary>
-    protected async Task<bool> ShouldForceRestartAsync(CancellationToken ct)
-    {
-        var kind = LastVerifyFailureKind;
-        var socketAlive = await ProbeSocketForRestartDecisionAsync(kind, ct).ConfigureAwait(false);
-        return await DecideForceRestartAsync(kind, socketAlive, ct).ConfigureAwait(false);
-    }
 
     /// <summary>
     /// The socket re-probe that the restart decision is entitled to. Every kind that can lead to

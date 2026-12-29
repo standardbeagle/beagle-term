@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.PtyHost;
-using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Pty;
@@ -57,11 +56,6 @@ public sealed class PtySession : IDisposable
     /// Working directory the session was started in
     /// </summary>
     public string Cwd { get; private set; } = string.Empty;
-
-    /// <summary>
-    /// When this session was created
-    /// </summary>
-    public DateTime Created { get; } = DateTime.UtcNow;
 
     /// <summary>
     /// Process ID of the PTY process, or -1 if not started
@@ -551,30 +545,6 @@ public sealed class PtySession : IDisposable
         // Unsubscribe from monitor events
         _monitor.ModeChanged -= OnMonitorModeChanged;
         _monitor.RichOutput -= OnMonitorRichOutput;
-    }
-
-    /// <summary>
-    /// Creates a SessionInfo record from this session's current state for persistence.
-    /// </summary>
-    public SessionInfo ToSessionInfo()
-    {
-        var state = IsDetached ? SessionState.Detached
-            : IsRunning ? SessionState.Running
-            : SessionState.Exited;
-
-        return new SessionInfo
-        {
-            Id = Id,
-            Name = Name,
-            Command = Command,
-            Cwd = Cwd,
-            Host = Host,
-            TransportKind = TransportKind,
-            Pid = Pid,
-            State = state,
-            Created = Created,
-            LastAttached = DateTime.UtcNow
-        };
     }
 
     /// <summary>

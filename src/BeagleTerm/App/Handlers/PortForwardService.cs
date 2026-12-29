@@ -21,8 +21,7 @@ internal enum ForwardPolicy
 }
 
 /// <summary>
-/// Persists per-port forwarding decisions for a connection. Phase 3 backs this with the
-/// connection profile; Phase 1/2 uses an in-memory implementation.
+/// Persists per-port forwarding decisions for a connection.
 /// </summary>
 internal interface IForwardPolicyStore
 {
@@ -37,21 +36,6 @@ internal interface IForwardPolicyStore
     /// </summary>
     IReadOnlyCollection<int> GetStartedPorts(string connectionKey);
     void SetStartedPorts(string connectionKey, IReadOnlyCollection<int> ports);
-}
-
-/// <summary>In-memory policy store (no persistence). Useful for tests.</summary>
-internal sealed class InMemoryForwardPolicyStore : IForwardPolicyStore
-{
-    private readonly ConcurrentDictionary<(string, int), ForwardPolicy> _map = new();
-    private readonly ConcurrentDictionary<string, int[]> _started = new();
-    public ForwardPolicy Get(string connectionKey, int port)
-        => _map.TryGetValue((connectionKey, port), out var p) ? p : ForwardPolicy.Ask;
-    public void Set(string connectionKey, int port, ForwardPolicy policy)
-        => _map[(connectionKey, port)] = policy;
-    public IReadOnlyCollection<int> GetStartedPorts(string connectionKey)
-        => _started.TryGetValue(connectionKey, out var ports) ? ports : [];
-    public void SetStartedPorts(string connectionKey, IReadOnlyCollection<int> ports)
-        => _started[connectionKey] = ports.ToArray();
 }
 
 /// <summary>

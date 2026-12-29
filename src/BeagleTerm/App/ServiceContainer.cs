@@ -108,37 +108,6 @@ internal sealed class ServiceContainer : IDisposable
         _disposed = true;
 
         PtySessionManager.DetachAllSessions();
-
-        try
-        {
-            var sessionsToSave = PtySessionManager.ListSessions()
-                .Select(s => s.ToSessionInfo())
-                .ToList();
-            if (sessionsToSave.Count > 0)
-            {
-                foreach (var s in sessionsToSave)
-                {
-                    SessionStore.UpsertPtySession(new Store.PtySessionRecord
-                    {
-                        Id = s.Id,
-                        Name = s.Name,
-                        Command = s.Command,
-                        Cwd = s.Cwd,
-                        Host = s.Host,
-                        TransportKind = s.TransportKind,
-                        Pid = s.Pid,
-                        State = s.State.ToString().ToLowerInvariant(),
-                        CreatedAt = s.Created,
-                        LastAttachedAt = s.LastAttached,
-                    });
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"Failed to save sessions on shutdown: {ex.Message}");
-        }
-
         PtySessionManager.Dispose();
         AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         NotificationService.Dispose();

@@ -62,16 +62,4 @@ public class ForwardPolicyStoreTests
         Assert.Equal(ForwardPolicy.Always, policy.Get("ssh:host-a", 8080));
         Assert.Equal(ForwardPolicy.Never, policy.Get("ssh:host-a", 9090));
     }
-
-    [Fact]
-    public void InMemoryStore_HonoursTheSameStartedPortsContract()
-    {
-        var policy = new InMemoryForwardPolicyStore();
-
-        Assert.Empty(policy.GetStartedPorts("k"));
-        policy.SetStartedPorts("k", [3000]);
-        Assert.Equal([3000], policy.GetStartedPorts("k"));
-        policy.SetStartedPorts("k", []);
-        Assert.Empty(policy.GetStartedPorts("k"));
-    }
 }

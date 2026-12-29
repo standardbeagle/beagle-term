@@ -85,14 +85,6 @@ public static class CommandAliasResolver
     }
 
     /// <summary>
-    /// Checks if a command name is a known PS alias (exists in AliasToCmdlet).
-    /// </summary>
-    public static bool IsKnownAlias(string commandName)
-    {
-        return AliasToCmdlet.ContainsKey(commandName);
-    }
-
-    /// <summary>
     /// PowerShell language keywords that must always go through PS SDK.
     /// These are not commands and Get-Command may find shadowing native binaries.
     /// </summary>
@@ -436,7 +428,7 @@ public static class CommandAliasResolver
         // A single simple invocation — the common case. ONE Get-Command of its head serves both
         // the routing decision and the expansion. They used to be two lookups of the same name,
         // and a Get-Command for an application searches PATH, on the session's runspace, before
-        // the command can start. Same rules as ShouldUsePty's per-segment loop.
+        // the command can start.
         var spaceIdx = trimmed.IndexOfAny([' ', '\t']);
         var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
         var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
@@ -596,70 +588,6 @@ public static class CommandAliasResolver
         return IsNonInteractiveShellInvocation(programLine, head)
             ? new PtyRoutingDecision(false, null)
             : new PtyRoutingDecision(true, line);
-    }
-
-    public static bool ShouldUsePty(string command, System.Management.Automation.Runspaces.Runspace runspace)
-    {
-        if (IsCompoundCommandLine(command)) return false;
-        if (BashAliasExpansion.TryExpand(command.Trim(), runspace) is { } aliased)
-            return DecideForExpandedAlias(aliased, runspace).UsePty;
-
-        var segments = command.Split(['|', '\n', '\r']);
-
-        foreach (var segment in segments)
-        {
-            var trimmed = segment.Trim();
-            if (string.IsNullOrEmpty(trimmed)) continue;
-
-            var spaceIdx = trimmed.IndexOfAny([' ', '\t', '\n', '\r', ';']);
-            var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed.TrimEnd(';');
-
-            if (IsPowerShellSyntax(token))
-                continue;
-
-            if (PowerShellKeywords.Contains(token))
-                continue;
-
-            // Ask the runspace — aliases, functions, cmdlets, and applications
-            // are all registered here (including our injected native aliases).
-            var result = FindCommand(token, runspace);
-            if (result.Count == 0)
-            {
-                // Command not found by Get-Command — route to PTY.
-                // The shell has its own PATH and can handle native executables
-                // that the PS runspace doesn't know about.
-                return true;
-            }
-
-            var cmdInfo = result[0].BaseObject as System.Management.Automation.CommandInfo;
-            if (cmdInfo == null)
-                continue;
-
-            // Follow aliases/functions to what they ACTUALLY run before deciding.
-            //
-            // Classifying the typed token alone sent every user alias down the PS SDK path:
-            // `claude` is an Application and got a PTY, but an alias for it
-            // (`cdsp` = `claude --dangerously-skip-permissions`) resolved to Alias/Function
-            // and did not — so the CLI ran with no TTY, and a TUI that needs one either
-            // failed outright or demanded a non-interactive flag (`--print`).
-            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, runspace);
-
-            // Application or ExternalScript → PTY (unless it's a shell -c one-shot)
-            if (cmdInfo.CommandType == System.Management.Automation.CommandTypes.Application ||
-                cmdInfo.CommandType == System.Management.Automation.CommandTypes.ExternalScript)
-            {
-                if (IsNonInteractiveShellInvocation(trimmed, token))
-                    continue; // one-shot shell command — stay in PS SDK
-                return true;
-            }
-
-            // Cmdlet, Function, Script, Filter, Configuration → PS SDK — except a shadowed
-            // interactive shell (IsShadowedInteractiveShell), which is a request for a terminal.
-            if (IsShadowedInteractiveShell(trimmed, token, runspace))
-                return true;
-        }
-
-        return false;
     }
 
     /// <summary>

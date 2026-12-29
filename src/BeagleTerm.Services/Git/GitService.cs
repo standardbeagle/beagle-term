@@ -71,9 +71,6 @@ public sealed class GitService
     public Task<GitCommandResult> UnstageFiles(string dir, IEnumerable<string> paths, CancellationToken ct = default)
         => Status.UnstageFiles(dir, paths, ct);
 
-    public Task<GitCommandResult> StageAll(string dir, CancellationToken ct = default)
-        => Status.StageAll(dir, ct);
-
     public Task<GitCommandResult> StageHunk(string dir, string patchContent, CancellationToken ct = default)
         => Status.StageHunk(dir, patchContent, ct);
 
@@ -195,9 +192,6 @@ public sealed class GitService
     public Task<GitRebaseState?> GetRebaseState(string dir, CancellationToken ct = default)
         => Branch.GetRebaseState(dir, ct);
 
-    public Task<GitConflictFile?> GetConflictFile(string dir, string path, CancellationToken ct = default)
-        => Branch.GetConflictFile(dir, path, ct);
-
     public Task<GitCommandResult> Merge(string dir, string branch, bool noFf = false, bool squash = false, CancellationToken ct = default)
         => Branch.Merge(dir, branch, noFf, squash, ct);
 
@@ -218,9 +212,6 @@ public sealed class GitService
 
     public Task<GitCommandResult> RebaseSkip(string dir, CancellationToken ct = default)
         => Branch.RebaseSkip(dir, ct);
-
-    public Task<bool> EditRebaseTodo(string dir, List<GitRebaseTodoEntry> entries, CancellationToken ct = default)
-        => Branch.EditRebaseTodo(dir, entries, ct);
 
     public Task<GitCommandResult> CherryPick(string dir, string hash, CancellationToken ct = default)
         => Branch.CherryPick(dir, hash, ct);

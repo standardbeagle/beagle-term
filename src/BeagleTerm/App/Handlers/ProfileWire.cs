@@ -27,12 +27,6 @@ internal static class ProfileWire
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    public static string? ConnectionKeyOf(ConnectionProfile profile)
-    {
-        try { return TransportConfigProfileFactory.FromProfile(profile)?.ConnectionKey; }
-        catch (ArgumentException) { return null; }
-    }
-
     public static JsonObject Of(ConnectionProfile profile)
     {
         var node = JsonSerializer.SerializeToNode(profile, Json)!.AsObject();

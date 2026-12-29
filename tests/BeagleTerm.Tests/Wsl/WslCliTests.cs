@@ -23,11 +23,14 @@ public class WslCliTests
     private static byte[] Utf16Bom(string text) => [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(text)];
     private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
 
+    /// <summary>The names in a raw <c>wsl --list --quiet</c> answer, read as the app reads it.</summary>
+    private static List<string> DistroList(byte[] raw) => WslCli.SplitNames(WslCli.DecodeOutput(raw));
+
     [Fact]
     public void ParsesTheUtf16ListWslActuallyWrites()
     {
         Assert.Equal(["Ubuntu-24.04", "docker-desktop"],
-            WslCli.ParseDistroList(Utf16("Ubuntu-24.04\r\ndocker-desktop\r\n")));
+            DistroList(Utf16("Ubuntu-24.04\r\ndocker-desktop\r\n")));
     }
 
     [Theory]
@@ -48,7 +51,7 @@ public class WslCliTests
     [InlineData("dev-🚀")]                  // outside the BMP: a surrogate pair
     public void PreservesEveryCodePointVerbatim(string distro)
     {
-        var parsed = Assert.Single(WslCli.ParseDistroList(Utf16(distro + "\r\n")));
+        var parsed = Assert.Single(DistroList(Utf16(distro + "\r\n")));
 
         Assert.Equal(distro, parsed);
         Assert.DoesNotContain('�', parsed);
@@ -69,7 +72,7 @@ public class WslCliTests
     [Fact]
     public void HonoursAUtf16ByteOrderMark()
     {
-        Assert.Equal(["Ubuntu"], WslCli.ParseDistroList(Utf16Bom("Ubuntu\r\n")));
+        Assert.Equal(["Ubuntu"], DistroList(Utf16Bom("Ubuntu\r\n")));
     }
 
     [Fact]
@@ -90,13 +93,13 @@ public class WslCliTests
     [Fact]
     public void BlankLinesAreDropped()
     {
-        Assert.Equal(["Ubuntu"], WslCli.ParseDistroList(Utf16("Ubuntu\r\n\r\n")));
+        Assert.Equal(["Ubuntu"], DistroList(Utf16("Ubuntu\r\n\r\n")));
     }
 
     [Fact]
     public void NoOutputIsAnEmptyList()
     {
-        Assert.Empty(WslCli.ParseDistroList(ReadOnlySpan<byte>.Empty));
+        Assert.Empty(DistroList([]));
         Assert.Equal(string.Empty, WslCli.DecodeOutput(ReadOnlySpan<byte>.Empty));
     }
 
