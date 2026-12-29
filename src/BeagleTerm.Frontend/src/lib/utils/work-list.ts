@@ -6,7 +6,7 @@
 import { hostInText } from './host-name';
 import { dayTime } from './formats.svelte';
 import {
-  backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, slotText, type BacklogHostState, type BacklogItem,
+  backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, idleText, type BacklogHostState, type BacklogItem,
   type BacklogStart, type ReorderTarget
 } from './backlog';
 import type { ItemPlan, PlanUsage } from './backlog-planning';
@@ -96,7 +96,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
       if (item.state === 'starting') return quiet(`${agent}, starting`);
       const ask = backlogAsk(item);
       if (ask) return { text: `Asks you: ${ask}`, tone: 'need' };
-      const idle = item.slot ? slotText(item.slot, now) : null;
+      const idle = idleText(item, now);
       const words = idle ? `${agent}, ${idle}` : agent;
       return quiet(item.unsolved ? `${words}. Not solved, as was said` : words);
     }
@@ -109,7 +109,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
     case 'entered': return enteredNote(item, now, plans);
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
-    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
+    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : item.close ? `${agent}, ${item.close.text}` : agent);
   }
 }
 

@@ -65,6 +65,12 @@ export interface BacklogSlot {
   text: string | null;
 }
 
+/** What becomes of a finished agent's session (DESIGN.md §5.4): it stays open for a reason, or closes itself. The daemon decides and words it. */
+export interface BacklogClose {
+  step: 'keptOpen' | 'closing' | 'closed';
+  text: string;
+}
+
 /** A file attached to an item. Where it lies is its host's matter. */
 export interface BacklogFile { name: string; bytes: number }
 
@@ -99,6 +105,10 @@ export interface BacklogItem {
   why: ActivityWhy | null;
   /** A running item whose agent is not working: whether it still counts towards the running cap, and the daemon's words. */
   slot: BacklogSlot | null;
+  /** Null while its agent works, and from a daemon that closes nothing by itself. */
+  close: BacklogClose | null;
+  /** What its agent said last once it was finished, or the end of it: it can be read when the terminal is gone. */
+  lastMessage: string | null;
   attempts: number;
   createdAt: string;
   startedAt: string | null;
@@ -267,6 +277,15 @@ function parseAgents(raw: unknown): BacklogAgentTakes[] | undefined {
   });
 }
 
+const CLOSE_STEPS: readonly BacklogClose['step'][] = ['keptOpen', 'closing', 'closed'];
+
+function parseClose(raw: unknown): BacklogClose | null {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const step = CLOSE_STEPS.find((s) => s === r.step);
+  const text = str(r.text);
+  return step && text ? { step, text } : null;
+}
+
 /** A wire item made safe to hold, or null when it is not one. */
 function parseFiles(raw: unknown): { files?: BacklogFile[] } {
   const files = (Array.isArray(raw) ? raw : []).flatMap((f) => (str(f?.name) ? [{ name: str(f.name)!, bytes: num(f.bytes, 0) }] : []));
@@ -305,6 +324,8 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     activity: ACTIVITIES.includes(r.activity as BacklogActivity) ? (r.activity as BacklogActivity) : null,
     why: readWhy(r.why) ?? null,
     slot: parseSlot(r.slot),
+    close: parseClose(r.close),
+    lastMessage: str(r.lastMessage),
     attempts: Math.max(0, Math.trunc(num(r.attempts, 0))),
     createdAt: str(r.createdAt) ?? '',
     startedAt: str(r.startedAt),
@@ -652,11 +673,12 @@ export function backlogDetail(item: BacklogItem): string | null {
       return item.reason ?? 'no reason given';
     case 'finished':
       if (item.unsolved) return 'not solved';
+      if (item.close) return item.close.text;
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
       // The state word already says "needs you": this says what for.
-      if (item.activity === 'needs-input') return backlogAsk(item) ?? (item.slot ? slotText(item.slot) : null);
-      if (item.slot?.text) return slotText(item.slot);
+      if (item.activity === 'needs-input') return backlogAsk(item) ?? idleText(item);
+      if (item.slot?.text) return idleText(item);
       return item.activity ? ACTIVITY_STATE_LABEL[backlogActivityState(item)!] : null;
     case 'starting':
       return null;
@@ -676,6 +698,12 @@ export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   if (!at || Number.isNaN(at.getTime())) return slot.text;
   const when = dayTime(at.getTime(), now);
   return slot.finished ? `${slot.text} since ${when}` : `${slot.text} (idle since ${when})`;
+}
+
+/** Why a running item's agent is idle; of a finished one what keeps its terminal open: "finished, stays open: … (idle since Dec 21, 14:05)". */
+export function idleText(item: Pick<BacklogItem, 'slot' | 'close'>, now = Date.now()): string | null {
+  if (!item.slot) return null;
+  return slotText(item.close ? { ...item.slot, finished: false, text: item.close.text } : item.slot, now);
 }
 
 /** Whether an item may be retried (the daemon: failed or finished → queued). */

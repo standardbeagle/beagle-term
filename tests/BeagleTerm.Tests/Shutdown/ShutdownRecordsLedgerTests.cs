@@ -73,8 +73,8 @@ public sealed class ShutdownRecordsLedgerTests
     /// <summary>
     /// A SIGTERM records the ledger in its handler, before any teardown: a sender that follows TERM with KILL, or a
     /// supervisor's short grace, leaves dispose no time. On an SSH host a SIGTERM from outside ended the daemon with
-    /// nothing written after it, and the inline claude it cut off was never brought back. The teardown leaves both files alone:
-    /// after a long save the next server has read them, and they are its own by then.
+    /// nothing written after it, and the inline claude it cut off was never brought back. The teardown leaves the file alone:
+    /// after a long save the next server has read it, and it is its own by then.
     /// </summary>
     [SkippableFact]
     public async Task ATerminationSignal_RecordsTheLedger_BeforeAnyTeardown_AndOnlyThen()
@@ -93,11 +93,11 @@ public sealed class ShutdownRecordsLedgerTests
             // Nothing disposed: the record is there although the daemon could be killed this instant.
             Assert.NotNull(NextDaemonsView(root).Peek(processId));
 
-            string[] files = [Path.Combine(root, ShutdownLedger.FileName), Path.Combine(root, "sessions.kdl")];
-            Assert.All(files, file => Assert.True(File.Exists(file), $"{file} was not written"));
-            foreach (var file in files) File.Delete(file);
+            var ledger = Path.Combine(root, ShutdownLedger.FileName);
+            Assert.True(File.Exists(ledger), $"{ledger} was not written");
+            File.Delete(ledger);
             await server.DisposeAsync();
-            Assert.All(files, file => Assert.False(File.Exists(file), $"{file} was written again"));
+            Assert.False(File.Exists(ledger), $"{ledger} was written again");
         }
         finally
         {

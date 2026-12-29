@@ -45,7 +45,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
         _processes.SpawnBacklogOverride = (_, args, _, _, _) => { given = args; throw new IOException("enough"); };
         var item = _item with
         {
-            Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true, PermissionsSkipped = own, WorktreeState = "active",
+            Agent = "agy", Model = "gemini-helium-high", PermissionsSkipped = own, WorktreeState = "active",
             Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", _dir.Path),
         };
         await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
@@ -53,6 +53,29 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal(own, given.Contains("--dangerously-skip-permissions"));
         Assert.Equal(own, given.Contains("--settings"));
         Assert.Equal(["-i", "do it"], given[^2..]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Claude_trusts_its_own_worktree_before_it_starts_and_no_other_folder(bool own)
+    {
+        var account = Directory.CreateDirectory(Path.Combine(_dir.Path, "account")).FullName;
+        var (config, checkout) = (Path.Combine(account, ".claude.json"), Path.Combine(_dir.Path, "checkout"));
+        File.WriteAllText(config, "{}");
+        string? atStart = null;
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) => { atStart = File.ReadAllText(config); throw new IOException("enough"); };
+        _processes.AgentAccounts = Accounts(System.Text.Json.JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = account }));
+        var item = _item with { WorktreeState = "active", Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", checkout) };
+
+        await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
+
+        if (!own) Assert.Equal("{}", atStart);
+        else
+        {
+            var trusted = Assert.Single(System.Text.Json.JsonDocument.Parse(atStart!).RootElement.GetProperty("projects").EnumerateObject());
+            Assert.Equal((_dir.Path.Replace('\\', '/'), true), (trusted.Name, trusted.Value.GetProperty("hasTrustDialogAccepted").GetBoolean()));
+        }
     }
 
     private static ClaudeAgentAccounts Accounts(string json, int exitCode = 0) =>
@@ -162,6 +185,44 @@ public sealed class BacklogTerminalStartTests : IDisposable
         pty.LastOutputRead();
         Assert.Equal(succeeded, await told.Task.WaitAsync(TestTimeouts.Hang));
         Assert.Equal((BacklogStates.Finished, exitCode), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.ExitCode));
+    }
+
+    /// <summary>As the daemon is wired: a finished session's terminal is ended for real, unless somebody has typed in it since it was looked at.</summary>
+    [Fact]
+    public async Task A_closing_item_ends_its_terminal_and_is_done_unless_somebody_has_turned_to_it()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var processes = daemon.ProcessHandlerForTests;
+        var backlog = daemon.BacklogForTests;
+        backlog.NudgeOnChange = false;
+        var ended = new TaskCompletionSource<BacklogItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.Changed = i => { if (i.State == BacklogStates.Finished) ended.TrySetResult(i); };
+        var process = new ManagedProcess(new ProcessModel
+        {
+            Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, new EndingPty(129), onExited: processes.OnProcessExited, hasScreen: true);
+        processes.SeedProcessForTest(process);
+        process.AttachAndStartReading(null);
+        backlog.Store.Put(_item with
+        {
+            State = BacklogStates.Running, StartedAt = DateTime.UtcNow, DaemonInstanceId = backlog.InstanceId,
+            Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, DateTime.UtcNow),
+        });
+
+        var before = backlog.CloseFactsOf!("p-bl")!;
+        process.Draft.ObserveUser("a"u8);
+        Assert.True(backlog.CloseFactsOf("p-bl")!.Typing);
+        Assert.False(await backlog.CloseTerminal!("p-bl", before.Mark));
+        process.Draft.ObserveUser([0x15]); // erased again: nothing is left to see but that somebody was there
+        Assert.False(backlog.CloseFactsOf("p-bl")!.Typing);
+        Assert.False(await backlog.CloseTerminal("p-bl", before.Mark));
+        Assert.True(processes.TryGetLiveProcess("p-bl", out _));
+
+        Assert.True(await backlog.CloseTerminal("p-bl", backlog.CloseFactsOf("p-bl")!.Mark));
+        var item = await ended.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(item is { Succeeded: true, ExitCode: null, Close.Step: BacklogCloseStep.Closed });
+        Assert.Null(backlog.CloseFactsOf("p-bl"));
     }
 
     /// <summary>
@@ -290,7 +351,11 @@ public sealed class BacklogTerminalStartTests : IDisposable
                 binder: null, args: [exitCode], culture: null)!);
         }
         public void LastOutputRead() => _output.Close();
-        public void Kill() => _output.Close();
+        public void Kill()
+        {
+            if (!_ended) End();
+            _output.Close();
+        }
         public void Resize(int c, int r) { }
         public void Dispose() => _output.Close();
     }

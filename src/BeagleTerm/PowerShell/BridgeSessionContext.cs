@@ -747,8 +747,8 @@ public sealed class BridgeSessionContext : ISessionContext
     // --- Notification subscription ---
 
     /// <summary>
-    /// Subscribe to raw bridge notifications. Used by AI chat routing to forward
-    /// server-side ai.output/ai.exited notifications to the frontend.
+    /// Subscribe to raw bridge notifications. Used by the chat and terminal
+    /// handlers to forward the daemon's notifications to the frontend.
     /// The handler is attached to the current (or next) bridge instance.
     /// </summary>
     public void SubscribeNotifications(EventHandler<WorkspaceNotificationEventArgs> handler)

@@ -236,15 +236,17 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Null(item.HeldAt);
     }
 
-    [Fact]
-    public async Task WhatItsAgentStartsOn_GoesAlong()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatItsAgentStartsOn_GoesAlong(bool asks)
     {
         var id = await _here.AddAsync("Fix the login");
         var service = _here.Backlog.Service;
-        service.Store.Put(service.Store.Get(id)! with { Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true });
+        service.Store.Put(service.Store.Get(id)! with { Agent = "agy", Model = "gemini-helium-high", AsksPermissions = asks });
         Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
         var item = Assert.Single(_there.Items);
-        Assert.Equal(("agy", "gemini-helium-high", true), (item.Agent, item.Model, item.SkipPermissions));
+        Assert.Equal(("agy", "gemini-helium-high", asks), (item.Agent, item.Model, item.AsksPermissions));
     }
 
     /// <summary>A session server from before models takes it without a word about the model.</summary>

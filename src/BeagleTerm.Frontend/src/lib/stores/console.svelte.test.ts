@@ -28,6 +28,7 @@ vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...a
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 
 import { cliOf, consoleStore, LINK_DOWN, NO_ANSWER } from './console.svelte';
+import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '../types/desktop';
 
 const shell = (id: string, extra: Partial<DesktopProcess> = {}): DesktopProcess => ({
@@ -109,6 +110,55 @@ describe('consoleStore', () => {
   it('answers a refusal with the owner\'s text and reason', async () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'x', payload: { error: 'That machine is not in this CLI', reason: 'unknown-machine' } } });
     expect(await consoleStore.setTarget(shell('cli'), 'nope', null)).toEqual({ message: 'That machine is not in this CLI', reason: 'unknown-machine' });
+  });
+});
+
+describe("the console's own machine", () => {
+  const home = (cli: DesktopProcess) => consoleStore.machinesOf(cli)[0];
+
+  it('is failed, with the reason, once its connect failed; connecting while one is out; ready with a session', () => {
+    const cli = shell('cli', { cliRole: 'cli', connectionStatus: 'Connection failed: bridge down' });
+    restoreStatus.reportConnectFailure({ processId: 'cli', desktopId: 'd1', message: 'bridge down', retry: () => {} });
+    expect(consoleStore.statusOf(home(cli), cli)).toBe('failed');
+    expect(consoleStore.errorOf(home(cli), cli)).toBe('bridge down');
+    restoreStatus.clearConnectFailure('cli');
+    expect(consoleStore.statusOf(home(cli), cli)).toBe('connecting');
+    expect(consoleStore.errorOf(home(cli), cli)).toBeUndefined();
+    const up = { ...cli, sessionManagerId: 'sm-1' };
+    expect(consoleStore.statusOf(home(up), up)).toBe('ready');
+  });
+});
+
+describe('a machine kept under a key without its port', () => {
+  const cli = shell('cli', { cliRole: 'cli', source: { kind: 'ssh', uri: 'workspace://u@home' } });
+  const restore = () => {
+    consoleStore.applyRow('cli', { hosts: [{ hostKey: 'u@home', number: 1 }, { hostKey: 'u@box', number: 2, processId: 'm2' }], target: 'u@box', shell: 'pwsh' });
+    consoleStore.restoreShells([{ id: 'm2', sourceKind: 'ssh', sourceUri: 'workspace://u@box', name: 'box' }]);
+  };
+
+  it('is connected again when its link comes back under the key with the port', async () => {
+    const connect = pendingConnect();
+    restore();
+    connect.reject('gone');
+    await vi.waitFor(() => expect(consoleStore.statusOf(consoleStore.targetOf(cli), cli)).toBe('failed'));
+    expect(consoleStore.shellsToReconnect('u@box:22', () => false).map((s) => s.processId)).toEqual(['m2']);
+    expect(consoleStore.shellsToReconnect('u@box:2222', () => false)).toEqual([]);
+  });
+
+  it('that this window never connected asks for Retry, which connects it under its row', () => {
+    consoleStore.applyRow('cli', { hosts: [{ hostKey: 'u@home', number: 1 }, { hostKey: 'u@home:22', number: 3, processId: 'm3' }], target: 'u@home:22', shell: 'pwsh' });
+    const target = consoleStore.targetOf(cli)!;
+    expect(target.number).toBe(3);
+    expect(consoleStore.statusOf(target, cli)).toBe('failed');
+    expect(consoleStore.retry(target)).toBe(true);
+    expect(consoleStore.statusOf(target, cli)).toBe('connecting');
+    expect(createSessionManager.mock.calls[0].slice(0, 4)).toEqual(['ssh', 'workspace://u@home:22', undefined, 'm3']);
+  });
+
+  it('connects under the session key and the saved connection its row carries', () => {
+    consoleStore.restoreShells([{ id: 'm3', sourceKind: 'ssh', sourceUri: 'workspace://u@c', name: 'c', sessionKey: 'adopted', connectionProfileId: 'prof' }]);
+    expect(createSessionManager.mock.calls[0].slice(0, 4)).toEqual(['ssh', 'workspace://u@c', undefined, 'adopted']);
+    expect(JSON.stringify(createSessionManager.mock.calls[0])).toContain('prof');
   });
 });
 

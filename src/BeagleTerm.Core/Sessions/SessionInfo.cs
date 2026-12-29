@@ -12,7 +12,7 @@ public enum SessionState
 }
 
 /// <summary>
-/// Metadata for a persistent terminal session, stored in the session registry.
+/// Metadata for a terminal session, as the GUI lists it.
 /// </summary>
 public sealed record SessionInfo
 {

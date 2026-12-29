@@ -33,7 +33,7 @@ Where things live follows the tmux model and "core owns decisions":
 | host | Otherwise implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI accounts last until one refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
-| `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
+| `permissions` | Null, or `{skipped, text}` for an item of agy that is not told to ask (§5.3): whether it runs without permission questions, in words. Null too for one that started before there was such a word: it asks. `asksPermissions` is true for an item told to ask, for a move to another host. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
 | `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
@@ -59,6 +59,8 @@ says the same thing:
 - `slot` is there while a running item's agent idles: `{held, finished, idleSince, text}`. `held: false` does not count towards
   the cap: the agent is `finished` and waits for the user, or it only waits for something that uses nothing here. `text` says
   which, and why an idle agent keeps its slot (§5.2). An older window shows every `held: false` as finished.
+- `close` is there once a finished agent's terminal was looked at (§5.4): `{step, reason, text, at}`, with `step` `keptOpen`, `closing` or `closed`.
+  `stayOpenUntil` is there while somebody asked for it to stay, and `lastMessage` is what its agent said last (at most 4000 characters, redacted), also after the close.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -274,14 +276,14 @@ keeps naming the earlier one in `keptWorktrees`. Where git had made the branch b
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
-### 5.2 An agent that uses nothing here gives its slot up; its terminal stays
+### 5.2 An agent that uses nothing here gives its slot up
 
 An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
 until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
 
 **The rule** (`BacklogSlotRule`, decided by the service on every tick): an agent that is done, and stays so for
 `BacklogService.IdleGrace` (2 minutes), stops counting towards the running cap. The item stays `running` and is
-shown as **"finished, waiting for you"**. Its terminal is never closed, and it keeps its worktree or checkout: the
+shown as **"finished, waiting for you"**. Its terminal goes on until nothing needs it (§5.4), and until then it keeps its worktree or checkout: the
 user may still have a word for it, so a new item of the same project gets a worktree (§5.1). An
 item that names no folder is placed against the project's main checkout, never in such an agent's worktree.
 
@@ -390,19 +392,71 @@ says that its turn is over`.
 
 ### 5.3 agy without permission questions
 
-A source can be set to start agy with `--dangerously-skip-permissions`. It is off unless the user turns it on.
+Every item of agy, from a source or not, starts with `--dangerously-skip-permissions` in a worktree of its own (the user's
+decision of 2026-12-29; before, only a source's items did, once the user had turned it on).
 
-- **Only a window can turn it on** (`window-only`): an agent that could would free the next agents from being asked. `bctl` and
-  MCP show it and can turn it off. While it is on, only a window changes which tasks the source gives to agy (its agent and the
-  tags and agents of its rules), and an item whose task an agent rewrites is asked again.
-- **Taken back, it is taken back for all**: what the source imported before and has not started asks too.
-- Who can write the tracker's tasks decides what such an agent does. Turn it on for a tracker whose writers you trust.
 - **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
-  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client.
-- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user. The window says that
-  beside the choice.
+  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client. So does one that settles
+  a branch in that branch's own folder, which the daemon did not make for it.
+- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user, also outside it. The
+  window says that beside the choice.
+- **Whoever can write a task decides what such an agent does**: the writers of a connected tracker, and any agent that can add an
+  item, rewrite a waiting one or change a source.
+- **A source can have its agy ask** (`skipPermissions: false`, kept as `AsksPermissions`; the checkbox in the window,
+  `--ask-permissions` in `bctl`). It counts at once for what the source imported before and has not started. Anyone may turn it
+  on. Only a window ends it (`window-only`), and only a window removes such a source; one that an agent adds of the same kind in
+  that project asks too. It covers the source's items, not one an agent adds itself with the same task.
 - agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
   item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
+
+### 5.4 A finished session closes itself
+
+A terminal whose agent was finished stayed until somebody closed it, and its worktree with it. Now the daemon closes it
+(`BacklogService.CloseFinishedAsync`, once a minute) when nothing needs it any more. It looks only at an agent that is finished by §5.2:
+an open question, a running shell, a fleet run or a wake-up of its own keep it from being that, and `slot.text` says which.
+
+What keeps a finished one open is on the item (`close.reason`), and every client shows `close.text` as it is:
+
+| Reason | What it is |
+|---|---|
+| `unsolved` | it was said that its task is not solved |
+| `stay` | somebody asked for it, until a time |
+| `mail` | a message it has not read |
+| `typing`, `window` | the user has begun a line in it, or a window holds it |
+| `conversation` | its conversation is not known, so it could not be opened again |
+| `request` | an open pull request of its branch, a draft too |
+| `work` | commits of its branches that are not on main, or files nobody committed |
+| `untold` | git or GitHub gave no answer; it is asked again |
+
+- **Its work is more than its own branch.** What was committed in its folder since it began counts, by git's record of that folder (the reflog): every branch that has such a commit,
+  also one it has left again, and a commit on no branch. Nobody records who made a worktree elsewhere: work from after the agent began, that no other agent or item is known to have
+  had, keeps the session open for an hour after the agent finished. After that it is only listed with the project's branches. What is in the project's own folder is the user's; for
+  an agent that worked there itself, what it was not seen on counts for that hour too.
+- **An item that settles old branches** stays open until each that was left over at one of its starts, or is now, is on main or dropped; one that is only proposed is not.
+- **When it can't tell, it stays open**, also where the repository has no main branch. Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
+- **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to
+  the terminal in between keeps it open, and a word to stay open that comes after that step is refused. That the task was not solved can be said at any time: after that step it no longer keeps the terminal, but the task is not completed. A daemon that ends in between finds the item `closing` and counts its end as the close it was.
+- **What stays.** The item is `finished` without an exit code, since the program was ended from outside, and its task is done. It keeps its last message, its
+  conversation, its agent and the folder it ran in. The conversation itself stays on disk. The worktree is cleaned up as after any end (§5.1).
+- **To keep one open:** `backlog.stayOpen {id, minutes}` (`bctl backlog stay-open`, `backlog_stay_open`), at most 1440 minutes. It ends with its time or
+  with the agent's next turn; 0 takes it back.
+- **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs, each time a minute later than the last: a git that gave no answer says
+  nothing of the worktree.
+- The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
+
+### 5.5 Claude's trust in its worktree
+
+Claude Code asks whether it may trust a repository it has not seen, and has no option to say so for one session. Its documentation
+names the record: `projects["<path>"].hasTrustDialogAccepted` in `.claude.json`, of the account it starts on.
+
+- Before Claude starts in a worktree the daemon made for the item, the daemon sets that one value for that one folder
+  (`ClaudeWorktreeTrust`). The repository's main checkout is not trusted by it, and is asked about as before (tried with 2.1.358).
+- Running sessions write the same file. The daemon takes Claude's own lock (`.claude.json.lock`), reads the file under it and
+  replaces it whole. A file it does not understand, or whose lock stays held for 15 seconds, is left as it is: Claude asks.
+- **A question can remain.** Where the repository's own Claude settings allow tools or add folders beforehand, Claude wants the
+  main checkout trusted, whatever the worktree's record says. Only the user gives that. A project's `.mcp.json` servers are asked
+  about too, as in any folder.
+- Claude's permission questions are its own setting's, in a worktree as elsewhere.
 
 ## 6. Pause
 
@@ -439,7 +493,8 @@ The backlog adds no second channel.
 - The row then shows what is asked, from `why`, and its button reads "Open its terminal". The button
   shows the terminal wherever it is: a terminal no desktop shows goes on the desktop in front.
 - The Inbox lists a waiting terminal that no desktop shows, so a backlog agent stopped at a start-up
-  question ("trust this folder") is raised there as well. The backlog never answers it.
+  question ("trust this folder") is raised there as well. The backlog never answers one; it only spares an agent the question
+  about the worktree made for it (§5.3, §5.5).
 
 ## 8. Source adapters: integrations (phase 2: the interface and worktrack built)
 

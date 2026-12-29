@@ -13,7 +13,7 @@ const scratch = join(here, '../../../test-results'); // ignored by git; never th
 // Starts the script with a home where a file stands in the place of the lock's folder: it cannot take the machine's E2E
 // lock there, so a run that gets past its settings ends at the lock instead of building and starting servers. Only that
 // folder is blocked: pwsh itself needs a `.local` it can write to, and ends with 70 without one.
-function start(t, { workers = '', anyTier = '1', specs = '', args = ['tests/dock.spec.ts'] } = {}) {
+function start(t, { workers = '', anyTier = '1', specs = '', instance = '', args = ['tests/dock.spec.ts'] } = {}) {
   mkdirSync(scratch, { recursive: true });
   const home = mkdtempSync(join(scratch, 'e2e-linux-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -21,7 +21,7 @@ function start(t, { workers = '', anyTier = '1', specs = '', args = ['tests/dock
   writeFileSync(join(home, '.local/state/beagle-e2e'), '');
   // Any tier, unless a test says otherwise: a spec left out on Linux would end the script before it looks at its settings.
   const env = { ...process.env, HOME: home, BEAGLE_E2E_ANY_TIER: anyTier, BEAGLE_E2E_SPECS: specs,
-    BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_WORKERS: workers };
+    BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_WORKERS: workers, BEAGLE_E2E_INSTANCE: instance };
   const r = spawnSync('pwsh', ['-NoProfile', '-File', script, ...args], { encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(r.error, undefined);
   assert.notEqual(r.status, 70, `pwsh did not start: ${r.stdout}${r.stderr}`);
@@ -42,6 +42,19 @@ test('one worker, said or not, goes on to the lock', (t) => {
     const r = start(t, { workers });
     assert.match(r.out, /another E2E stack still holds this machine/);
     assert.doesNotMatch(r.out, /does not work on Linux/);
+  }
+});
+
+// The same names as BeagleTermPaths.IsTestInstance: only on those does the reset between two tests end every terminal.
+test('a name that is no test instance is refused before anything starts, with the reason', (t) => {
+  for (const instance of ['e2e-batch', 'default', 'e2e-w', 'e2e-w1x', 'E2E']) {
+    const r = start(t, { instance });
+    assert.equal(r.exit, 2, r.out);
+    assert.match(r.out, new RegExp(`BEAGLE_E2E_INSTANCE='${instance}' is no test instance`));
+    assert.doesNotMatch(r.out, /another E2E stack/);
+  }
+  for (const instance of ['', 'e2e', 'ci', 'e2e-w90']) {
+    assert.match(start(t, { instance }).out, /another E2E stack still holds this machine/, instance);
   }
 });
 
@@ -112,26 +125,26 @@ const plain = 'smoke.spec.ts';
 const withFixtures = linux.find(needsFixtures);
 
 test('a run that did not get the machine is in the journal, as one that judged nothing', (t) => {
-  const r = startWithTaken(t, ['linux-stack-e2e-test'], [plain], 'e2e-test');
+  const r = startWithTaken(t, ['linux-stack-e2e-w91'], [plain], 'e2e-w91');
   assert.equal(r.exit, 2, r.out);
   assert.equal(r.run.notJudged, true);
   assert.equal(r.run.exit, 2);
-  assert.match(r.run.reason, /still holds this machine after 0 min \(the owner of linux-stack-e2e-test\)/);
+  assert.match(r.run.reason, /still holds this machine after 0 min \(the owner of linux-stack-e2e-w91\)/);
 });
 
 test('a run with an instance of its own does not wait for another one\'s, nor for the fixtures it does not need', (t) => {
-  const r = startWithTaken(t, ['linux-stack', 'linux-fixtures'], [plain], 'e2e-test');
+  const r = startWithTaken(t, ['linux-stack', 'linux-fixtures'], [plain], 'e2e-w91');
   assert.match(r.run.reason, /pnpm install in \S+ failed \(exit 9\)/, r.out);
   assert.equal(r.run.notJudged, false);
 });
 
 test('while another run has the fixtures, only the specs that need them are left out, by name', (t) => {
-  const r = startWithTaken(t, ['linux-fixtures'], [plain, withFixtures], 'e2e-test');
+  const r = startWithTaken(t, ['linux-fixtures'], [plain, withFixtures], 'e2e-w91');
   assert.match(r.out, /another E2E run with the Docker fixtures still holds this machine/);
   assert.match(r.run.reason, /pnpm install/, r.out);
   assert.deepEqual(r.run.notRun, [withFixtures]);
 
-  const alone = startWithTaken(t, ['linux-fixtures'], [withFixtures], 'e2e-test');
+  const alone = startWithTaken(t, ['linux-fixtures'], [withFixtures], 'e2e-w91');
   assert.equal(alone.exit, 2, alone.out);
   assert.equal(alone.run.notJudged, true);
   assert.match(alone.run.reason, new RegExp(`the owner of linux-fixtures\\); not run: ${withFixtures}`));

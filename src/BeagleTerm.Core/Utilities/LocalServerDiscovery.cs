@@ -444,8 +444,8 @@ public static class LocalServerDiscovery
     /// <b>Why the RPC comes first.</b> This used to be <c>Process.Kill(entireProcessTree)</c> and
     /// nothing else. The daemon's <c>SaveState</c> runs on SIGTERM/SIGINT and on its own dispose —
     /// paths a kill goes nowhere near — and on Windows, where the local daemon mostly runs, there
-    /// is no SIGTERM to send in the first place. So every <c>--stop-local</c> destroyed the
-    /// session registry of whatever it hit, and any GUI still attached learned about it only as a
+    /// is no SIGTERM to send in the first place. So every <c>--stop-local</c> lost what
+    /// the daemon it hit had not written yet, and any GUI still attached learned about it only as a
     /// dead socket. The RPC saves state, tells the attached clients which instance is going, and
     /// exits through the normal teardown.
     /// </para>

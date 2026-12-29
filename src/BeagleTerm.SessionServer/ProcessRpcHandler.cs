@@ -1463,10 +1463,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                var (wakeUps, asked) = background is { } account ? StopAccountOf(account) : (null, null);
+                var (wakeUps, asked, said) = background is { } account ? StopAccountOf(account) : (null, null, null);
                 var at = ActivityClock.GetUtcNow().UtcDateTime;
-                if (turnTasks is null) managed.ReportLifecycle(state, lifecycle, evidence, at, fired, wakeUps, asked);
-                else managed.ReportTurnEnd(state, lifecycle, evidence, at, fired, turnTasks, claudeHook ? ClaudeHookScope.Agent : null, wakeUps, asked);
+                if (turnTasks is null) managed.ReportLifecycle(state, lifecycle, evidence, at, fired, wakeUps, asked, said);
+                else managed.ReportTurnEnd(state, lifecycle, evidence, at, fired, turnTasks, claudeHook ? ClaudeHookScope.Agent : null, wakeUps, asked, said);
             }
             else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();

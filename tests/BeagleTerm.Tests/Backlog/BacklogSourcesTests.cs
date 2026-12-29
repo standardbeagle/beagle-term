@@ -1336,7 +1336,7 @@ public sealed class BacklogSourcesTests : IDisposable
     {
         var (service, sources) = NewBacklog();
         var board = new Dictionary<string, string> { ["board"] = "main" };
-        Assert.Null(sources.Add("fake", "web", "WEB", board, new(Model: "opus", Effort: "high", Rules: HeliumThenNeon, SkipPermissions: true)).Reason);
+        Assert.Null(sources.Add("fake", "web", "WEB", board, new(Model: "opus", Effort: "high", Rules: HeliumThenNeon)).Reason);
         foreach (var reference in new[] { "T-1", "T-2", "T-3", "T-4" }) _fake.Ready.Add((reference, reference, "normal"));
         _fake.Tags["T-1"] = ["neon", "helium"];
         _fake.Tags["T-2"] = ["ui", "neon"];
@@ -1344,7 +1344,7 @@ public sealed class BacklogSourcesTests : IDisposable
 
         await sources.PullAsync(CancellationToken.None);
 
-        (string, string?, string?, bool) Start(string reference) => Only(service, reference) is var i ? (i.Agent, i.Model, i.Effort, i.SkipPermissions) : default;
+        (string, string?, string?, bool) Start(string reference) => Only(service, reference) is var i ? (i.Agent, i.Model, i.Effort, service.MaySkipPermissions(i)) : default;
         Assert.Equal(("agy", "gemini-helium-high", null, true), Start("T-1"));
         Assert.Equal(("agy", "gemini-4-neon-high", null, true), Start("T-2"));
         Assert.Equal(("claude", "opus", "high", false), Start("T-3"));
@@ -1372,25 +1372,28 @@ public sealed class BacklogSourcesTests : IDisposable
     }
 
     [Fact]
-    public async Task TheLeaveToSkipPermissions_IsWidenedByTheUserOnly_AndTakenBackForWhatIsImportedToo()
+    public async Task ThatAgyAsks_IsEndedByTheUserOnly_AndCountsForWhatIsImportedToo()
     {
         var (service, sources) = NewBacklog();
-        var src = sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "main" }, new(Rules: HeliumThenNeon, SkipPermissions: true)).Source!;
+        var src = sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "main" }, new(Rules: HeliumThenNeon), byUser: false).Source!;
         _fake.Ready.Add(("T-1", "first", "normal"));
         _fake.Tags["T-1"] = ["neon"];
         await sources.PullAsync(CancellationToken.None);
         Assert.True(service.MaySkipPermissions(Only(service, "T-1")));
 
         string? Change(Func<SourceStart, SourceStart> to, bool byUser = false) => sources.Update(src.Id, to, byUser).Reason;
-        Assert.Equal("window-only", Change(now => now with { Agent = "agy" }));
-        Assert.Equal("window-only", Change(now => now with { Rules = [.. HeliumThenNeon, new("bug", "agy")] }));
-        Assert.Null(Change(now => now with { Rules = [HeliumThenNeon[0] with { Model = "gemini-helium-low" }, HeliumThenNeon[1]] }));
-        Assert.Null(Change(now => now with { Agent = "agy" }, byUser: true));
-        // With the leave given back, anyone may.
-        Assert.Null(Change(now => now with { Rules = [], SkipPermissions = false }));
-
-        Assert.True(Only(service, "T-1").SkipPermissions);
+        Assert.Null(Change(now => now with { AsksPermissions = true }));
         Assert.False(service.MaySkipPermissions(Only(service, "T-1")));
+        Assert.Null(Change(now => now with { Agent = "agy" }));
+
+        Assert.Equal("window-only", Change(now => now with { AsksPermissions = false }));
+        // Nor by a second source of the tracker, or by the same one added again.
+        Assert.True(sources.Add("fake", "web", "WEB", new Dictionary<string, string> { ["board"] = "other" }, new("agy"), byUser: false).Source!.AsksPermissions);
+        Assert.Equal("window-only", sources.Remove(src.Id, byUser: false).Reason);
+        Assert.False(service.MaySkipPermissions(Only(service, "T-1")));
+
+        Assert.Null(Change(now => now with { AsksPermissions = false }, byUser: true));
+        Assert.True(service.MaySkipPermissions(Only(service, "T-1")));
     }
 
     [Theory]

@@ -106,7 +106,7 @@ public class AgentSessionJournalTests
     }
 
     [Fact]
-    public async Task Reattaching_ReplaysWhatArrivedWhileDetached_InOrder()
+    public void Reattaching_ReplaysWhatArrivedWhileDetached_InOrder()
     {
         var journal = JournalWithSession("s1", "client-a", out _);
         journal.DetachClient("client-a");
@@ -117,14 +117,14 @@ public class AgentSessionJournalTests
         var entry = journal.Attach("s1", "client-b");
         Assert.NotNull(entry);
 
-        var replayed = await DrainReplayAsync(entry!, "client-b");
+        var replayed = DrainReplay(entry!);
 
         Assert.Equal(["first", "second", "third"], replayed);
         Assert.Equal("client-b", journal.OwnerOf("s1"));
     }
 
     [Fact]
-    public async Task DuringAReplay_LiveNotificationsAreHeldSoTheyCannotOvertakeTheBacklog()
+    public void DuringAReplay_LiveNotificationsAreHeldSoTheyCannotOvertakeTheBacklog()
     {
         var journal = JournalWithSession("s1", "client-a", out _);
         journal.DetachClient("client-a");
@@ -135,7 +135,7 @@ public class AgentSessionJournalTests
         // Raised mid-replay: it must be queued behind "old", not sent past it.
         Assert.Null(journal.RecordAndResolveOwner("s1", "new"));
 
-        var replayed = await DrainReplayAsync(entry, "client-b");
+        var replayed = DrainReplay(entry);
         Assert.Equal(["old", "new"], replayed);
 
         // Replay window closed: live sends resume.
@@ -204,23 +204,6 @@ public class AgentSessionJournalTests
         journal.DetachClient("client-a");
 
         Assert.Equal(0, journal.PruneExited(DateTime.UtcNow.AddYears(1)));
-        Assert.Single(journal.List());
-    }
-
-    [Fact]
-    public async Task ReplayStopsWhenTheAttachingClientsTransportIsDead()
-    {
-        var journal = JournalWithSession("s1", "client-a", out _);
-        journal.DetachClient("client-a");
-        journal.RecordAndResolveOwner("s1", "buffered");
-
-        var client = MemoryClient();
-        await client.DisposeAsync(); // faulted transport
-
-        var entry = journal.Attach("s1", client.Id)!;
-        await AgentSessionAttach.ReplayAsync(entry, client, CancellationToken.None);
-
-        // The session survives a failed replay — it is still there for the next attempt.
         Assert.Single(journal.List());
     }
 
@@ -362,17 +345,17 @@ public class AgentSessionJournalTests
         try { await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) { }
     }
 
-    /// <summary>Drains a replay the way <see cref="AgentSessionAttach"/> does, capturing it.</summary>
-    private static Task<List<string>> DrainReplayAsync(AgentSessionEntry entry, string clientId)
+    /// <summary>Drains the entry's open replay window and closes it, as <see cref="AgentSurface"/> does.</summary>
+    private static List<string> DrainReplay(AgentSessionEntry entry)
     {
         var all = new List<string>();
+        var window = entry.LastAttach;
         long cursor = 0;
-        while (true)
+        do
         {
-            var batch = entry.TakeReplayBatch(clientId, ref cursor);
-            if (batch.Count == 0) break;
-            all.AddRange(batch);
+            while (entry.TakeReplayBatch(window, ref cursor) is { Count: > 0 } batch) all.AddRange(batch);
         }
-        return Task.FromResult(all);
+        while (!entry.TryEndReplay(window, cursor));
+        return all;
     }
 }

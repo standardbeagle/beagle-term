@@ -194,6 +194,11 @@ What a **backlog item** will change, needs and waits for, written before it may 
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.
 
+**Close (of a backlog item)**
+The end the daemon gives a finished **agent**'s terminal once nothing needs it. Until then the item says what keeps it open.
+- States: `keptOpen`, `closing`, `closed`.
+- Avoid: kill, reap, expire.
+
 ## Runs and long-lived programs
 
 **Operation**

@@ -222,10 +222,6 @@ internal sealed class UnheardAnswers
         foreach (var id in ids) Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND id = $v", id, owner);
     });
 
-    /// <summary>Removes every act queued for one surface id of <paramref name="owner"/>.</summary>
-    internal bool RemoveSurface(string owner, string surfaceId) => Delete(owner, (db, tx) =>
-        Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND surface = $v", surfaceId, owner));
-
     /// <summary>Removes everything kept for <paramref name="owner"/>.</summary>
     internal bool RemoveOwner(string owner) => Delete(owner, (db, tx) =>
         Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $v", owner));

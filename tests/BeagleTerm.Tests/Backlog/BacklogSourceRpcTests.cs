@@ -121,9 +121,11 @@ public sealed class BacklogSourceRpcTests : IDisposable
         Assert.Equal(("agy", false, false, 0),
             (source.GetProperty("agent").GetString(), source.TryGetProperty("model", out _), source.TryGetProperty("effort", out _), source.GetProperty("rules").GetArrayLength()));
 
-        Assert.Equal("window-only", Reason(await CallAsync(peer, "backlog.updateSource", new { id, skipPermissions = true })));
-        Assert.True((await Update(NewPeer(), new { id, skipPermissions = true, window = true })).GetProperty("skipPermissions").GetBoolean());
+        Assert.True(source.GetProperty("skipPermissions").GetBoolean());
         Assert.False((await Update(peer, new { id, skipPermissions = false })).GetProperty("skipPermissions").GetBoolean());
+        Assert.Equal("window-only", Reason(await CallAsync(peer, "backlog.updateSource", new { id, skipPermissions = true })));
+        Assert.Equal("window-only", Reason(await CallAsync(peer, "backlog.removeSource", new { id })));
+        Assert.True((await Update(NewPeer(), new { id, skipPermissions = true, window = true })).GetProperty("skipPermissions").GetBoolean());
 
         Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.updateSource", new { id = "src_nope" })));
         Assert.Equal("bad-model", Reason(await CallAsync(peer, "backlog.updateSource", new { id, model = "opus" })));

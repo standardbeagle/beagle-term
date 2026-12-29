@@ -19,10 +19,10 @@ internal sealed record BacklogSourceConfig
     /// <summary>What the item's tags in its source say instead, in order: the first rule whose tag it carries.</summary>
     public IReadOnlyList<BacklogTagRule> Rules { get; init; } = [];
     /// <summary>
-    /// The user lets agy run without permission questions for this source's items (<see cref="BacklogItem.SkipPermissions"/>).
-    /// Only the user's window turns it on.
+    /// agy asks for permission in this source's items, also those imported before (<see cref="BacklogItem.AsksPermissions"/>). Anyone
+    /// may turn it on, and only the user's window off again.
     /// </summary>
-    public bool SkipPermissions { get; init; }
+    public bool AsksPermissions { get; init; }
     public DateTime CreatedAt { get; init; }
     /// <summary>
     /// Refs of imports that left the backlog unfinished: a later pull does not bring them back. Bounded
@@ -43,15 +43,10 @@ internal sealed record BacklogTagRule(string Tag, string Agent, string? Model = 
 
 /// <summary>What a source's items start, as it is asked for: null for the agent, model and effort is the default.</summary>
 internal sealed record SourceStart(string? Agent = null, string? Model = null, string? Effort = null,
-    IReadOnlyList<BacklogTagRule>? Rules = null, bool SkipPermissions = false)
+    IReadOnlyList<BacklogTagRule>? Rules = null, bool AsksPermissions = false)
 {
     internal const int MaxRules = 20;
     internal const int MaxTagChars = 64;
-
-    /// <summary>Whether every task goes to the same agent as by <paramref name="other"/>, whatever the model.</summary>
-    public bool StartsTheSameAgentsAs(SourceStart other) =>
-        (Agent ?? BacklogAgents.Claude) == (other.Agent ?? BacklogAgents.Claude)
-        && (Rules ?? []).Select(r => (r.Tag, r.Agent)).SequenceEqual((other.Rules ?? []).Select(r => (r.Tag, r.Agent)));
 
     /// <summary>Why it can't be kept like this, or null.</summary>
     public (string Reason, string Message)? Problem()

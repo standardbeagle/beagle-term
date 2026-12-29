@@ -20,7 +20,8 @@ internal enum BranchStanding
 
 /// <summary>The request for a branch as the host of the repository tells it.</summary>
 /// <param name="State"><c>open</c>, <c>merged</c> or <c>closed</c>.</param>
-internal sealed record BranchRequest(int Number, string State, string? Url, DateTime? UpdatedAt);
+/// <param name="Draft">It is open, and its author does not offer it for merging yet.</param>
+internal sealed record BranchRequest(int Number, string State, string? Url, DateTime? UpdatedAt, bool Draft = false);
 
 /// <summary>What git says of one branch, or of a worktree without one. Null in a number: that could not be told.</summary>
 /// <param name="Name">The branch, without <c>refs/heads/</c>; of a worktree on no branch: the commit it stands on.</param>
@@ -36,9 +37,17 @@ internal sealed record BranchFacts(string Name, string Tip, bool Local, string? 
     public bool Detached { get; init; }
 }
 
+/// <summary>The terminal of an agent that was seen on a branch, and when.</summary>
+internal sealed record BranchSighting(string ProcessId, DateTime At);
+
 /// <summary>A branch, where its work stands, and what that was judged by.</summary>
 /// <param name="Agent">Who was last seen on it, while or after its terminal ran; null: nobody BeagleTerm knows.</param>
-internal sealed record BranchWork(BranchFacts Facts, BranchRequest? Request, bool RequestTold, string? Agent, BranchStanding Standing);
+internal sealed record BranchWork(BranchFacts Facts, BranchRequest? Request, bool RequestTold, string? Agent, BranchStanding Standing)
+{
+    public BranchSighting? Seen { get; init; }
+    /// <summary>Somebody has its folder open: a terminal or a chat.</summary>
+    public bool InUse { get; init; }
+}
 
 /// <summary>The one rule for where a branch stands. Pure.</summary>
 internal static class BranchRule
