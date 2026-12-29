@@ -380,7 +380,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
-            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip));
+            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
+            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId));
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);

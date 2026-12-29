@@ -139,6 +139,53 @@ public sealed class BacklogReadyRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task A_question_of_the_planner_gives_way_to_a_plan_of_whoever_added_the_item_and_of_nobody_else()
+    {
+        var (adder, other) = ("p-" + Guid.NewGuid(), "p-" + Guid.NewGuid());
+        var (its, others) = (ProcessTokens.Issue(adder), ProcessTokens.Issue(other));
+        try
+        {
+            async Task<string> Asked(string? token, bool window = false, string by = "sonnet")
+            {
+                var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", callerToken = token }, window)).GetProperty("id").GetString()!;
+                var plan = new WorkPlan { Revision = 0, Summary = "s", Touches = ["src"], Questions = ["Paste the file?"], CheckedCommit = Commit, CheckedAt = DateTime.UnixEpoch, WrittenBy = by, WrittenAt = DateTime.UnixEpoch };
+                Assert.Equal(BacklogService.Outcome.Done, _service.SetPlan(id, plan, 0).Outcome);
+                return id;
+            }
+            async Task<string?> Send(string id, string? token, int revision = 1) =>
+                Reason(await CallAsync("backlog.setPlan", new { id, revision, plan = Plan("src/" + id), callerToken = token }));
+
+            var id = await Asked(its);
+            Assert.Equal("question", await Send(id, others));
+            Assert.Equal("question", await Send(id, null));
+            Assert.Null(await Send(id, its));
+            Assert.Empty(_service.Store.Get(id)!.Plan!.Questions);
+
+            // Added by a program outside a terminal, as by a source.
+            id = await Asked(null);
+            Assert.Equal("question", await Send(id, its));
+            Assert.Null(await Send(id, null));
+
+            // The user's own item, and a question somebody sent on purpose.
+            id = await Asked(null, window: true);
+            Assert.Equal("question", await Send(id, its));
+            Assert.Equal("question", await Send(id, null));
+            Assert.Equal("question", await Send(await Asked(its, by: WorkPlan.Client), its));
+
+            // What the user has answered is not taken from them.
+            _service.PlanWriter = new SlowWriter(new TaskCompletionSource<PlanAnswer>());
+            id = await Asked(its);
+            await CallAsync("backlog.answerPlan", new { id, revision = 1, answers = new[] { new { question = "Paste the file?", answer = "No" } } }, window: true);
+            Assert.Equal("question", await Send(id, its, revision: 2));
+        }
+        finally
+        {
+            ProcessTokens.Revoke(adder);
+            ProcessTokens.Revoke(other);
+        }
+    }
+
+    [Fact]
     public async Task An_item_that_moves_here_is_added_put_back_and_leaves_only_while_it_is_held()
     {
         var added = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", held = true }));

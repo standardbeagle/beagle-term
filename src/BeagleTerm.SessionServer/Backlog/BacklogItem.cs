@@ -101,6 +101,12 @@ internal sealed record BacklogItem
     /// <summary>A re-queued failed start is not tried again before this.</summary>
     public DateTime? NotBefore { get; init; }
     public DateTime CreatedAt { get; init; }
+    /// <summary>
+    /// Who added it, as proven (<see cref="CallerIdentity"/>): a terminal's process, or <see cref="ByWindow"/>. Null: a program that is no
+    /// terminal, a source, or an older build.
+    /// </summary>
+    public string? AddedBy { get; init; }
+    internal const string ByWindow = "window";
     public DateTime? StartedAt { get; init; }
     public DateTime? EndedAt { get; init; }
     /// <summary>Its start failed without an answer, so an agent may be at work for it that nothing here can name. Until it is queued again.</summary>
@@ -137,6 +143,12 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool PlanAnswered => Plan is { Questions.Count: > 0 } plan
         && plan.Questions.All(q => PlanAnswers?.Any(a => a.Question == q && a.ToPlan == plan.Revision) == true);
+    /// <summary>
+    /// Whether <paramref name="caller"/> may send a plan over this one's open question: the planner asked it and the user has answered none of it, and
+    /// the caller added the item. A question that somebody sent on purpose is the user's alone.
+    /// </summary>
+    public bool MayReplaceQuestion(Caller caller) => Plan is { IsFromPlanner: true } plan && PlanAnswers?.Any(a => a.ToPlan == plan.Revision) != true
+        && !caller.IsWindow && caller.ProcessId == AddedBy;
     /// <summary>Counts every change of the task, its plan or the answers to it: whoever writes a plan names the one it began from.</summary>
     public int PlanRevision { get; init; }
     public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }

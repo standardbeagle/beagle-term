@@ -127,12 +127,13 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var commit = told.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
-        var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, "client");
+        var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, WorkPlan.Client);
         client.TryDeclareWindow(request);
         if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
         // Another plan would take the question away before the user has seen it. Once answered, an agent may go on where the
-        // host has no planner of its own; where it has, the answer went to that one.
-        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))
+        // host has no planner of its own; where it has, the answer went to that one. What the planner asked, whoever added the item may know.
+        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null)
+            && !asks.MayReplaceQuestion(CallerIdentity.Of(client, request)))
             await RefuseAsync(client, request, Service.WaitsForPlan(asks) ? "The user has answered, and this host writes the next plan itself"
                 : "Its plan has a question for the user, who answers it in the window", "question", ct);
         else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
