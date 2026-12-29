@@ -32,7 +32,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
 import { pinnedHosts, type KnownConnection } from './pinned-hosts.svelte';
 import { desktopIsBack, isGone, onDesktopEdit } from './desktop-edits';
-import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
+import { connectionKeyFromUri, learnedConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import { parseSshKey } from '$lib/utils/host-name';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
@@ -162,13 +162,42 @@ export function toHostDesktop(record: any): HostDesktop {
   };
 }
 
+/** The key a listing stands under: the backend's for its URI once it has said one, else the key it was made with. */
+function listingKey(key: string, uri: string | undefined): string {
+  return (uri && learnedConnectionKey(uri)) || key;
+}
+
 /**
- * A listing made before the host had said its connection key: it stands under the address the user typed
- * (`u@h`), and the same connection is now known under another key (`u@h:2232`). Both would show the same desktops.
+ * The listings, one per daemon. A host is listed before it has said its connection key, under the address the
+ * user typed (`u@h`); once the key is known (`u@h:2232`) that listing stands under it, joined with one made there.
  */
-function listedUnderNewKey(l: HostListing, connected: ReadonlySet<string>): boolean {
-  const key = connectionKeyFromUri(l.uri);
-  return key !== undefined && key !== l.key && connected.has(key);
+function byLearnedKey(made: Record<string, HostListing>): Record<string, HostListing> {
+  const all = Object.values(made);
+  if (all.every((l) => listingKey(l.key, l.uri) === l.key)) return made;
+  const out: Record<string, HostListing> = {};
+  for (const l of all) if (listingKey(l.key, l.uri) === l.key) out[l.key] = l;
+  for (const l of all) {
+    const key = listingKey(l.key, l.uri);
+    if (key === l.key) continue;
+    const there = out[key];
+    out[key] = there ? joined(there, l) : { ...l, key };
+  }
+  return out;
+}
+
+/** Two listings of one daemon: the desktops of the later good one, and what is under way on either. */
+function joined(there: HostListing, l: HostListing): HostListing {
+  const latest = (l.asOf ?? -1) > (there.asOf ?? -1) ? l : there;
+  return {
+    ...there,
+    label: there.label ?? l.label,
+    status: latest.status,
+    desktops: latest.desktops,
+    asOf: latest.asOf,
+    stale: there.stale && l.stale,
+    attaching: there.attaching ?? l.attaching,
+    attachError: there.attachError ?? l.attachError
+  };
 }
 
 /**
@@ -190,7 +219,7 @@ function liveHostsWith(listed: Iterable<HostListing>): ConnectedHost[] {
   }
   // Reconnected with no tab on it: its listing is current, not "last seen".
   for (const l of listed) {
-    if (have.has(l.key) || l.stale || listedUnderNewKey(l, have) || connectionStore.getConnectionState(l.key)?.state !== 'connected') continue;
+    if (have.has(l.key) || l.stale || connectionStore.getConnectionState(l.key)?.state !== 'connected') continue;
     hosts.push({ key: l.key, uri: l.uri, label: l.label });
   }
   return hosts.sort((a, b) => a.key.localeCompare(b.key));
@@ -223,7 +252,9 @@ export function knownConnections(
 pinnedHosts.connections(() => knownConnections(sessionManagerStore.sessionManagers.values(), connectionStore.connectionStates));
 
 function createHostDesktopsStore() {
-  let listings = $state<Record<string, HostListing>>({});
+  let made = $state<Record<string, HostListing>>({});
+  // Read through the learned keys, so no moment shows a host under both.
+  const listings = $derived(byLearnedKey(made));
   const liveHosts = () => liveHostsWith(Object.values(listings));
 
   function patch(key: string, change: Partial<HostListing>) {
@@ -231,7 +262,7 @@ function createHostDesktopsStore() {
       key, uri: change.uri ?? key, label: null, status: 'loading', desktops: [], attaching: null, attachError: null,
       stale: false, asOf: null
     };
-    listings = { ...listings, [key]: { ...prev, ...change } };
+    made = { ...listings, [key]: { ...prev, ...change } };
     flushSync();
   }
 
@@ -247,6 +278,7 @@ function createHostDesktopsStore() {
    * Connect, which a listing already under way (the window's own, refused by a disconnected host) must not stand in for.
    */
   function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }, byUser = false): Promise<void> {
+    key = listingKey(key, host?.uri);
     const running = inFlight.get(key);
     if (running && !byUser) return running;
     const p: Promise<void> = doRefresh(key, host, byUser, () => inFlight.get(key) === p).finally(() => {
@@ -269,6 +301,8 @@ function createHostDesktopsStore() {
       errorTypes: ['desktop:list:error']
     });
     if (!wanted()) return;
+    // The host may have said its key while it was asked.
+    key = listingKey(key, uri);
     // The backend could not even answer: same as an unreachable host. Keep what was listed.
     const status = outcome.ok ? outcome.value.status : 'unreachable';
     if (!outcome.ok || status !== 'ok') {
@@ -295,7 +329,7 @@ function createHostDesktopsStore() {
       touched ||= !same;
     }
     if (!touched) return;
-    listings = next;
+    made = next;
     flushSync();
   }
 
@@ -363,11 +397,10 @@ function createHostDesktopsStore() {
     }
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
-      if (listedUnderNewKey(l, connected)) continue;
       if (connected.has(key)) next[key] = l;
       else if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
     }
-    listings = next;
+    made = next;
     flushSync();
     await Promise.all(hosts.map((h) => refresh(h.key, h)));
   }
@@ -378,8 +411,9 @@ function createHostDesktopsStore() {
    * daemon is the normal case, and live sessions follow the ordinary takeover rules.
    */
   async function attach(key: string, id: string): Promise<boolean> {
-    const entry = listings[key]?.desktops.find((d) => d.id === id);
-    if (!entry || listings[key]?.attaching || listings[key]?.stale) return false;
+    const listing = listings[key];
+    const entry = listing?.desktops.find((d) => d.id === id);
+    if (!entry || listing.attaching || listing.stale) return false;
     patch(key, { attaching: id, attachError: null });
     let failure: string | null = null;
     try {
@@ -399,6 +433,8 @@ function createHostDesktopsStore() {
       desktopStore.attachOwnedDesktop(id, records);
       return true;
     } finally {
+      // The host may have said its key meanwhile.
+      key = listingKey(key, listing.uri);
       patch(key, { attaching: null, attachError: failure ? { id, message: failure } : null });
       // The host may have gone while it was reattached: its listing then stays the last one it gave, and it is not asked.
       if (!listings[key]?.stale) void refresh(key);
@@ -438,7 +474,7 @@ function createHostDesktopsStore() {
     attach,
     createOn,
     reset() {
-      listings = {};
+      made = {};
       inFlight.clear();
       askedByUser.clear();
       for (const t of relists.values()) clearTimeout(t);
