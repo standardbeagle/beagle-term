@@ -130,15 +130,6 @@ public sealed partial class GitStatusService : GitServiceBase
     }
 
     /// <summary>
-    /// Stages all changes.
-    /// </summary>
-    public async Task<GitCommandResult> StageAll(
-        string dir, CancellationToken ct = default)
-    {
-        return await RunGitAsync(["add", "-A"], dir, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Stages a specific hunk using git apply --cached.
     /// </summary>
     public Task<GitCommandResult> StageHunk(
