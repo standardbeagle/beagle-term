@@ -94,6 +94,16 @@ public class PtyScreenTailTests
     }
 
     [Fact]
+    public void Tail_JoinsWrappedRows_WhenAsked_AndOnlyThose()
+    {
+        // 20 columns: the address breaks inside a word, "two words" at a space on the edge, and "next" is a line of its own.
+        var screen = ScreenWith("https://example.com/a/long/path\r\nnineteen characters two\r\nnext\r\n", cols: 20, rows: 8);
+
+        Assert.Equal("https://example.com/\na/long/path\nnineteen characters\ntwo\nnext", screen.TryTailText(10, 1000));
+        Assert.Equal("https://example.com/a/long/path\nnineteen characters two\nnext", screen.TryTailText(10, 1000, joinWrapped: true));
+    }
+
+    [Fact]
     public void Viewport_IsTheVisibleRowsAtTheScreensOwnGeometry()
     {
         var screen = ScreenWith("one\r\ntwo", cols: 30, rows: 6);

@@ -762,11 +762,6 @@
     });
   }
 
-  // --- Insert a command from an agent chat (OverlayStack backgrounds the originating chat) ---
-  function handleInsertCommand(command: string) {
-    desktopStore.setInput(command);
-  }
-
   // --- Process foreground switching ---
   function handleProcessForeground(processId: string) {
     const desktopId = desktopStore.activeDesktopId;
@@ -1301,7 +1296,6 @@
                 desktopId={desktop.id}
                 onSelectConnection={handleSelectConnection}
                 onRunCommand={handleRunCommand}
-                onInsertCommand={handleInsertCommand}
               />
               {#snippet failed(error: unknown, reset)}
                 <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />

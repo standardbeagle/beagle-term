@@ -30,8 +30,13 @@ export interface ChatPaneControls {
    * it runs on — or null. Relative paths in its replies are resolved against it.
    */
   readonly cwd: string | null;
-  /** Open a file (absolute on the agent's host) in the viewer, whose Edit button switches to the editor. */
-  openPath(path: string): void;
+  /** The session manager of the agent's host, or null: a link in its output is that host's address. */
+  readonly sessionManagerId: string | null;
+  /**
+   * Open a file (absolute on the agent's host): in the viewer, whose Edit button switches to the editor; in a panel
+   * beside the chat; its folder in such a panel; or in the editor, at `line`.
+   */
+  openPath(path: string, where?: 'viewer' | 'panel' | 'folder' | 'editor', at?: { line?: number; column?: number }): void;
   /**
    * Open a shell on the agent's host, split beside the chat: in `cwd` when given (a directory on that host the daemon
    * named — the chat's place), else in {@link cwd}.

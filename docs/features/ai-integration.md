@@ -163,6 +163,18 @@ each followed by the text to work on (`/translate to Python: ...`). The chat sho
 and the agent gets the full request. They appear in the slash menu beside the agent's own
 commands. If the agent has its own command with the same name, the agent's command is used instead.
 
+### Links in a chat
+
+Web addresses and file paths in an agent's output are links in every agent chat: in its replies
+(plain, as inline code or as a markdown link), in its folded working notes, and on the recorded screen
+of a finished ACP terminal. Fenced code blocks stay plain text, with Copy and Insert.
+
+- A web address opens as links do everywhere in BeagleTerm. A `localhost` address is the agent's
+  host's, and its port is forwarded first.
+- A file opens in the viewer, read on the agent's host. A relative path starts at the folder the
+  agent works in. The viewer does not go to the line in `src/a.ts:12`; **Open in editor** does.
+- Shift+click or a middle click opens the page or file in a panel. A right click offers the rest.
+
 ### Sessions survive the GUI
 
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN

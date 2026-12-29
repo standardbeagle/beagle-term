@@ -1083,10 +1083,10 @@ internal sealed class PtyOutputPump
     /// The end of what the screen shows as plain text, or null for a pipe (which has no screen) or
     /// when it cannot be produced. Takes the lock the feed holds, so it never sees a half-applied chunk.
     /// </summary>
-    public string? TryScreenTail(int maxLines, int maxChars)
+    public string? TryScreenTail(int maxLines, int maxChars, bool joinWrapped = false)
     {
         if (!_hasScreen) return null;
-        lock (_lock) return _screen.TryTailText(maxLines, maxChars);
+        lock (_lock) return _screen.TryTailText(maxLines, maxChars, joinWrapped);
     }
 
     /// <summary>

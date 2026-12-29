@@ -13,6 +13,7 @@
     KIND_ICON, editShare, foldCountsText, foldElapsedMs, foldEntries, formatTurnDuration, keepLiveRowsStanding,
     standingRows, type ChatTurnFold, type ChatTurnFoldRow, type FoldRowDetail
   } from '$lib/stores/chat-turn-fold';
+  import { linkedText } from '$lib/utils/agent-path-links';
   import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
@@ -121,7 +122,7 @@
         {#if entry.kind === 'row'}
           {@render rowView(entry.row)}
         {:else}
-          <div class="fold-narration">{entry.message.content}</div>
+          <div class="fold-narration" {@attach linkedText(entry.message.content)}></div>
         {/if}
       {/each}
       {#if fold.rowsOmitted > 0}
