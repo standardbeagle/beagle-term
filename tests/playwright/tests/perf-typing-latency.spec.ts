@@ -9,7 +9,8 @@
  *
  * Each letter counts from its key until it is in its place on the screen, drawn ahead of the echo or by it. `product` is the window's own
  * measure of the same (input-latency.ts). `blinks`: frames in which a letter was gone
- * again. `linkUsed`: the share of the link the busy terminals filled meanwhile. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
+ * again. `slow`: letters over 100 ms, each with the longest
+ * time between two frames meanwhile; `gone`: what stood there when one was gone. `linkUsed`: the share of the link the busy terminals filled meanwhile. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,10 +57,14 @@ async function typedIn(page: Page): Promise<Locator> {
  * From a key to its letter on the screen, by looking at the screen before each frame: the terminal's own row, and over it what is drawn
  * ahead. A letter counts only in its place, behind all those typed before it. Blanks are not looked for.
  */
-async function watchLetters(page: Page): Promise<void> {
-  await (await typedIn(page)).evaluate((el) => {
+async function watchLetters(page: Page, processId: string): Promise<void> {
+  await (await typedIn(page)).evaluate(async (el, processId) => {
+    const { typingQueues } = (await import('/src/lib/stores/typing-queues.svelte.ts' as string));
     const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
-    const letters = { took: [] as number[], lost: 0, blinks: 0, next };
+    const letters = { took: [] as number[], lost: 0, blinks: 0, slow: [] as object[], gone: [] as object[], next };
+    let [lastFrame, blinking] = [performance.now(), false];
+    /** The times between frames of the last second: long ones are this machine's, not the link's. */
+    let gaps: { at: number; ms: number }[] = [];
     let [typed, line] = ['', 0];
     let waiting: { typed: string; at: number }[] = [];
     /** All that has been on the screen of this line: it stays there. */
@@ -76,8 +81,12 @@ async function watchLetters(page: Page): Promise<void> {
     }, true);
     function look() {
       requestAnimationFrame(look);
+      const now = performance.now();
+      gaps = [...gaps.filter((g) => g.at > now - 1000), { at: now, ms: now - lastFrame }];
+      lastFrame = now;
       if (!waiting.length && !seen) return;
       const buffer = terminal.buffer.active;
+      const echoed = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? '';
       let row = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false) ?? '';
       const ahead = el.closest('.pty-container')?.parentElement?.querySelector('[data-testid="typing-at-cursor"] .line');
       if (ahead) {
@@ -88,18 +97,27 @@ async function watchLetters(page: Page): Promise<void> {
         if (Math.round((box.top - screen.top) / height) === buffer.cursorY)
           row = row.slice(0, col) + [...ahead.querySelectorAll('i')].map((i) => i.textContent).join('');
       }
-      if (seen && !row.includes(seen)) letters.blinks++;
-      const now = performance.now();
+      const gone = !!seen && !row.includes(seen);
+      if (gone) letters.blinks++;
+      if (gone && !blinking && letters.gone.length < 5) {
+        const from = typingQueues.aheadOf(processId)?.from.map((f: { at: { row: number; col: number }; text: string }) => `${f.at.row}:${f.at.col} ${f.text}`);
+        letters.gone.push({ seen, echoed, drawn: ahead?.textContent ?? null, cursor: `${buffer.cursorY}:${buffer.cursorX}`, from: from ?? null });
+      }
+      blinking = gone;
       waiting = waiting.filter((w) => {
         if (!row.includes(w.typed)) return true;
         seen = w.typed;
-        if (line > 0) letters.took.push(now - w.at);
+        if (line > 0) {
+          letters.took.push(now - w.at);
+          if (now - w.at > 100) letters.slow.push({ ms: Math.round(now - w.at), at: `${line}:${w.typed.length}`, by: echoed.includes(w.typed) ? 'echo' : 'ahead',
+            frame: Math.round(Math.max(...gaps.filter((g) => g.at > w.at).map((g) => g.ms))) });
+        }
         return false;
       });
     }
     look();
     (window as unknown as { __letters: typeof letters }).__letters = letters;
-  });
+  }, processId);
 }
 
 /**
@@ -128,8 +146,8 @@ test.describe('typing on a slow link', () => {
   let serverIsThere = false;
   test.afterEach(async () => { await closeAllSessions(); });
 
-  for (const [roundTrip, percent] of LINKS) {
-    test(`${roundTrip} ms, ${percent} % loss`, async ({ page }) => {
+  for (const [n, [roundTrip, percent]] of LINKS.entries()) {
+    test(`${n + 1}: ${roundTrip} ms, ${percent} % loss`, async ({ page }) => {
       test.skip(!(await checkSshFixture()) || !(await checkWorkspaceServer()), sshFixtureSkipReason());
       test.setTimeout(300_000);
       await closeAllSessions();
@@ -159,7 +177,7 @@ test.describe('typing on a slow link', () => {
         await terminal.click({ position: { x: 20, y: 6 } });
         await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();
 
-        await watchLetters(page);
+        await watchLetters(page, quiet);
         const [startedAt, before] = [performance.now(), link.brought()];
         // Words, a line of them deleted at its end. The first line, before the link is known, does not count.
         for (let line = 0; line < 4; line++) {
@@ -173,13 +191,14 @@ test.describe('typing on a slow link', () => {
         }
         // How full the busy terminals kept the link: typing beside an idle one says nothing.
         const linkUsed = Math.round(((link.brought() - before) * 8) / (performance.now() - startedAt) / 10_000 * 100) / 100;
-        expect(linkUsed, 'the share of the link that was used').toBeGreaterThan(0.5);
-        const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number; blinks: number } }).__letters);
+        // With 300 ms and loss, TypingLatencyProbe calculates about a half.
+        expect(linkUsed, 'the share of the link that was used').toBeGreaterThan(0.3);
+        const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number; blinks: number; slow: object[]; gone: object[] } }).__letters);
         expect(seen.lost, 'letters that were never seen').toBe(0);
         const took = seen.took.sort((a, b) => a - b);
         expect(took.length).toBeGreaterThan(90);
         const of = (share: number) => Math.round(took[Math.ceil(took.length * share) - 1]);
-        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), blinks: seen.blinks, linkUsed, product: await measured(page) };
+        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), blinks: seen.blinks, linkUsed, product: await measured(page), slow: seen.slow, gone: seen.gone };
         const line = JSON.stringify({ label: process.env.BEAGLE_PERF_LABEL ?? '', roundTrip, lossPercent: percent, ...typing });
         console.log(`[typing-latency] ${line}`);
         fs.mkdirSync(path.dirname(REPORT), { recursive: true });
