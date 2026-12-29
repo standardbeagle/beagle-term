@@ -618,7 +618,7 @@ internal sealed partial class BacklogService
         finally { Volatile.Write(ref _watching, 0); }
     }
 
-    private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
+    private string? FolderOf(BacklogItem item) => FolderOf(item, _store.List());
 
     /// <summary>
     /// Marks an item's work as landed when all of it is on main: what its record names, and nothing newer is there. That of an open
