@@ -434,15 +434,13 @@ build_payloads() { # <server_rid>
     local server_rid="$1" key="" commit="" date="" item
     local top="$PUBLISH_DIR/session-server"
     local server_outdir="$top/$server_rid" server_fd_outdir="$top/$server_rid-fd"
-    local items=("$server_rid" "$server_rid-fd" "$server_rid.tar.gz" "$server_rid.hash" "$server_rid-fd.tar.gz" "$server_rid-fd.hash")
+    local items=("$server_rid" "$server_rid-fd" "$server_rid".{tar.gz,hash,list} "$server_rid-fd".{tar.gz,hash,list})
     PAYLOAD_ARGS=("$PAYLOAD_PRECOMPILE_ARG")
     # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
-    # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
+    # runs and are what the app packages are made from, so a dependency removed
     # from the project would keep shipping from the last publish. Remove them, and their
-    # tar/hash artifacts, first.
-    rm -rf "$server_outdir" "$server_fd_outdir" \
-        "$server_outdir.tar.gz" "$server_outdir.hash" \
-        "$server_fd_outdir.tar.gz" "$server_fd_outdir.hash"
+    # tar/hash/list artifacts, first.
+    rm -rf "$server_outdir" "$server_fd_outdir" "$server_outdir".{tar.gz,hash,list} "$server_fd_outdir".{tar.gz,hash,list}
     mkdir -p "$top"
     if [ -n "${BEAGLE_BUILD_CACHE:-}" ]; then
         # A payload is stamped with the last commit that changed what goes into it, not with HEAD, so it is a
@@ -524,11 +522,13 @@ build_payloads() { # <server_rid>
         copy_notice "$shim_dir"
     done
 
-    # Pre-built tar.gz + hash for each variant, so WSL/SSH bootstrap does not tar at runtime.
+    # Pre-built tar.gz + hash for each variant, so WSL/SSH bootstrap does not tar at runtime, and the list of the
+    # archive's files, which stands in for the folder in the package.
     for variant in "$server_rid" "$server_rid-fd"; do
-        step "Creating $variant.tar.gz + .hash"
+        step "Creating $variant.tar.gz + .hash + .list"
         tar -C "$top/$variant" -cf - . | $GZIP_CMD >"$top/$variant.tar.gz"
         write_payload_hash "$top/$variant" "$top/$variant.hash" "$variant" "$server_rid-fd"
+        server_tool --list-dir "$top/$variant" >"$top/$variant.list"
     done
     if [ -n "$key" ]; then
         local store="$LANE_LOGS/store-$server_rid"
@@ -563,7 +563,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     esac
 done
 
-# Embed both variants, with their tar.gz and .hash, in each main app publish dir: each platform's app carries
+# Embed both variants in each main app publish dir, packed (tar.gz, .hash, .list) and not as folders too: each platform's app carries
 # every Unix server, so that cross-platform auto-deploy works (e.g. a Windows app deploying to WSL).
 for server_rid in "${SERVER_RIDS[@]}"; do
     for rid in "${RIDS[@]}"; do
@@ -571,8 +571,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         if [ -d "$app_outdir" ]; then
             mkdir -p "$app_outdir/session-server"
             for variant in "$server_rid" "$server_rid-fd"; do
-                cp -a "$PUBLISH_DIR/session-server/$variant" "$PUBLISH_DIR/session-server/$variant.tar.gz" \
-                    "$PUBLISH_DIR/session-server/$variant.hash" "$app_outdir/session-server/"
+                cp -a "$PUBLISH_DIR/session-server/$variant".{tar.gz,hash,list} "$app_outdir/session-server/"
             done
         fi
     done

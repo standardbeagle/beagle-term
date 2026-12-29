@@ -7,6 +7,8 @@
 let mayMove = $state(true);
 let device = $state(false);
 let told = $state(false);
+/** Whether it may send files to a host: a switch of its own among a device's. */
+let mayAttach = $state(true);
 /** Null: its host has not said. */
 let mayAnswer = $state<boolean | null>(true);
 
@@ -28,6 +30,7 @@ const NOT_ASKED_ANSWER = "Your computer hasn't said yet whether this device may 
 
 export const planAccess = {
   get mayMove() { return mayMove; },
+  get mayAttach() { return mayAttach; },
   /** Pause, retry, remove, clear, import: only in the window. */
   get mayManage() { return !device; },
   /** Its host has said that this device may not. Until it has said anything, nothing can be done and no setting is to blame. */
@@ -35,11 +38,11 @@ export const planAccess = {
   /** Why what an agent asks can't be answered from here; null when it can. */
   get mayNotAnswer(): string | null { return mayAnswer ? null : mayAnswer === null ? NOT_ASKED_ANSWER : MAY_NOT_ANSWER; },
   /** This is a paired device, and its host has not said what it may do. */
-  unasked() { [device, told, mayMove, mayAnswer] = [true, false, false, null]; },
+  unasked() { [device, told, mayMove, mayAnswer, mayAttach] = [true, false, false, null, false]; },
   /** What its host said of it. An ask that fails changes nothing: the last answer stands, and the host's gate decides anyway. */
-  ofDevice(may: boolean, answer: boolean | null = null) { [device, told, mayMove, mayAnswer] = [true, true, may, answer]; },
+  ofDevice(may: boolean, answer: boolean | null = null, attach = false) { [device, told, mayMove, mayAnswer, mayAttach] = [true, true, may, answer, attach]; },
   /** Test seam: the window again. */
-  reset() { [device, told, mayMove, mayAnswer] = [false, false, true, true]; },
+  reset() { [device, told, mayMove, mayAnswer, mayAttach] = [false, false, true, true, true]; },
   /** The device gate refused a move: the permission was taken away while the page was open. */
   refused() { [told, mayMove] = [true, false]; },
   /** The same for an answer. */

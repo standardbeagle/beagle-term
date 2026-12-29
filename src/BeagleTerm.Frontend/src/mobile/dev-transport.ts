@@ -19,7 +19,7 @@ export function devTransport(): MobileTransport {
     // page's `?scopes=` names, so a test can show the controls a granted scope offers (there is no gate here to ask).
     scopes: async () => {
       const scopes = [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)];
-      planAccess.ofDevice(scopes.includes('agents'), scopes.includes('respond'));
+      planAccess.ofDevice(scopes.includes('agents'), scopes.includes('respond'), scopes.includes('files'));
       return scopes;
     },
     saveFile: devSaveFile

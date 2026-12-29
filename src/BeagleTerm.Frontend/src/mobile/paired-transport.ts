@@ -58,7 +58,7 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
     ...base,
     async scopes() {
       const session = await currentSession();
-      if (session) planAccess.ofDevice(session.mayMovePlan === true, session.mayAnswerPrompt ?? null);
+      if (session) planAccess.ofDevice(session.mayMovePlan === true, session.mayAnswerPrompt ?? null, session.scopes?.includes('files') ?? false);
       return session?.scopes ?? ['observe'];
     },
     saveFile: downloadToDevice,
