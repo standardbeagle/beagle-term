@@ -89,6 +89,115 @@ describe('EchoPrediction', () => {
     expect(echo.letters(host)).toBeNull();
   });
 
+  describe('behind an Enter', () => {
+    /** Echoes `text` one letter at a time, and sees nothing drawn after any of them. */
+    function echoesUnseen(host: Host, echo: EchoPrediction, text: string, from: number) {
+      let now = from;
+      for (const ch of text) {
+        host.say(ch);
+        echo.drawn(host, now);
+        expect(echo.letters(host)).toBeNull();
+        now += 10;
+      }
+    }
+
+    it('an echoed letter proves nothing for those behind it on an empty line', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.say('\n');
+      echo.drawn(host, 300);
+      for (const ch of 'letters') echo.typed(ch, host, 310);
+      echoesUnseen(host, echo, 'letter', 410);
+    });
+
+    it('nor do letters typed before the new line came back', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      for (const ch of 'let') echo.typed(ch, host, 210);
+      host.say('\nlet');
+      echo.drawn(host, 300);
+      for (const ch of 'ters') echo.typed(ch, host, 310);
+      echoesUnseen(host, echo, 'ter', 410);
+    });
+
+    it.each(['ls\r', 'ls\n', '\x1b[200~ls\r\x1b[201~'])('nor after a paste with an Enter in it: %j', (paste) => {
+      const { host, echo } = echoing();
+      echo.typed(paste, host, 200);
+      host.say('ls\n');
+      echo.drawn(host, 300);
+      for (const ch of 'letters') echo.typed(ch, host, 310);
+      echoesUnseen(host, echo, 'letter', 410);
+    });
+
+    it('nor on the old line, when other output comes before the new line', () => {
+      const { host, echo } = echoing();
+      echo.typed('b', host, 200);
+      echo.typed('\r', host, 210);
+      echo.drawn(host, 220); // drawn elsewhere: the cursor has not moved
+      for (const ch of 'bcd') echo.typed(ch, host, 230);
+      echoesUnseen(host, echo, 'b', 300); // the b from before the Enter
+    });
+
+    it('a blank in front is no prompt', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.say('\n    ');
+      echo.drawn(host, 300);
+      for (const ch of 'letters') echo.typed(ch, host, 310);
+      echoesUnseen(host, echo, 'letter', 410);
+    });
+
+    it.each([
+      ['an arrow the terminal echoes', '\x1b[A', '^[[A'],
+      ['a Backspace', '\x7f', '']
+    ])('%s does not lift it', (_name, key, shown) => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.say('\n');
+      echo.drawn(host, 300);
+      echo.typed(key, host, 310);
+      host.say(shown);
+      echo.drawn(host, 400);
+      for (const ch of 'letters') echo.typed(ch, host, 410);
+      echoesUnseen(host, echo, 'letter', 510);
+    });
+
+    it('nor does another size', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.say('\n');
+      echo.drawn(host, 300);
+      echo.forget();
+      for (const ch of 'letters') echo.typed(ch, host, 310);
+      echoesUnseen(host, echo, 'letter', 410);
+    });
+
+    it('draws again once a prompt stands in front of the cursor', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.say('\n$ ');
+      echo.drawn(host, 300);
+      for (const ch of 'ls') echo.typed(ch, host, 310);
+      expect(echo.letters(host)).toBeNull();
+      host.say('l');
+      echo.drawn(host, 410);
+      expect(echo.letters(host)).toEqual({ row: 1, col: 3, text: 's' });
+    });
+
+    it('draws again at a prompt that takes the place of the old line', () => {
+      const { host, echo } = echoing();
+      echo.typed('\r', host, 200);
+      host.col = 0; // the bottom line of a screen that keeps no scrollback, as Mosh's
+      host.say('$  ');
+      host.col = 2;
+      echo.drawn(host, 300);
+      for (const ch of 'ls') echo.typed(ch, host, 310);
+      host.say('l');
+      echo.drawn(host, 410);
+      expect(echo.letters(host)).toEqual({ row: 0, col: 3, text: 's' });
+    });
+  });
+
   it('a blank in a hidden prompt is no echo', () => {
     const host = new Host();
     const echo = new EchoPrediction();

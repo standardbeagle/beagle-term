@@ -7,6 +7,8 @@
  * A prompt that hides what is typed never does, so nothing typed into it is ever drawn. A letter that does not come, or
  * another in its place, ends the passage: what was drawn goes, and nothing more is drawn until the program echoes again.
  *
+ * Behind an Enter a letter counts only with something in front of it that the program wrote since, a prompt.
+ *
  * Pure and for any connection. It knows the program's screen only through {@link EchoScreen}, never writes to it, and
  * logs nothing. The same idea as Mosh's, from the paper (Winstein and Balakrishnan, 2012).
  */
@@ -26,12 +28,22 @@ export interface EchoLetters { row: number; col: number; text: string }
 
 interface Guess { ch: string; line: number; col: number; at: number; before: string }
 
+/** An Enter behind which the program has not yet echoed at a prompt of its own. */
+interface OpenEnter {
+  /** What stood in front of the cursor when it was pressed. */
+  oldLine: string;
+  /** All that was typed since, as a terminal echoes it. */
+  typed: string;
+}
+
 /** An echo that comes sooner needs no help. */
 export const SLOW_ECHO_MS = 40;
 /** A letter not echoed by then is taken for one that will not be. */
 export const MIN_PATIENCE_MS = 500;
 /** More on its way than this is a paste. */
 const MAX_GUESSES = 256;
+/** Of what was typed since an Enter, as much as is compared with a line. */
+const MAX_TYPED = 4096;
 /** One cell wide in every font; anything else is left to the program. */
 const LETTER = /^[\x20-\x7e\u00a1-\u02ff\u0370-\u052f]$/;
 
@@ -41,6 +53,7 @@ export class EchoPrediction {
   private proven = false;
   /** Keys that acted and whose effect is still to come: where the cursor will be is not known. */
   private blindUntil: number | null = null;
+  private enter: OpenEnter | null = null;
   private echo = 0;
   /** Where the cursor stands when the program has only echoed. Anywhere else, it has done something of its own. */
   private rest: { line: number; col: number } | null = null;
@@ -50,6 +63,7 @@ export class EchoPrediction {
 
   /** Something was typed. Call it before it is sent. */
   typed(data: string, screen: EchoScreen, now: number): void {
+    this.noteEnter(data, screen);
     const letters = [...data];
     if (!letters.length || letters.length > MAX_GUESSES || !letters.every((c) => LETTER.test(c))) {
       this.forget();
@@ -85,7 +99,10 @@ export class EchoPrediction {
         const took = now - guess.at;
         this.echo = this.echo === 0 ? took : this.echo * 0.8 + took * 0.2;
         // A blank that was blank before proves nothing: a hidden prompt has them too.
-        if (guess.ch !== ' ' && guess.before !== guess.ch) this.proven = true;
+        if (guess.ch !== ' ' && guess.before !== guess.ch && this.atPrompt(screen, row, guess.col)) {
+          this.proven = true;
+          this.enter = null;
+        }
         this.rest = { line: guess.line, col: guess.col + 1 };
         this.guesses.shift();
         continue;
@@ -113,12 +130,46 @@ export class EchoPrediction {
     return row < 0 ? null : { row, col: this.guesses[0].col, text: this.guesses.map((g) => g.ch).join('') };
   }
 
-  /** Ends the passage: nothing is drawn until the program echoes again. */
+  /** Ends the passage: nothing is drawn until the program echoes again. An open Enter stays open. */
   forget(): void {
     this.guesses = [];
     this.proven = false;
     this.rest = null;
   }
 
+  private noteEnter(data: string, screen: EchoScreen): void {
+    const end = Math.max(data.lastIndexOf('\r'), data.lastIndexOf('\n'));
+    if (end >= 0) this.enter = { oldLine: textBefore(screen, screen.row, screen.col), typed: '' };
+    if (this.enter) this.enter.typed = (this.enter.typed + asEchoed(data.slice(end + 1))).slice(-MAX_TYPED);
+  }
+
+  /** No Enter is open, or the program has written something of its own in front of this cell since. */
+  private atPrompt(screen: EchoScreen, row: number, col: number): boolean {
+    if (!this.enter) return true;
+    const front = textBefore(screen, row, col);
+    const { oldLine, typed } = this.enter;
+    // Compared by its text: the new line can come in the same row, and another size moves the old one.
+    if (oldLine.trim() && front.startsWith(oldLine)) return false;
+    return !isPartOf(front.replace(/\s/g, ''), typed);
+  }
+
   private patience(): number { return Math.max(MIN_PATIENCE_MS, this.echo * 4); }
+}
+
+function textBefore(screen: EchoScreen, row: number, col: number): string {
+  let text = '';
+  for (let c = 0; c < col; c++) text += screen.letterAt(row, c);
+  return text;
+}
+
+/** A terminal echoes a key that is no letter as ^ and a letter: ^[[A for an arrow. */
+function asEchoed(data: string): string {
+  return data.replace(/[\x00-\x1f\x7f]/g, (c) => '^' + String.fromCharCode(c.charCodeAt(0) ^ 0x40));
+}
+
+/** Whether `text` is left of `typed` when some of it is taken out, as a Backspace does. */
+function isPartOf(text: string, typed: string): boolean {
+  let at = 0;
+  for (const ch of typed) if (ch === text[at]) at++;
+  return at === text.length;
 }
