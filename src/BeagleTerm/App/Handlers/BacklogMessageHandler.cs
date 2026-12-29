@@ -15,6 +15,7 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class BacklogMessageHandler : IMessageHandler
 {
     private const int MaxIdChars = 64;
+    private const int MaxFiles = 32;
     private const int MaxKeyChars = 4200;
     private const int MaxPathChars = 4096;
     private const int MaxPromptChars = 16000;
@@ -261,7 +262,20 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         }
         if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)
             args["estimate"] = e.Clone();
+        if (p.TryGetProperty("files", out var files) && files.ValueKind != JsonValueKind.Null)
+        {
+            if (UploadIds(files) is not { } uploads) return null;
+            args["files"] = uploads;
+        }
         return args;
+    }
+
+    /// <summary>The uploads attached to a new item, by id alone; null when it is no list of them. The host knows whether it has them.</summary>
+    private static object[]? UploadIds(JsonElement files)
+    {
+        if (files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > MaxFiles) return null;
+        var ids = files.EnumerateArray().Select(f => Str(f, "uploadId", MaxIdChars)).ToList();
+        return ids.Contains(null) ? null : [.. ids.Select(id => new { uploadId = id })];
     }
 
     private async Task RelayAsync(string method, string rpcMethod, JsonElement payload,

@@ -39,6 +39,19 @@ public sealed class PlanNamedFilesTests : IDisposable
     }
 
     [Fact]
+    public void What_is_attached_is_given_before_what_is_named_and_a_picture_is_to_be_looked_at()
+    {
+        Write("a.md", "named");
+        BacklogFile Attached(string name, string text) => new(name, Write("up/" + name, text), text.Length, null);
+        var named = PlanNamedFiles.Read("Read ~/a.md", _home.Path, null,
+            [Attached("log.txt", "attached"), Attached("shot.png", "png"), Attached("data.bin", "x\0y"), new("gone.txt", Path.Combine(_home.Path, "gone.txt"), 1, null)]);
+        Assert.Equal(["attached", "named"], named.Files.Select(f => f.Text));
+        Assert.Equal("shot.png", Assert.Single(named.Pictures).Name);
+        Assert.Contains(named.MissingFirst, m => m.Contains("gone.txt"));
+        Assert.Contains("data.bin", Told(named));
+    }
+
+    [Fact]
     public void What_is_no_path_outside_the_project_is_not_looked_for()
     {
         var project = Path.Combine(_home.Path, "app");

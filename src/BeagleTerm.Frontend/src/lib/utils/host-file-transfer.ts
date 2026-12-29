@@ -101,7 +101,7 @@ export interface UploadOptions {
    * lost the connection. Without it the upload is given up when it fails.
    */
   resume?: { uploadId: string | null };
-  /** The question it is attached to (`question-files.svelte.ts`): only an answer to that one takes it. */
+  /** The question it is attached to (`question-files.ts`), or `backlog:add` for new work: only that one takes it. */
   forQuestion?: string;
   /** It is a copy on its way into a folder (`placeOnHost`): nobody works with it, and the host clears it away sooner. */
   toPlace?: boolean;
@@ -199,9 +199,9 @@ export async function attachToHost(
         });
         if (!begun) continue;
         if (!upload.uploadId) throw new TransferError('The host did not open the upload.');
-        // An older session server takes the file, and then the answer without it.
+        // An older session server takes the file, and then the answer (or the work) without it.
         if (options.forQuestion && begun.forAnswer !== true) {
-          throw new TransferError('BeagleTerm on that computer is older and takes no files with an answer. Update it to attach some.', 'too-old');
+          throw new TransferError('BeagleTerm on that computer is older and takes no files here. Update it to attach some.', 'too-old');
         }
         offset = 0;
         unsure = false;

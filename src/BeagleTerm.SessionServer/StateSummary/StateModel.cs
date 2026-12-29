@@ -90,11 +90,13 @@ internal sealed class ClaudeCliStateModel : IStateModel
     }
 
     /// <summary>The CLI's arguments: never the prompt, never a key.</summary>
-    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text", bool restricted = false)
+    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text", bool restricted = false, string? alsoReads = null)
     {
         var args = new List<string>();
         if (bare) args.Add("--bare");
         if (restricted) args.Add(Restricted);
+        // Takes every argument up to the next option.
+        if (alsoReads is not null) args.AddRange(["--add-dir", alsoReads]);
         args.AddRange(["-p", "--model", model, "--output-format", format, "--tools", tools, "--strict-mcp-config",
             "--no-session-persistence", "--system-prompt", system]);
         return args;
@@ -126,8 +128,8 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
 
-    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used. <paramref name="account"/> is the config folder it runs in, null the daemon's own.</summary>
-    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null)
+    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used. <paramref name="account"/> is the config folder it runs in, null the daemon's own. <paramref name="alsoReads"/> is one more folder the tools may read.</summary>
+    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null, string? alsoReads = null)
     {
         var key = _apiKey();
         var dir = folder ?? Directory.CreateTempSubdirectory("beagle-state-summary-").FullName;
@@ -143,7 +145,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in Leading) psi.ArgumentList.Add(a);
-        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format, restricted)) psi.ArgumentList.Add(a);
+        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format, restricted, alsoReads)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
             psi.Environment.Remove(v);

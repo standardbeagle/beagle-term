@@ -1,5 +1,5 @@
 /**
- * The files attached to a chat's next message, or to the answer to a question (docs/design/file-transfer.md; the states are
+ * The files attached to a chat's next message, to the answer to a question or to new work (docs/design/file-transfer.md; the states are
  * tests/Statewalk/models/window/chat-attachment.kdl). Each goes to the host the agent runs on, one after the other, and the
  * message or answer is sent only when all of them are complete.
  *
@@ -22,7 +22,7 @@ export interface ChatAttachment {
   file: AttachedFile | null;
 }
 
-/** The question the files are attached to, and the way to its host now: a reconnect can change it. */
+/** The question (or the new work) the files are attached to, and the way to its host now: a reconnect can change it. */
 export interface QuestionTarget {
   readonly for: string;
   /** The kinds of file it asks for (none: any); absent when it asks for none. */
@@ -36,9 +36,11 @@ interface Source {
   file: File;
   upload: { uploadId: string | null };
   stop: AbortController | null;
+  /** What it is sent for, and where: `retarget` can name another host while the last one is still to be told. */
+  question: QuestionTarget | null;
 }
 
-/** As many as an answer carries (`AnswerFiles.MaxFiles` in the session server). */
+/** As many as an answer or new work carries (`AnswerFiles.MaxFiles` in the session server). */
 const MAX_ANSWER_FILES = 32;
 
 export class ChatAttachments {
@@ -88,13 +90,13 @@ export class ChatAttachments {
     const files = dropped.filter((f) => isOfKind(kinds, f));
     const left = folders ? ['Folders cannot be attached. Drop a folder on a file listing to copy it.'] : [];
     const room = this.#question ? MAX_ANSWER_FILES - this.items.length : files.length;
-    if (files.length > room) left.push(`An answer carries at most ${MAX_ANSWER_FILES} files. The others were not attached.`);
+    if (files.length > room) left.push(`At most ${MAX_ANSWER_FILES} files can be attached. The others were not.`);
     const other = dropped.filter((f) => !files.includes(f)).map((f) => f.name || 'file');
     if (other.length) left.push(`This question takes ${kindWords(kinds)}. Not attached: ${other.join(', ')}.`);
     this.note = this.#leftOut = left.join(' ') || null;
     for (const file of files.slice(0, room)) {
       const id = crypto.randomUUID();
-      this.#sources.set(id, { file, upload: { uploadId: null }, stop: null });
+      this.#sources.set(id, { file, upload: { uploadId: null }, stop: null, question: this.#question });
       this.items.push({ id, name: file.name || 'file', size: file.size, state: 'waiting', sent: 0, error: null, file: null });
     }
     this.#told();
@@ -117,6 +119,20 @@ export class ChatAttachments {
     this.note = null;
     this.#drop(id);
     this.#told();
+  }
+
+  /** They go to another host: each is given up where it was, and sent anew from the start. */
+  retarget(question: QuestionTarget): void {
+    this.#question = question;
+    this.note = null;
+    for (const item of this.items) {
+      const source = this.#sources.get(item.id);
+      if (!source) continue;
+      this.#drop(item.id);
+      this.#sources.set(item.id, { file: source.file, upload: { uploadId: null }, stop: null, question });
+      Object.assign(item, { state: 'waiting', sent: 0, error: null, file: null });
+    }
+    void this.#sendAll();
   }
 
   retry(id: string): void {
@@ -181,8 +197,8 @@ export class ChatAttachments {
     this.#question?.held?.(this.items.length > 0);
   }
 
-  #route(): Record<string, unknown> {
-    if (this.#question) return this.#question.route();
+  #route(question: QuestionTarget | null): Record<string, unknown> {
+    if (question) return question.route();
     const sessionManagerId = this.manager?.() ?? this.sessionManagerId;
     return sessionManagerId ? { sessionManagerId } : {};
   }
@@ -193,7 +209,7 @@ export class ChatAttachments {
     if (!source) return;
     // A running upload gives itself up when it is stopped.
     if (source.stop) source.stop.abort();
-    else if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(), this.#tryRequest);
+    else if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(source.question), this.#tryRequest);
   }
 
   async #sendAll(): Promise<void> {
@@ -223,17 +239,17 @@ export class ChatAttachments {
     };
     item.state = 'sending';
     try {
-      const file = await attachToHost(source.file, item.name, () => this.#route(), this.#tryRequest, {
+      const file = await attachToHost(source.file, item.name, () => this.#route(source.question), this.#tryRequest, {
         signal: stop.signal,
         resume: source.upload,
-        ...(this.#question ? { forQuestion: this.#question.for } : {}),
+        ...(source.question ? { forQuestion: source.question.for } : {}),
         onProgress: (sent) => change(() => { item.sent = sent; }),
         onWaiting: (waiting) => change(() => { item.state = waiting ? 'reconnecting' : 'sending'; })
       });
       source.stop = null;
       if (this.#sources.get(item.id) !== source) {
         // Removed as the last answer came in.
-        if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(), this.#tryRequest);
+        if (source.upload.uploadId) giveUpUpload(source.upload.uploadId, this.#route(source.question), this.#tryRequest);
         return;
       }
       change(() => {

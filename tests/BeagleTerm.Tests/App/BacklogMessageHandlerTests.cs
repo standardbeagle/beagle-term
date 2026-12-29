@@ -96,6 +96,8 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:settleBranches", """{"project":"p","prompt":"x"}""", """{"project":"p"}""")]
     [InlineData("backlog:settleBranches", """{}""", null)]
     [InlineData("backlog:add", """{"project":"p","prompt":"x","settlesBranches":true}""", null)]
+    [InlineData("backlog:add", """{"project":"p","files":{"uploadId":"u1"}}""", null)]
+    [InlineData("backlog:add", """{"project":"p","files":[{"path":"/etc/passwd"}]}""", null)]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it"}""",
         """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it","window":true}""")]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc"}""", null)]
@@ -119,6 +121,16 @@ public sealed class BacklogMessageHandlerTests
         using var sent = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Item2);
         Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
         Assert.Equal("a", sent.RootElement.GetProperty("answers")[0].GetProperty("answer").GetString());
+    }
+
+    [Fact]
+    public async Task AttachedFiles_CrossAsUploadIdsAlone()
+    {
+        var rig = new Rig();
+        var (type, _) = await rig.SendAsync("backlog:add", new { project = "p", files = new[] { new { uploadId = "u1", path = "/etc/passwd" } } });
+        Assert.Equal("backlog:add:result", type);
+        using var sent = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Params);
+        Assert.Equal("""[{"uploadId":"u1"}]""", sent.RootElement.GetProperty("files").GetRawText());
     }
 
     [Fact]

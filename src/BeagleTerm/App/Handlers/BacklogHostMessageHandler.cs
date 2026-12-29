@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.App.Capabilities;
+using BeagleTerm.App.Transfers;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
@@ -17,6 +18,7 @@ namespace BeagleTerm.App.Handlers;
 /// <c>backlog-rehost</c>): held here, the other host asked whether it can take it, added there held back, removed here if it is still this move's, let go on there. Cut
 /// short anywhere, it is still listed on one of them and runs on neither until the user lets it go on, or moves it again. A step that is
 /// done late, after this side gave up, changes nothing: each host takes the move's word for a short time only, and keeps the copy that long.
+/// What is attached to it goes ahead of all this (<see cref="BacklogFileMove"/>).
 /// The desktop it was to open on is its host's, and "Start now" was for the plan it had there, so neither goes along.
 /// </summary>
 internal sealed class BacklogHostMessageHandler : IMessageHandler
@@ -101,19 +103,56 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     internal static async Task<(string? Id, string? Error, string? Code)> GiveAsync(ISessionBridge here, ISessionBridge there, string id, bool ifUnassigned = false)
     {
         // Never cut short from outside: a move that stops halfway leaves the item held back.
+        if (!ReferenceEquals(here, there))
+        {
+            await using var files = new BacklogFileMove();
+            // As long as it takes: nothing is held back yet, and the page hears that this goes on.
+            if (await BringFilesAsync(here, there, id, files).ConfigureAwait(false) is (var why, var code)) return (null, why, code);
+            using var moving = new CancellationTokenSource(MoveBudget);
+            return await MoveAsync(here, there, id, ifUnassigned, files, moving.Token).ConfigureAwait(false);
+        }
         using var budget = new CancellationTokenSource(MoveBudget);
-        if (!ReferenceEquals(here, there)) return await MoveAsync(here, there, id, ifUnassigned, budget.Token).ConfigureAwait(false);
         var taken = await AskAsync(here, "backlog.takeHere", new { id }, budget.Token).ConfigureAwait(false);
         return taken.Done ? (id, null, null)
             : taken.Refused ? (null, $"Nothing was changed. {taken.Refusal}.", taken.Reason)
             : (null, "Its host did not answer. Look whether it has the item now.", "no-word");
     }
 
-    private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id, bool ifUnassigned, CancellationToken ct)
+    /// <summary>Uploads what is attached to the item to the other host, once that can take it. Null: done, or there is nothing; else why not.</summary>
+    private static async Task<(string Error, string? Code)?> BringFilesAsync(ISessionBridge here, ISessionBridge there, string id, BacklogFileMove files)
+    {
+        var said = await AskAsync(here, "backlog.files", new { id }, CancellationToken.None).ConfigureAwait(false);
+        // A session server from before files has none. Why the item can't go is for the move to say: it is refused the same.
+        if (said.Refused) return null;
+        if (said.Result is not { } answer || Prop(answer, "item") is not { ValueKind: JsonValueKind.Object } item)
+            return ("Nothing was changed. Its host did not answer.", "no-word");
+        if (Prop(item, "files") is not { ValueKind: JsonValueKind.Array } attached || attached.GetArrayLength() == 0) return null;
+        if (OnlyHere(item) is { } stays) return ($"Nothing was changed. {stays}.", "only-here");
+        // Before anything is sent; asked again once it is held back.
+        var fit = await AskAsync(there, "backlog.fit", new { project = Prop(item, "project"), agent = Prop(item, "agent") }, CancellationToken.None).ConfigureAwait(false);
+        if (fit is { Refused: false, Done: false }) return ("Nothing was changed. The other host did not answer.", "no-word");
+        if (fit.Result is { } able && Str(able, "refusal", MaxIdChars) is { } cant and not BacklogFitRefusals.Paused)
+            return ($"Nothing was changed. {(Str(able, "text", 500) ?? "The other host can't take it").TrimEnd('.')}.", cant);
+        if (fit.Refused && fit.Reason != "unsupported") return ($"Nothing was changed. {fit.Refusal}.", fit.Reason);
+        if (fit.Result is not { } host || Prop(host, "takesFiles") is not { ValueKind: JsonValueKind.True })
+            return ($"Nothing was changed. {BacklogFileMove.TooOld}.", "unsupported");
+        try
+        {
+            await files.CopyAsync(here, there, attached, CancellationToken.None).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[BacklogHostMessageHandler] the attached files were not copied: {ex.GetType().Name}");
+            return ($"Nothing was changed. The attached files did not get to the other host. {(ex is FileUploadException or FileDownloadException ? ex.Message : "Try again.")}", "files");
+        }
+    }
+
+    private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id, bool ifUnassigned, BacklogFileMove files, CancellationToken ct)
     {
         // Its name on the item: what another window or a second move does to it meanwhile ends this one's say.
         var move = Guid.NewGuid().ToString("N");
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned }, ct).ConfigureAwait(false);
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned, files = true }, ct).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");
@@ -134,7 +173,10 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (Str(able, "refusal", MaxIdChars) is { } cant and not BacklogFitRefusals.Paused)
             return (null, await PutBackAsync(Str(able, "text", 500) ?? "The other host can't take it").ConfigureAwait(false), cant);
 
-        var added = await AskAsync(there, "backlog.add", AddArgs(item, agentsHold, move), ct).ConfigureAwait(false);
+        var attached = Prop(item, "files") is { ValueKind: JsonValueKind.Array } list ? list.GetArrayLength() : 0;
+        if (attached != files.Count) return (null, await PutBackAsync("Its attached files could not be read").ConfigureAwait(false), "files");
+
+        var added = await AskAsync(there, "backlog.add", AddArgs(item, agentsHold, move, files), ct).ConfigureAwait(false);
         if (added.Refused) return (null, await PutBackAsync(added.Refusal!).ConfigureAwait(false), added.Reason);
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
@@ -200,7 +242,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             || (Prop(item, "worktree") is { } folder && Str(folder, "state", 500) != "removed") ? "An earlier attempt left work in a folder of this host"
         : null;
 
-    private static Dictionary<string, object?> AddArgs(JsonElement item, bool agentsHold, string move)
+    private static Dictionary<string, object?> AddArgs(JsonElement item, bool agentsHold, string move, BacklogFileMove files)
     {
         var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["move"] = move, ["heldByUser"] = !agentsHold };
         foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source" })
@@ -210,6 +252,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         // Null for an agy that is to ask; another agent's says nothing, and the item may be given to agy there.
         if (Prop(item, "permissions") is { ValueKind: JsonValueKind.Object }) args["skipPermissions"] = true;
         else if (Str(item, "agent", 16) == "agy") args["skipPermissions"] = false;
+        if (files.Count > 0) args["files"] = files.References;
         return args;
     }
 
