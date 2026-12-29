@@ -51,7 +51,8 @@ room. If you know the code, send the plan along and save that run:
 
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
 Work that changes nothing in the repository, such as a report kept elsewhere, says `"changesNothing": true` in place of `touches` and runs beside any item.
-Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
+Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window.
+A question the host's planner asked about an item you added, you may settle yourself with `set-plan`. MCP:
 `backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
 the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
 With `--project P` it also lists the project's shared files (a change there makes no plan wrong) and the documents that change so often on main that they

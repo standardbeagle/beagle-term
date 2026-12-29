@@ -56,13 +56,14 @@ public sealed class BacklogPlannerTests : IDisposable
         PlanWriter = writer,
         PlanFolders = _copies,
         ReadMain = (_, _, _) => Task.FromResult(new MainNow(Head, [])),
-        ProjectRoot = _ => _temp.Path,
+        ProjectRoot = _ => Path.Combine(_temp.Path, "app"),
+        Home = _temp.Path,
     };
 
-    private string Add(BacklogService s, string priority = BacklogPriority.Normal)
+    private string Add(BacklogService s, string priority = BacklogPriority.Normal, string prompt = "do it")
     {
         _time.Advance(TimeSpan.FromMilliseconds(1));
-        return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", null, null, priority, null, null, null)).Item!.Id;
+        return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, prompt, null, null, priority, null, null, null)).Item!.Id;
     }
 
     private static async Task Until(Func<bool> done)
@@ -212,6 +213,35 @@ public sealed class BacklogPlannerTests : IDisposable
         main = new(Head, []);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanLooks!.Count));
+    }
+
+    [Fact]
+    public async Task A_file_to_read_first_is_given_to_the_planner_and_while_it_is_missing_nobody_is_asked()
+    {
+        string? asked = null;
+        var writer = new Writer(r => { asked = ClaudePlanWriter.Question(r); return new(Plan("src/a")); });
+        var s = NewService(writer);
+        var id = Add(s, prompt: "Read first: ~/COMMON.md.");
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Empty(writer.Asked);
+        Assert.Contains("~/COMMON.md", s.Store.Get(id)!.PlanProblem);
+        Assert.Null(s.Store.Get(id)!.Plan);
+        Assert.Empty(s.Store.Get(id)!.PlanLooks!);
+
+        File.WriteAllText(Path.Combine(_temp.Path, "COMMON.md"), "the shared rules");
+        _time.Advance(BacklogService.PlanRetry);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Contains("the shared rules", asked);
+        Assert.Equal((BacklogStates.Ready, null), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanProblem));
+    }
+
+    [Fact]
+    public void A_file_the_planner_misses_is_why_there_is_no_plan_and_never_a_question()
+    {
+        var (plan, problem) = ClaudePlanWriter.Read("""{"summary":"s","touches":["src"],"questions":["Paste it?"],"missingFiles":["~/a/BRIEF.md"]}""", Head, Now, "m");
+        Assert.Null(plan);
+        Assert.Contains("~/a/BRIEF.md", problem);
+        Assert.NotNull(ClaudePlanWriter.Read("""{"summary":"s","touches":["src"],"missingFiles":[]}""", Head, Now, "m").Plan);
     }
 
     [Fact]
