@@ -1,0 +1,294 @@
+/**
+ * What an `/acp` agent says while it works, put in the chat: text, reasoning, tool calls and terminals, the turn's
+ * beginning and end, its queue and fold, its settings and its sign-in. The chat's start and end are
+ * `acp-session-link.svelte.ts`; what the agent asks is `acp-prompts.svelte.ts`.
+ */
+import { flushSync } from 'svelte';
+import { acpChatStateOf, type AcpConfigOption } from './acp-chat-state.svelte';
+import type { AgentChatLifecycle } from './agent-chat-lifecycle';
+import { agentTurns, readTurnState } from './agent-turns.svelte';
+import type { AiChatSession } from './ai-chat.svelte';
+import { applyQueueNotification } from './chat-queue-state.svelte';
+import { parseTurnFold } from './chat-turn-fold';
+import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
+import { readSignIn } from '$lib/utils/acp-sign-in';
+import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
+import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
+import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
+
+/**
+ * The session/update kinds that only occur inside a turn (ACP: agent_message_chunk,
+ * agent_thought_chunk, tool_call, tool_call_update, plan). Everything else —
+ * available_commands_update, current_mode_update, config_option_update, session_info_update —
+ * is the agent describing itself, and says nothing about a turn.
+ */
+const TURN_UPDATE_KINDS: ReadonlySet<string> = new Set([
+  'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'
+]);
+
+/** Shows the agent's stream in the chat until the returned function is called. */
+export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifecycle, helpers: AiChatHelpers): () => void {
+  const kept = acpChatStateOf(sess);
+  const { activity, terminals } = kept;
+
+  /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
+  let lastUpdateWasUserChunk = false;
+
+  const unsubDelta = lifecycle.on<{ sessionId: string; content: string; segKey?: string | null }>('acp:delta', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    lastUpdateWasUserChunk = false;
+    // The user stopped this turn and was told so: its late output must not revive it.
+    if (sess.turnAbandoned) return;
+    activity.noteActivity();
+    // flushSync: streamed ACP tokens mutate sess.messages from a WS handler — paint live.
+    flushSync(() => {
+      // Output means a turn is running, whatever this chat believed: after a reattach to an
+      // agent mid-answer nothing had set this, so the composer accepted a second prompt.
+      sess.isProcessing = true;
+      helpers.setActiveTool(null);
+      sess.updateStatus('Responding...', sess.lastResponse);
+      // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
+      // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
+      const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
+      const existingIdx = sess.messages.findIndex(m => m.role === 'assistant' && m.isStreaming);
+      if (existingIdx >= 0 && sess.messages[existingIdx].segKey === segKey) {
+        sess.messages[existingIdx].content += payload.content;
+      } else {
+        sess.messages = [
+          ...sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            content: payload.content,
+            timestamp: new Date(),
+            isStreaming: true,
+            ...(segKey ? { segKey } : {})
+          }
+        ];
+      }
+    });
+  });
+
+  const unsubReasoning = lifecycle.on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
+    if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
+    activity.noteActivity();
+    // flushSync: streamed reasoning text mutated from a WS handler — paint live.
+    flushSync(() => {
+      kept.reasoningContent += payload.content;
+    });
+  });
+
+  // B11: the daemon announces every turn's beginning, and its end on the idle; both carry the
+  // whole turn state. Replayed ones (before `acp:attached`) wait for that baseline and drop as older.
+  const unsubTurnBegan = lifecycle.on<{ sessionId: string; turnState?: unknown }>('acp:turnBegan', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const state = readTurnState(payload);
+    if (state) agentTurns.apply(payload.sessionId, 'began', state);
+  });
+
+  const unsubIdle = lifecycle.on<{ sessionId: string; turnState?: unknown }>('acp:idle', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const turn = readTurnState(payload);
+    if (turn) agentTurns.apply(payload.sessionId, 'ended', turn);
+    // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
+    sess.endAbandonedTurn();
+    // The turn is over: an answer from it can no longer fail in a way worth re-asking.
+    kept.answeredPermission = null;
+    // flushSync: finalizes streaming state + status from a WS handler — paint now.
+    flushSync(() => {
+      sess.isProcessing = false;
+      helpers.setActiveTool(null);
+      // Nothing the finished turn asked can be answered now.
+      kept.pendingPermission = null;
+      // The turn is over, so any outstanding block is over with it. A stale flag would
+      // otherwise suppress the silence warning for the whole of the NEXT turn.
+      activity.noteUserResponded();
+      kept.reasoningContent = '';
+      sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
+      sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
+    });
+  });
+  
+  // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just handed to the agent:
+  // shown here as the user's message, the same moment a typed one would be.
+  const unsubQueue = lifecycle.on<{ sessionId: string; queue?: unknown; sent?: unknown }>('acp:queue', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const announced = applyQueueNotification(kept.queueState, payload);
+    const sent = lifecycle.replaying ? null : announced;
+    if (sent) {
+      sess.beginTurn();
+      sess.messages = [...sess.messages, { id: sent.id, role: 'user', content: sent.text, timestamp: new Date() }];
+      sess.isProcessing = true;
+      sess.updateStatus('Thinking...', sess.lastResponse);
+    }
+    // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+    flushSync();
+  });
+
+  // A turn's work fold, reduced by the daemon (design §4.6): while it runs, on every call that starts or
+  // changes; once more when it ends. A running one replayed is stale — acp:attached states the current one.
+  const unsubTurnFold = lifecycle.on<{ sessionId: string; fold?: unknown }>('acp:turnFold', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const fold = parseTurnFold(payload.fold);
+    if (!fold || (fold.state === 'running' && (lifecycle.replaying || sess.turnAbandoned))) return;
+    sess.applyTurnFold(fold);
+    // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+    flushSync();
+  });
+
+  // One of the agent's terminals started or ended (live, or replayed by an attach: its history is
+  // what lets a block whose command ended while nobody watched say how it ended).
+  const unsubTerminal = lifecycle.on<{ sessionId: string; terminalId?: string }>('acp:terminal', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    // flushSync: $state mutated in a WS handler — paint now.
+    flushSync(() => terminals.apply(payload));
+  });
+
+  // D9: the daemon decided the agent is signed out (AcpSignIn) and named what to run. Replayed or
+  // live alike — a signed-out session stays signed out, so the card is as true after a reload.
+  const unsubSignedOut = lifecycle.on<{ sessionId: string }>('acp:signedOut', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    const signIn = readSignIn(payload);
+    if (!signIn) return;
+    // flushSync: the card and status are $state mutated from a WS handler — paint now.
+    flushSync(() => {
+      kept.signedOut = signIn;
+      sess.isProcessing = false;
+      helpers.setActiveTool(null);
+      sess.updateStatus('Signed out', sess.lastResponse);
+    });
+  });
+
+  const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[]; skipsQuestions?: string | null }>(
+    'acp:configOptions',
+    (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // flushSync: the picker is built from $state mutated in a WS handler — paint now.
+      flushSync(() => {
+        kept.configOptions = payload.options ?? [];
+        kept.skipsQuestions = typeof payload.skipsQuestions === 'string' ? payload.skipsQuestions : null;
+      });
+    }
+  );
+
+  // Every session/update, raw. This is where a running tool call's status and streamed content
+  // arrive — the information a spinner alone cannot convey.
+  const unsubUpdate = lifecycle.on<{ sessionId: string; kind: string; update: Record<string, unknown> }>(
+    'acp:update',
+    (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const continuesUserMessage = lastUpdateWasUserChunk;
+      lastUpdateWasUserChunk = payload.kind === 'user_message_chunk';
+      // The user's side of the conversation: replayed by the agent on session/load, and by the
+      // host's transcript on a reattach. History, so it says nothing about a turn — but it ends
+      // the reply before it, or every turn's reply ran into one message with no prompts between.
+      if (payload.kind === 'user_message_chunk') {
+        const text = userChunkText(payload.update);
+        if (!text) return;
+        activity.noteActivity();
+        // flushSync: transcript mutated from a WS handler — paint now.
+        flushSync(() => {
+          sess.messages = withUserChunk(sess.messages, text, continuesUserMessage);
+        });
+        return;
+      }
+      // The agent's own account of the context window and the session's cost (ACP
+      // `usage_update`): the stats strip's numbers, never a sign of work.
+      if (payload.kind === 'usage_update') {
+        recordAcpUsage(sess, payload.update ?? {});
+        flushSync();
+        return;
+      }
+      // One turn's token counts, from the agent's session/prompt result (the daemon forwards it
+      // under this name: AcpService.TurnUsageKind). Added to the stats strip's totals.
+      if (payload.kind === '_turn_usage') {
+        recordAcpTurnUsage(sess, payload.update ?? {});
+        flushSync();
+        return;
+      }
+      // The agent compacting its context: one line in the transcript, started and then settled
+      // (chat-compaction.ts). Not a sign of a turn — an agent may compact between turns.
+      if (payload.kind === 'compaction_update') {
+        const report = readAcpCompaction(payload.update ?? {});
+        if (report) flushSync(() => noteCompaction(sess, report));
+        return;
+      }
+      // The summary itself is the agent's working memory, not part of the conversation.
+      if (payload.kind === 'compaction_summary_chunk') return;
+      // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
+      if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
+      // Streamed tool output is output: the session's own silence clock (what the state ring
+      // reads) advances with it, or a minute-long command shows "No output for a while" beside
+      // a panel visibly printing its output.
+      sess.noteActivity();
+      // flushSync: activity state mutated from a WS handler — paint now.
+      flushSync(() => {
+        // Only a TURN's updates mean the agent is working. A real agent also reports its
+        // available commands, current mode and config options right after session/new, with
+        // no turn running and therefore no idle to follow — treating those as "processing"
+        // left a freshly opened chat on "Waiting for response..." with a stalled ring, for
+        // good. The mock sends nothing at startup, which is why only real agents showed it.
+        if (TURN_UPDATE_KINDS.has(payload.kind)) sess.isProcessing = true;
+        activity.apply(payload.kind, payload.update ?? {});
+      });
+    }
+  );
+
+  /*
+   * The same chat on the user's phone (acp.watch): its prompt shows here as the user's message, and a question it
+   * answered is put away here. Only a prompt with a promptId came from another window's composer: this chat's own
+   * prompts carry none, and it has already shown them. One from the daemon's queue carries its queuedId, and is
+   * shown here when the acp:queue that names it went out before this chat was attached.
+   */
+  const unsubPrompted = lifecycle.on<{
+    sessionId: string; content?: string; promptId?: string | null; queuedId?: string | null
+  }>('acp:prompted', (payload) => {
+    const id = payload.promptId || payload.queuedId;
+    if (payload.sessionId !== sess.sessionId || !id || typeof payload.content !== 'string') return;
+    if (sess.messages.some((m) => m.id === id)) return;
+    flushSync(() => {
+      sess.isProcessing = true;
+      sess.updateStatus('Thinking...', sess.lastResponse);
+      sess.messages = [...sess.messages, {
+        id, role: 'user' as const, content: payload.content!, timestamp: new Date()
+      }];
+    });
+  });
+
+  const unsubToolStart = lifecycle.on<{ sessionId: string; toolCallId?: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    sess.stats.recordToolStart(payload.toolName, payload.toolCallId);
+    if (sess.turnAbandoned) { flushSync(); return; }
+    // flushSync: tool-activity status mutated from a WS handler — paint now.
+    // The running call is shown by the turn's fold (the daemon's latest call), not a line of its own.
+    flushSync(() => {
+      sess.updateStatus(`Running ${payload.toolName}...`, sess.lastResponse);
+    });
+  });
+
+  const unsubToolComplete = lifecycle.on<{ sessionId: string }>('acp:toolComplete', (payload) => {
+    if (payload.sessionId !== sess.sessionId) return;
+    sess.stats.recordToolEnd();
+    if (sess.turnAbandoned) { flushSync(); return; }
+    // flushSync: status mutated from a WS handler — paint now.
+    flushSync(() => {
+      sess.updateStatus('Responding...', sess.lastResponse);
+    });
+  });
+
+  return () => {
+    unsubDelta();
+    unsubReasoning();
+    unsubTurnBegan();
+    unsubIdle();
+    unsubQueue();
+    unsubTurnFold();
+    unsubTerminal();
+    unsubSignedOut();
+    unsubConfigOptions();
+    unsubUpdate();
+    unsubPrompted();
+    unsubToolStart();
+    unsubToolComplete();
+  };
+}
