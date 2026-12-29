@@ -866,6 +866,27 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pause_holds_an_item_that_waits_for_room_while_its_project_gets_another_key()
+    {
+        var service = NewService();
+        Add(service, "new");
+        await service.TickAsync(CancellationToken.None);
+        _started.Clear();
+        var room = new TaskCompletionSource<IBacklogGrant?>();
+        var asked = new TaskCompletionSource();
+        service.Capacity = new FakeCapacity { Room = room.Task, Acquiring = asked.SetResult };
+        var item = Add(service, "old");
+        var tick = service.TickAsync(CancellationToken.None);
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        service.SetPaused("old", true);
+        service.MoveProject("old", "new", "New");
+        room.SetResult(null);
+        await tick.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(_started);
+        Assert.Equal(("new", BacklogStates.Queued), (service.Store.Get(item.Id)!.Project, service.Store.Get(item.Id)!.State));
+    }
+
+    [Fact]
     public async Task The_queue_and_the_pause_switches_survive_a_restart_and_what_a_restart_cut_off_is_settled()
     {
         var first = NewService(Db, maxRunning: 1, instance: "daemon-1");
