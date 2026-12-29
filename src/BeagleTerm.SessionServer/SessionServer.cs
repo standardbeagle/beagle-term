@@ -114,7 +114,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private RpcHandlerBase[] Handlers() =>
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
+        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler, _backlogHandler, _statusHandler,
         _browserWatchHandler, _provenanceHandler, _smartCdHandler,
         _shutdownHandler,
@@ -204,11 +204,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     // Graceful stop requested over the wire (server.shutdown). Set by the host process, because
     // the host — not this object — owns the run loop that has to end.
     private Action<string>? _onShutdownRequested;
-    private readonly AiSessionManager _aiManager = new();
     private readonly SessionRpcHandler _sessionHandler;
     private readonly PsRpcHandler _psHandler;
     private readonly FileRpcHandler _fileHandler;
-    private readonly AiRpcHandler _aiHandler;
     /// <summary>The read-only legacy reader of Copilot SDK chat transcripts (<c>copilot.transcript</c>).</summary>
     private readonly LegacyCopilotTranscripts _copilotTranscripts;
     private readonly AcpRpcHandler _acpHandler;
@@ -316,13 +314,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
-#pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
-    private readonly SessionRegistry _registry;
-#pragma warning restore CS0618
     /// <summary>
     /// Durable transcripts — console timelines, agent chats, pipes streams — so a daemon restart
     /// loses the processes but not the record of what they did. Null when switched off. An
-    /// in-process test daemon (nonzero port) keeps these AND its session registry in a private
+    /// in-process test daemon (nonzero port) keeps these in a private
     /// temp directory (<see cref="_isolatedStateRoot"/>) that is removed on dispose, so a test
     /// never reads, or leaves, or races on a developer's real state — the same trap
     /// <c>SessionStore()</c> fell into with the live database.
@@ -357,11 +352,6 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     public string SocketPath => _socketPath;
 
-    /// <summary>Test seam: where <see cref="SaveState"/> writes the session registry.</summary>
-#pragma warning disable CS0618
-    internal string RegistryPathForTest => _registry.FilePath;
-#pragma warning restore CS0618
-
     /// <summary>Test seam: the directory this daemon reads agent templates from (its temp root's, for a test daemon).</summary>
     internal string TemplatesDirectoryForTest => _processHandler.Templates.Directory;
 
@@ -390,7 +380,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// A remote-mode daemon (auth key required, as on a WSL/SSH host) whose every persisted thing —
-    /// the desktops database, the session registry, the transcripts — lives in a private temp
+    /// the desktops database, the transcripts — lives in a private temp
     /// directory removed on dispose, under a socket name private to it. For in-process tests ONLY:
     /// the parameterless constructor opens the user's real <c>desktops.db</c> and runs migrations
     /// on it, so every in-process suite used to migrate the developer's live daemon database — and
@@ -763,18 +753,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             : TestSocketPath($"session-server-{Path.GetFileName(isolatedStateRoot)}");
         _pidPath = Path.ChangeExtension(_socketPath, ".pid");
         _authKeyPath = _socketPath + ".key";
-#pragma warning disable CS0618
-        _registry = isolatedStateRoot is null
-            ? new SessionRegistry()
-            : new SessionRegistry(Path.Combine(isolatedStateRoot, "sessions.kdl"));
-#pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
         _transcripts = isolatedStateRoot is null
             ? OpenTranscripts()
             : new TranscriptStore(Path.Combine(isolatedStateRoot, "transcripts"));
         _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler(ManagerCwd);
-        _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
@@ -899,9 +883,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         AuthKey = string.Empty;
         if (port == 0)
         {
-#pragma warning disable CS0618
-            _registry = new SessionRegistry();
-#pragma warning restore CS0618
             _transcripts = OpenTranscripts();
         }
         else
@@ -910,14 +891,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             // live-socket refusal tests do exactly this) must not share a directory that the
             // first one to dispose deletes.
             _isolatedStateRoot = NewTestStateRoot($"bt-daemon-local-{port}-");
-#pragma warning disable CS0618
-            _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
-#pragma warning restore CS0618
             _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
         _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler(ManagerCwd);
-        _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
@@ -2111,26 +2088,19 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// Retires agent chat sessions whose agent exited before <paramref name="cutoff"/> to recovered
-    /// entries (<see cref="AgentSessionJournal.PruneExited"/>; transcripts are kept). Each surface
-    /// is isolated so one throwing handler cannot stop the others from being swept.
+    /// entries (<see cref="AgentSessionJournal.PruneExited"/>; transcripts are kept).
     /// </summary>
-    internal void SweepExitedAgentSessions(DateTime cutoff)
-    {
-        PruneAgentSurface("acp", () => _acpHandler.PruneExitedSessions(cutoff));
-        PruneAgentSurface("ai", () => _aiHandler.PruneExitedSessions(cutoff));
-    }
-
-    private static void PruneAgentSurface(string kind, Func<int> prune)
+    private void SweepExitedAgentSessions(DateTime cutoff)
     {
         try
         {
-            var pruned = prune();
+            var pruned = _acpHandler.PruneExitedSessions(cutoff);
             if (pruned > 0)
-                ServerLog.Log($"Retired {pruned} exited {kind} session(s) from the live agent journal (transcripts kept)");
+                ServerLog.Log($"Retired {pruned} exited acp session(s) from the live agent journal (transcripts kept)");
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"Agent journal prune failed for {kind}: {ex.GetType().Name}: {ex.Message}");
+            ServerLog.Log($"Agent journal prune failed for acp: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -2160,15 +2130,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Saves all session metadata to the registry for crash recovery.
+    /// Lands what is still being written — queued messages, transcripts, smart cd visits, terminal
+    /// names — and marks the programs that end from here on as taken down with the daemon.
     ///
     /// <para>
     /// Never throws: every caller is on its way OUT — dispose, <c>server.shutdown</c>, a signal
     /// handler — and each used to let a failed save skip what came next: the listener's close (the
     /// next daemon on that path failed with <c>SocketInUseException</c>), the acknowledged stop's
-    /// hook, the signal handler's cancel. Windows reports a racing replace of the registry file as
-    /// <c>UnauthorizedAccessException</c>. A save is best effort; the teardown is not. The two
-    /// halves are isolated so a registry failure does not also skip the transcript flush.
+    /// hook, the signal handler's cancel. A save is best effort; the teardown is not.
     /// </para>
     /// </summary>
     public void SaveState() => SaveState(handingOver: false);
@@ -2196,11 +2165,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.Mailboxes.KeepAll();
         }
         _noticeHandler.Store.StopAlarm();
-        // A daemon that handed its terminals on must not write its now-empty session list over the
-        // one its successor keeps (docs/design/live-upgrade.md).
-        if (!HandedOver)
-            try { _registry.Save(_sessionHandler.GetSessionInfos()); }
-        catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         if (!handingOver)
         {
             // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.
@@ -2283,14 +2247,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>
     /// Whether anything a GUI could come back for is still running with nobody attached: a live
     /// PTY session (<c>session.*</c>), a session manager with live work — a PTY or pipes process
-    /// (<c>/claude</c>), an executing command, a job — or a running agent on any of the three
-    /// agent surfaces. Idle self-shutdown must never take any of these; it used to consult only
-    /// the agent surfaces, so a detached htop or <c>/claude</c> died with the daemon after the window.
+    /// (<c>/claude</c>), an executing command, a job — or a running ACP
+    /// agent. Idle self-shutdown must never take any of these; it used to consult only
+    /// the agents, so a detached htop or <c>/claude</c> died with the daemon after the window.
     /// </summary>
     internal bool HasLiveDetachedWork(out string what)
     {
         if (_acpHandler.HasRunningAgents) { what = "an ACP agent"; return true; }
-        if (_aiManager.Count > 0) { what = "an ai.* agent"; return true; }
         foreach (var (_, session) in _sessions)
         {
             if (session.IsRunning) { what = "a PTY session"; return true; }
@@ -2842,10 +2805,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("ps", () => _psHandler.CleanupClient(client.Id));
 
         // Release — never close — this client's agent chats. They keep running detached, exactly
-        // like its PTY sessions and PTY processes, and it reclaims them with acp.attach /
-        // ai.attach on reconnect. See .claude/rules/tmux-architecture.md.
+        // like its PTY sessions and PTY processes, and it reclaims them with acp.attach
+        // on reconnect. See .claude/rules/tmux-architecture.md.
         RunCleanupStep("modules", () => _smRuntimeHandler.CleanupClient(client.Id));
-        RunCleanupStep("ai", () => _aiHandler.CleanupClient(client.Id));
         RunCleanupStep("acp", () => _acpHandler.CleanupClient(client.Id));
 
         // Also a release, for the same reason: this drops the client's OWNERSHIP claims so a
@@ -3011,7 +2973,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // this is about noise: process.input is the production keystroke path (inline PTYs,
         // /claude) and was writing one line per keystroke.
         // Flow-control acks arrive many times a second under a flood: same treatment.
-        if (request.Method is not "session.input" and not "process.input" and not "ai.input"
+        if (request.Method is not "session.input" and not "process.input"
             and not "process.ackOutput")
             ServerLog.Log($"<< {request.Method} id={request.Id} client={client.Id[..8]}");
 
@@ -3396,9 +3358,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             _smHandler.SpareHosts = null;
             RunDisposeStep("spare-host", spares.Dispose);
         }
-
-        // Dispose all AI sessions
-        RunDisposeStep("ai", _aiManager.Dispose);
 
         _unsavedChoices.Dispose();
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());

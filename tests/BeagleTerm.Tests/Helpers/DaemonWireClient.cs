@@ -368,9 +368,9 @@ internal sealed class DaemonWireClient : IAsyncDisposable
 
 /// <summary>
 /// In-process daemons for tests. The seeded constructor is the test shape: a private socket name,
-/// and a private temp directory for everything the daemon persists (registry, transcripts),
+/// and a private temp directory for everything the daemon persists (desktops, transcripts),
 /// removed on dispose. The parameterless constructor is the PRODUCTION remote daemon — it writes
-/// the developer's real <c>sessions.kdl</c> and transcript store, the <c>SessionStore()</c> trap.
+/// the developer's real desktops and transcripts, the <c>SessionStore()</c> trap.
 /// </summary>
 internal static class IsolatedDaemon
 {

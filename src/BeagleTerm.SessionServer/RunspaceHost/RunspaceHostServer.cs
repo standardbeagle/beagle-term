@@ -587,8 +587,6 @@ internal sealed class RunspaceHostServer
                 var failure = sm.SyncCwdFromClient(S(a, "path"));
                 return N(new { failure, cwd = sm.Cwd });
             }
-            case "info":
-                return N(HostInfo(sm));
             case "env.snapshot":
                 return N(sm.GetEnvironmentVariables());
             case "env.overlay":

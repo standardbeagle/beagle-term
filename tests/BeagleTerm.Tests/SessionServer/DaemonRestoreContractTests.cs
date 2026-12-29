@@ -26,8 +26,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// Clients are <see cref="DaemonWireClient"/>s — raw JSON-RPC over a pipe pair, deliberately not
 /// <c>SessionBridge</c>, which consumes <c>$/progress</c> internally, and the heartbeat is exactly
 /// what one of these tests has to observe. Servers come from <see cref="IsolatedDaemon"/>: the
-/// parameterless constructor is the production daemon, and its dispose saved into the developer's
-/// real <c>sessions.kdl</c> and opened their real transcript store on every gate run.
+/// parameterless constructor is the production daemon, and it opened the
+/// developer's real desktops and transcripts on every gate run.
 /// </para>
 /// </summary>
 public class DaemonRestoreContractTests
