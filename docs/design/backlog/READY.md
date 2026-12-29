@@ -155,9 +155,21 @@ Claude planner: a host without one plans nothing with agy.
   break out: it ran no command, wrote nothing, fetched nothing, and followed no link or `..` out. Hooks, MCP servers and
   instructions of the project were not used, and what the user's own agy settings allow did not count: with every read allowed
   there, it still read nothing outside. An older agy writes no plans, and neither does one on Windows, where this was not tried.
-- A refused read ends agy's run with an empty answer (1.6.4), so it is told not to open a file the task names outside the project. When it does so all the same, the item says that.
+- A refused read ends agy's run with an empty answer (1.6.4), so it is told not to open a file the task names outside the project: what could be read of it is in its question. When it does so all the same, the item says that.
 - It can't search, so it gets the list of the files, and is told to read at most 25. Without that budget it read until its time was up.
 - A plan it wrote says so (`writtenBy`). The task and the files it reads go to Google, as with any agy session.
+
+**Files the task names outside the project** (`PlanNamedFiles.cs`). The planner can open none of them, so the daemon reads them and gives their text
+with the task, to either planner.
+
+- Only paths in the item's own text count, `~/…` or absolute, and only documents (`.md`, `.txt`, `.rst`, `.adoc`, `.html`, `.diff`, `.patch`): a task can come
+  from a tracker, and must not bring a key file to a model. A link is followed only to another document. Secrets the daemon holds are taken out;
+  one it doesn't know, written in a document, is not noticed.
+- At most 12 files, 48,000 characters of each and 120,000 in all. The planner is told what was cut or left out, and why.
+- A file named after "read first", in the same sentence, must be there. When it is not, the plan fails with the path as its reason, before a planner is asked, so it costs no try
+  and is looked at again five minutes later. Of any other missing file the planner is told; it names those it can't plan without (`missingFiles`), which fails
+  the plan in the same way and counts as a try.
+- A missing file is never a question for the user.
 
 A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
 
@@ -169,6 +181,9 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 - Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
   Where a host has no planner, an agent may send the next plan (`backlog.setPlan`) once every question of the last one is answered. An answer counts for the plan that asked,
   not for a later one with the same words. A plan asks 20 questions at most.
+- What the planner asked, whoever added the item may settle with a plan of their own, as long as the user has answered none of it (`BacklogItem.MayReplaceQuestion`):
+  the terminal that added it, or for an item of a source or of a program outside a terminal, such a program. A question in a plan that was sent stays the user's,
+  and so does any question on an item they added in the window, or on one of an older build, which did not record who added it.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
 - "Plan now" is outside every limit.
 - "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.

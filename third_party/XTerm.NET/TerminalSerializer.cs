@@ -173,7 +173,7 @@ public static class TerminalSerializer
             var continues = row < last && lines[row + 1]?.IsWrapped == true;
             var current = AttributeData.Default;
             string? noLink = null;
-            WriteLineCells(line, sb, ref current, ref noLink, continues ? terminal.Cols : -1, links: false);
+            WriteLineCells(line, sb, ref current, ref noLink, continues ? terminal.Cols : line.GetTrimmedLength(), links: false);
             if (!current.Equals(AttributeData.Default)) sb.Append(Csi).Append("0m");
         }
         return sb.ToString();
@@ -225,7 +225,15 @@ public static class TerminalSerializer
             // newline here would turn one logical line into two, which is visible the moment the
             // receiving terminal is a different width.
             if (!firstLine && !line.IsWrapped)
+            {
+                // xterm.js fills a row that scrolls in with the active background, so none may be active here.
+                if (HasBackground(current))
+                {
+                    sb.Append(Csi).Append("0m");
+                    current = AttributeData.Default;
+                }
                 sb.Append("\r\n");
+            }
             firstLine = false;
 
             // OSC 133;A: the shell's prompt starts on this line. Emitted ahead of the cells, so the
@@ -250,7 +258,15 @@ public static class TerminalSerializer
                             && row + 1 < lines.Length
                             && lines[row + 1]?.IsWrapped == true;
 
-            WriteLineCells(line, sb, ref current, ref openLink, continues ? terminal.Cols : -1);
+            if (continues)
+            {
+                WriteLineCells(line, sb, ref current, ref openLink, terminal.Cols);
+                continue;
+            }
+
+            var written = WrittenLength(line);
+            WriteLineCells(line, sb, ref current, ref openLink, written);
+            EraseTrailingBlanks(line, sb, ref current, written);
         }
 
         // Close a link left open at the end of the region, or everything the program writes
@@ -377,20 +393,67 @@ public static class TerminalSerializer
         }
     }
 
-    /// <param name="fullWidth">
-    /// Emit exactly this many columns instead of stopping at the trimmed length. Used for a line
-    /// that a continuation follows, where trailing blanks are content rather than padding.
-    /// -1 trims.
-    /// </param>
+    /// <summary>
+    /// How many columns of a line that ends its logical line are sent as characters: up to the last cell with a glyph, or the
+    /// last blank that shows an attribute only a printed cell has (an erase keeps the background and nothing else).
+    /// </summary>
+    private static int WrittenLength(BufferLine line)
+    {
+        var trimmed = line.GetTrimmedLength();
+        for (var col = line.Length - 1; col >= trimmed; col--)
+        {
+            var attr = line[col].Attributes;
+            if (attr.IsInverse() || attr.GetUnderlineStyle() != 0 || attr.IsStrikethrough() || attr.IsOverline())
+                return col + 1;
+        }
+        // A continuation row without a character would not make the receiver wrap, and all below it would move up a row.
+        return trimmed == 0 && line.IsWrapped ? 1 : trimmed;
+    }
+
+    /// <summary>
+    /// Repaints the background of the blanks after column <paramref name="from"/> with ECH.
+    /// </summary>
+    /// <remarks>
+    /// Not as spaces: xterm.js counts a space as content and an erased cell not, so after a narrower width a status bar of
+    /// spaces would take two rows in the window and one here (<see cref="BufferLine.GetTrimmedLength"/>).
+    /// </remarks>
+    private static void EraseTrailingBlanks(BufferLine line, StringBuilder sb, ref AttributeData current, int from)
+    {
+        // The second half of a wide character counts as a blank, and the receiver's cursor is already past it.
+        if (from > 0 && line[from - 1].Width == 2) from++;
+
+        // A receiver that wrapped into this row may have filled it with its first cell's background (see the line break in
+        // SerializeBuffer), so there the blanks without a colour are erased too.
+        var end = line.Length;
+        if (!(line.IsWrapped && HasBackground(line[0].Attributes)))
+            while (end > from && !HasBackground(line[end - 1].Attributes)) end--;
+
+        for (var col = from; col < end;)
+        {
+            var attr = line[col].Attributes;
+            var next = col + 1;
+            while (next < end && line[next].Attributes.Equals(attr)) next++;
+
+            if (!attr.Equals(current))
+            {
+                AppendSgr(sb, attr);
+                current = attr;
+            }
+            sb.Append(Csi).Append(next - col).Append('X');
+            // ECH leaves the cursor where it is.
+            if (next < end) sb.Append(Csi).Append(next - col).Append('C');
+            col = next;
+        }
+    }
+
+    private static bool HasBackground(AttributeData attr) =>
+        attr.GetBgColorMode() != AttributeData.Default.GetBgColorMode() || attr.GetBgColor() != AttributeData.Default.GetBgColor();
+
+    /// <summary>Writes the first <paramref name="length"/> columns of a line as characters, blanks as spaces.</summary>
     private static void WriteLineCells(
         BufferLine line, StringBuilder sb, ref AttributeData current, ref string? openLink,
-        int fullWidth, bool links = true)
+        int length, bool links = true)
     {
-        // Trailing blanks carry no information — the receiving terminal is already blank there —
-        // and emitting them would be most of the payload for a typical screen. The exception is a
-        // line that wraps into the next one; see fullWidth.
-        var length = fullWidth >= 0 ? fullWidth : line.GetTrimmedLength();
-
         for (var col = 0; col < length; col++)
         {
             var cell = line[col];

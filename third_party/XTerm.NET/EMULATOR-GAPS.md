@@ -21,6 +21,7 @@ symptom to look for.
 | Mouse modes in a snapshot sent to a non-holder | `TerminalSerializeOptions.IncludeMouseModes` | Off by default. `PtyScreen` turns it on because its only serializer caller (`PtyOutputPump.ResumeAsync`) sends to the current holder | A new caller that sends a snapshot to anything other than the live renderer must leave it off. Otherwise clicks arrive in the program as typed escape sequences. |
 | DCS other than sixel (`DCS q`) | `EscapeSequenceParser` → `IDcsHandler` | Offered to `Terminal.Images.SixelHandler`, which refuses anything but a bare `q`; a refused payload is skipped up to ST / CAN / SUB. The `Dcs` event stays `[Obsolete]` | DECRQSS (`DCS $ q`), XTGETTCAP (`DCS + q`) and tmux passthrough get no reply and change nothing. |
 | Sixel and iTerm2 inline images (`DCS q`, `OSC 1337;File=…;inline=1`) | `XTerm.Images` | **Not decoded.** Only their pixel size is read (`SixelScanner`, `InlineImageDecoder`), the cursor moves exactly as @xterm/addon-image 0.9.0 moves it, tiles are recorded on the cells they cover, and the raw sequence is kept to re-emit (`TerminalSerializer.SerializeImages`) | Images survive a reattach only while they are wholly on screen: one whose top row scrolled into scrollback, one in scrollback, one placed under a different cell size than the screen has now, and any after a column change (images are dropped, not reflowed) are not re-emitted. Without a cell size from the window (`TerminalImages.SetCellSize`) an image moves nothing, as before. A payload over 4 MiB (`MaxCaptureBytes`) is placed but not kept; retention is bounded at 64 images / 8 MiB, oldest first. DA1 does not advertise sixel (attribute 4); the renderer answers that. An inline image whose header is valid but whose file is corrupt may be sized differently from the browser, which decodes the file. Text over part of an image is repainted after it on reattach, which matches the window. |
+| Background of a row that scrolls in | `TerminalBuffer.ScrollUp` | Always the default; xterm.js fills it with the active background | A program that scrolls with a colour active has coloured rows in the window and plain ones after a reattach, until it draws them again. |
 
 | SOS / PM / APC strings | `EscapeSequenceParser` | Skipped up to ST / BEL / CAN / SUB, payload discarded | Deliberate: nothing here consumes them, and keeping a payload is an unbounded buffer. |
 | An OSC longer than `MaxOscPayloadChars`, more than 4 intermediates, more than 32 params | `EscapeSequenceParser` | Sequence dropped (params past 32 ignored) | Deliberate bounds against hostile output. |
@@ -46,6 +47,10 @@ stored per line, keyed by column: `BufferLine.GetHyperlink`), and the OSC 52 set
 - ED 3 (2026-12-25). `CSI 3 J` blanked the screen and kept the scrollback, the opposite of xterm.js. It now drops the lines
   above the screen and leaves the screen and the cursor; on the alternate screen, which has none, it does nothing. See
   `README.md`, "Local modifications". Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenEraseScrollbackTests.cs`.
+
+- Blanks at the end of a row in a snapshot (2026-12-28). Their background, underline and inverse were left out, so a reattach
+  lost the colour of status bars. See `README.md`, "Local modifications". Covered by
+  `tests/BeagleTerm.Tests/SessionServer/ScreenSnapshotReattachTests.cs`.
 
 - Insert mode (`CSI 4 h`) and ICH (`CSI n @`) shifted a line with a forward overlapping copy and
   smeared the line (`abcdef` + `XY` read `XYaaaaaaaa`). Fixed 2026-10-16; see `README.md`, "Local
