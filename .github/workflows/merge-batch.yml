@@ -128,8 +128,9 @@ jobs:
         timeout-minutes: 22
         env:
           # A stack and a lock of its own: the other E2E runs on the machine (`e2e`) do not keep it out. It waits only for another
-          # batch's job, and for the Docker fixtures, which are one set for each machine.
-          BEAGLE_E2E_INSTANCE: "e2e-batch"
+          # batch's job, and for the Docker fixtures, which are one set for each machine. The name of a lane no run has: only a test
+          # instance (BeagleTermPaths.IsTestInstance) ends its terminals between two tests.
+          BEAGLE_E2E_INSTANCE: "e2e-w90"
           # No CI=true here: playwright.config.ts gives a failed test a second try under it.
           CI: ""
           BEAGLE_E2E_BATCH: "4"
