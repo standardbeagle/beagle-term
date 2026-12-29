@@ -84,6 +84,8 @@ function createBranchesStore() {
     load,
     /** Has an agent bring it to main, before all else in the project. */
     merge: (hostKey: string, project: string, b: ProjectBranch) => act('backlog:mergeBranch', hostKey, project, { branch: b.name }),
+    /** Has one agent settle all that is left over. */
+    settleAll: (hostKey: string, project: string) => act('backlog:settleBranches', hostKey, project, {}),
     /** Gives up what the user saw: the daemon refuses when the branch has moved on since. */
     drop: (hostKey: string, project: string, b: ProjectBranch, reason: string) => act('backlog:dropBranch', hostKey, project, { branch: b.name, tip: b.tip, reason }),
     /** Tests only. */

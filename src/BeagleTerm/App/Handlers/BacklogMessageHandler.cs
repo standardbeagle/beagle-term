@@ -62,6 +62,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
         register("backlog:branches", p => RelayAsync("backlog:branches", "backlog.branches", p, ProjectArgs));
         register("backlog:mergeBranch", p => RelayAsync("backlog:mergeBranch", "backlog.mergeBranch", p, BranchArgs));
+        register("backlog:settleBranches", p => RelayAsync("backlog:settleBranches", "backlog.settleBranches", p, ProjectArgs));
         register("backlog:dropBranch", p => RelayAsync("backlog:dropBranch", "backlog.dropBranch", p, DropArgs));
     }
 
@@ -238,6 +239,8 @@ internal sealed class BacklogMessageHandler : IMessageHandler
     {
         // A prompt is optional (the agent then opens at its own prompt); one that is present must pass.
         if (Bad(p, "prompt", MaxPromptChars)) return null;
+        // A window asks for that with backlog:settleBranches; without the flag it would be an item like any other.
+        if (p.TryGetProperty("settlesBranches", out _)) return null;
         var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
             || Bad(p, "model", MaxModelChars) || Bad(p, "effort", 16)

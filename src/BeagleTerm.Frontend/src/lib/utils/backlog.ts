@@ -97,6 +97,8 @@ export interface BacklogItem {
   exitCode: number | null;
   /** Its agent or the user said that it ends without solving its task: that is not done, whatever the exit code. */
   unsolved: boolean;
+  /** It settles all that is left over in its project, so no leftover holds it. */
+  settlesBranches: boolean;
   /** The daemon's own name for its host (display only; the window keys hosts itself). */
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
@@ -286,6 +288,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     endedAt: str(r.endedAt),
     exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
     unsolved: r.unsolved === true,
+    settlesBranches: r.settlesBranches === true,
     host: str(r.host),
     ranIn: str(r.ranIn),
     worktree: parseWorktree(r.worktree),

@@ -51,6 +51,9 @@ describe('the branches of a project', () => {
     await settle();
     expect(asked[0]).toEqual({ type: 'backlog:dropBranch', payload: { sessionManagerId: 'sm-box', project: 'p', branch: 'bl/a', tip: 'abc', reason: 'main has it' } });
     expect(asked[1].type).toBe('backlog:branches');
+    asked.length = 0;
+    expect(await branchesStore.settleAll('box', 'p')).toBeNull();
+    expect(asked[0]).toEqual({ type: 'backlog:settleBranches', payload: { sessionManagerId: 'sm-box', project: 'p' } });
     answer = async () => ({ ok: false, error: new Error('An agent is at work on it') });
     expect(await branchesStore.merge('box', 'p', b)).toBe('An agent is at work on it');
   });

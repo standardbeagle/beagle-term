@@ -137,6 +137,7 @@ public sealed class AgentStartGateTests
     [InlineData("""{"project":"repo:/w/web","desktop":"Desktop 1"}""")]
     [InlineData("""{"project":"repo:/w/web","estimate":{"cores":64}}""")]
     [InlineData("""{"project":"repo:/w/web","source":{"kind":"worktrack"}}""")]
+    [InlineData("""{"project":"repo:/w/web","settlesBranches":true}""")]
     public void AStartThatNamesMoreThanAProjectKey_IsRefused(string json)
     {
         Assert.Equal("agents", DeviceGate.Refuse(Starter, "backlog:add", JsonDocument.Parse(json).RootElement));
@@ -174,6 +175,7 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:removeSource")]
     [InlineData("backlog:sources")]
     [InlineData("backlog:mergeBranch")]
+    [InlineData("backlog:settleBranches")]
     [InlineData("backlog:dropBranch")]
     public void EveryOtherBacklogWrite_IsOnNoList(string type)
     {

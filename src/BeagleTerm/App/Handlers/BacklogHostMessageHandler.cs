@@ -175,6 +175,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     /// <summary>Why an item can only run where it is; null when it can go.</summary>
     private static string? OnlyHere(JsonElement item) =>
         Prop(item, "cwd") is not null ? "It names a folder of this host"
+        : Prop(item, "settlesBranches") is { ValueKind: JsonValueKind.True } ? "It settles the old branches of the project on this host"
         : Prop(item, "source") is { } source && Prop(source, "sourceId") is not null ? "It was imported by a source of this host, which keeps its claim on the task"
         // An earlier attempt's: its agent there would look for them.
         : Prop(item, "keptWorktrees") is { ValueKind: JsonValueKind.Array } kept && kept.GetArrayLength() > 0
