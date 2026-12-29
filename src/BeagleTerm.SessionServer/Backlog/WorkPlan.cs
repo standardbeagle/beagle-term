@@ -48,6 +48,10 @@ internal sealed record WorkPlan
     public IReadOnlyList<string> ChangedSince { get; init; } = [];
     public required string WrittenBy { get; init; }
     public required DateTime WrittenAt { get; init; }
+    /// <summary><see cref="WrittenBy"/> of a plan that was sent (<c>backlog.setPlan</c>); a planner gives its model.</summary>
+    internal const string Client = "client";
+    [JsonIgnore]
+    public bool IsFromPlanner => WrittenBy != Client;
 
     internal static readonly IReadOnlyList<string> Sizes = ["s", "m", "l", "xl"];
     /// <summary>Major work, which begins with the refactoring that it and the waiting items need.</summary>

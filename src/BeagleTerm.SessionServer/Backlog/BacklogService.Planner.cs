@@ -27,6 +27,9 @@ internal sealed partial class BacklogService
     /// <summary>Where the planner reads: a copy of its own, so that nobody's unfinished work is taken for the code.</summary>
     public IBacklogWorktrees? PlanFolders { get; init; }
 
+    /// <summary>What <c>~</c> means in a task that names a file.</summary>
+    public string Home { get; init; } = FileRpcHandler.HomeDirectory;
+
     /// <summary>Asks whether the AI account the planner uses would run out before it refills. Null: nothing here can tell, and planning goes on.</summary>
     public Func<CancellationToken, Task<bool>>? AskAccountShort { get; set; }
 
@@ -365,13 +368,16 @@ internal sealed partial class BacklogService
     /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
     private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
     {
+        // Before a copy is made and the planner asked: without what the task says to read first, a plan would be a guess.
+        var named = PlanNamedFiles.Read(item.Prompt, Home, FolderOf(item));
+        if (named.MissingFirst.Count > 0) return (PlanNamedFiles.Problem(named.MissingFirst), null);
         PlanUse? used = null;
         var said = await InCopyAsync(item, async (folder, main) =>
         {
             var shared = SharedIn(RepositoryOf(item));
             var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
             begins(true);
-            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared), folder, main.Head!, ct).ConfigureAwait(false);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, InRepositoryOf(item, _store.List()), shared, named), folder, main.Head!, ct).ConfigureAwait(false);
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";
