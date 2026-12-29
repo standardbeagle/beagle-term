@@ -716,29 +716,6 @@ internal sealed class TransferMessageHandler : IMessageHandler
     }
 
     /// <summary>
-    /// Resolves filename collisions by appending (1), (2), etc.
-    /// </summary>
-    internal static string ResolveCollision(string path)
-    {
-        if (!File.Exists(path))
-            return path;
-
-        var dir = Path.GetDirectoryName(path) ?? ".";
-        var name = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-
-        for (var i = 1; i < 1000; i++)
-        {
-            var candidate = Path.Combine(dir, $"{name} ({i}){ext}");
-            if (!File.Exists(candidate))
-                return candidate;
-        }
-
-        // Fallback with GUID suffix
-        return Path.Combine(dir, $"{name}-{Guid.NewGuid():N}{ext}");
-    }
-
-    /// <summary>
     /// Extracts the filename from a remote (Linux/Unix) path.
     /// </summary>
     internal static string GetRemoteFileName(string remotePath)

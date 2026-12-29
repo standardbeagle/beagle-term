@@ -305,13 +305,6 @@ public sealed class ConnectionProfileService
     }
 
     /// <summary>
-    /// Detects available WSL distributions via <c>wsl --list --quiet</c>.
-    /// Returns distribution names suitable for creating WSL profiles.
-    /// </summary>
-    public static Task<List<string>> DetectWslDistrosAsync(CancellationToken ct = default)
-        => BeagleTerm.Utilities.WslCli.ListDistrosAsync(ct);
-
-    /// <summary>
     /// Detects running Docker containers via <c>docker ps</c>.
     /// Returns container names suitable for creating Docker profiles.
     /// </summary>

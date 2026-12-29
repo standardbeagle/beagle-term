@@ -85,13 +85,6 @@ public sealed class PowerShellHost : IDisposable
     // injected services, and no SessionStateProxy — every read is a pipeline.
     private readonly bool _remoteRunspace;
 
-    /// <summary>
-    /// Whether this host's runspace runs on another machine (PowerShell remoting). Such a host has
-    /// none of the local host's in-process extras: ps-bash, the injected BeagleTerm services, the
-    /// session environment and the secret drive all live in THIS process and cannot reach it.
-    /// </summary>
-    public bool HasRemoteRunspace => _remoteRunspace;
-
     /// <summary>See <see cref="PowerShellExecutionEngine.CommandsOnlyFor"/>: set by whoever learned the endpoint's language.</summary>
     public string? CommandsOnlyFor
     {

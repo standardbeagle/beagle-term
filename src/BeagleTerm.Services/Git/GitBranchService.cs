@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace BeagleTerm.PowerShell.Git;
@@ -409,29 +408,6 @@ public sealed class GitBranchService : GitServiceBase
     }
 
     /// <summary>
-    /// Reads a conflicted file and parses the conflict markers.
-    /// </summary>
-    public async Task<GitConflictFile?> GetConflictFile(
-        string dir, string path, CancellationToken ct = default)
-    {
-        var fullPath = Path.Combine(dir, path);
-        if (!File.Exists(fullPath))
-            return null;
-
-        var content = await File.ReadAllTextAsync(fullPath, ct).ConfigureAwait(false);
-        if (!content.Contains("<<<<<<<"))
-            return null;
-
-        var regions = ParseConflictMarkers(content);
-        return new GitConflictFile
-        {
-            Path = path,
-            FullContent = content,
-            Regions = regions,
-        };
-    }
-
-    /// <summary>
     /// Starts a merge.
     /// </summary>
     public async Task<GitCommandResult> Merge(
@@ -508,32 +484,6 @@ public sealed class GitBranchService : GitServiceBase
         string dir, CancellationToken ct = default)
     {
         return await RunGitAsync(["rebase", "--skip"], dir, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Edits the rebase todo list (writes the new todo file for interactive rebase).
-    /// </summary>
-    public async Task<bool> EditRebaseTodo(
-        string dir, List<GitRebaseTodoEntry> entries, CancellationToken ct = default)
-    {
-        var gitDir = await ResolveGitDirAsync(dir, ct).ConfigureAwait(false);
-        if (gitDir is null) return false;
-
-        var todoPath = Path.Combine(gitDir, "rebase-merge", "git-rebase-todo");
-        // A reparse point here would write OUTSIDE the git dir. Refuse rather than follow.
-        if (File.Exists(todoPath) && new FileInfo(todoPath).Attributes.HasFlag(FileAttributes.ReparsePoint))
-            return false;
-        if (!File.Exists(todoPath))
-            return false;
-
-        var sb = new StringBuilder();
-        foreach (var entry in entries)
-        {
-            sb.AppendLine($"{entry.Action} {entry.Hash} {entry.Subject}");
-        }
-
-        await File.WriteAllTextAsync(todoPath, sb.ToString(), ct).ConfigureAwait(false);
-        return true;
     }
 
     /// <summary>

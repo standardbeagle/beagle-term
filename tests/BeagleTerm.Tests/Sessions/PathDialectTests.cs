@@ -20,7 +20,7 @@ public sealed class PathDialectTests
         // containment check then passes for a directory that is not the one it names.
         var posix = PathDialect.Posix();
 
-        Assert.False(posix.PathEquals("/srv/App", "/srv/app"));
+        Assert.False(posix.IsUnder("/srv/App", "/srv/app"));
         Assert.False(posix.IsUnder("/srv/App/x", "/srv/app"));
         Assert.Equal(StringComparison.Ordinal, posix.Comparison);
     }
@@ -30,7 +30,7 @@ public sealed class PathDialectTests
     {
         var win = PathDialect.Windows();
 
-        Assert.True(win.PathEquals(@"C:\Users\Jdoe", @"c:\users\jdoe"));
+        Assert.True(win.IsUnder(@"C:\Users\Jdoe", @"c:\users\jdoe"));
         Assert.True(win.IsUnder(@"C:\Users\Jdoe\src", @"c:\users\jdoe"));
     }
 
@@ -38,7 +38,7 @@ public sealed class PathDialectTests
     public void UnknownPlatform_FallsBackToCaseSensitive()
     {
         // Erring toward Ordinal refuses an uncertain match instead of inventing one.
-        Assert.False(PathDialect.For("Bespoke9000").PathEquals("/a/B", "/a/b"));
+        Assert.False(PathDialect.For("Bespoke9000").IsUnder("/a/B", "/a/b"));
     }
 
     // --- separators and absoluteness ---------------------------------------
@@ -123,10 +123,10 @@ public sealed class PathDialectTests
     }
 
     [Fact]
-    public void PathEquals_TreatsAnAliasAndItsExpansionAsTheSameDirectory()
+    public void IsUnder_TreatsAnAliasAndItsExpansionAsTheSameDirectory()
     {
         var d = PathDialect.Posix(home: "/home/jdoe");
-        Assert.True(d.PathEquals("~/src", "/home/jdoe/src"));
+        Assert.True(d.IsUnder("~/src", "/home/jdoe/src"));
     }
 
     [Fact]

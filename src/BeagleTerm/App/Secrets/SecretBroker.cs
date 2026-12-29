@@ -87,9 +87,6 @@ internal sealed class SecretBroker : IDisposable
     /// <summary>The last lend finished (tests wait on it instead of on a clock).</summary>
     internal Task LastLend { get; private set; } = Task.CompletedTask;
 
-    /// <summary>The relay for hosts asking to store secrets (tests).</summary>
-    internal SecretStoreRelay? StoreRelay => _relay;
-
     /// <summary>The last consent question and what was done with its answer (tests).</summary>
     internal Task LastConsent { get; private set; } = Task.CompletedTask;
 

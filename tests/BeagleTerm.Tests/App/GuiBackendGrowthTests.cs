@@ -339,7 +339,8 @@ public sealed class GuiBackendGrowthTests
         var manager = new WorkspaceConnectionManager();
         try
         {
-            using var handler = new PortForwardMessageHandler(Sender(), registry, manager, new InMemoryForwardPolicyStore());
+            using var store = TempStore.Create();
+            using var handler = new PortForwardMessageHandler(Sender(), registry, manager, new SessionStoreForwardPolicyStore(store));
             var connection = new WorkspaceConnection(hostConfig);
             handler.StartServiceForTest("sm-ssh", "me@devbox:22", connection);
             Assert.Equal((1, 0, 1), handler.Counts);
