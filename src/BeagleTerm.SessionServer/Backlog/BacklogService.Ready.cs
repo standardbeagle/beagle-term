@@ -106,7 +106,7 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>
-    /// Its plan is about to be looked at, and nothing else keeps it from being ready: an item behind it does not get those files first. It would
+    /// Its plan is about to be looked at, and nothing else keeps it from being ready: an item behind it that changes many of them does not go first. It would
     /// change them once more, and so on for ever. Where nobody is going to look, the item keeps nobody waiting. A look the user asked for counts too.
     /// </summary>
     private bool Claims(BacklogItem item, IEnumerable<PlannedItem> all) =>

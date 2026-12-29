@@ -153,8 +153,8 @@ internal static class BacklogReadiness
         return WorkArea.Common(Changes(a), Changes(b));
     }
 
-    /// <summary>Its plan names the whole repository, so nothing that changes a file there goes beside it.</summary>
-    private static bool MayChangeAny(PlannedItem item) => item.Plan?.Touches.Contains("") == true;
+    /// <summary>Its plan names the whole repository, or git could not say what it changed: nothing that changes a file there goes beside it.</summary>
+    private static bool MayChangeAny(PlannedItem item) => item.Plan?.Touches.Contains("") == true || item.Changed.Contains("");
 
     /// <summary>
     /// The plan against a newer main: <paramref name="changed"/> are the paths that differ between the commit it was

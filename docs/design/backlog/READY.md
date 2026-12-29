@@ -50,7 +50,8 @@ changes counts beside what the plan names. When two ready items turn out to over
 **A few common files hold nothing back.** Every agent has its own copy and merges through a pull request, so a common file costs a merge at worst, and
 waiting costs far more. Items that change up to three of the same files (`BacklogReadiness.MaxCommonFiles`) go side by side. The later one's agent is told which files
 those are, whose work changes them, and how to merge. It is a count, not a share of the plan: a share would hold back a small plan for its one file.
-A path that both name counts once, also a folder, so a plan names files where it can. A plan that names the whole repository goes beside nothing that changes a file.
+A folder that both name counts once, or as the files in it that are known to be common, so a plan names files where it can. A plan that names the whole repository, and work
+whose changes git can't list, go beside nothing that changes a file.
 What a plan only relies on holds nothing back either; when it changes on main, the plan is marked as below.
 
 A ready item keeps its place over an entered one. The exception is an urgent item: ready items that overlap with it are Entered again,
@@ -77,7 +78,7 @@ per item (three times in 24 hours, 30 minutes apart, the first plan included), a
 
 **No item waits for that limit.** While an agent may not look again, planning is turned off, the AI account is short, or a look gave no plan, the item is ready all the same: it starts on main
 as it is then, and its agent is told which paths changed since the plan, to compare the two before it edits. Overlaps are still checked. While an item
-waits for its look, or is looked at, items behind it leave its files to it: they would change them once more, and so on for ever. Where nobody
+waits for its look, or is looked at, items behind it that change more than three of its files wait for it: they would change them once more, and so on for ever. Where nobody
 is going to look (no planner, or the project paused), it keeps nobody waiting. The statewalk model is
 `tests/Statewalk/models/checked/backlog-moving-main.kdl`.
 

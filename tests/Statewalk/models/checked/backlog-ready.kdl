@@ -115,7 +115,7 @@ machine "Copy" {
 
 machine "Item" {
     state "Entered" initial=#true terminal=#true observe="the item is listed as Entered"
-    state "Waits" terminal=#true observe="the item is listed as Entered, because the other one changes the same files"
+    state "Waits" terminal=#true observe="the item is listed as Entered, because the other one changes many of the same files"
     state "Weighed" observe="the daemon found that it fits and its area is free, and has not written it"
     state "Ready" terminal=#true observe="the item is listed as Ready to run"
     state "Taken" observe="the item is on record as starting; its terminal is not open"

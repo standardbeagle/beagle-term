@@ -85,7 +85,10 @@ internal static class WorkArea
         return a.Length == 0 || (b.StartsWith(a, StringComparison.OrdinalIgnoreCase) && (b.Length == a.Length || b[a.Length] == '/'));
     }
 
-    /// <summary>What is in both: of every two that meet, the narrower. A folder that both name is one path, whatever is in it.</summary>
-    public static IReadOnlyList<string> Common(IEnumerable<string> paths, IReadOnlyCollection<string> others) => [.. paths
-        .SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).Distinct(StringComparer.OrdinalIgnoreCase)];
+    /// <summary>What is in both: of every two that meet, the narrower. A folder that both name is one path, or, where paths in it are common too, those.</summary>
+    public static IReadOnlyList<string> Common(IEnumerable<string> paths, IReadOnlyCollection<string> others)
+    {
+        var common = paths.SelectMany(p => others.Where(o => Meets(p, o)).Select(o => o.Length > p.Length ? o : p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return [.. common.Where(p => !common.Exists(inside => inside.Length > p.Length && Meets(p, inside)))];
+    }
 }

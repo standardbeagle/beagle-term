@@ -93,6 +93,17 @@ public class BacklogReadinessTests
         var (all, one) = (Item("a", Plan([""])), Item("b", Plan(["src/a.cs"])));
         Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", CommonFiles: 1), Weigh(all, one with { Holds = true }));
         Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "a"), Weigh(one, all with { Holds = true }));
+        // Git could not say what its agent changed.
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "c"), Weigh(one, Item("c", Plan(["lib"]), holds: true, changed: [""])));
+    }
+
+    [Fact]
+    public void AFolderThatBothName_IsOnePath_UntilMoreOfItIsKnownToBeCommon()
+    {
+        var a = Item("a", Plan(["src"]));
+        Assert.True(Weigh(a, Item("b", Plan(["src"]), holds: true)).IsReady);
+        Assert.True(Weigh(a, Item("b", Plan(["src"]), holds: true, changed: Files(BacklogReadiness.MaxCommonFiles))).IsReady);
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", CommonFiles: TooMany), Weigh(a, Item("b", Plan(["src"]), holds: true, changed: Files(TooMany))));
     }
 
     [Fact]
