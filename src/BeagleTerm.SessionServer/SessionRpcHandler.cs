@@ -92,29 +92,6 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         Action<ManagedSession>? onRemoved = null)
         => ExitedPtyRetention.Reap(sessions, cutoff, onRemoved);
 
-    /// <summary>
-    /// Saves all session metadata to the provided list for crash recovery.
-    /// </summary>
-    internal List<SessionInfo> GetSessionInfos()
-    {
-        var infos = new List<SessionInfo>();
-        foreach (var (_, session) in _sessions)
-        {
-            infos.Add(new SessionInfo
-            {
-                Id = session.Id,
-                Name = session.Name,
-                Command = session.Command,
-                Cwd = session.Cwd,
-                Pid = session.Pid,
-                State = session.AttachedClientId is not null ? SessionState.Running : SessionState.Detached,
-                Created = session.Created,
-                LastAttached = session.LastAttached
-            });
-        }
-        return infos;
-    }
-
     /// <summary>Public (allowlisted) text for a <c>session.create</c> whose PTY would not start.</summary>
     internal const string SpawnFailedMessage = "The terminal could not be started";
 

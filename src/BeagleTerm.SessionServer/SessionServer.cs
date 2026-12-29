@@ -314,13 +314,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
-#pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
-    private readonly SessionRegistry _registry;
-#pragma warning restore CS0618
     /// <summary>
     /// Durable transcripts — console timelines, agent chats, pipes streams — so a daemon restart
     /// loses the processes but not the record of what they did. Null when switched off. An
-    /// in-process test daemon (nonzero port) keeps these AND its session registry in a private
+    /// in-process test daemon (nonzero port) keeps these in a private
     /// temp directory (<see cref="_isolatedStateRoot"/>) that is removed on dispose, so a test
     /// never reads, or leaves, or races on a developer's real state — the same trap
     /// <c>SessionStore()</c> fell into with the live database.
@@ -355,11 +352,6 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     public string SocketPath => _socketPath;
 
-    /// <summary>Test seam: where <see cref="SaveState"/> writes the session registry.</summary>
-#pragma warning disable CS0618
-    internal string RegistryPathForTest => _registry.FilePath;
-#pragma warning restore CS0618
-
     /// <summary>Test seam: the directory this daemon reads agent templates from (its temp root's, for a test daemon).</summary>
     internal string TemplatesDirectoryForTest => _processHandler.Templates.Directory;
 
@@ -388,7 +380,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// A remote-mode daemon (auth key required, as on a WSL/SSH host) whose every persisted thing —
-    /// the desktops database, the session registry, the transcripts — lives in a private temp
+    /// the desktops database, the transcripts — lives in a private temp
     /// directory removed on dispose, under a socket name private to it. For in-process tests ONLY:
     /// the parameterless constructor opens the user's real <c>desktops.db</c> and runs migrations
     /// on it, so every in-process suite used to migrate the developer's live daemon database — and
@@ -761,11 +753,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             : TestSocketPath($"session-server-{Path.GetFileName(isolatedStateRoot)}");
         _pidPath = Path.ChangeExtension(_socketPath, ".pid");
         _authKeyPath = _socketPath + ".key";
-#pragma warning disable CS0618
-        _registry = isolatedStateRoot is null
-            ? new SessionRegistry()
-            : new SessionRegistry(Path.Combine(isolatedStateRoot, "sessions.kdl"));
-#pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
         _transcripts = isolatedStateRoot is null
             ? OpenTranscripts()
@@ -896,9 +883,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         AuthKey = string.Empty;
         if (port == 0)
         {
-#pragma warning disable CS0618
-            _registry = new SessionRegistry();
-#pragma warning restore CS0618
             _transcripts = OpenTranscripts();
         }
         else
@@ -907,9 +891,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             // live-socket refusal tests do exactly this) must not share a directory that the
             // first one to dispose deletes.
             _isolatedStateRoot = NewTestStateRoot($"bt-daemon-local-{port}-");
-#pragma warning disable CS0618
-            _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
-#pragma warning restore CS0618
             _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
         _psHandler = new PsRpcHandler(_managerRegistry);
@@ -2146,15 +2127,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Saves all session metadata to the registry for crash recovery.
+    /// Lands what is still being written — queued messages, transcripts, smart cd visits, terminal
+    /// names — and marks the programs that end from here on as taken down with the daemon.
     ///
     /// <para>
     /// Never throws: every caller is on its way OUT — dispose, <c>server.shutdown</c>, a signal
     /// handler — and each used to let a failed save skip what came next: the listener's close (the
     /// next daemon on that path failed with <c>SocketInUseException</c>), the acknowledged stop's
-    /// hook, the signal handler's cancel. Windows reports a racing replace of the registry file as
-    /// <c>UnauthorizedAccessException</c>. A save is best effort; the teardown is not. The two
-    /// halves are isolated so a registry failure does not also skip the transcript flush.
+    /// hook, the signal handler's cancel. A save is best effort; the teardown is not.
     /// </para>
     /// </summary>
     public void SaveState() => SaveState(handingOver: false);
@@ -2182,11 +2162,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.Mailboxes.KeepAll();
         }
         _noticeHandler.Store.StopAlarm();
-        // A daemon that handed its terminals on must not write its now-empty session list over the
-        // one its successor keeps (docs/design/live-upgrade.md).
-        if (!HandedOver)
-            try { _registry.Save(_sessionHandler.GetSessionInfos()); }
-        catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         if (!handingOver)
         {
             // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.

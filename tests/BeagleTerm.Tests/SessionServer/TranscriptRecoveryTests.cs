@@ -739,7 +739,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Fact]
     public void Journal_ExitedSweep_WithNoStore_DropsTheMemoryOnlyEntry()
     {
-        // Nothing was persisted (ai.* runs without a store), so there is nothing to come back as.
+        // Nothing was persisted (a journal without a store), so there is nothing to come back as.
         var journal = new AgentSessionJournal("ai");
         journal.Register("s1", "client-a", null, null);
         journal.MarkExited("s1");
