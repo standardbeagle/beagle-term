@@ -11,6 +11,9 @@ namespace BeagleTerm.Statewalk;
 /// temp directory, never the user's. The older build is the store alone: it writes the rows and the waiting command as
 /// that build did, before the handler exists.
 ///
+/// The environment's own rule, stood in for here: one daemon owns the desktops, so the older build acts only before the
+/// start and this build's requests are answered only after it.
+///
 /// Bindings:
 ///   openInOlderBuild     the shell's row, written to the store beside the CLI's
 ///   acceptInOlderBuild   the command, waiting in `same`'s own order in the store
@@ -59,6 +62,11 @@ sealed class OneConsoleDriver : IScenarioDriver
     public async Task<Reply> PerformAsync(Request r)
     {
         var id = r.Instance!;
+        // One daemon owns the desktops at a time: before the start nobody answers this build's requests, and after it the
+        // older build has been replaced.
+        if (r.Action is "add" or "forget" && _handler is null) return Reply.Refused("not-running", "no daemon of this build answers yet");
+        if (r.Action is "openInOlderBuild" or "acceptInOlderBuild" && _handler is not null)
+            return Reply.Refused("replaced", "the older daemon has been replaced");
         switch (r.Action)
         {
             case "openInOlderBuild":
@@ -67,7 +75,7 @@ sealed class OneConsoleDriver : IScenarioDriver
                 return Reply.Done();
             case "acceptInOlderBuild":
                 return _store.AcceptConsoleCommand(Same, Line, "local", "make", ConsolePlaces.Inline, DateTime.UtcNow) is null
-                    ? Reply.Fault("the older build has no second window to accept in") : Reply.Done();
+                    ? Reply.Refused("unknown-console", "the older build has no second window to accept in") : Reply.Done();
             case "start":
                 _handler = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false));
                 return Reply.Done();
