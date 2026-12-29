@@ -39,28 +39,54 @@ $problems = @()
 # Precompile.targets makes our files, PowerShell and ps-bash machine code, for the server beside the app and for the
 # payloads uploaded to WSL/SSH hosts.
 $precompilable = '^(BeagleTerm|XTerm|PsBash|Microsoft\.PowerShell)\.|^System\.Management\.Automation\.dll$'
-function Test-MachineCode([string]$File) {
-    $stream = [System.IO.File]::OpenRead($File)
+function Test-MachineCode([byte[]]$Content) {
+    $stream = [System.IO.MemoryStream]::new($Content)
     try {
         $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
         return $pe.HasMetadata -and $pe.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size -gt 0
     } catch [System.BadImageFormatException] { return $false } finally { $stream.Dispose() }
 }
+# The servers for WSL/SSH hosts are in the package as archives only. Each is read once: the size of every file, and the
+# content of those that the checks below look into.
+$servers = [ordered]@{}
+foreach ($archive in @(Get-ChildItem (Join-Path $Path 'session-server') -File -Filter *.tar.gz -ErrorAction SilentlyContinue)) {
+    $files = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $stream = [System.IO.File]::OpenRead($archive.FullName)
+    try {
+        $reader = [System.Formats.Tar.TarReader]::new([System.IO.Compression.GZipStream]::new($stream, [System.IO.Compression.CompressionMode]::Decompress))
+        while ($entry = $reader.GetNextEntry()) {
+            if ($entry.EntryType -eq 'Directory') { continue }
+            $file = $entry.Name -replace '^\./'
+            $name = $file.Split('/')[-1]
+            $content = $null
+            if (($name -match $precompilable -and $name -like '*.dll') -or $name -in 'powershell.config.json', 'hooks.json') {
+                $copy = [System.IO.MemoryStream]::new()
+                if ($entry.DataStream) { $entry.DataStream.CopyTo($copy) }
+                $content = $copy.ToArray()
+            }
+            $files.Add($file, @{ Size = $entry.Length; Content = $content })
+        }
+        $servers[$archive.Name.Substring(0, $archive.Name.Length - '.tar.gz'.Length)] = $files
+    } catch {
+        $problems += "session-server/$($archive.Name) can not be read: $($_.Exception.Message)"
+    } finally { $stream.Dispose() }
+}
 $runsFirst = @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')
-foreach ($dir in @(if ($PayloadPrecompiled) { Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue })) {
+foreach ($variant in @(if ($PayloadPrecompiled) { $servers.Keys })) {
+    $files = $servers[$variant]
     if ($PayloadPrecompiled -eq 'on') {
-        $plain = @($runsFirst | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) -or -not (Test-MachineCode (Join-Path $dir.FullName $_)) })
-        if ($plain.Count) { $problems += "session-server/$($dir.Name): $($plain -join ', ') missing or not precompiled, so a host's first connect would wait for the server to be compiled (Precompile.targets)" }
+        $plain = @($runsFirst | Where-Object { -not $files.ContainsKey($_) -or -not (Test-MachineCode $files[$_].Content) })
+        if ($plain.Count) { $problems += "session-server/${variant}: $($plain -join ', ') missing or not precompiled, so a host's first connect would wait for the server to be compiled (Precompile.targets)" }
     } else {
-        $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
-        if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')), but BEAGLE_PRECOMPILE_PAYLOAD is off" }
+        $grown = @($files.Keys | Where-Object { $_ -like '*.dll' -and $files[$_].Content -and (Test-MachineCode $files[$_].Content) })
+        if ($grown.Count) { $problems += "session-server/$variant carries precompiled files ($(($grown | Split-Path -Leaf) -join ', ')), but BEAGLE_PRECOMPILE_PAYLOAD is off" }
     }
 }
 if ($ExpectPrecompiled) {
     foreach ($name in $runsFirst) {
         $file = Join-Path $Path $name
         if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
-        elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
+        elseif (-not (Test-MachineCode ([System.IO.File]::ReadAllBytes($file)))) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
     }
 }
 if ($PrecompiledOnly) {
@@ -158,63 +184,87 @@ if ($Rid -eq 'win-x64') {
 # configuration the model driver builds with, and a package built from anything else carries neither the type nor a
 # call to it. A daemon that has them would let a test hook stop its threads; this is the package-side half of
 # StatewalkSeamsAbsentTests.
-$seamed = @('BeagleTerm.SessionServer.dll', 'session-server/linux-x64/BeagleTerm.SessionServer.dll', 'session-server/linux-x64-fd/BeagleTerm.SessionServer.dll') |
-    ForEach-Object { Join-Path $Path $_ } | Where-Object { Test-Path $_ } | Where-Object {
-        [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($_)).Contains('StatewalkSeams')
+$serverDlls = [ordered]@{}
+$localServerDll = Join-Path $Path 'BeagleTerm.SessionServer.dll'
+if (Test-Path $localServerDll) { $serverDlls['BeagleTerm.SessionServer.dll'] = [System.IO.File]::ReadAllBytes($localServerDll) }
+foreach ($variant in $servers.Keys) {
+    if ($servers[$variant].ContainsKey('BeagleTerm.SessionServer.dll')) {
+        $serverDlls["session-server/$variant/BeagleTerm.SessionServer.dll"] = $servers[$variant]['BeagleTerm.SessionServer.dll'].Content
     }
-foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release" }
+}
+foreach ($dll in $serverDlls.Keys) {
+    if ([System.Text.Encoding]::Latin1.GetString($serverDlls[$dll]).Contains('StatewalkSeams')) {
+        $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release"
+    }
+}
 
 # The quiet PowerShell logging config beside every SDK the package carries (PowerShellLogging.props): without it the hosted
 # SDK logs each script block it judges suspicious to syslog, the user's commands included, wherever the daemon cannot write
 # its own (a read-only install, a signed macOS bundle, which a runtime write would break).
-# '.' and not '': Join-Path refuses an empty -Path, which failed every package here.
-foreach ($dir in @('.', 'session-server/linux-x64', 'session-server/linux-x64-fd')) {
-    $sdk = Join-Path $Path (Join-Path $dir 'System.Management.Automation.dll')
-    if (-not (Test-Path $sdk)) { continue }
-    $config = Join-Path $Path (Join-Path $dir 'powershell.config.json')
-    $where = if ($dir -ne '.') { $dir } else { 'the app directory' }
-    if (-not (Test-Path $config)) { $problems += "missing powershell.config.json beside the PowerShell SDK in $where (the SDK would log script blocks to syslog)" }
-    elseif (((Get-Content $config -Raw | ConvertFrom-Json).LogLevel) -ne 'Error') { $problems += "powershell.config.json in $where does not set LogLevel Error" }
+function Test-QuietLogging([string]$Where, [string]$Config) {
+    if (-not $Config) { "missing powershell.config.json beside the PowerShell SDK in $Where (the SDK would log script blocks to syslog)" }
+    elseif (($Config | ConvertFrom-Json).LogLevel -ne 'Error') { "powershell.config.json in $Where does not set LogLevel Error" }
+}
+if (Test-Path (Join-Path $Path 'System.Management.Automation.dll')) {
+    $problems += @(Test-QuietLogging 'the app directory' (Get-Content (Join-Path $Path 'powershell.config.json') -Raw -ErrorAction SilentlyContinue))
+}
+foreach ($variant in $servers.Keys) {
+    $files = $servers[$variant]
+    if (-not $files.ContainsKey('System.Management.Automation.dll')) { continue }
+    $config = if ($files.ContainsKey('powershell.config.json')) { [System.Text.Encoding]::UTF8.GetString($files['powershell.config.json'].Content).TrimStart([char]0xFEFF) }
+    $problems += @(Test-QuietLogging "session-server/$variant" $config)
 }
 
-# Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
-# the remote silently keeps running an old server forever.
+# Each server for a WSL/SSH host once: the archive that is sent, the hash that stale-binary detection compares (without it
+# the remote silently keeps running an old server forever), and the list of the archive's files, which stands in for the
+# folder the archive was made from (ServerDeployment.EmbeddedServerFiles).
+foreach ($folder in @(Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue)) {
+    $problems += "session-server/$($folder.Name) is there unpacked as well: the package carries each server once, as $($folder.Name).tar.gz"
+}
+foreach ($variant in @('linux-x64', 'linux-x64-fd') + @($servers.Keys) | Select-Object -Unique) {
+    foreach ($part in 'tar.gz', 'hash', 'list') {
+        if (-not (Test-Path (Join-Path $Path "session-server/$variant.$part"))) { $problems += "missing session-server/$variant.$part" }
+    }
+    $list = Join-Path $Path "session-server/$variant.list"
+    if (-not $servers.Contains($variant) -or -not (Test-Path $list)) { continue }
+    $packed = @($servers[$variant].GetEnumerator() | Where-Object Key -NotLike '*.pdb' | ForEach-Object { "$($_.Value.Size)`t$($_.Key)" })
+    $different = @(Compare-Object $packed @(Get-Content $list) -CaseSensitive)
+    if ($different.Count) {
+        $problems += "session-server/$variant.list does not say what is in $variant.tar.gz ($($different.Count) lines differ, e.g. '$($different[0].InputObject)')"
+    }
+}
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/BeagleTerm.SessionServer.dll"))) {
-        $problems += "missing embedded session-server/$variant"
-    }
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant.hash"))) {
-        $problems += "missing session-server/$variant.hash"
-    }
+    $files = $servers[$variant]
+    if (-not $files) { continue }
     # bctl in each host payload: a terminal on a WSL/SSH host finds it because the daemon
     # puts its own directory on PATH. Absent, the documented `bctl` command is "not found" there.
     # The beaglectl shim beside it keeps callers of the old name working while they move to bctl.
     foreach ($tool in @('bctl', 'beaglectl')) {
-        if (-not (Test-Path (Join-Path $Path "session-server/$variant/$tool"))) {
+        if (-not $files.ContainsKey($tool)) {
             $problems += "session-server/$variant missing $tool"
         }
     }
     # The tbl command's module. Absent, `| tbl` is "not recognized" in every PowerShell terminal there.
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/tbl/BeagleTerm.Tbl.dll"))) {
+    if (-not $files.ContainsKey('tbl/BeagleTerm.Tbl.dll')) {
         $problems += "session-server/$variant missing tbl/BeagleTerm.Tbl.dll"
     }
     # ...and its tmux shim. Absent, nothing breaks loudly: terminals are simply not tmux panes,
     # and an agent that splits panes falls back to running its teammates out of sight.
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
+    if (-not $files.ContainsKey('tmux-shim/tmux')) {
         $problems += "session-server/$variant missing tmux-shim/tmux"
     }
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/program-ask"))) {
+    if (-not $files.ContainsKey('program-ask')) {
         $problems += "session-server/$variant missing program-ask"
     }
     # ...and the agent plugin the daemon names in CLAUDE_CODE_PLUGIN_DIRS. Absent, an agent on the
     # host simply does not see BeagleTerm's skills until the user runs `bctl plugin install`.
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/.claude-plugin/plugin.json"))) {
+    if (-not $files.ContainsKey('agent-plugin/beagleterm/.claude-plugin/plugin.json')) {
         $problems += "session-server/$variant missing agent-plugin/beagleterm"
     }
     # Its hooks are how a Claude terminal on that host reports activity and turns (the project view's
     # prompts) with no setup: a plugin without them is skills only, and nothing says so.
-    $hooks = Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/hooks/hooks.json"
-    if (-not (Test-Path $hooks) -or -not (Select-String -Path $hooks -SimpleMatch 'bctl turn hook stop' -Quiet)) {
+    $hooks = 'agent-plugin/beagleterm/hooks/hooks.json'
+    if (-not $files.ContainsKey($hooks) -or -not [System.Text.Encoding]::UTF8.GetString($files[$hooks].Content).Contains('bctl turn hook stop')) {
         $problems += "session-server/$variant agent-plugin has no turn hooks (hooks/hooks.json)"
     }
 }
@@ -264,23 +314,20 @@ if ($Rid -like 'win-*') {
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
-    $dir = Join-Path $Path "session-server/$variant"
-    if (Test-Path $dir) {
-        foreach ($lib in @('libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
-            if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }
-        }
-        # Size: debugger-only files and non-English satellites stay out of what is pushed to hosts
-        # (BeagleTerm.SessionServer.csproj TrimRemotePayload, Directory.Build.props).
-        $debugOnly = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -eq '.pdb' -or $_.Name -in @('libmscordaccore.so', 'libmscordbi.so', 'createdump') })
-        if ($debugOnly.Count -gt 0) {
-            $problems += "session-server/$variant carries debugger-only files: $(($debugOnly | Select-Object -First 5 | ForEach-Object Name) -join ', ')"
-        }
-        $satellites = @(Get-ChildItem $dir -Recurse -File -Filter '*.resources.dll' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Directory.Name -notmatch '^en(-|$)' })
-        if ($satellites.Count -gt 0) {
-            $problems += "session-server/$variant carries non-English satellite assemblies ($($satellites.Count), e.g. $($satellites[0].Directory.Name)/$($satellites[0].Name)): SatelliteResourceLanguages=en is not in effect"
-        }
+    $files = $servers[$variant]
+    if (-not $files) { continue }
+    foreach ($lib in @('BeagleTerm.SessionServer.dll', 'libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
+        if (-not $files.ContainsKey($lib)) { $problems += "session-server/$variant missing $lib" }
+    }
+    # Size: debugger-only files and non-English satellites stay out of what is pushed to hosts
+    # (BeagleTerm.SessionServer.csproj TrimRemotePayload, Directory.Build.props).
+    $debugOnly = @($files.Keys | Split-Path -Leaf | Where-Object { $_ -like '*.pdb' -or $_ -in @('libmscordaccore.so', 'libmscordbi.so', 'createdump') })
+    if ($debugOnly.Count -gt 0) {
+        $problems += "session-server/$variant carries debugger-only files: $(($debugOnly | Select-Object -First 5) -join ', ')"
+    }
+    $satellites = @($files.Keys | Where-Object { $_ -like '*.resources.dll' -and $_ -notmatch '(^|/)en(-[^/]*)?/[^/]*$' })
+    if ($satellites.Count -gt 0) {
+        $problems += "session-server/$variant carries non-English satellite assemblies ($($satellites.Count), e.g. $($satellites[0])): SatelliteResourceLanguages=en is not in effect"
     }
 }
 

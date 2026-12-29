@@ -17,7 +17,7 @@ project="$repo/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
-payloads="$pkg/session-server"
+payloads="$work/session-server"
 BEAGLE_COMMIT_DATE="$(git -C "$repo" log -1 --format=%cI)"
 export BEAGLE_COMMIT_DATE
 
@@ -34,7 +34,15 @@ from_scratch() {
         "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64-fd"
 }
 hashes() { for v in linux-x64 linux-x64-fd; do echo "$v $(dotnet "$payloads/linux-x64-fd/BeagleTerm.SessionServer.dll" --hash-dir "$payloads/$v")"; done; }
-verify() { pwsh -NoProfile -File "$repo/scripts/verify-package.ps1" -Path "$pkg" -Rid linux-x64 -PrecompiledOnly -ExpectPrecompiled -PayloadPrecompiled "$1" 2>&1; }
+# As the package carries them: packed, each with its list, and no folder.
+pack() {
+    mkdir -p "$pkg/session-server"
+    for v in linux-x64 linux-x64-fd; do
+        tar -C "$payloads/$v" -czf "$pkg/session-server/$v.tar.gz" .
+        dotnet "$payloads/linux-x64-fd/BeagleTerm.SessionServer.dll" --list-dir "$payloads/$v" >"$pkg/session-server/$v.list"
+    done
+}
+verify() { pack; pwsh -NoProfile -File "$repo/scripts/verify-package.ps1" -Path "$pkg" -Rid linux-x64 -PrecompiledOnly -ExpectPrecompiled -PayloadPrecompiled "$1" 2>&1; }
 refused() { # <on|off> <pattern> <what>
     local out
     if out="$(verify "$1")"; then bad "$3 passed"; elif grep -q "$2" <<<"$out"; then ok "$3 is refused"; else bad "$3 was refused for another reason: $out"; fi
@@ -76,6 +84,13 @@ third="$(hashes)"
 if [ "$first" = "$third" ]; then ok "and when it is compiled again"; else bad "a rebuilt payload's hash changed: $first -> $third"; fi
 
 find "$work/server" -maxdepth 1 -type f -exec cp -f {} "$pkg/" \;
+# The list says the same as the archive (verify-package compares them in a whole run).
+pack
+for v in linux-x64 linux-x64-fd; do
+    if diff <(tar -tvzf "$pkg/session-server/$v.tar.gz" | awk '$1 !~ /^d/ && $6 !~ /\.pdb$/ {sub(/^\.\//, "", $6); print $3 "\t" $6}' | LC_ALL=C sort) \
+        <(LC_ALL=C sort "$pkg/session-server/$v.list") >"$work/diff" && [ -s "$pkg/session-server/$v.list" ]; then ok "the list of $v is what its archive holds"
+    else bad "the list of $v differs from its archive: $(head -5 "$work/diff")"; fi
+done
 if out="$(verify on)"; then ok "the server and the payloads are precompiled"; else bad "verify-package refuses a right package: $out"; fi
 refused off 'session-server/linux-x64-fd carries precompiled files' "a precompiled payload in a package built without them"
 cp -f "$payloads/linux-x64-fd/BeagleTerm.Core.dll" "$work/core.dll"
