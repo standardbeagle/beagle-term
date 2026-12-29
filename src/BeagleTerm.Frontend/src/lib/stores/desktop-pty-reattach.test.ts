@@ -809,6 +809,63 @@ describe('inline PTY reattach on restore', () => {
     expect(block().exitCode).toBe(2);
   });
 
+  /** One console with a second shell on its own machine, as this build's daemon lists it (a spare) or an older one. */
+  function restoreWithSecondShell(from: 'this build' | 'an older daemon', attachments: unknown[] = []) {
+    const current = from === 'this build';
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A', connectedAt: 0 });
+    mockCreateSessionManager.mockImplementation(async (...args: any[]) => ({ sessionManagerId: args[3] === 'second' ? 'sm-second' : 'sm-cli' }));
+    emit('desktop:restored', { desktops: [{
+      id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'second', attachments,
+      processes: [
+        { id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running', role: 'cli',
+          ...(current ? { console: { hosts: [{ hostKey: 'local', number: 1 }, { hostKey: 'local', number: 2, processId: 'second', closed: true }], target: 'local', shell: 'pwsh' } } : {}) },
+        { id: 'second', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, role: current ? 'machine-shell' : 'extra-shell' }
+      ]
+    }] });
+  }
+  const askedHistoryOf = (sm: string) => sent('sm:get-history').some((p) => p.sessionManagerId === sm);
+
+  it.each(['this build', 'an older daemon'] as const)('shows one command window for a desktop with two shells, and the second one\'s work in it (%s)', async (from) => {
+    restoreWithSecondShell(from);
+    await vi.waitFor(() => expect(askedHistoryOf('sm-second')).toBe(true));
+    expect(desktopStore.desktops[0].processes.map((p) => [p.id, p.cliRole])).toEqual([['proc-ps', 'cli']]);
+    emit('sm:history', { ...RUNNING_HISTORY, sessionManagerId: 'sm-second' });
+    const running = () => desktopStore.executionsForDesktop('d1').find((e) => e.id === 'x-run');
+    expect(running()?.endTime).toBeUndefined();
+    // It is the live command it was: its end lands on its block.
+    emit('sm:complete', { sessionId: 'sm-second', executionId: 'x-run', exitCode: 0 });
+    expect(running()?.exitCode).toBe(0);
+    // The second shell's history came first, and the console's own is still filled in.
+    emit('sm:history', { sessionManagerId: 'sm-cli', entries: [
+      { id: 'c1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'mine', executionId: 'x-mine' },
+      { id: 'c2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'complete', data: 0, executionId: 'x-mine' }
+    ] });
+    expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toEqual(expect.arrayContaining(['x-mine', 'x-run']));
+  });
+
+  it('asks for a spare to be merged, and forgets it only once its daemon says its session ended', async () => {
+    restoreWithSecondShell('this build');
+    await vi.waitFor(() => expect(sent('sm:merge-shell').length).toBe(1));
+    const [ask] = sent('sm:merge-shell') as { sessionManagerId: string; into: string; correlationId: string }[];
+    expect(ask).toMatchObject({ sessionManagerId: 'sm-second', into: 'proc-ps' });
+    // Something runs in it: kept, and its row with it.
+    emit('sm:merge-shell:result', { correlationId: ask.correlationId, merged: false, busy: true });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(sent('desktop:forgetSpareShell')).toEqual([]);
+    // Its command ends: asked again, and forgotten by name.
+    emit('sm:complete', { sessionId: 'sm-second', executionId: 'x-any', exitCode: 0 });
+    await vi.waitFor(() => expect(sent('sm:merge-shell').length).toBe(2), { timeout: 5_000 });
+    emit('sm:merge-shell:result', { correlationId: (sent('sm:merge-shell')[1] as { correlationId: string }).correlationId, merged: true });
+    await vi.waitFor(() => expect(sent('desktop:forgetSpareShell')).toEqual([expect.objectContaining({ consoleId: 'proc-ps', processId: 'second' })]));
+  });
+
+  it('asks the second shell\'s own session for its terminal, never the console\'s, which would call it gone', async () => {
+    restoreWithSecondShell('this build', [{ id: 'pty-2', kind: 'pty', command: 'htop', ownerProcessId: 'second', daemonInstanceId: 'daemon-A' }]);
+    await vi.waitFor(() => expect(sent('sm:list-processes').some((p) => p.sessionManagerId === 'sm-second')).toBe(true));
+    expect(sent('sm:list-processes').filter((p) => p.sessionManagerId === 'sm-cli')).toEqual([]);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
   it.each([false, true])('keeps the output it shows when the history kept less of it (in the background: %s)', async (background) => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
     restoreWslDesktopWithPtys([]);

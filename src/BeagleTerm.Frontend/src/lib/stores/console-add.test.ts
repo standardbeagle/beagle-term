@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args) }));
@@ -28,7 +28,7 @@ vi.mock('../utils/first-install', () => ({
 const showToast = vi.hoisted(() => vi.fn());
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
-const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], folded: [] as unknown[][] }));
+const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], fronted: [] as unknown[][], made: [] as unknown[][] }));
 vi.mock('./desktop.svelte', () => ({
   desktopStore: {
     get activeDesktop() { return { processes: [desk.cli] }; },
@@ -36,11 +36,14 @@ vi.mock('./desktop.svelte', () => ({
     inputOf: () => desk.input,
     setInputOf: (_id: string, value: string) => { desk.input = value; },
     addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); },
-    foldShellIntoCli: (...args: unknown[]) => { desk.folded.push(args); }
+    foregroundProcess: (...args: unknown[]) => { desk.fronted.push(args); },
+    createDesktop: () => 'new',
+    createPowerShellProcess: (...args: unknown[]) => { desk.made.push(args); },
+    createAndConnectProcess: (...args: unknown[]) => { desk.made.push(args); }
   }
 }));
 
-import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, foldShell, plainInsteadOf, sendHelperTo } from './console-add';
+import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, openInConsole, plainInsteadOf, sendHelperTo } from './console-add';
 import { consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
@@ -61,7 +64,8 @@ beforeEach(() => {
   desk.cli = cli;
   desk.input = '';
   desk.failed = [];
-  desk.folded = [];
+  desk.fronted = [];
+  desk.made = [];
   daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
   onTarget = undefined;
   Object.assign(install, { sending: false, stage: 'bootstrap:upload', port: '', answers: [] });
@@ -230,23 +234,26 @@ describe('connectLineOf', () => {
   });
 });
 
-describe('folding an extra shell into the console', () => {
-  const shell = { ...cli, id: 'extra', cliRole: 'extra-shell', source: { kind: 'ssh', uri: 'workspace://me@box' } } as DesktopProcess;
+describe('a shell asked for on a desktop that has its console', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
 
-  it('leaves the shell where it is until its host has answered, and folds the one it was asked for', async () => {
-    let answer!: (v: unknown) => void;
-    tryRequest.mockImplementation(() => new Promise((r) => { answer = r; }));
-    const done = foldShell('d', cli, shell);
-    await Promise.resolve();
-    expect(desk.folded).toEqual([]);
-    answer({ ok: true, value: { console: { hosts: [{ hostKey: 'local', number: 1 }], target: 'local', shell: 'pwsh' } } });
-    expect(await done).toBeNull();
-    expect(desk.folded).toEqual([['d', 'extra', 'cli', 'me@box']]);
+  it('is a machine of that console, which comes to the front', async () => {
+    await openInConsole('d', cli, DEAD);
+    expect(tryRequest.mock.calls.filter(([m]) => m === 'desktop:addMachineShell')).toHaveLength(1);
+    expect(desk.fronted).toEqual([['d', 'cli']]);
+    expect(desk.made).toEqual([]);
   });
 
-  it('says why when the host refuses, and folds nothing', async () => {
-    vi.spyOn(consoleStore, 'foldIntoCli').mockResolvedValueOnce({ message: 'The console already has a box shell.' });
-    expect(await foldShell('d', cli, shell)).toBe('The console already has a box shell.');
-    expect(desk.folded).toEqual([]);
+  it('says why when the daemon refuses, and opens nothing', async () => {
+    vi.spyOn(consoleStore, 'addMachine').mockResolvedValueOnce({ message: 'The console has too many machines.' });
+    await openInConsole('d', cli, DEAD);
+    expect(showToast).toHaveBeenCalledWith('Could not add the machine', 'me@dead: The console has too many machines.', 'error', expect.anything());
+    expect(desk.made).toEqual([]);
+  });
+
+  it('gets a desktop of its own from a daemon without console ops, never a second command window', async () => {
+    vi.spyOn(consoleStore, 'isUnsupported').mockReturnValue(true);
+    await openInConsole('d', cli, DEAD);
+    expect(desk.made).toHaveLength(1);
   });
 });

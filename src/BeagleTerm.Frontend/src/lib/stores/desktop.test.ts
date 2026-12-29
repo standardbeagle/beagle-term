@@ -133,25 +133,24 @@ describe('connectionStatus lifecycle', () => {
     expect(proc!.connectionStatus).toBe('Connecting to Ubuntu...');
   });
 
-  it('the first shell added to a desktop is its console, a later one is not', () => {
+  it('the first shell added to a desktop is its console, and a later one is never a second', () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-1', 'local', null);
     desktopStore.createPowerShellProcess(desktopId, 'sm-1');
     desktopStore.createPowerShellProcess(desktopId, 'sm-1');
-    expect(desktopStore.desktops[0].processes.map((p) => p.cliRole)).toEqual(['cli', undefined]);
+    expect(desktopStore.desktops[0].processes.map((p) => p.cliRole)).toEqual(['cli']);
   });
 
-  it('a console moved to a desktop that has one is an extra shell there, and the shell left behind takes over', () => {
+  it('a console stays on its desktop', () => {
     setupSessionManager('sm-1', 'local', null);
     const d1 = desktopStore.desktops[0].id;
     const d2 = desktopStore.createDesktop();
     desktopStore.createPowerShellProcess(d1, 'sm-1');
-    desktopStore.createPowerShellProcess(d1, 'sm-1');
     desktopStore.createPowerShellProcess(d2, 'sm-1');
     const rowsOf = (id: string) => desktopStore.desktops.find((d) => d.id === id)!.processes;
-    expect(desktopStore.moveProcess(rowsOf(d1)[0].id, d2)).toBe(true);
+    expect(desktopStore.moveProcess(rowsOf(d1)[0].id, d2)).toBe(false);
     expect(rowsOf(d1).map((p) => p.cliRole)).toEqual(['cli']);
-    expect(rowsOf(d2).map((p) => p.cliRole)).toEqual(['cli', 'extra-shell']);
+    expect(rowsOf(d2).map((p) => p.cliRole)).toEqual(['cli']);
   });
 
   it('multiple progress messages update in sequence (latest wins)', () => {
@@ -1397,9 +1396,9 @@ describe('a session attached from another connection', () => {
 
   it('a key no connected manager answers to opens no tab, rather than one that cannot run anything', async () => {
     const before = desktopStore.desktops[0].processes.length;
-    expect(desktopStore.adoptAttachedSession({
+    expect(await desktopStore.adoptAttachedSession({
       sessionId: 'ps-remote-2', sessionKey: 'k', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1'
-    })).toBeNull();
+    })).toHaveProperty('refused');
     expect(desktopStore.desktops[0].processes).toHaveLength(before);
     expect(mockCreateSessionManager).not.toHaveBeenCalled();
   });

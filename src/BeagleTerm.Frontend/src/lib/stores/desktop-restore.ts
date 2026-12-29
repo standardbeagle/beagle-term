@@ -27,7 +27,7 @@ import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { restoreSettled } from '$lib/stores/restore-settled';
 import { withClearedCommands } from '$lib/utils/console-clear';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
-import { connectionKindFromString } from '$lib/utils/connection';
+import { connectionKindFromString, isSameMachine } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { interruptions, lostSessionLine } from '$lib/stores/interruptions.svelte';
 import { describeGone } from '$lib/utils/gone-work';
@@ -70,7 +70,7 @@ import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } fro
 import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './inline-pty-restart';
 import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
 import { agentProcesses } from './agent-processes.svelte';
-import { consoleStore } from './console.svelte';
+import { cliOf, consoleStore, type ShellRow } from './console.svelte';
 import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
 import { appendCappedOutputs, totalOf } from './execution-output-cap';
@@ -192,6 +192,9 @@ export const RESTORE_RETRY_DELAYS_MS = [500, 1500];
 
 /** Silence budget for one liveness list (`sm:list-processes`, `acp:list`) or legacy transcript read. */
 export const VERIFY_TIMEOUT_MS = 15_000;
+
+/** How long after work ended a console's spare shells are asked to merge. */
+const TIDY_AFTER_MS = 1_000;
 
 /** The live bindings a detached desktop's processes had when their tab went away. */
 interface DetachedProcessBinding {
@@ -633,12 +636,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
         let foregroundId: string | null = null;
         let agentFront: string | null = null;
         // The CLI's machine shells are never tabs: the console store connects them, and their commands land in
-        // the CLI's list (docs/features/cli.md).
+        // the CLI's list (docs/features/cli.md). A daemon from before that rule lists other shells beside the CLI;
+        // they join it here (below, once the CLI is a process of this page).
         const machineShells = (d.processes ?? []).filter((p: any) => p.role === 'machine-shell');
+        const consoles = (d.processes ?? []).filter((p: any) => p.type === 'powershell' && p.role !== 'machine-shell');
+        const cliRow = consoles.find((p: any) => p.role === 'cli') ?? consoles[0];
+        const extras = new Set(consoles.filter((p: any) => p !== cliRow));
         for (const p of d.processes ?? []) if (p.role === 'cli' && p.console) consoleStore.applyRow(p.id, p.console);
         if (machineShells.length > 0) consoleStore.restoreShells(machineShells);
         const processes = d.processes
-          .filter((p: any) => p.role !== 'machine-shell')
+          .filter((p: any) => p.role !== 'machine-shell' && !extras.has(p))
           .filter((p: any) => {
             if (seenProcessIds.has(p.id)) return false;
             seenProcessIds.add(p.id);
@@ -713,7 +720,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args))) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
-              ...(p.role === 'cli' || p.role === 'extra-shell' ? { cliRole: p.role as 'cli' | 'extra-shell' } : {}),
+              ...(p.role === 'cli' ? { cliRole: 'cli' as const } : {}),
               ...(p.role === 'cli' && p.console ? { console: p.console } : {}),
               name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command, state: 'detached' as const,
               sessionManagerId: undefined,
@@ -747,6 +754,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           });
 
         const live = processes;
+        const cli = extras.size > 0 ? live.find((p: any) => p.id === cliRow.id) : undefined;
+        if (cli) for (const row of extras) void consoleStore.adoptExtra(cli as DesktopProcess, row as ShellRow);
 
         const processIds = new Set(live.map((p: any) => p.id));
         if (foregroundId && !processIds.has(foregroundId)) foregroundId = null;
@@ -1103,6 +1112,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         transcriptClaimed.add(result.sessionManagerId);
         restoreTranscript(p.id, result.sessionManagerId);
       }
+      tidySpares(p.id);
       return result.sessionManagerId;
     }).catch((err: Error) => {
       if (born !== lifetime) return null;
@@ -1267,6 +1277,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // before this window has even asked (another window's boot triggered it), and dropping it
     // would leave this one waiting out three deadlines for an answer already on the wire.
     unsubs.push(subscribeLegacyRestored());
+    unsubs.push(on('sm:complete', workEnded), on('process:exited', workEnded));
 
     const begin = () => {
       if (begun) return;
@@ -1561,6 +1572,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   /**
+   * The console's machine shell a record belongs to: the one it names, or, for a chat the CLI asked for, the one on the
+   * machine it was launched on. It is verified in that shell's session (onShellSettled), never in the CLI's own, which
+   * would call it gone.
+   */
+  function shellOfRecord(r: { ownerProcessId?: string | null; launchHostKey?: string }): string | undefined {
+    if (!r.ownerProcessId) return undefined;
+    if (consoleStore.shellInfo(r.ownerProcessId)) return r.ownerProcessId;
+    const owner = r.launchHostKey ? ctx.ownerOf(r.ownerProcessId)?.process : undefined;
+    if (!owner || isSameMachine(processConnectionKey(owner), r.launchHostKey!)) return undefined;
+    return consoleStore.shellOnMachine(owner.id, r.launchHostKey!);
+  }
+
+  /**
    * The recorded agents one process is responsible for: the ones it owns, plus — for the desktop's
    * anchor (its foreground process) — every record whose owner cannot restore itself.
    *
@@ -1579,6 +1603,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     if (!recorded || recorded.length === 0) return [];
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     let claimed = (r: RecordedAgentSession): boolean => {
+      if (shellOfRecord(r)) return false;
       if (r.ownerProcessId === processId) return true;
       if (!anchor) return false;
       const owner = r.ownerProcessId
@@ -1609,6 +1634,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const owner = r.ownerProcessId
         ? desktop.processes.find((p) => p.id === r.ownerProcessId)
         : undefined;
+      if (shellOfRecord(r)) return false;
       // Its own owner will claim it; otherwise only the anchor could, and it cannot.
       if (owner && processRestoresAgents(owner)) return false;
       return !anchorRestores;
@@ -2079,28 +2105,147 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /**
    * A CLI machine shell's history joins the CLI's list (docs/features/cli.md): each command keeps its machine and the
    * CLI order its daemon stored with it. Only commands the CLI does not already show are added; nothing is replaced.
+   * One still running is bound as a restored tab's is, and the terminals and chats recorded as the shell's come back in
+   * the CLI, attached through the shell's session.
    */
   consoleStore.onShellSettled((shellId) => {
     const info = consoleStore.shellInfo(shellId);
     if (!info?.sessionManagerId) return;
     const sessionManagerId = info.sessionManagerId;
+    bringBackShellWork(shellId, info.cliId, sessionManagerId);
+    const seen = noteCompletions(sessionManagerId);
     listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null; clearedCommands?: string[] | null }>(
       'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
+        seen.stop();
+        tidySpares(info.cliId);
         if (!outcome.ok) return;
         recallCleared(info.cliId, clearedCommandsOf(outcome.value), info.hostKey);
         if (!Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
           outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
+        let bound: string[] = [];
+        let standIns: string[] = [];
         ctx.updateProcessState(info.cliId, (state) => {
           endCutOffCommands(state, rebuilt);
           const have = new Set(state.executions.map((e) => e.id));
-          for (const e of rebuilt) {
-            if (have.has(e.id) || isStillRunning(e)) continue;
-            state.executions.push({ ...e, hostKey: info.hostKey });
-          }
+          const added = rebuilt.filter((e) => !have.has(e.id)).map((e): Execution =>
+            ({ ...e, hostKey: info.hostKey, ...(e.consoleSeq ? {} : { orderApproximate: true }) }));
+          bound = bindStillRunning(state, info.cliId, sessionManagerId, added, seen.completed);
+          for (const e of added) joinedExecutionIds.add(e.id);
+          standIns = dropStandIns(state, added, bound);
+          state.executions.push(...added);
         });
+        for (const id of standIns) ctx.retireExecution(id);
+        enterBound(info.cliId, sessionManagerId, rebuilt, bound);
+        flushSync();
       });
   });
+
+  /** Executions that came from a machine shell's history: not the user's in this page, so the CLI's own still fills in. */
+  const joinedExecutionIds = new Set<string>();
+  /** Machine shells whose recorded chats were asked for: once per page, as for a tab. */
+  const shellAgentsQueued = new Set<string>();
+
+  function bringBackShellWork(shellId: string, cliId: string, sessionManagerId: string) {
+    const desktopId = ctx.ownerOf(cliId)?.desktopId;
+    const recorded = desktopId ? recordedByDesktop.get(desktopId) : undefined;
+    if (!desktopId || !recorded) return;
+    const inCli = <T extends { ownerProcessId?: string | null }>(records: T[]): T[] =>
+      records.filter((r) => shellOfRecord(r) === shellId).map((r) => ({ ...r, ownerProcessId: cliId }));
+    const ptys = inCli(recorded.ptys);
+    if (ptys.length > 0) reattachPtySessions(cliId, sessionManagerId, ptys, false, desktopId);
+    if (shellAgentsQueued.has(shellId)) return;
+    shellAgentsQueued.add(shellId);
+    queueAgentRestores(desktopId, cliId, inCli(recorded.agents), sessionManagerId);
+  }
+
+  /** Asks for the CLI's spares to be merged: when a shell of it is up, and when work in a session has ended. */
+  function tidySpares(cliId: string) {
+    const at = ctx.ownerOf(cliId);
+    if (at && !at.detached) void consoleStore.mergeSpares(at.process, at.desktopId);
+  }
+  let tidyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The end of a command reaches the page before its session counts as idle, so the question waits a moment. */
+  function workEnded() {
+    if (tidyTimer !== null) return;
+    const clis = ctx.getDesktops().flatMap((d) => cliOf(d)?.id ?? []).filter((id) => consoleStore.hasSpares(id));
+    if (clis.length === 0) return;
+    tidyTimer = setTimeout(() => { tidyTimer = null; clis.forEach(tidySpares); }, TIDY_AFTER_MS);
+  }
+
+  /** Completions of a session's commands while its history is on its way: they reach a page that has no block for them yet. */
+  function noteCompletions(sessionManagerId: string): { completed: Map<string, number>; stop: () => void } {
+    const completed = new Map<string, number>();
+    const stop = trackUntilFired(on<{ sessionId?: string; executionId?: string; exitCode?: number }>('sm:complete', (p) => {
+      if (p.sessionId === sessionManagerId && p.executionId) completed.set(p.executionId, p.exitCode ?? 0);
+    }));
+    return { completed, stop };
+  }
+
+  /**
+   * The commands of a history that are still running, bound as the live executions they are — routed, so the rest of
+   * their output and their completion land on their blocks, and active, so Ctrl+C has an execution id to cancel. One
+   * that ended meanwhile is ended. Answers the ids bound.
+   */
+  function bindStillRunning(state: { activeExecutionIds: string[] }, processId: string, sessionManagerId: string,
+    executions: readonly Execution[], completed: ReadonlyMap<string, number>): string[] {
+    const bound: string[] = [];
+    for (const e of executions) {
+      if (!isStillRunning(e)) continue;
+      const exitCode = completed.get(e.id);
+      if (exitCode !== undefined) {
+        // Ended while the page was reloading: a hydration, not a live transition.
+        endExecution(e, { exit: exitCode, reason: 'complete', hydrating: true });
+        continue;
+      }
+      ctx.setExecutionProcess(e.id, processId);
+      if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
+      bound.push(e.id);
+      // Its terminal, as `sm:terminal` adopts it live: this page never spawned it, so without
+      // an entry its input, resize and kill would route to the default session manager.
+      for (const o of e.outputs) {
+        if (o.type === 'pty' && o.attachSessionId) processStore.adoptProcess(o.attachSessionId, sessionManagerId, e.command);
+      }
+    }
+    return bound;
+  }
+
+  /**
+   * A command's terminal (`sm:terminal`) is recorded twice: as an inline-PTY attachment, which reattach may already have
+   * drawn as a block of its own, and in the history, inside the command that opened it. The command's block is the real
+   * one — its completion lands on it — so restore's stand-in goes, and the terminal shows once. Dropping the stand-in only
+   * detaches its view; the rebuilt block attaches the same process. (History first, reattach finds the command's block
+   * by the process id and draws nothing.) Answers the blocks dropped, for the caller to retire.
+   */
+  function dropStandIns(state: { executions: Execution[]; activeExecutionIds: string[] }, rebuilt: readonly Execution[],
+    bound: readonly string[]): string[] {
+    const held = new Set(rebuilt.filter((e) => bound.includes(e.id)).flatMap((e) =>
+      e.outputs.flatMap((o) => (o.type === 'pty' && o.attachSessionId ? [o.attachSessionId] : []))));
+    const gone = new Set(state.executions.filter((e) => restoredPtyExecutionIds.has(e.id)
+      && e.outputs.some((o) => o.type === 'pty' && !!o.attachSessionId && held.has(o.attachSessionId))).map((e) => e.id));
+    if (gone.size > 0) {
+      state.executions = state.executions.filter((e) => !gone.has(e.id));
+      state.activeExecutionIds = state.activeExecutionIds.filter((id) => !gone.has(id));
+    }
+    return [...gone];
+  }
+
+  /** What follows once the blocks of {@link bindStillRunning} exist: their turns, the output held for them, their questions. */
+  function enterBound(processId: string, sessionManagerId: string, executions: readonly Execution[], bound: readonly string[]) {
+    // Live turns again — entered, not started: nothing ends or begins on a restore.
+    const desktopId = ctx.ownerOf(processId)?.desktopId;
+    if (desktopId && bound.length > 0) {
+      turnIndex.hydrate(executions.filter((e) => bound.includes(e.id)).map((e) => ({
+        workKey: commandWorkKey(processId, e.id), executionId: e.id, processId, desktopId,
+        command: e.command, startedAt: e.startTime.getTime(), pty: false
+      })));
+    }
+    // Output produced while the reply was in flight had no route and was held; the start that normally releases held
+    // frames (`sm:exec:started`) never comes for a restored command. Released after the block exists, in order.
+    for (const id of bound) exec.releaseEarlyEvents(id);
+    // It may be waiting on a question (Read-Host), asked of the page that went: ask the daemon which are open.
+    if (bound.length > 0) void exec.restorePrompts?.(sessionManagerId);
+  }
 
   /** Commands whose output was cleared come back for recall only, ahead of what the page has cleared since. */
   function recallCleared(processId: string, commands: string[], hostKey?: string) {
@@ -2120,12 +2265,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // already gone by. Remember the completions seen meanwhile and apply them with the history.
     // Dropped by the settle below (the request ends on a reply, an error, silence or a dropped
     // link), or by a cleanup, which ends the request without one.
-    const completedMeanwhile = new Map<string, number>();
-    const unsubComplete = trackUntilFired(on<{ sessionId?: string; executionId?: string; exitCode?: number }>(
-      'sm:complete', (p) => {
-        if (p.sessionId !== sessionManagerId || !p.executionId) return;
-        completedMeanwhile.set(p.executionId, p.exitCode ?? 0);
-      }));
+    const seen = noteCompletions(sessionManagerId);
     restoreResults.begin(processId);
 
     listRequest<{
@@ -2136,7 +2276,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       clearedExecutionIds?: string[] | null;
     }>('sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId,
     (outcome) => {
-      unsubComplete();
+      seen.stop();
       if (!outcome.ok) {
         console.warn('[desktop] could not restore console history:', outcome.message);
         // What restore could not learn is said, never guessed (restore-results.svelte.ts).
@@ -2182,70 +2322,22 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // panes that most need it: after a restart (the daemon persisted it for this), and on
         // any desktop still running a terminal. History goes ahead of them: what ran, then
         // what is still running or was lost.
-        if (state.executions.some((e) => !isRestoreOwnBlock(e))) return;
+        if (state.executions.some((e) => !isRestoreOwnBlock(e) && !joinedExecutionIds.has(e.id))) return;
 
         // The command that was running across the reload is still running: the manager kept its
         // id through the reattach and its notifications follow this client. Bind it as the live
         // execution it is — routed, so the rest of its output and its completion land on this
         // block, and active, so Ctrl+C has an execution id to cancel. Bound here, inside the
         // fill, so a refused fill never leaves a route to a block that does not exist.
-        for (const e of rebuilt) {
-          if (!isStillRunning(e)) continue;
-          const exitCode = completedMeanwhile.get(e.id);
-          if (exitCode !== undefined) {
-            // Ended while the page was reloading: a hydration, not a live transition.
-            endExecution(e, { exit: exitCode, reason: 'complete', hydrating: true });
-            continue;
-          }
-          ctx.setExecutionProcess(e.id, processId);
-          if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
-          bound.push(e.id);
-          // Its terminal, as `sm:terminal` adopts it live: this page never spawned it, so without
-          // an entry its input, resize and kill would route to the default session manager.
-          for (const o of e.outputs) {
-            if (o.type === 'pty' && o.attachSessionId) {
-              processStore.adoptProcess(o.attachSessionId, sessionManagerId, e.command);
-            }
-          }
-        }
-        // A command's terminal (`sm:terminal`) is recorded twice: as an inline-PTY attachment,
-        // which reattach may already have drawn as a block of its own, and in this history, inside
-        // the command that opened it. The command's block is the real one — its completion lands
-        // on it — so restore's stand-in goes, and the terminal shows once. Dropping the stand-in
-        // only detaches its view; the rebuilt block attaches the same process. (History first,
-        // reattach finds the command's block by the process id and draws nothing.)
-        const held = new Set(rebuilt.filter((e) => bound.includes(e.id)).flatMap((e) =>
-          e.outputs.flatMap((o) => (o.type === 'pty' && o.attachSessionId ? [o.attachSessionId] : []))));
-        const standIns = state.executions.filter((e) => restoredPtyExecutionIds.has(e.id)
-          && e.outputs.some((o) => o.type === 'pty' && !!o.attachSessionId && held.has(o.attachSessionId)));
-        if (standIns.length > 0) {
-          const gone = new Set(standIns.map((e) => e.id));
-          state.executions = state.executions.filter((e) => !gone.has(e.id));
-          state.activeExecutionIds = state.activeExecutionIds.filter((id) => !gone.has(id));
-          supersededStandIns.push(...gone);
-        }
+        bound.push(...bindStillRunning(state, processId, sessionManagerId, rebuilt, seen.completed));
+        supersededStandIns.push(...dropStandIns(state, rebuilt, bound));
         state.executions = [...rebuilt, ...state.executions];
       });
       // Their routes, live-session entries and turns go with them (a turn is re-entered below,
       // under the command, as it was live). Retiring never kills: the process is the daemon's.
       for (const id of supersededStandIns) ctx.retireExecution(id);
-      // The commands still running are live turns again — entered, not started: nothing ends or
-      // begins on a restore. Settled after `completedMeanwhile` was applied above.
-      const desktopId = ctx.ownerOf(processId)?.desktopId;
-      if (desktopId && bound.length > 0) {
-        turnIndex.hydrate(rebuilt.filter((e) => bound.includes(e.id)).map((e) => ({
-          workKey: commandWorkKey(processId, e.id), executionId: e.id, processId, desktopId,
-          command: e.command, startedAt: e.startTime.getTime(), pty: false
-        })));
-      }
       settleHistory(rebuilt);
-      // Output it produced while this reply was in flight had no route and was held; the start
-      // that normally releases held frames (`sm:exec:started`) never comes for a restored
-      // command, so they aged out and were lost. Released after the block exists, in order.
-      for (const id of bound) exec.releaseEarlyEvents(id);
-      // A command still running may be waiting on a question (Read-Host): it was asked of the page that went, so ask
-      // the daemon which are open and draw them in their blocks.
-      if (bound.length > 0) void exec.restorePrompts?.(sessionManagerId);
+      enterBound(processId, sessionManagerId, rebuilt, bound);
       // This settles from a WS reply: paint now, not on the next interaction. Flushed after the
       // write so the mutation also happens under vitest's no-op `flushSync(fn)`.
       flushSync();
@@ -2333,7 +2425,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Reattaching it here as well made a second block whose attach took the tile's stream.
         if (heldByTile(r.sessionId)) return false;
         if (r.ownerProcessId === ownerProcessId) return true;
-        if (!isAnchor) return false;
+        if (!isAnchor || shellOfRecord(r)) return false;
         if (!r.ownerProcessId) return true;
         const owner = desktop?.processes.find((p) => p.id === r.ownerProcessId);
         return !owner || owner.type === 'pty';
@@ -3240,6 +3332,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
       recordedByDesktop.clear();
       reconnectTracker.reset();
       restoredPtyExecutionIds.clear();
+      joinedExecutionIds.clear();
+      if (tidyTimer !== null) clearTimeout(tidyTimer);
+      tidyTimer = null;
+      shellAgentsQueued.clear();
       connectsOut.clear();
       movedAway.clear();
       checked.clear();

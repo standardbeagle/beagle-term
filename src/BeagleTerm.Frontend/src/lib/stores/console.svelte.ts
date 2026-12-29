@@ -18,6 +18,7 @@ import { notificationStore } from './notifications.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { isSameMachine } from '../utils/connection';
 import { hostLabelOf } from '../utils/host-name';
+import { endingOf } from './desktop-shared';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectionKind } from '../types/session-models';
 import { setupOf } from '../utils/host-setup';
@@ -68,6 +69,24 @@ export interface OtherMachine {
   hostKey?: string;
   /** A saved connection: the machine shell connects through the profile. */
   profileId?: string;
+  /** A session that runs there already (Attach): the machine's shell is that one, not a new one. */
+  sessionKey?: string;
+}
+
+/** A machine shell's row as its daemon lists it. */
+export interface ShellRow {
+  id: string;
+  name?: string;
+  sourceKind?: string | null;
+  sourceUri?: string | null;
+  sessionKey?: string | null;
+  connectionProfileId?: string | null;
+}
+
+/** A desktop's row as far as its console goes. */
+export interface ConsoleRow extends ShellRow {
+  role?: string | null;
+  console?: unknown;
 }
 
 /** What an op refusal says: the owner's fixed text, and the reason word to switch on. */
@@ -118,8 +137,12 @@ function createConsoleStore() {
   const settings = new SvelteMap<string, ConsoleSettings>();
   /** Machine shells by their row id. */
   const shells = new SvelteMap<string, MachineShell>();
-  /** CLIs whose daemon has no console ops (an older build): the entry falls back to the old per-desktop toggle. */
+  /** CLIs whose daemon has no console ops (an older build): they have their own machine only. */
   const unsupported = new SvelteMap<string, true>();
+  /** The shell chosen here for a CLI whose daemon cannot keep one. */
+  const shellHere = new SvelteMap<string, ConsoleShell>();
+  /** Spares being merged, so that several reasons to ask are one request. */
+  const merging = new Set<string>();
 
   interface RowToWithdraw { cliId: string; reason: 'no-answer' | 'ctrl-c'; onTaken?: () => void }
   /** Rows to take back from their owner, by accept id: tried now, and again once the link is back. */
@@ -281,10 +304,9 @@ function createConsoleStore() {
       return machines.find((m) => m.hostKey === target) ?? machines[0];
     },
 
-    /** The shell the CLI types in: its row's, else the old per-desktop toggle the caller passes. */
-    shellOf(cli: DesktopProcess | undefined, fallbackBash: boolean): ConsoleShell {
-      const s = cli ? settings.get(cli.id)?.shell : null;
-      return s ?? (fallbackBash ? 'ps-bash' : 'pwsh');
+    /** The shell the CLI types in: its row's, ps-bash when none is stored. */
+    shellOf(cli: DesktopProcess | undefined): ConsoleShell {
+      return (cli && (settings.get(cli.id)?.shell ?? shellHere.get(cli.id))) ?? 'ps-bash';
     },
 
     /** A machine shell's state, for the button and the dialog. The home machine is the CLI's own process. */
@@ -359,10 +381,9 @@ function createConsoleStore() {
       return shells.get(machine.processId)?.sessionManagerId;
     },
 
-    /** The connected shells of a CLI's other machines: whose commands its list shows beside its own. */
+    /** The connected shells of a CLI's other machines, its spares too: whose commands its list shows beside its own. */
     machineShellsOf(cliId: string): Array<{ processId: string; sessionManagerId: string; hostKey: string }> {
-      const s = settings.get(cliId);
-      return (s ? openHosts(s) : []).flatMap((h) => {
+      return (settings.get(cliId)?.hosts ?? []).flatMap((h) => {
         const sm = h.processId ? shells.get(h.processId)?.sessionManagerId : undefined;
         return h.processId && sm ? [{ processId: h.processId, sessionManagerId: sm, hostKey: h.hostKey }] : [];
       });
@@ -401,10 +422,37 @@ function createConsoleStore() {
       return () => readyListeners.delete(fn);
     },
 
-    /** Makes the CLI's settings exist on its daemon, seeded with the old per-desktop shell choice. */
-    async ensure(cli: DesktopProcess, fallbackBash: boolean): Promise<void> {
-      if (settings.has(cli.id) || unsupported.has(cli.id)) return;
-      await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), shell: fallbackBash ? 'ps-bash' : 'pwsh' });
+    /** Makes the CLI's settings exist on its daemon. */
+    async ensure(cli: DesktopProcess): Promise<void> {
+      if (settings.get(cli.id)?.shell || unsupported.has(cli.id)) return;
+      await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), shell: 'ps-bash' });
+    },
+
+    /**
+     * Merges the CLI's spares into its shells on the same machines, each once nothing runs in it: its history joins the
+     * other shell's, its session ends, and the CLI forgets it. One that still has work, whose machine's shell is not up,
+     * or whose daemon cannot merge stays as it is, and its work stays in the CLI's list; the next call asks again.
+     */
+    async mergeSpares(cli: DesktopProcess, desktopId: string): Promise<void> {
+      const hosts = settings.get(cli.id)?.hosts ?? [];
+      for (const { processId, hostKey } of hosts.filter((h) => h.closed && h.processId)) {
+        const spare = shells.get(processId!);
+        const keeper = hosts.find((h) => !h.closed && isSameMachine(h.hostKey, hostKey));
+        const into = keeper && (keeper.processId ? shells.get(keeper.processId)?.sessionManagerId : cli.sessionManagerId);
+        if (!spare?.sessionManagerId || spare.status !== 'ready' || !into || merging.has(spare.processId)) continue;
+        merging.add(spare.processId);
+        try {
+          const outcome = await tryRequest<{ merged?: boolean }>('sm:merge-shell', {
+            sessionManagerId: spare.sessionManagerId, into,
+            ending: endingOf(desktopId, { id: spare.processId, type: 'powershell', sessionKey: spare.sessionKey })
+          });
+          if (!outcome.ok || outcome.value?.merged !== true) continue;
+          const forgotten = await op('forgetSpareShell', cli.id, { consoleId: cli.id, processId: spare.processId });
+          if (forgotten.ok) shells.delete(spare.processId);
+        } finally {
+          merging.delete(spare.processId);
+        }
+      }
     },
 
     /**
@@ -413,11 +461,17 @@ function createConsoleStore() {
      */
     async setTarget(cli: DesktopProcess, hostKey: string | null, shell: ConsoleShell | null,
       { ifTarget, ignoreIf }: { ifTarget?: string; ignoreIf?: () => boolean } = {}): Promise<ConsoleRefusal | null> {
+      const keptHere = () => {
+        if (!unsupported.has(cli.id) || (hostKey && hostKey !== homeKeyOf(cli))) return false;
+        if (shell) shellHere.set(cli.id, shell);
+        return true;
+      };
+      if (keptHere()) return null;
       const r = await op('setConsoleTarget', cli.id, {
         consoleId: cli.id, homeHostKey: homeKeyOf(cli),
         ...(hostKey ? { hostKey } : {}), ...(shell ? { shell } : {}), ...(ifTarget ? { ifTarget } : {})
       }, ignoreIf);
-      return r.ok ? null : r.refusal;
+      return r.ok || keptHere() ? null : r.refusal;
     },
 
     /**
@@ -432,13 +486,17 @@ function createConsoleStore() {
       const processId = crypto.randomUUID();
       const r = await op('addMachineShell', cli.id, {
         consoleId: cli.id, homeHostKey: homeKeyOf(cli), hostKey,
-        process: { id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri }) }
+        process: {
+          id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri }),
+          ...(other.sessionKey ? { sessionKey: other.sessionKey } : {})
+        }
       });
       if (!r.ok) return r.refusal;
       const host = r.value?.host as { processId?: string; hostKey: string } | undefined;
       if (host?.processId && !shells.has(host.processId)) {
         void connect({
           processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
+          ...(other.sessionKey ? { sessionKey: other.sessionKey } : {}),
           ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
         }, true);
       } else if (host?.processId) {
@@ -467,32 +525,42 @@ function createConsoleStore() {
     },
 
     /**
-     * Folds an extra shell into the CLI as its shell for that machine (desktop:foldIntoCli): same session manager,
-     * nothing restarts. Answers a refusal (`machine-taken`, …) or null.
+     * Another shell of the desktop, which an older daemon still lists as a console of its own, joins the CLI. That daemon
+     * is asked to make it the CLI's shell on its machine; where it cannot (the CLI has one there), the shell is a spare
+     * in this window only. Either way it connects under its own key and is never a second console on screen.
      */
-    async foldIntoCli(cli: DesktopProcess, shell: DesktopProcess): Promise<ConsoleRefusal | null> {
-      const hostKey = processConnectionKey(shell);
-      const r = await op('foldIntoCli', cli.id, { processId: shell.id, homeHostKey: homeKeyOf(cli), hostKey });
-      if (!r.ok) return r.refusal;
-      shells.set(shell.id, {
-        processId: shell.id, hostKey, kind: (shell.source?.kind ?? 'local') as ConnectionKind, uri: shell.source?.uri ?? '',
-        label: hostLabelOf(hostKey), sessionManagerId: shell.sessionManagerId,
-        status: shell.sessionManagerId ? 'ready' : 'connecting'
-      });
-      return null;
+    async adoptExtra(cli: DesktopProcess, row: ShellRow): Promise<void> {
+      if (shells.has(row.id)) return;
+      const hostKey = processConnectionKey({ source: { kind: (row.sourceKind ?? 'local') as ConnectionKind, uri: row.sourceUri ?? undefined } });
+      const r = await op('foldIntoCli', cli.id, { processId: row.id, homeHostKey: homeKeyOf(cli), hostKey });
+      if (!r.ok) {
+        const s = settings.get(cli.id) ?? { hosts: [{ hostKey: homeKeyOf(cli), number: 1 }], target: null, shell: null };
+        const number = Math.max(...s.hosts.map((h) => h.number)) + 1;
+        if (!s.hosts.some((h) => h.processId === row.id)) {
+          settings.set(cli.id, { ...s, hosts: [...s.hosts, { hostKey, number, processId: row.id, closed: true }] });
+        }
+      }
+      this.restoreShells([row]);
     },
 
-    /** Whether the CLI already has a shell on `shell`'s machine (Fold is then refused, with the reason). */
-    holdsMachineOf(cli: DesktopProcess, shell: DesktopProcess): boolean {
-      const key = processConnectionKey(shell);
+    /** The CLI's shell on that machine, by its row id, when it is not the CLI's own machine. */
+    shellOnMachine(cliId: string, hostKey: string): string | undefined {
+      return openHosts(settings.get(cliId)).find((h) => h.processId && isSameMachine(h.hostKey, hostKey))?.processId ?? undefined;
+    },
+
+    /** Whether the CLI has shells to merge ({@link mergeSpares}). */
+    hasSpares(cliId: string): boolean {
+      return !!settings.get(cliId)?.hosts.some((h) => h.closed && h.processId && shells.has(h.processId));
+    },
+
+    /** Whether the CLI has a shell on the machine of this address already. */
+    holdsMachine(cli: DesktopProcess, other: OtherMachine): boolean {
+      const key = other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
       return this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
     },
 
     /** Restores the machine shells a desktop's rows named (they are never tabs). */
-    restoreShells(rows: {
-      id: string; sourceKind?: string | null; sourceUri?: string | null; name?: string;
-      sessionKey?: string | null; connectionProfileId?: string | null;
-    }[]): void {
+    restoreShells(rows: ShellRow[]): void {
       for (const row of rows) {
         if (shells.has(row.id)) continue;
         let hostKey: string | undefined;
@@ -576,6 +644,8 @@ function createConsoleStore() {
       settings.clear();
       shells.clear();
       unsupported.clear();
+      shellHere.clear();
+      merging.clear();
       readyListeners.clear();
     }
   };

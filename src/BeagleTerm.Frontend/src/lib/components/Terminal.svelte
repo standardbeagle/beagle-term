@@ -51,7 +51,7 @@
   import PaneControls from './PaneControls.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
-  import { endProcess, closeActFor, type CloseAct } from '$lib/stores/process-close';
+  import { closeActFor, type CloseAct } from '$lib/stores/process-close';
   import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
@@ -127,7 +127,7 @@ import type { Execution } from '$lib/types';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { placeNotReady, promptPlace, type PromptPlace } from '$lib/stores/prompt-place';
-  import { addToActiveConsole, foldShell } from '$lib/stores/console-add';
+  import { addToActiveConsole } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -392,7 +392,7 @@ import type { Execution } from '$lib/types';
         // lands. The hand-rolled connect this replaced had none of the three — `/wsl NoSuchDistro`
         // cleared the input and did nothing.
         // One CLI per desktop (docs/features/cli.md): the machine joins the CLI and becomes its target. A daemon
-        // without console ops keeps the old tab.
+        // without console ops gets it on a desktop of its own.
         if (addMachineToCli(command, { kind: 'wsl', uri, label: distro ?? 'WSL', detail: 'WSL' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL', { byUser: true });
         return true;
@@ -1199,17 +1199,6 @@ import type { Execution } from '$lib/types';
     return size === 'focus' || size === 'glance' ? { size, focusPx: focusCeilingPx(listViewHeight) } : null;
   }
 
-  // An extra shell (a console from before one-console-per-desktop) in front: a notice naming the console, Fold into
-  // the console (refused, with the reason, when the console already has a shell on its machine), and Close.
-  const extraShell = $derived(foregroundId ? desktopForSplit?.processes.find((p) => p.id === foregroundId && p.cliRole === 'extra-shell') : undefined);
-  const foldBlocked = $derived(!!extraShell && !!cliRow && consoleStore.holdsMachineOf(cliRow, extraShell));
-  let foldError = $state<string | null>(null);
-  async function foldExtraShell() {
-    if (!extraShell || !cliRow || !desktopId) return;
-    const refused = await foldShell(desktopId, cliRow, extraShell);
-    if (refused) foldError = refused;
-  }
-
   // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
   let moveMenu = $state<{ executionId: string; x: number; y: number } | null>(null);
   const moveItems = $derived.by((): ContextMenuItem[] => {
@@ -1257,7 +1246,7 @@ import type { Execution } from '$lib/types';
     if (!c || !desktopId || !consoleStore.settingsOf(c.id)) return;
     const d = desktopId;
     untrack(() => void consoleDispatch.resume(c, d, (target, command, bash) =>
-      desktopStore.executeOn(target, command, bash, undefined, ptyRouteFor(command, target)), overlay?.bashMode ?? true));
+      desktopStore.executeOn(target, command, bash, undefined, ptyRouteFor(command, target))));
   });
   $effect(() => consoleDispatch.trackExits());
   // Entry at the top: while the reader is at the top, the list stays anchored there through every height change
@@ -2920,17 +2909,6 @@ import type { Execution } from '$lib/types';
       onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
       onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
   {/if}
-  {#if extraShell && cliRow}
-    <div class="extra-shell-notice" data-testid="extra-shell-notice">
-      <span>This desktop's console is "{cliRow.name}". This shell keeps its history and running work.</span>
-      <button type="button" data-testid="fold-into-cli" disabled={foldBlocked}
-        title={foldBlocked ? `The console already has a ${hostLabelOf(processConnectionKey(extraShell))} shell.` : 'Make this the console\'s shell for its machine; nothing restarts'}
-        onclick={foldExtraShell}>Fold into the console</button>
-      {#if foldBlocked}<span class="why">The console already has a shell on this machine.</span>{/if}
-      <button type="button" data-testid="close-extra-shell" onclick={() => { if (desktopId && extraShell) endProcess(desktopId, extraShell.id); }}>Close this shell…</button>
-      {#if foldError}<span class="why" role="alert">{foldError}</span>{/if}
-    </div>
-  {/if}
   {#if moveMenu}
     <div use:portal data-testid="move-menu">
       <ContextMenu items={moveItems} x={moveMenu.x} y={moveMenu.y} label="Move to" onClose={() => (moveMenu = null)} />
@@ -3237,29 +3215,6 @@ import type { Execution } from '$lib/types';
 </div>
 
 <style>
-  .extra-shell-notice {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 4px var(--spacing-md, 12px);
-    font-size: 12px;
-    color: var(--fg-muted, #9aa0a6);
-    border-bottom: 1px solid var(--border-color, #3c4043);
-  }
-
-  .extra-shell-notice button {
-    background: transparent;
-    border: 1px solid var(--border-color, #3c4043);
-    border-radius: 3px;
-    color: inherit;
-    cursor: pointer;
-  }
-
-  .extra-shell-notice .why {
-    color: var(--fg-faint, #6f7378);
-  }
-
   .earlier-fold {
     display: block;
     width: 100%;

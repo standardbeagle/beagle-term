@@ -28,6 +28,7 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import { connectionKindFromUri } from '$lib/utils/connection';
+import { cliOf, consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopContext } from './desktop-shared';
 
 /**
@@ -302,8 +303,9 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
   }
 
   /**
-   * A PowerShell session attached from another connection becomes a tab on the desktop the
-   * attach named. Called by the window that asked (AttachSessionDialog, with its own request's
+   * A PowerShell session attached from another connection becomes the console of the desktop the
+   * attach named, or, where that desktop has its console, the console's shell on the session's machine.
+   * A console that has a shell there already refuses it: neither shell may be ended to make room. Called by the window that asked (AttachSessionDialog, with its own request's
    * reply), never from the broadcast — every window would otherwise open the same tab.
    *
    * The tab is a NEW process on this desktop bound to the EXISTING session manager: it carries
@@ -314,13 +316,27 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
    * none of the variables, functions or cwd the user attached for. A reply without the key (a
    * backend that predates `sm.attach`) opens nothing, for the same reason.
    */
-  function adoptAttachedSession(payload: SessionCreatedPayload): string | null {
-    if (!payload.desktopId || !payload.host || !payload.sessionId || !payload.sessionKey) return null;
+  async function adoptAttachedSession(payload: SessionCreatedPayload): Promise<{ processId: string } | { refused: string }> {
+    const unnamed = { refused: 'The host did not identify the session to attach.' };
+    if (!payload.desktopId || !payload.host || !payload.sessionId || !payload.sessionKey) return unnamed;
     const targetDesktopId = payload.desktopId;
-    if (!ctx.getDesktops().some((d) => d.id === targetDesktopId)) return null;
+    const desktop = ctx.getDesktops().find((d) => d.id === targetDesktopId);
+    if (!desktop) return unnamed;
     const source = attachedSource(payload.host, payload.cwd);
     // No connected manager answers to the host's key: nothing to connect the tab with.
-    if (!source.source) return null;
+    if (!source.source) return unnamed;
+    const cli = cliOf(desktop);
+    if (cli) {
+      const { kind, uri } = source.source;
+      const machine: OtherMachine = {
+        kind: kind as OtherMachine['kind'], uri: uri ?? '', label: payload.name || 'Attached session', detail: '', sessionKey: payload.sessionKey
+      };
+      if (consoleStore.holdsMachine(cli, machine)) {
+        return { refused: 'This desktop\'s console already has a shell on that machine. Attach the session on a new desktop.' };
+      }
+      const added = await consoleStore.addMachine(cli, machine);
+      return 'message' in added ? { refused: added.message } : { processId: cli.id };
+    }
     const processId = crypto.randomUUID();
     const process: DesktopProcess = {
       id: processId, type: 'powershell',
@@ -337,7 +353,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // Connected exactly as a restored tab is (desktop-restore.ts connectProcess): the session
     // manager under the adopted key, then the session open, the transcript and the environment.
     void deps.rebindProcess(processId);
-    return processId;
+    return { processId };
   }
 
   /** The pending tabs a host's uncorrelated failure could belong to. */

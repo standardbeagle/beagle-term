@@ -17,9 +17,9 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
+/** A fresh console's shell is ps-bash. */
 async function ensureBashMode(page: Page): Promise<void> {
-  const toggle = page.locator('.desktop-content:not(.hidden) .mode-toggle').first();
-  if (await toggle.count() && !(await toggle.evaluate((el) => el.classList.contains('bash-active')))) await toggle.click();
+  await expect(page.locator('.desktop-content:not(.hidden)').getByTestId('console-target').first()).toContainText('ps-bash');
 }
 
 test.describe('bash-mode path completion', () => {

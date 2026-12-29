@@ -16,7 +16,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addShellProcess } from '../fixtures';
+import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addTerminalBeside } from '../fixtures';
 import { blockProblems, DOCK_COLUMNS, expectBlocksReachable } from '../fixtures/blocks';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -529,32 +529,26 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await size(agentBlock(page))).toBe(before);
   });
 
-  test('in split panes, only the pane a command runs in goes back to its end', async ({ page }) => {
+  test('in a pane beside a terminal, a command goes back to its end, and the output above an agent is reachable', async ({ page }) => {
     await open(page);
     await page.setViewportSize({ width: 1900, height: 820 });
-    await print(page, 'left', 200);
-    await addShellProcess(page);
-    await expect(page.locator(`${active} .execution-block`)).toHaveCount(0, { timeout: 30_000 });
     await print(page, 'right', 200);
+    await addTerminalBeside(page);
     await page.keyboard.press('Control+Alt+s');
-    const [left, right] = [page.getByTestId('pane-main'), page.getByTestId('pane-split')];
-    // An idle pane is drawn as a strip: move the border (its keys) until both are drawn live.
+    const right = page.locator('[data-testid="pane-main"], [data-testid="pane-split"]').filter({ has: page.locator('.execution-block') });
+    // An idle pane is drawn as a strip: move the border (its keys) until the console is drawn wide.
     await page.getByTestId('split-handle').focus();
     await expect(async () => {
       await page.keyboard.press('ArrowRight');
-      expect((await left.boundingBox())?.width ?? 0).toBeGreaterThan(500);
+      expect((await right.boundingBox())?.width ?? 0).toBeGreaterThan(500);
     }).toPass({ timeout: 30_000, intervals: [100] });
-    await expect(left).toBeVisible({ timeout: 5_000 });
     await page.waitForTimeout(800);
     await scrollUp(page, right);
-    await scrollUp(page, left);
-    const leftTop = await left.evaluate((el) => el.scrollTop);
-    await runCommand(page, slowly('late', 60)); // the right pane is the foreground
+    await runCommand(page, slowly('late', 60));
     await expect(right).toContainText('late-60', { timeout: 30_000 });
     await page.waitForTimeout(500);
     await shoot(page, 'follow-split');
     expect(await seen(page, 'late-60'), 'the new output ran on out of view').toBe(true);
-    expect(await left.evaluate((el) => el.scrollTop), 'the other pane was moved').toBe(leftTop);
 
     // Two agents in a narrow pane.
     await start(page, writeProgram('claude', 5, 20));

@@ -2060,13 +2060,6 @@ describe('files on their way', () => {
     expect(other.items).toHaveLength(1);
   });
 
-  it('to a console are given up when it is folded into the CLI', () => {
-    restoreTwoDesktops();
-    const list = onTheWay('d1-p0');
-    desktopStore.foldShellIntoCli('d1', 'd1-p0', 'd2-p0', 'u@hub:22');
-    expect(list.items).toEqual([]);
-  });
-
   it('to a terminal are given up when its daemon was replaced', () => {
     restoreTwoDesktops();
     const list = onTheWay('process:lost');

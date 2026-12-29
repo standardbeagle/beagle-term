@@ -55,7 +55,7 @@ function createConsoleDispatch() {
   const resumed = new Set<string>();
   let unsubExit: (() => void) | null = null;
 
-  async function dispatchRow(cli: DesktopProcess, desktopId: string, row: QueueRow, run: Run, fallbackBash: boolean): Promise<void> {
+  async function dispatchRow(cli: DesktopProcess, desktopId: string, row: QueueRow, run: Run): Promise<void> {
     const machine = consoleStore.machinesOf(cli).find((m) => m.hostKey === row.hostKey);
     if (!machine) return;
     const go = async () => {
@@ -68,7 +68,7 @@ function createConsoleDispatch() {
         desktopId, processId: cli.id, consoleSeq: row.seq, acceptId: row.requestId,
         ...(!machine.home && sm ? { shell: { sessionManagerId: sm, hostKey: machine.hostKey } } : {})
       };
-      const sent = run(target, row.command, consoleStore.shellOf(cli, fallbackBash) === 'ps-bash');
+      const sent = run(target, row.command, consoleStore.shellOf(cli) === 'ps-bash');
       await tryRequest('desktop:consoleClaim', {
         consoleId: cli.id, acceptId: row.requestId, from: 'dispatching', to: sent ? 'started' : 'failed',
         ...(sent ? {} : { reason: 'couldnt-start' })
@@ -88,7 +88,7 @@ function createConsoleDispatch() {
      * Brings a CLI's daemon-held rows back into this window, once per CLI: waiting rows show and run when their
      * machine is up (old ones ask first), unknown ones ask to be checked, and the move stubs return.
      */
-    async resume(cli: DesktopProcess, desktopId: string, run: Run, fallbackBash: boolean): Promise<void> {
+    async resume(cli: DesktopProcess, desktopId: string, run: Run): Promise<void> {
       if (resumed.has(cli.id) || consoleStore.isUnsupported(cli.id)) return;
       resumed.add(cli.id);
       const read = await tryRequest<{ queue?: QueueRow[]; moves?: MoveRow[] }>('desktop:consoleRead', { consoleId: cli.id });
@@ -99,12 +99,12 @@ function createConsoleDispatch() {
         const machine = consoleStore.machinesOf(cli).find((m) => m.hostKey === row.hostKey)?.label ?? row.hostKey;
         if (action === 'run') {
           consoleUi.noteWaiting(cli.id, machine, row.command);
-          void dispatchRow(cli, desktopId, row, run, fallbackBash);
+          void dispatchRow(cli, desktopId, row, run);
         } else if (action === 'ask') {
           consoleUi.noteWaiting(cli.id, machine, row.command, {
             question: `Still run? accepted ${agoText(Date.parse(row.createdAt), now)}`,
             actions: [
-              { label: 'Run', run: () => void dispatchRow(cli, desktopId, row, run, fallbackBash) },
+              { label: 'Run', run: () => void dispatchRow(cli, desktopId, row, run) },
               {
                 label: 'Cancel',
                 run: () => {

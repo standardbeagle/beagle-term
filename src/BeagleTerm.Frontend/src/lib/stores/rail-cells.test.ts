@@ -55,9 +55,9 @@ describe('cellEqual', () => {
 });
 
 describe('the console in the rail', () => {
-  it('is titled Console and marked; an extra shell keeps its own name', () => {
-    const cell = projectStructure(desktop('d1', [{ id: 'c', cliRole: 'cli' }, { id: 'x', cliRole: 'extra-shell' }, { id: 'y' }]), local);
-    expect(cell.processes.map((p) => [p.name, p.console])).toEqual([['Console', true], ['pwsh', undefined], ['pwsh', undefined]]);
+  it('is titled Console and marked; any other row keeps its own name', () => {
+    const cell = projectStructure(desktop('d1', [{ id: 'c', cliRole: 'cli' }, { id: 'y' }]), local);
+    expect(cell.processes.map((p) => [p.name, p.console])).toEqual([['Console', true], ['pwsh', undefined]]);
   });
 });
 

@@ -9,6 +9,7 @@
  */
 import { connectionStore, processConnectionKey, type HostSetup } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
+import { notificationStore } from './notifications.svelte';
 import { cliOf, consoleStore, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConsoleMachine } from '../utils/console-target';
 import type { DesktopProcess } from '../types/desktop';
@@ -16,18 +17,17 @@ import type { ConnectFailed } from '../types/terminal';
 import { isFirstInstall, TEXT } from '../utils/first-install-text';
 import { plainInstead, sendHelper } from '../utils/first-install';
 
-/** The active desktop's CLI, when it can take machines (its daemon has console ops and has answered). */
+/** The active desktop's CLI, unless its daemon is known to have no console ops (an older build). */
 export function activeConsoleCli(): DesktopProcess | undefined {
   const desktop = desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
   const cli = cliOf(desktop);
-  if (!cli || consoleStore.isUnsupported(cli.id) || !consoleStore.settingsOf(cli.id)) return undefined;
-  return cli;
+  return cli && !consoleStore.isUnsupported(cli.id) ? cli : undefined;
 }
 
 /**
- * Adds `other` to the active desktop's console and targets it. Null when there is no console that can take it (no
- * desktop, or an older daemon): the caller keeps its old path (a connected tab). Otherwise the daemon's answer —
- * the machine's key, or its refusal.
+ * Adds `other` to the active desktop's console and targets it. Null when there is no console that can take it: the
+ * caller opens it as a process, which makes the console of a desktop without one, or a desktop of its own
+ * ({@link openInConsole}). Otherwise the daemon's answer — the machine's key, or its refusal.
  */
 export function addToActiveConsole(
   other: OtherMachine,
@@ -58,14 +58,26 @@ export function addMachineTo(cli: DesktopProcess, other: OtherMachine, opts: Mac
 }
 
 /**
- * Folds an extra shell into its desktop's console: on the host first, then here. The shell is the one the caller names,
- * never the one in front when the host has answered. Null, or why the console refused.
+ * A shell asked for on a desktop that has its console: a machine of that console, which comes to the front. The desktop
+ * store sends every such request here, so no path can open a second console. A console whose daemon is an older build
+ * takes no machines: the shell then opens on a desktop of its own.
  */
-export async function foldShell(desktopId: string, cli: DesktopProcess, shell: DesktopProcess): Promise<string | null> {
-  const refused = await consoleStore.foldIntoCli(cli, shell);
-  if (refused) return refused.message;
-  desktopStore.foldShellIntoCli(desktopId, shell.id, cli.id, processConnectionKey(shell));
-  return null;
+export async function openInConsole(desktopId: string, cli: DesktopProcess, other: OtherMachine, opts: MachineConnectHooks = {}): Promise<void> {
+  const elsewhere = () => {
+    if (other.kind === 'local') desktopStore.createPowerShellProcess(desktopStore.createDesktop());
+    else {
+      desktopStore.createAndConnectProcess(desktopStore.createDesktop(), other.kind, other.uri, other.label,
+        { ...opts, ...(other.profileId ? { profileId: other.profileId } : {}), byUser: true });
+    }
+  };
+  if (consoleStore.holdsMachine(cli, other) && consoleStore.isUnsupported(cli.id)) return desktopStore.foregroundProcess(desktopId, cli.id);
+  if (consoleStore.isUnsupported(cli.id)) return elsewhere();
+  desktopStore.foregroundProcess(desktopId, cli.id);
+  const r = await addMachineTo(cli, other, opts);
+  if (!('message' in r)) return;
+  if (consoleStore.isUnsupported(cli.id)) return elsewhere();
+  notificationStore.showToast('Could not add the machine', `${other.label}: ${r.message}`, 'error',
+    { demand: 'Decide', groupKey: 'connection:failed' });
 }
 
 const cliById = (cliId: string): DesktopProcess | undefined =>

@@ -200,10 +200,7 @@ test.describe('Terminal ↔ CLI contract', () => {
       // Bash mode transpiles before execution. A bare TUI invocation must survive that
       // round trip intact — this is where `claude` under the bash interpreter produced an
       // internal error while the identical command under PowerShell worked.
-      const bashToggle = page.locator('.bash-toggle, [data-testid="bash-toggle"]').first();
-      if (await bashToggle.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        await bashToggle.click();
-      }
+      await expect(activeDesktop(page).getByTestId('console-target').first()).toContainText('ps-bash');
 
       await runCommand(page, `node "${MOCK_TUI}" --flag-one --flag-two`);
       const content = await waitForTuiBanner(page);

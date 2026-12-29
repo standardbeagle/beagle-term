@@ -433,7 +433,8 @@
           desktopStore.reportDroppedCommand(command);
           return;
         }
-        desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, pid);
+        // The desktop can have got its console meanwhile: the command is that one's then.
+        target = { desktopId, processId: desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, pid) ?? pid };
       } catch (err: unknown) {
         notificationStore.showToast(
           'Connection failed',
@@ -798,12 +799,8 @@
           } else {
             // The front stays where the page left it (a reload keeps the tab the user had in front); the console is
             // only connected, so it is ready whenever it is in front.
-            if (!cli.sessionManagerId) {
-              void desktopStore.rebindProcess(cli.id).then((sm) => {
-                // It could not be connected: a fresh console shell, as a desktop without one gets.
-                if (!sm) desktopStore.createPowerShellProcess(did);
-              });
-            }
+            // One that cannot be connected says why and offers a retry, as after any restore.
+            if (!cli.sessionManagerId) void desktopStore.rebindProcess(cli.id);
           }
         } else {
           // Derive the kind from the URI's own scheme through the shared helper, rather than

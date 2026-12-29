@@ -66,7 +66,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('cliOf', () => {
   it('is the row the daemon marked, else (an older daemon) the first shell', () => {
-    expect(cliOf({ processes: [shell('a', { cliRole: 'extra-shell' }), shell('b', { cliRole: 'cli' })] })?.id).toBe('b');
+    expect(cliOf({ processes: [shell('a'), shell('b', { cliRole: 'cli' })] })?.id).toBe('b');
     expect(cliOf({ processes: [{ ...shell('t'), type: 'pty' }, shell('a'), shell('b')] })?.id).toBe('a');
     expect(cliOf({ processes: [] })).toBeUndefined();
   });
@@ -82,13 +82,13 @@ describe('consoleStore', () => {
     });
     expect(consoleStore.machinesOf(cli).map((m) => [m.number, m.label, m.home])).toEqual([[1, 'This PC', true], [3, 'b3', false]]);
     expect(consoleStore.targetOf(cli)?.hostKey).toBe('b3');
-    expect(consoleStore.shellOf(cli, true)).toBe('pwsh');
+    expect(consoleStore.shellOf(cli)).toBe('pwsh');
   });
 
-  it('before the daemon answers, the CLI is its own machine and the old toggle is its shell', () => {
+  it('before the daemon answers, the CLI is its own machine and ps-bash is its shell', () => {
     const cli = shell('cli');
     expect(consoleStore.machinesOf(cli).map((m) => m.number)).toEqual([1]);
-    expect(consoleStore.shellOf(cli, true)).toBe('ps-bash');
+    expect(consoleStore.shellOf(cli)).toBe('ps-bash');
   });
 
   it('accepts with the daemon, and falls back to no order against an older daemon', async () => {

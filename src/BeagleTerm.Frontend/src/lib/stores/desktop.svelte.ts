@@ -73,7 +73,8 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
-import { cliOf, consoleStore } from '$lib/stores/console.svelte';
+import { cliOf, consoleStore, type ConsoleRow } from '$lib/stores/console.svelte';
+import { openInConsole } from '$lib/stores/console-add';
 import { findSessionProcess } from '$lib/utils/object-actions';
 import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 import { paneTabs } from './pane-tabs.svelte';
@@ -408,8 +409,7 @@ function createDesktopStore() {
   function withOneConsole(processes: DesktopProcess[]): DesktopProcess[] {
     const cli = cliOf({ processes });
     if (!cli) return processes;
-    return processes.map((p) => (p.id === cli.id ? (p.cliRole === 'cli' ? p : { ...p, cliRole: 'cli' })
-      : p.cliRole === 'cli' ? { ...p, cliRole: 'extra-shell' } : p));
+    return processes.map((p) => (p.id === cli.id && p.cliRole !== 'cli' ? { ...p, cliRole: 'cli' } : p));
   }
 
   function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
@@ -448,30 +448,6 @@ function createDesktopStore() {
     sendLayoutCommand('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
-  }
-
-  /**
-   * An extra shell folded into the desktop's CLI (docs/features/cli.md, Decision 7): its row is now the CLI's machine
-   * shell on its owner's daemon (desktop:foldIntoCli), so here it stops being a tab — locally, nothing is sent and
-   * nothing stops — and its executions join the CLI's list, marked with its machine and as `order approximate`.
-   * Its session manager keeps running; the console store holds it from now on.
-   */
-  function foldShellIntoCli(desktopId: string, shellId: string, cliId: string, hostKey: string) {
-    const moved = processStates.get(shellId)?.executions ?? [];
-    updateProcessStateFn(cliId, (s) => {
-      const have = new Set(s.executions.map((e) => e.id));
-      for (const e of moved) if (!have.has(e.id)) s.executions.push({ ...e, hostKey, orderApproximate: true });
-    });
-    // Output still arriving for its running commands now lands in the CLI's list.
-    for (const e of moved) runtime.bind(e.id, cliId);
-    updateDesktop(desktopId, (d) => {
-      const processes = d.processes.filter((p) => p.id !== shellId);
-      return { ...d, processes, foregroundProcessId: d.foregroundProcessId === shellId ? cliId : d.foregroundProcessId };
-    });
-    panes.forgetProcess(desktopId, shellId);
-    paneTabs.processLeft(desktopId, shellId);
-    // Its command input is gone, and nothing draws its files any more.
-    terminalFiles.ended(shellId);
   }
 
   /**
@@ -603,6 +579,8 @@ function createDesktopStore() {
     const owner = membership.ownerOf(processId);
     if (!owner || owner.detached || owner.desktopId === toDesktopId) return false;
     if (!desktops.some((d) => d.id === toDesktopId)) return false;
+    // A desktop's console stays on it, and where it goes there is one already (docs/features/cli.md, Decision 7).
+    if (owner.process.type === 'powershell') return false;
     const process = owner.process;
     panes.forgetProcess(owner.desktopId, processId);
     paneTabs.processLeft(owner.desktopId, processId);
@@ -964,6 +942,7 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
+    openInConsole: (desktopId, cli, other, opts) => void openInConsole(desktopId, cli, other, opts),
     connectStarted: (processId) => restore.connectStarted(processId),
     connectSettled: (processId, connected) => restore.connectSettled(processId, connected),
     closedWhileConnecting: (tile) => restore.closedWhileConnecting(tile),
@@ -1269,7 +1248,11 @@ function createDesktopStore() {
     // Stamp the daemon that owns this session. Restore compares it against the daemon it then
     // reaches; without it, a restart is indistinguishable from the process having exited, and the
     // record gets deleted (see reattachPtySessions).
-    const ownerSmId = owner?.sessionManagerId;
+    // In a console, a terminal on another of its machines is that machine's shell's: restore asks that session for it.
+    const inShell = execution?.outputs.find((o) => o.type === 'pty')?.sessionManagerId;
+    const shell = consoleStore.shellRow(consoleStore.machineShellsOf(processId).find((s) => s.sessionManagerId === inShell)?.processId);
+    const holder = shell ?? owner;
+    const ownerSmId = holder?.sessionManagerId;
     const daemonInstanceId = ownerSmId
       ? sessionManagerStore.getSessionManager(ownerSmId)?.daemonInstanceId
       : undefined;
@@ -1311,17 +1294,17 @@ function createDesktopStore() {
       desktopId,
       id: sessionId,
       kind: 'pty',
-      ownerProcessId: processId,
+      ownerProcessId: holder?.id ?? processId,
       command: execution?.command ?? '',
-      sourceKind: owner?.source?.kind,
-      sourceUri: owner?.source?.uri,
+      sourceKind: holder?.source?.kind,
+      sourceUri: holder?.source?.uri,
       daemonInstanceId,
       ...(cwd || argv ? { payload: { ...(cwd ? { cwd } : {}), ...(argv ? { argv } : {}) } } : {})
     });
     restore.noteInlinePty(desktopId, {
       sessionId,
       command: execution?.command ?? '',
-      ownerProcessId: processId,
+      ownerProcessId: holder?.id ?? processId,
       daemonInstanceId,
       cwd,
       argv
@@ -2630,7 +2613,6 @@ function createDesktopStore() {
     },
     splitWith,
     tileProcess,
-    foldShellIntoCli,
     /** Connects a process's session again (restore's own connect, once at a time): what `?auto-session` uses for the console. */
     rebindProcess: (processId: string, byUser?: boolean) => restore.rebindProcess(processId, byUser),
     focusSplitPane,
@@ -2778,6 +2760,18 @@ function createDesktopStore() {
         }));
       },
       /**
+       * What a daemon's rows say of a desktop's console. Taken only when this page holds all its shells already: a daemon
+       * updated under the page made them the console's. A machine another window added is met at the next restore.
+       */
+      matchConsole(desktopId: string, rows: readonly ConsoleRow[]) {
+        const cli = rows.find((r) => r.role === 'cli');
+        const desktop = desktops.find((d) => d.id === desktopId);
+        if (!cli?.console || !desktop?.processes.some((p) => p.id === cli.id)) return;
+        if (!rows.every((r) => r.role !== 'machine-shell' || consoleStore.shellInfo(r.id))) return;
+        consoleStore.applyRow(cli.id, cli.console);
+        flushSync();
+      },
+      /**
        * A panel another window peeled out of its pane's tabs: the same view tile here, so both windows show the
        * same tabs. The front and the keyboard stay as they are.
        */
@@ -2809,6 +2803,8 @@ function createDesktopStore() {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
         const to = desktops.find((d) => d.id === toDesktopId);
         if (!from || !to || from.id === to.id) return false;
+        // A console does not move; an older daemon that moved one is listed again.
+        if (from.processes.some((p) => p.id === processId && p.type === 'powershell')) return false;
         const moving = from.processes.find((p) => p.id === processId)!;
         // It leaves the source desktop's pane layout (and any tabs) the way a closed process does.
         panes.forgetProcess(from.id, processId);
