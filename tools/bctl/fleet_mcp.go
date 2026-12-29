@@ -126,10 +126,10 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_stats",
-			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind; outcomes (passed; verdicts = failing tests, lint or builds, the work's " +
+			Description: "How busy the fleet is now (busy: each whole machine's processors, Windows and WSL together, 'unknown' when not freshly measured; the fleet's is over the machines that take work and answer, the others say why in leftOut), and its builds, tests and CI over time, per host per day: runs by kind; outcomes (passed; verdicts = failing tests, lint or builds, the work's " +
 				"result and a success for the fleet; fleetFaults = infraFailures by cause + cancelledBySystem, the fleet's own failures, with infraFailureRate; " +
 				"unclassifiedFailures from before outcomes were recorded); cancelled runs (ended while queued), cpu-hours, booked " +
-				"core-hours, median and p90 queue wait, utilisation of the cores, and the trend (are we doing more work without " +
+				"core-hours, median and p90 queue wait, utilisation of the cores by tman's runs (today's with those under way), and the trend (are we doing more work without " +
 				"clearly longer waits; not-comparable when that hangs on hours that may count holds), and how far bookings overstate use (bookedOverUsedCores, bookedOverPeakMem). otherMayBeHolds: up to that many " +
 				"of the other runs may be containers' holds, from hours counted before those were left out. The daemon reads every machine's tman records into an hourly history.",
 			InputSchema: noHost(map[string]map[string]any{

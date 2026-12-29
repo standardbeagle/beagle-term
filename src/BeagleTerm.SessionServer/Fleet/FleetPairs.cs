@@ -68,6 +68,20 @@ internal static class FleetPairs
     /// <summary>A peer reading older than this is stale even if tman still reports it.</summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
 
+    /// <summary>The physical machine's cores: as tman or the inventory gives them, else the most any of its sides reports.</summary>
+    internal static double? CoresOf(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members) =>
+        members.Select(m => m.Poll.Queue?.Physical?.Cores).FirstOrDefault(c => c is not null)
+        ?? members.Select(m => m.Spec.HostCores).FirstOrDefault(c => c is not null)
+        ?? members.Max(m => m.Poll.Queue?.HostCores);
+
+    /// <summary>What the whole machine uses, whether it has two sides or is one surface alone.</summary>
+    internal static FleetTotalWire WholeMachine(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, DateTimeOffset now)
+    {
+        if (Split(members, null, now)?.Total is { } total) return total;
+        var only = Measure(members[0].Spec, members[0].Poll, members, now);
+        return new FleetTotalWire(only.State, only.Cores, only.MemMb, only.At, only.Reason ?? only.Source ?? "");
+    }
+
     public static FleetSplitWire? Split(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, FleetCostWire? userReserve,
         DateTimeOffset now)
     {
