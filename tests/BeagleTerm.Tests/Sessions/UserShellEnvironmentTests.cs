@@ -272,8 +272,7 @@ public sealed class UserShellEnvironmentTests
         File.WriteAllText(Path.Combine(home, ".bash_profile"), ". \"$HOME/.bashrc\"\n");
         // bash with HOME pointed at the temp home, so the real ~/.bashrc is never read.
         var shell = Path.Combine(home, "bash-in-home.sh");
-        File.WriteAllText(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
-        File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        TestProgram.Write(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
 
         var result = UserShellEnvironment.RunProbe(shell, TestTimeouts.Hang);
 
@@ -290,14 +289,11 @@ public sealed class UserShellEnvironmentTests
         var dir = temp.Path;
         // A "shell" that ignores -ilc, prints rc-style noise to both streams, then reports.
         var chatty = Path.Combine(dir, "chatty.sh");
-        File.WriteAllText(chatty,
+        TestProgram.Write(chatty,
             "#!/bin/sh\necho 'motd noise'\necho 'rc warning' >&2\n" +
             "printf '\\n%s\\n' __BEAGLE_SHELL_ENV__\nprintf 'PATH=/from/rc:/usr/bin\\0FOO=bar\\0'\n");
         var silent = Path.Combine(dir, "silent.sh");
-        File.WriteAllText(silent, "#!/bin/sh\nsleep 30\n"); // a shell stopped on the tty never answers
-        foreach (var f in new[] { chatty, silent })
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(f, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        TestProgram.Write(silent, "#!/bin/sh\nsleep 30\n"); // a shell stopped on the tty never answers
 
         var ok = UserShellEnvironment.RunProbe(chatty, TestTimeouts.Hang);
         Assert.Equal("/from/rc:/usr/bin", ok.Variables?["PATH"]);
