@@ -102,7 +102,8 @@ public sealed class HeldSshShellTests : IDisposable
         var hung = await AskInVain(shell, $"sh -c 'echo x > {started}; sleep 3600'", () => File.Exists(started));
         Assert.True(hung!.TimedOut);
         Assert.Equal("b", (await Ask(shell, "echo b"))!.Stdout);
-        Assert.Equal(2, _logins);
+        // The file shows that the command runs, not that its first line was read here: one that seems to say nothing is asked again, once.
+        Assert.InRange(_logins, 2, 3);
     }
 
     /// <summary>Every machine is a slow login when this computer wakes: that must not put them all back on an ssh a read.</summary>
