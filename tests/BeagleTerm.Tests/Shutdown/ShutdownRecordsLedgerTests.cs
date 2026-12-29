@@ -96,6 +96,7 @@ public sealed class ShutdownRecordsLedgerTests
             var ledger = Path.Combine(root, ShutdownLedger.FileName);
             Assert.True(File.Exists(ledger), $"{ledger} was not written");
             File.Delete(ledger);
+            await SpawnBashAsync(client); // not in the record yet: with only what is known, a second record would write nothing
             await server.DisposeAsync();
             Assert.False(File.Exists(ledger), $"{ledger} was written again");
         }
