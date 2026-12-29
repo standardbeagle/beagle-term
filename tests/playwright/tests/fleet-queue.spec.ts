@@ -142,7 +142,7 @@ test.describe('fleet queue controls (fake tman)', () => {
     await textarea(page).press('Enter');
     await expect.poll(() => tiles.count(), { timeout: 30_000 }).toBeGreaterThan(tilesBefore);
     // Back to the PowerShell tab: in the tile the go-to chord is the terminal's until its focus settles.
-    await tiles.filter({ hasText: 'PowerShell' }).first().click();
+    await tiles.filter({ has: page.getByTestId('console-icon') }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
 
     await openFleetPanel(page);

@@ -85,6 +85,9 @@
   import { quietOf } from '$lib/stores/rail.svelte';
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
+  import ConsoleIcon from '../ConsoleIcon.svelte';
+  import { consoleLink, consoleMachine } from '$lib/stores/console-identity';
+  import type { DesktopProcess } from '$lib/types/desktop';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
   import { processMessages } from '$lib/stores/process-messages.svelte';
@@ -384,6 +387,12 @@
     return orbOf(entry) === 'working';
   }
 
+  /** The desktop's console, when the row is about one: it says the machine its next command runs on. */
+  function consoleOf(entry: InboxEntry): DesktopProcess | undefined {
+    const n = entry.item.kind === 'thread' || entry.item.kind === 'outcome' ? entry.item.node : null;
+    return n?.kind === 'process' && n.console ? desktopStore.desktops.find((d) => d.id === n.desktopId)?.processes.find((p) => p.id === n.processId) : undefined;
+  }
+
   /** What the row IS, beside what state it is in: the glyph the rail and tabs already use. */
   function kindIconOf(entry: InboxEntry): RailIconName {
     const it = entry.item;
@@ -466,6 +475,12 @@
     return a?.state === 'needs-input' ? askText(a.evidence) : null;
   }
 
+  function machineOf(entry: InboxEntry): MetaPhrase[] {
+    const cli = consoleOf(entry);
+    const label = cli && consoleMachine(cli)?.label;
+    return label ? [{ key: 'machine', text: label }] : [];
+  }
+
   function metaOf(entry: InboxEntry): MetaPhrase[] {
     if (entry.card) return activityOf(entry);
     const out: MetaPhrase[] = [];
@@ -518,7 +533,7 @@
     const lead = card ? [entry.title, card.context, card.host, ...entry.where].filter(Boolean) as string[] : [entry.title];
     const meta = card ? activityOf(entry).map((p) => p.text) : [...entry.phrases, ...entry.where];
     const unread = unreadOf(entry);
-    return [...lead, ...meta, entry.status, unread ? unreadWords(unread) : null, age ? `${age} ago` : null]
+    return [...lead, ...machineOf(entry).map((m) => m.text), ...meta, entry.status, unread ? unreadWords(unread) : null, age ? `${age} ago` : null]
       .filter(Boolean)
       .join(', ');
   }
@@ -759,9 +774,14 @@
 {/snippet}
 
 {#snippet lead(entry: InboxEntry, halo: boolean)}
+  {@const cli = consoleOf(entry)}
   <span class="lead" data-s={orbOf(entry)}>
-    <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
-    <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>
+    {#if cli}
+      <ConsoleIcon state={orbOf(entry)} link={consoleLink(cli)} />
+    {:else}
+      <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
+      <span class="badge"><StateOrb state={orbOf(entry)} flow={flowOf(entry)} {halo} size={10} /></span>
+    {/if}
   </span>
 {/snippet}
 
@@ -787,7 +807,7 @@
         {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
       {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
-      <MetaLine phrases={metaOf(entry)} />
+      <MetaLine phrases={[...machineOf(entry), ...metaOf(entry)]} />
       {#if entry.subagents?.length}
         <ul class="subs" data-testid="inbox-subagents">
           {#each entry.subagents as sub, i (i)}

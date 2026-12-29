@@ -136,7 +136,7 @@ export function previewScale(available: number, contentWidth: number): number {
 
 /**
  * The dock icon's state badge (Decision 8): the same shapes as the tile header and the rail — `!` for needs you, the
- * arc for working, the closed ring for an idle agent, `›_` for a shell at its prompt, check / × / hollow square once
+ * arc for working, the closed ring for an idle agent, a boxed prompt for a shell at its prompt, check / × / hollow square once
  * it has ended. One map, `tileState` / `paneTileState`, so the dock can never draw a state the header does not.
  */
 export function dockOrb(f: {

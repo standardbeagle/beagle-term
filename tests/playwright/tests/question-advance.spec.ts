@@ -70,7 +70,7 @@ async function post(page: Page, token: string, names: string[]): Promise<void> {
   const script = [...names.map((n) => postLine(token, n, !n.startsWith('update'))), `Write-Host 'posted-${token}'`].join('; ');
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   if (!(await textarea(page).isVisible())) {
-    await processTabs(page).filter({ hasText: 'PowerShell' }).first().click();
+    await processTabs(page).filter({ has: page.getByTestId('console-icon') }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
   }
   await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded}`);

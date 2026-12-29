@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { WorkKind } from '$lib/utils/work-items';
 
-  /** One line drawing per kind of work, on a 24 unit square. */
+  /** One line drawing per kind of work, on a 24 unit square. The bare prompt sign is the console's (ConsoleIcon). */
   const PATHS: Record<Exclude<WorkKind, 'agent'>, string> = {
     monitor: 'M2 12h4l2-6 4 13 3-9 2 4h5',
     lint: 'M9 4h6v3H9zM9 5H6v15h12V5h-3M9 13l2 2 4-4',
@@ -11,7 +11,7 @@
     test: 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8',
     build: 'M14 6a4 4 0 0 0-5 5l-6 6 4 4 6-6a4 4 0 0 0 5-5l-3 3-3-1-1-3z',
     terminal: 'M4 5h16v14H4zM7 9.5l3 2.5-3 2.5M12 15h4',
-    command: 'M5 7l5 5-5 5M12 17h7'
+    command: 'M8 5.5l10 6.5-10 6.5z'
   };
 </script>
 

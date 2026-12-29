@@ -113,7 +113,7 @@ export function createPaneActions(deps: PaneActionDeps) {
 
   /**
    * Into the dock drawer; or, docked, back out: a terminal into the main panel it came from, anything
-   * else (or a terminal nothing there can hold) in front at the end of the list (a dock card's click).
+   * else (or a terminal nothing there can hold) in front, its place in the list kept (a dock card's click).
    */
   function toggleDock(desktopId: string, processId: string): void {
     if (deps.isDocked(desktopId, processId)) {

@@ -854,10 +854,8 @@ public sealed partial class LayoutService
     /// <paramref name="size"/> / <paramref name="pinned"/> keep what was recorded. Returns the
     /// process's desktop, or null when the process is unknown.
     /// <para>
-    /// A process that leaves the drawer for a pane drops in at the END of its desktop's process
-    /// list: undocking brings it back as the newest thing on the desktop, never into the slot it
-    /// had before it was docked. The window mirrors this (desktop.svelte.ts <c>onPlacement</c>), so
-    /// a reload shows what the click showed.
+    /// It moves nothing in the desktop's process list. That order is the user's: a click on a docked
+    /// card undocks it, and only a drag or a move command changes where an item stands.
     /// </para>
     /// </summary>
     /// <param name="column">
@@ -881,16 +879,7 @@ public sealed partial class LayoutService
                     pinned ?? prior.Pinned,
                     column ?? prior.Column);
                 if (next == p.Placement) return d.Id;
-                var undocked = prior.Kind == ProcessPlacement.Drawer && next.Kind == ProcessPlacement.Pane;
-                if (undocked)
-                {
-                    d.Processes.RemoveAt(idx);
-                    d.Processes.Add(p with { Placement = next });
-                }
-                else
-                {
-                    d.Processes[idx] = p with { Placement = next };
-                }
+                d.Processes[idx] = p with { Placement = next };
                 PersistLocked(d.Id);
                 return d.Id;
             }

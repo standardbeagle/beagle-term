@@ -101,10 +101,7 @@ class Daemon {
   setPlacement(id: string, kind: Place | undefined, column?: string): void {
     const d = this.ownerOf(id);
     const row = d.rows.find((r) => r.id === id)!;
-    const was = row.placement?.kind ?? 'pane';
-    row.placement = { kind: kind ?? was, column: column ?? row.placement?.column ?? null };
-    // Out of the drawer: last in the list.
-    if (was === 'drawer' && row.placement.kind === 'pane') d.rows = [...d.rows.filter((r) => r !== row), row];
+    row.placement = { kind: kind ?? row.placement?.kind ?? 'pane', column: column ?? row.placement?.column ?? null };
   }
 
   receive(type: string, p: Record<string, unknown>): void {
@@ -383,8 +380,9 @@ describe('undocking: only the one asked for leaves the dock', () => {
         for (const p of [...win().processes].filter((x) => !free.includes(x.id))) desktopStore.dockProcess('d1', p.id);
         await settle();
         const why = `${way} ${id}, free: ${free.join() || 'nothing'}`;
+        const order = win().processes.map((p) => p.id);
         await act(why, () => undock(id), { [id]: 'd1:pane' });
-        expect(win().processes.at(-1)!.id, `${why}: last in the list`).toBe(id);
+        expect(win().processes.map((p) => p.id), `${why}: every process keeps its place`).toEqual(order);
         if (!way.startsWith('another')) expect([front(), ...panesOf()], `${why}: on screen`).toContain(id);
         await reset();
       }

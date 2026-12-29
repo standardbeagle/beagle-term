@@ -61,14 +61,16 @@ test.describe('Process docking', () => {
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
   });
 
-  test('a click on a docked card undocks it: out of the dock, in front, and last in the desktop\'s list — after a reload too', async ({
+  test('a click on a docked card undocks it: out of the dock, in front, and in its own place in the list — after a reload too', async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
 
     await addSecondProcess(page);
     const rows = page.locator('.children[data-active] [data-testid="process-row"]');
-    // Dock the FIRST process, so "last" is a move and not where it already was.
+    const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
+    // The FIRST process: one that came back anywhere else would show.
+    const before = await order();
     await contextMenuAction(page, 0, /Dock to right rail/);
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
     const card = dockCards(page).first();
@@ -79,14 +81,11 @@ test.describe('Process docking', () => {
     await card.locator('.dock-name').click();
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
 
-    const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
-    await expect.poll(async () => (await order()).at(-1)).toBe(id);
-    await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
+    await expect(rows.and(page.locator(`[data-process-id="${id}"]`))).toHaveAttribute('data-foreground', /.*/);
+    expect(await order()).toEqual(before);
 
-    // The daemon moved its row to the end with the placement: a reload agrees. The page's URL is
-    // `?auto-session`, so the reload opens a fresh shell of its own, last; the order that must hold
-    // is among the processes that were there before it.
-    const known = await order();
+    // The daemon moved no row either: a reload agrees. The page's URL is `?auto-session`, so the reload
+    // opens a fresh shell of its own; the order that must hold is among the processes there before it.
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
     await expect(dockCards(page)).toHaveCount(0);
@@ -95,7 +94,7 @@ test.describe('Process docking', () => {
       await folded.first().focus();
       await page.keyboard.press('ArrowRight');
     }
-    await expect.poll(async () => (await order()).filter((p) => known.includes(p)).at(-1), { timeout: 15_000 }).toBe(id);
+    await expect.poll(async () => (await order()).filter((p) => before.includes(p)), { timeout: 15_000 }).toEqual(before);
   });
 
   test('a docked process keeps running and its output survives restore', async ({
@@ -200,8 +199,8 @@ test.describe('Process docking', () => {
   // The keyboard path (keybindings.svelte.ts dock:send / dock:focus and the `dock` context):
   // Ctrl+Shift+D docks the process in front, Ctrl+Shift+F goes into the dock on the most
   // recently docked card, the arrows walk the cards, and Enter brings one back exactly as a click
-  // does — off the dock, in front, last in the desktop's list.
-  test('Ctrl+Shift+D docks the focused process; Ctrl+Shift+F, an arrow and Enter bring the other back last', async ({
+  // does — off the dock, in front, its place in the desktop's list kept.
+  test('Ctrl+Shift+D docks the focused process; Ctrl+Shift+F, an arrow and Enter bring the other back in its place', async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
@@ -210,7 +209,8 @@ test.describe('Process docking', () => {
     const rows = page.locator('.children[data-active] [data-testid="process-row"]');
     const order = () => rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
 
-    // Dock the FIRST process by the menu, so bringing it back by key is a move to the end.
+    const before = await order();
+    // Dock the FIRST process by the menu: one brought back anywhere else would show.
     await contextMenuAction(page, 0, /Dock to right rail/);
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
     const first = await dockCards(page).first().getAttribute('data-process-id');
@@ -242,12 +242,12 @@ test.describe('Process docking', () => {
     await page.keyboard.press('ArrowUp');
     await expect(firstCard).toBeFocused();
 
-    // Enter: the first process leaves the dock, comes to the front, and is LAST in the list.
+    // Enter: the first process leaves the dock, comes to the front, and keeps its place in the list.
     await page.keyboard.press('Enter');
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
     await expect(dockCards(page).first()).toHaveAttribute('data-process-id', front!);
-    await expect.poll(async () => (await order()).at(-1)).toBe(first);
-    await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
+    await expect(rows.and(page.locator(`[data-process-id="${first}"]`))).toHaveAttribute('data-foreground', /.*/);
+    expect(await order()).toEqual(before);
 
     // Esc from the dock goes back without changing anything.
     await page.keyboard.press('Control+Shift+F');

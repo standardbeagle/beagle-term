@@ -11,6 +11,8 @@
   import { holdUpdates } from '../update-holds';
   import { onMount, untrack, type Snippet } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
+  import ConsoleIcon from '$lib/components/ConsoleIcon.svelte';
+  import { paneTileState } from '$lib/utils/tile-header';
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
@@ -47,6 +49,8 @@
     transport: MobileTransport;
     target: TerminalTarget;
     name: string;
+    /** It is a desktop's console: its header wears the console's icon. */
+    console?: boolean;
     /** The device's scopes (`terminal` = Full terminal). */
     scopes: readonly string[];
     onclose: () => void;
@@ -72,7 +76,7 @@
     onunrun?: (line: string) => void;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), promptCache, takeLine, onunrun, above }: Props = $props();
+  let { transport, target, name, console = false, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), promptCache, takeLine, onunrun, above }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -377,7 +381,7 @@
   {@render above?.()}
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
-    {#if ring}<StateRing state={ring} still announce={false} />{/if}
+    {#if console}<ConsoleIcon state={ring ? paneTileState(ring, 'shell').orb : null} size="28px" />{:else if ring}<StateRing state={ring} still announce={false} />{/if}
     <div class="title">
       <h2 class="name">{name}</h2>
       {#if when && !view.screen?.exited}

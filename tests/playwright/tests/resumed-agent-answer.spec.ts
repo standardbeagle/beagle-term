@@ -70,7 +70,7 @@ test.afterEach(async () => {
 async function startAgent(page: Page, option: string, conversation: string): Promise<void> {
   const before = await processTabs(page).count();
   if (!(await textarea(page).isVisible())) {
-    await processTabs(page).filter({ hasText: 'PowerShell' }).first().click();
+    await processTabs(page).filter({ has: page.getByTestId('console-icon') }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
   }
   // Forward slashes: a command line is read bash-style, and a backslash there is an escape.

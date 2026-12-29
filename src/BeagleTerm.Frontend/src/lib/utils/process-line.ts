@@ -20,7 +20,9 @@ export interface ProcessLine {
   untitled?: boolean;
 }
 
-export function processLine(f: { title: string; project?: string | null; branch?: string | null }): ProcessLine {
+/** `machine`: said under a console, which leads with its own name. */
+export function processLine(f: { title: string; project?: string | null; branch?: string | null }, machine?: string): ProcessLine {
+  if (machine) return { lead: f.title, leadIsProject: false, about: machine, branch: null };
   const project = f.project?.trim() || null;
   if (!project || project === f.title) return { lead: project ?? f.title, leadIsProject: !!project, about: null, branch: f.branch || null };
   return { lead: project, leadIsProject: true, about: f.title, branch: f.branch || null };

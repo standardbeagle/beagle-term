@@ -6,6 +6,7 @@ import {
   projectHosts,
   projectInterruptions,
   projectPanels,
+  projectStructure,
   projectTasks,
   UNOWNED,
   type DesktopLike
@@ -23,6 +24,7 @@ function desktop(id: string, processes: Partial<DesktopLike['processes'][number]
       name: p.name ?? 'pwsh',
       command: p.command ?? 'pwsh',
       state: p.state ?? 'running',
+      ...(p.cliRole ? { cliRole: p.cliRole } : {}),
       ...(p.daemonProcessId ? { daemonProcessId: p.daemonProcessId } : {})
     }))
   };
@@ -49,6 +51,13 @@ describe('cellEqual', () => {
     expect(cellEqual([], {})).toBe(false);
     expect(cellEqual(null, null)).toBe(true);
     expect(cellEqual(null, {})).toBe(false);
+  });
+});
+
+describe('the console in the rail', () => {
+  it('is titled Console and marked; an extra shell keeps its own name', () => {
+    const cell = projectStructure(desktop('d1', [{ id: 'c', cliRole: 'cli' }, { id: 'x', cliRole: 'extra-shell' }, { id: 'y' }]), local);
+    expect(cell.processes.map((p) => [p.name, p.console])).toEqual([['Console', true], ['pwsh', undefined], ['pwsh', undefined]]);
   });
 });
 

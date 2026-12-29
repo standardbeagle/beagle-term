@@ -74,8 +74,8 @@ test('a mark out of view stands still, and is right in the first frame it is see
     const settled = async () => { const all = await cards(page); return all.every((c) => c.moving === c.inView) && all.some((c) => c.inView) && all.some((c) => !c.inView); };
     await expect.poll(settled, { timeout: 10_000, message: JSON.stringify(await cards(page)) }).toBe(true);
 
-    // The first one starts to need the user while nobody can see its card: the dock is scrolled to its end. Not one further
-    // down: what needs the user is drawn first (list-order.ts, needsFirst), so its card would move up into view.
+    // The first one starts to need the user while nobody can see its card: the dock is scrolled to its end. It is
+    // marked where it is (list-order.ts), so it stays out of view.
     await page.locator('aside.dock-sidebar .dock-card').last().evaluate((card) => card.scrollIntoView({ block: 'end', behavior: 'instant' }));
     await expect.poll(settled, { timeout: 10_000 }).toBe(true);
     const first = (await cards(page))[0];

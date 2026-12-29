@@ -45,7 +45,7 @@ window: tell them which host it is.
     bctl desktop move <process> fleet      # move a terminal to another desktop
     bctl desktop dock <process>            # into the desktop's dock (--size N, 1-100)
     bctl desktop dock <process> --column compact   # into a dock column: id, 1-based position, or type
-    bctl desktop undock <process>          # back as a pane, last in the desktop's list
+    bctl desktop undock <process>          # back as a pane, in its own place in the desktop's list
     bctl desktop pin <process>             # keep its size fixed (--off to stop)
     bctl desktop split <process> --beside <other> [--down]   # show it beside another (--off closes)
     bctl desktop focus fleet               # or a process: bring it forward
@@ -60,8 +60,8 @@ each process's `placement.column`. A desktop starts with one preview column; a t
 no `--column` goes to the first column. Put work that needs watching in a preview column and work
 that can wait in a compact one; columns themselves are the user's to add, remove and retype.
 
-In the window, a click on a docked terminal's card undocks it: it comes to the front and drops in at
-the end of the desktop's list. Bringing a docked terminal forward any other way undocks it too.
+In the window, a click on a docked terminal's card undocks it: it comes to the front and keeps
+its place in the desktop's list. Bringing a docked terminal forward any other way undocks it too.
 
 ## Other hosts' desktops
 
