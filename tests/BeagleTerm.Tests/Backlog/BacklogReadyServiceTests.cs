@@ -438,6 +438,37 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData("rests")]
+    [InlineData("asks")]
+    [InlineData("screen")] // only its screen says that its turn is over
+    public async Task What_an_agent_says_of_its_own_item_within_its_turn_counts_once_that_is_over(string how)
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed, "p-other"));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((true, BacklogStates.Entered), (s.Store.Get(open)!.HoldsFiles, State(s, next)));
+
+        facts["p-" + open] = how switch { "asks" => Rests() with { Asked = true }, "screen" => Rests(said: false), _ => Rests() };
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.Store.Get(open)!.HoldsFiles);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed, false), (State(s, open), s.Store.Get(open)!.Landing, s.Store.Get(open)!.HoldsFiles));
+        Assert.NotEqual(BacklogStates.Entered, State(s, next));
+    }
+
+    [Theory]
     [InlineData("works")]
     [InlineData("rests")] // it worked between two looks, and rests again
     [InlineData("asks")] // its turn stands at a prompt already

@@ -1169,6 +1169,7 @@ internal sealed partial class BacklogService : IDisposable
             }
             if (item is not null)
             {
+                item = AtEnd(item);
                 done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item) };
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
@@ -1887,18 +1888,25 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private void ReadSlots()
     {
-        var wentOn = new List<BacklogItem>();
-        lock (_slotReads) ReadSlotsInto(wentOn);
-        if (wentOn.Count == 0) return;
+        List<BacklogItem> wentOn = [], done = [];
+        lock (_slotReads) ReadSlotsInto(wentOn, done);
+        if (wentOn.Count + done.Count == 0) return;
+        foreach (var i in done)
+        {
+            ServerLog.Log($"backlog: {i.Id}'s agent had said that it is done, and its turn is over; its files are free until it goes on");
+            Changed?.Invoke(i);
+        }
         foreach (var i in wentOn)
         {
             ServerLog.Log($"backlog: {i.Id}'s agent went on; it holds its files again");
             Changed?.Invoke(i);
         }
         Settle();
+        // Soon, so that what it does from now on is told from what it had done.
+        if (done.Count > 0) LookSoon();
     }
 
-    private void ReadSlotsInto(List<BacklogItem> wentOn)
+    private void ReadSlotsInto(List<BacklogItem> wentOn, List<BacklogItem> done)
     {
         var read = new Dictionary<string, BacklogAgentFacts?>(StringComparer.Ordinal);
         foreach (var i in _store.List())
@@ -1916,6 +1924,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var now = Now;
             foreach (var gone in _slots.Keys.Where(id => !read.ContainsKey(id)).ToList()) _slots.Remove(gone);
+            foreach (var gone in _saidBefore.Keys.Where(id => !read.ContainsKey(id)).ToList()) _saidBefore.Remove(gone);
             foreach (var gone in _asked.Keys.Where(id => !read.ContainsKey(id)).ToList()) _asked.Remove(gone);
             foreach (var (id, facts) in read)
             {
@@ -1925,9 +1934,15 @@ internal sealed partial class BacklogService : IDisposable
                 else _slots[id] = slot;
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
+                    if (freed.LandingSaid is not null) _saidBefore[id] = freed;
                     var holds = HoldAgain(freed);
                     _store.Put(holds);
                     wentOn.Add(holds);
+                }
+                else if (!_displaced && CarryOutWord(_store.Get(id), slot) is { } said)
+                {
+                    _store.Put(said);
+                    done.Add(said);
                 }
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);

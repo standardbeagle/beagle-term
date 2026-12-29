@@ -50,6 +50,8 @@ internal sealed partial class BacklogRpcHandler
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
             maySettle = Service.MaySettle(i),
+            // Its agent said so within its turn; carried out when that is over.
+            saidDone = i is { State: BacklogStates.Running, Landing: null, LandingSaid: not null },
         };
     }
 
@@ -188,7 +190,7 @@ internal sealed partial class BacklogRpcHandler
             await RefuseAsync(client, request, "Say whether its work is on main (landed: true) or was given up (false)", "bad-request", ct);
             return;
         }
-        var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp);
+        var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp, CallerIdentity.Of(client, request).ProcessId);
         if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id)), "not-waiting", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
@@ -198,7 +200,7 @@ internal sealed partial class BacklogRpcHandler
         { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
         { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
         { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
-        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over, or let that agent say it itself: then it counts from the end of the turn",
         { IsWaiting: true } => "It has not started, so there is no work to finish",
         _ => "That item holds no files",
     };

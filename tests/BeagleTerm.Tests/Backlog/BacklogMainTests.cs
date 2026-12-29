@@ -475,7 +475,8 @@ public sealed class BacklogMainTests : IDisposable
     public async Task An_open_agent_with_nothing_to_show_holds_its_files_until_the_user_says_that_it_is_done(bool pulled, bool touched)
     {
         var first = await NewRepos();
-        var facts = Finished();
+        // Only its screen says that its turn is over: it may not have begun.
+        var facts = new BacklogAgentFacts("ready");
         var (s, id, folder) = await OneAtWork(first, () => facts);
         if (touched)
         {
@@ -504,6 +505,56 @@ public sealed class BacklogMainTests : IDisposable
         Assert.True(s.Store.Get(id)!.HoldsFiles);
     }
 
+    [Theory]
+    [InlineData("finished", "nothing", true)]
+    [InlineData("asks", "nothing", true)]
+    [InlineData("asks", "merged", true)]
+    [InlineData("prompt", "merged", true)]
+    [InlineData("waits", "merged", true)]
+    [InlineData("helpers", "merged", false)] // agents of its own work on
+    [InlineData("asks", "unmerged", false)]
+    [InlineData("asks", "uncommitted", false)]
+    [InlineData("finished", "uncommitted", false)]
+    public async Task An_open_agent_whose_turn_is_over_keeps_nobody_waiting_with_nothing_left_off_main(string how, string work, bool free)
+    {
+        var first = await NewRepos();
+        BacklogAgentFacts? facts = new("working", OwnWord: true);
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        if (work is "merged" or "unmerged") await Save(folder, "src/one/a.cs", "better");
+        if (work == "merged")
+        {
+            await Look(s, TimeSpan.Zero);
+            await Git(folder, "push", "-q", "origin", "HEAD:main");
+        }
+        if (work == "uncommitted") await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "better");
+        var waits = new BacklogAgentFacts("working", InBackground: true, OwnWord: true, Behind: true, QuietSince: _time.GetUtcNow().UtcDateTime, WaitsFor: "a run elsewhere");
+        facts = how switch
+        {
+            "asks" => Finished() with { Asked = true },
+            "prompt" => new("needs-input", OwnWord: true, QuietSince: waits.QuietSince),
+            "waits" => waits,
+            "helpers" => waits with { Helpers = true },
+            _ => Finished(),
+        };
+        await Look(s, TimeSpan.Zero);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+        await Look(s, BacklogSlot.AnswerGrace);
+        await Look(s, BacklogMain.FetchEvery);
+        Assert.Equal((BacklogStates.Running, !free), (s.Store.Get(id)!.State, s.Store.Get(id)!.HoldsFiles));
+
+        // One that needs its work still waits for an agent that asks before it has done anything.
+        var now = _time.GetUtcNow().UtcDateTime;
+        var needs = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var head = (await _main.ReadAsync(folder, null, CancellationToken.None)).Head!;
+        Assert.Null(s.SetPlan(needs, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/two"], DependsOn = [id], CheckedCommit = head, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        Assert.Equal(free && (how, work) != ("asks", "nothing") ? BacklogStates.Ready : BacklogStates.Entered, s.Store.Get(needs)!.State);
+
+        if (!free) return;
+        facts = new("working", OwnWord: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+    }
+
     [Fact]
     public async Task Work_seen_on_a_branch_the_agent_made_itself_counts_as_its_own_when_main_goes_forward_to_it()
     {
@@ -520,6 +571,37 @@ public sealed class BacklogMainTests : IDisposable
         await Look(s, BacklogService.IdleGrace);
         await Look(s, BacklogMain.FetchEvery);
         Assert.Equal((BacklogStates.Running, BacklogLanding.Landed), (s.Store.Get(id)!.State, s.Store.Get(id)!.Landing));
+    }
+
+    [Theory]
+    [InlineData("exit")] // told to exit, it looks as if it went on for a moment
+    [InlineData("exit, folder gone")]
+    [InlineData("exit, commits")]
+    public async Task What_was_said_of_an_agent_outlives_its_exit_and_the_next_item_may_have_its_files(string how)
+    {
+        var first = await NewRepos();
+        BacklogAgentFacts? facts = Finished();
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        // Not on main, so only the word frees it.
+        await Save(folder, "src/one/a.cs", "better");
+        await Look(s, TimeSpan.Zero);
+        await Look(s, BacklogService.IdleGrace);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(id, BacklogLanding.Landed));
+        if (how.EndsWith("gone")) await Git(Checkout, "worktree", "remove", "--force", folder);
+        else await Look(s, BacklogMain.FetchEvery);
+        Assert.False(s.Store.Get(id)!.HoldsFiles);
+        facts = null;
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.Store.Get(id)!.HoldsFiles);
+        if (how.EndsWith("commits")) await Save(folder, "src/one/a.cs", "more");
+        s.OnExited("p-" + id, 0);
+        using var hang = TestTimeouts.HangToken();
+        while (s.Store.Get(id)!.WorktreeState == "active") await Task.Delay(10, hang.Token);
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        var next = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        Assert.Null(s.SetPlan(next, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        Assert.Equal(how.EndsWith("commits") ? BacklogStates.Entered : BacklogStates.Ready, s.Store.Get(next)!.State);
     }
 
     [Theory]

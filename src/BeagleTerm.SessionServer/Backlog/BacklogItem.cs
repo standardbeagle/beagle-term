@@ -164,7 +164,7 @@ internal sealed record BacklogItem
     public string? Landing { get; init; }
     /// <summary>
     /// What the user said of an agent whose terminal is open. It stands when that ends, once a look at the folder shows that nothing was done since;
-    /// null: nobody said anything, and git is asked again.
+    /// null: nobody said anything, and git is asked again. With no <see cref="Landing"/> yet: its own agent said so within a turn that is not over.
     /// </summary>
     public string? LandingSaid { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>

@@ -86,6 +86,18 @@ public sealed class AgentRestSlotTests
     }
 
     [Fact]
+    public async Task AnAgentWithAPostedQuestionOpen_GivesItsSlotBackAtOnce_AndGoesOnWithoutWaiting()
+    {
+        using var h = await Host.WithAgent();
+        h.Facts = Done with { OpenQuestion = true };
+        h.Look();
+        Assert.Empty(h.Alloc.Holds.List());
+        h.Facts = Working;
+        h.Look();
+        Assert.Contains("--running", h.Launcher.Last().Args);
+    }
+
+    [Fact]
     public async Task AnAgentThatGoesOn_IsBookedAgain_OnceAndAsRunningWork()
     {
         using var h = await Host.WithAgent();
