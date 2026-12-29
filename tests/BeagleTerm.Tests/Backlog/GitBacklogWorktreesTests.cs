@@ -57,13 +57,74 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         Assert.Equal("", await Git(repo, "branch", "--list", "bl/0123456789"));
     }
 
+    /// <summary>A linked worktree may be removed any day: what is made for one belongs to the repository's main folder, at the commit of the worktree.</summary>
     [Fact]
-    public async Task A_checkout_that_is_a_worktree_in_that_folder_itself_gets_its_worktrees_beside_it()
+    public async Task A_checkout_that_is_a_linked_worktree_gets_its_worktrees_from_the_main_repository_at_its_own_commit()
     {
-        var first = (await _worktrees.CreateAsync(await NewRepo(), "bl_1111111111", CancellationToken.None))!;
+        var repo = await NewRepo();
+        var first = (await _worktrees.CreateAsync(repo, "bl_1111111111", CancellationToken.None))!;
+        await Git(first.Path, "commit", "-q", "--allow-empty", "-m", "ahead");
         var second = (await _worktrees.CreateAsync(first.Path, "bl_2222222222", CancellationToken.None))!;
 
-        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-1111111111-bl-2222222222"), second.Path);
+        Assert.Equal(Path.Combine(_root, ".worktrees", "app-bl-2222222222"), second.Path);
+        Assert.Equal(await Git(repo, "rev-parse", "--show-toplevel"), second.Checkout);
+        Assert.Equal(await Git(first.Path, "rev-parse", "HEAD"), second.BaseSha);
+        Assert.Equal(second.BaseSha, await Git(second.Path, "rev-parse", "HEAD"));
+    }
+
+    /// <summary>As a record of an earlier version has it: <c>Checkout</c> is the linked worktree, and that one is gone.</summary>
+    [Fact]
+    public async Task A_worktree_is_cleaned_up_when_the_linked_worktree_it_was_made_from_is_gone()
+    {
+        var repo = await NewRepo();
+        var origin = Path.Combine(_root, "elsewhere");
+        await Git(repo, "worktree", "add", "-q", "--detach", origin);
+        var idle = (await _worktrees.CreateAsync(origin, "bl_3333333333", CancellationToken.None))! with { Checkout = origin };
+        var worked = (await _worktrees.CreateAsync(origin, "bl_4444444444", CancellationToken.None))! with { Checkout = origin };
+        await Git(worked.Path, "commit", "-q", "--allow-empty", "-m", "fix");
+        await Git(repo, "worktree", "remove", origin);
+
+        Assert.Equal("removed", await _worktrees.CleanupAsync(idle, CancellationToken.None));
+        Assert.False(Directory.Exists(idle.Path));
+        Assert.Equal("", await Git(repo, "branch", "--list", idle.Branch));
+        Assert.DoesNotContain("3333333333", await Git(repo, "worktree", "list"));
+        // Nothing left of it, and nowhere to ask: no failure.
+        Assert.Equal("removed", await _worktrees.CleanupAsync(idle, CancellationToken.None));
+
+        Assert.Equal("kept: 1 commit not on main", await _worktrees.CleanupAsync(worked, CancellationToken.None));
+        Assert.True(Directory.Exists(worked.Path));
+    }
+
+    /// <summary>A bare repository and a submodule have no main folder to go beside: theirs go beside the checkout asked for.</summary>
+    [Theory]
+    [InlineData("app.git")]
+    [InlineData(".git")]
+    public async Task A_worktree_of_a_bare_repository_gets_its_worktrees_beside_it(string bareName)
+    {
+        var bare = Path.Combine(_root, "hold", bareName);
+        await Git(_root, "clone", "-q", "--bare", await NewRepo(), bare);
+        var tree = Path.Combine(_root, "trees", "main");
+        await Git(bare, "worktree", "add", "-q", "--detach", tree);
+        var wt = (await _worktrees.CreateAsync(tree, "bl_5555555555", CancellationToken.None))!;
+
+        Assert.Equal(Path.Combine(_root, "trees", ".worktrees", "main-bl-5555555555"), wt.Path);
+        Assert.Equal(await Git(tree, "rev-parse", "--show-toplevel"), wt.Checkout);
+        Assert.Equal("removed", await _worktrees.CleanupAsync(wt, CancellationToken.None));
+        Assert.False(Directory.Exists(wt.Path));
+    }
+
+    [Fact]
+    public async Task A_submodule_gets_its_worktrees_beside_itself()
+    {
+        var library = await NewRepo();
+        var super = Path.Combine(_root, "super");
+        await Git(_root, "init", "-q", "-b", "main", super);
+        await Git(super, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "lib");
+        var wt = (await _worktrees.CreateAsync(Path.Combine(super, "lib"), "bl_6666666666", CancellationToken.None))!;
+
+        Assert.Equal(Path.Combine(super, ".worktrees", "lib-bl-6666666666"), wt.Path);
+        Assert.Equal("removed", await _worktrees.CleanupAsync(wt, CancellationToken.None));
+        Assert.False(Directory.Exists(wt.Path));
     }
 
     [Fact]
