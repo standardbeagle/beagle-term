@@ -631,7 +631,7 @@ internal sealed partial class BacklogService
         if (item.IsActive && !RestsLongEnough(rest)) return;
         // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
         // merged and removed, only the last commit seen on one says what must be on main.
-        var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var tips = (item.BranchTips ?? new Dictionary<string, string>()).Where(t => MayBeOwn(item, t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
         var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
         var (moved, unknown) = (false, false);
         foreach (var branch in BranchesToRead(item))
@@ -670,7 +670,13 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    private IEnumerable<string> BranchesToRead(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
+    /// <summary>
+    /// Those that its agents were seen on and that can be its own. One that is only named for it (<see cref="Owns"/>) keeps its session open, and
+    /// is not among them: nothing was recorded of it.
+    /// </summary>
+    private IEnumerable<string> BranchesToRead(BacklogItem item) => SeenOn(item).Where(b => MayBeOwn(item, b));
+
+    private IEnumerable<string> SeenOn(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
 
     /// <summary>Uncommitted files in the folder it left behind, and commits newer than those looked at, are on nobody's main.</summary>
     private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
@@ -678,8 +684,8 @@ internal sealed partial class BacklogService
 
     /// <summary>The same in a folder its agent made itself, as last looked at.</summary>
     private bool HasOpenFilesElsewhere(BacklogItem item) =>
-        Branches?.Last(item.Project) is { } seen && OwnBranches(item) is var own
-        && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own.Contains(b.Facts.Name));
+        Branches?.Last(item.Project) is { } seen && Owns(item) is var own
+        && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own(b.Facts.Name));
 
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)

@@ -445,9 +445,10 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 | `untold` | git or GitHub gave no answer; it is asked again |
 
 - **Its work is more than its own branch.** What was committed in its folder since it began counts, by git's record of that folder (the reflog): every branch that has such a commit,
-  also one it has left again, and a commit on no branch. Nobody records who made a worktree elsewhere: work from after the agent began, that no other agent or item is known to have
-  had, keeps the session open for an hour after the agent finished. After that it is only listed with the project's branches. What is in the project's own folder is the user's; for
-  an agent that worked there itself, what it was not seen on counts for that hour too.
+  also one it has left again, and a commit on no branch. So does every branch its agent was seen on, and every one named for the item, wherever it was made: `bl/<id>`, `bl/<id>-…`, `bl/<id>/…`.
+- **And only its own.** A branch named for another item is that item's alone, also when this agent had a look at it. Nobody records who made a worktree elsewhere, so a branch there that is
+  neither named for an item nor known to be an agent's has no owner that can be told: it is listed with the project's branches (§11) and holds no session. What is in the project's own folder
+  is the user's; for an agent that worked there itself, what was committed there and it was not seen on counts for an hour after it finished.
 - **An item that settles old branches** stays open until each that was left over at one of its starts, or is now, is on main or dropped; one that is only proposed is not.
 - **When it can't tell, it stays open**, also where the repository has no main branch. Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
 - **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to

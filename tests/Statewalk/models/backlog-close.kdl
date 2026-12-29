@@ -6,6 +6,10 @@
 // a question it posted, a message it has not read, a line the user is typing, a window that holds its terminal, its own word to stay open, or
 // the word that it did not solve its task. Then minutes pass, and the daemon looks.
 //
+// Beside it another item's agent works in the same repository at the same time, and may make a branch in a folder of its own. That
+// never keeps the first item's session open: a session is held only by work it made itself. A third item waits for the first one's
+// work, and starts once that is on main and its agent is finished, its session closed or not, whatever the agent beside it has left.
+//
 // Safety: it closes only when nothing at all is left (one invariant for each reason, one variant that takes that reason out), and an agent
 // that is finished with nothing left does not stay open (`minutesPassClosed` is the only way time passes there). The word to stay open ends
 // with the next turn or its time (`stayPasses`); all the others end when their cause does. A closed item counts as done, whatever code the
@@ -147,6 +151,31 @@ machine "Keeps" {
     }
 }
 
+machine "Beside" {
+    state "Nothing" initial=#true terminal=#true observe="another item's agent works in the same repository, and has made no branch but its own"
+    state "Branch" terminal=#true observe="a branch of the other item is in a folder that agent made, with a commit that is not on main"
+    instance "beside"
+
+    action "branchBeside" environment=#true description="the other item's agent makes a branch in a folder of its own, and commits there" {
+        move from="Nothing" to="Branch"
+        roles "agent"
+        requires "session is Open" bound=#true
+    }
+}
+
+machine "Next" {
+    state "Waits" initial=#true observe="an item whose plan waits for this one's work has not started"
+    state "Started" terminal=#true observe="its agent has started"
+    instance "next"
+
+    action "nextStarts" environment=#true description="the daemon looks at what has come to main, and at what may start" {
+        move from="Waits" to="Started"
+        roles "agent"
+        clock by="PT2M"
+        requires "turn is Done and work is OnMain and not (keeps is Question) and not (keeps is Unsolved)" bound=#true
+    }
+}
+
 invariant "closes-only-after-its-turn" "session is Closed => turn is Done"
 invariant "closes-only-with-its-commits-on-main" "session is Closed => not (work is Commit)"
 invariant "closes-only-with-its-files-committed" "session is Closed => not (work is File)"
@@ -187,4 +216,7 @@ variant "closes-against-its-word" expect="its-word-to-stay-keeps-it-open" descri
 }
 variant "closes-unsolved" expect="an-unsolved-task-keeps-it-open" description="a task that was not solved closes like one that was" {
     change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Unsolved)"
+}
+variant "anothers-branch-holds-the-next" expect="deadlock" description="the branch of the agent beside it counts as this item's work, and what waits for it never starts" {
+    change "Next.nextStarts" "requires" from="turn is Done and work is OnMain and not (keeps is Question) and not (keeps is Unsolved)" to="turn is Done and work is OnMain and not (keeps is Question) and not (keeps is Unsolved) and beside is Nothing"
 }
