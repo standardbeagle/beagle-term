@@ -1749,7 +1749,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ThreadWorkLeft = async thread =>
         {
             if (thread.Root is not { } root) return null;
-            var (left, problem) = await ledger.LeftAsync(root, new HashSet<string>(StringComparer.Ordinal) { thread.Branch }, CancellationToken.None);
+            var (left, problem) = await ledger.LeftAsync(root, name => name == thread.Branch, CancellationToken.None);
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();
@@ -1841,12 +1841,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         var backlog = _backlogHandler.Service;
         DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
         var lastAt = times.Max();
-        var seen = last is null ? null : new Branches.BranchSighting(last.ProcessId, last.LastSeen);
-        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt, seen);
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt, seen);
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
