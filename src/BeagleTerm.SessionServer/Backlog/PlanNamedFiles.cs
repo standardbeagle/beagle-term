@@ -6,17 +6,20 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// The files outside the repository that a task names by path, read for the planner, which may open none of them (docs/design/backlog/READY.md).
-/// A task can come from a tracker, so only documents are read: no path in one brings a key or a settings file to a model.
+/// A task can come from a tracker, so only documents are read: no path in one brings a key or a settings file to a model. What the user
+/// attached to it is their own choice, so any text of that is.
 /// </summary>
 /// <param name="Files">What was read, in the order the task names it.</param>
 /// <param name="Missing">Named, and not there or not readable.</param>
 /// <param name="MissingFirst">Those of <paramref name="Missing"/> the task says to read first: nothing is planned without them.</param>
 /// <param name="LeftOut">Named and not given, each with the reason.</param>
+/// <param name="Pictures">Attached pictures, which the planner looks at itself (<see cref="PlanPictures"/>).</param>
 internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given> Files, IReadOnlyList<string> Missing,
-    IReadOnlyList<string> MissingFirst, IReadOnlyList<string> LeftOut)
+    IReadOnlyList<string> MissingFirst, IReadOnlyList<string> LeftOut, IReadOnlyList<BacklogFile>? Pictures = null)
 {
     /// <param name="Cut">There is more of it than is given.</param>
-    internal sealed record Given(string Path, string Text, bool Cut);
+    /// <param name="Attached">The user attached it to the task, by this name; otherwise the task names its path.</param>
+    internal sealed record Given(string Path, string Text, bool Cut, bool Attached = false);
 
     internal const int MaxFiles = 12, MaxChars = 48_000, MaxTotalChars = 120_000;
     private const int MaxTold = 5, MaxPathChars = 1024;
@@ -42,11 +45,39 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
     private static partial Regex PlaceInFile();
 
     /// <param name="project">The project's own folder: the planner reads its copy of that.</param>
-    public static PlanNamedFiles Read(string prompt, string home, string? project)
+    /// <param name="attached">What the user attached to the task: given first, and nothing is planned without it.</param>
+    public static PlanNamedFiles Read(string prompt, string home, string? project, IReadOnlyList<BacklogFile>? attached = null)
     {
         var (files, missing, missingFirst, leftOut) = (new List<Given>(), new List<string>(), new List<string>(), new List<string>());
         var left = MaxTotalChars;
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pictures = new List<BacklogFile>();
+        foreach (var file in attached ?? [])
+        {
+            seen.Add(file.Path);
+            try
+            {
+                if (PlanPictures.IsPicture(file.Name))
+                {
+                    if (!File.Exists(file.Path)) throw new FileNotFoundException();
+                    if (PlanPictures.Refusal(file, pictures.Count) is { } why) leftOut.Add($"{file.Name} ({why})");
+                    else pictures.Add(file);
+                }
+                else if (files.Count >= MaxFiles) leftOut.Add($"{file.Name} (at most {MaxFiles} files are given)");
+                else if (left <= 0) leftOut.Add($"{file.Name} (at most {MaxTotalChars} characters are given in all)");
+                else if (TextOf(file.Path, Math.Min(MaxChars, left)) is not (var text, var cut)) leftOut.Add($"{file.Name} (it is neither text nor a picture)");
+                else
+                {
+                    files.Add(new Given(file.Name, text, cut, Attached: true));
+                    left -= text.Length;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                missing.Add(file.Name);
+                missingFirst.Add(file.Name);
+            }
+        }
         foreach (var (named, first) in Named(prompt))
         {
             if (FullPath(named, home) is not { } path || project is not null && IsIn(path, project) || !seen.Add(path)) continue;
@@ -72,7 +103,7 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
                 if (first) missingFirst.Add(named);
             }
         }
-        return new(files, missing, missingFirst, leftOut);
+        return new(files, missing, missingFirst, leftOut, pictures);
     }
 
     /// <summary>Why there is no plan, in the user's words.</summary>
@@ -88,10 +119,10 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
     {
         foreach (var f in Files)
         {
-            question.Append("\nThe task names ").Append(f.Path).Append(". Its text:\n<<<\n").Append(f.Text).Append("\n>>>\n");
+            question.Append(f.Attached ? "\nAttached to the task is " : "\nThe task names ").Append(f.Path).Append(". Its text:\n<<<\n").Append(f.Text).Append("\n>>>\n");
             if (f.Cut) question.Append("Only the first ").Append(f.Text.Length).Append(" characters of ").Append(f.Path).Append(" are given: the limit is reached.\n");
         }
-        if (LeftOut.Count > 0) question.Append("\nThe task names these too, and they are not given: ").AppendJoin(", ", LeftOut).Append('\n');
+        if (LeftOut.Count > 0) question.Append("\nThese belong to the task too, and they are not given: ").AppendJoin(", ", LeftOut).Append('\n');
         if (Missing.Count > 0) question.Append("\nThe task names these, and they are not there or can't be read: ").AppendJoin(", ", Missing).Append('\n');
     }
 

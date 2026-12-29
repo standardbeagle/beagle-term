@@ -39,6 +39,9 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
     /// <summary>Whether what the host has is only guessed: it is asked before anything more is sent.</summary>
     private bool _unsure;
 
+    /// <summary>Whether the source was looked at after its last byte was read. What happens to it later is no matter.</summary>
+    private bool _whole;
+
     /// <summary>Whether <c>file.place</c> was asked for and not answered: the file may be in its place.</summary>
     private bool _maybePlaced;
 
@@ -52,66 +55,101 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
     {
         var length = source.Length;
         var written = File.GetLastWriteTimeUtc(source.SafeFileHandle);
+        // One that only got longer can't be told from one that was rewritten.
+        bool Changed() => source.Length != length || File.GetLastWriteTimeUtc(source.SafeFileHandle) != written;
         // Resolved once: a `cd` made while the bytes go must not change where they end up.
         var place = Text(await CheckAsync(new() { ["path"] = path, ["name"] = name, ["size"] = length }, ct), "path")
             ?? throw FileUploadException.Refused("The host did not say where the file goes.");
         try
         {
-            var slice = new byte[DefaultSliceBytes];
-            long offset = 0;
-            var ended = false;
-            // Whether the source was looked at after its last byte was read. What happens to it later is no matter.
-            var whole = false;
             while (true)
             {
-                if (_uploadId is null)
-                {
-                    if (await AskAsync(PasteFileMethods.Begin, new() { ["name"] = name, ["size"] = length, ["toPlace"] = true }, ct) is not { } begun) continue;
-                    _uploadId = Text(begun, "uploadId") ?? throw FileUploadException.Refused("The host did not open the upload.");
-                    if (begun.TryGetProperty("chunkBytes", out var c) && c.TryGetInt32(out var bytes) && bytes > 0)
-                        slice = new byte[Math.Min(bytes, MaxSliceBytes)];
-                    (offset, ended, whole, _unsure) = (0, false, false, false);
-                }
-                else if (_unsure)
-                {
-                    if (await AskAsync(PasteFileMethods.Status, new() { ["uploadId"] = _uploadId }, ct) is not { } status) continue;
-                    if (!status.TryGetProperty("received", out var r) || !r.TryGetInt64(out offset) || offset < 0 || offset > length)
-                        throw FileUploadException.Refused("The host did not say how far the upload is.");
-                    (ended, _unsure) = (false, false);
-                    onSent?.Invoke(offset);
-                }
-                else if (offset < length)
-                {
-                    var count = (int)Math.Min(slice.Length, length - offset);
-                    whole = false;
-                    await ReadAsync(source, offset, slice.AsMemory(0, count), ct);
-                    var args = new Dictionary<string, object?>
-                    {
-                        ["uploadId"] = _uploadId, ["offset"] = offset, ["data"] = Convert.ToBase64String(slice, 0, count)
-                    };
-                    if (await AskAsync(PasteFileMethods.Append, args, ct) is null) continue;
-                    _misses = 0;
-                    offset += count;
-                    onSent?.Invoke(offset);
-                }
-                else if (!ended)
-                {
-                    // Written to since: the slices may be of two different files. One that only got longer can't be told from one that
-                    // was rewritten.
-                    if (!whole && (source.Length != length || File.GetLastWriteTimeUtc(source.SafeFileHandle) != written))
-                        throw FileUploadException.Changed();
-                    whole = true;
-                    ended = await AskAsync(PasteFileMethods.End, new() { ["uploadId"] = _uploadId }, ct) is not null;
-                }
-                else if (await AskAsync("file.place", new() { ["path"] = place, ["uploadId"] = _uploadId }, ct) is { } placed)
-                {
+                await UploadAsync(length, (offset, into, token) => ReadAsync(source, offset, into, token), Changed,
+                    new() { ["name"] = name, ["size"] = length, ["toPlace"] = true }, null, onSent, ct);
+                if (await AskAsync("file.place", new() { ["path"] = place, ["uploadId"] = _uploadId }, ct) is { } placed)
                     return Text(placed, "path") ?? place;
-                }
             }
         }
         finally
         {
             await GiveUpAsync();
+        }
+    }
+
+    /// <summary>
+    /// Sends a file to the host as one attached to <paramref name="question"/> (<c>paste.fileBegin {for}</c>), and leaves it there as an
+    /// upload for whoever takes it.
+    /// </summary>
+    /// <param name="read">Fills the memory from an offset of the file; it throws when the file is not what it was.</param>
+    /// <returns>The upload's id. Until it is taken, the caller gives it up (<see cref="GiveUpAsync"/>) when nothing comes of it.</returns>
+    /// <exception cref="FileUploadException">It did not get there, and nothing is left of it.</exception>
+    public async Task<string> AttachAsync(string name, long length, string? type, string question, Func<long, Memory<byte>, CancellationToken, Task> read, CancellationToken ct)
+    {
+        try
+        {
+            var begin = new Dictionary<string, object?> { ["name"] = name, ["size"] = length, ["for"] = question };
+            if (type is not null) begin["type"] = type;
+            // An older session server would take the file, and then not know what it is for.
+            await UploadAsync(length, read, () => false, begin,
+                begun => begun.TryGetProperty("forAnswer", out var a) && a.ValueKind == JsonValueKind.True ? null : FileUploadException.HostTooOld(), null, ct);
+            return _uploadId!;
+        }
+        catch
+        {
+            await GiveUpAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Until the host has every byte and has ended the upload (<see cref="_uploadId"/>). Called again, it asks the host how far that is.</summary>
+    /// <param name="changed">Whether the file is another one since: the slices may be of two.</param>
+    /// <param name="refuse">Why the host's answer to the first request won't do.</param>
+    private async Task UploadAsync(long length, Func<long, Memory<byte>, CancellationToken, Task> read, Func<bool> changed,
+        Dictionary<string, object?> begin, Func<JsonElement, FileUploadException?>? refuse, Action<long>? onSent, CancellationToken ct)
+    {
+        var slice = new byte[DefaultSliceBytes];
+        long offset = 0;
+        var ended = false;
+        while (true)
+        {
+            if (_uploadId is null)
+            {
+                if (await AskAsync(PasteFileMethods.Begin, begin, ct) is not { } begun) continue;
+                _uploadId = Text(begun, "uploadId") ?? throw FileUploadException.Refused("The host did not open the upload.");
+                if (refuse?.Invoke(begun) is { } unfit) throw unfit;
+                if (begun.TryGetProperty("chunkBytes", out var c) && c.TryGetInt32(out var bytes) && bytes > 0)
+                    slice = new byte[Math.Min(bytes, MaxSliceBytes)];
+                (offset, ended, _whole, _unsure) = (0, false, false, false);
+            }
+            else if (_unsure)
+            {
+                if (await AskAsync(PasteFileMethods.Status, new() { ["uploadId"] = _uploadId }, ct) is not { } status) continue;
+                if (!status.TryGetProperty("received", out var r) || !r.TryGetInt64(out offset) || offset < 0 || offset > length)
+                    throw FileUploadException.Refused("The host did not say how far the upload is.");
+                (ended, _unsure) = (false, false);
+                onSent?.Invoke(offset);
+            }
+            else if (offset < length)
+            {
+                var count = (int)Math.Min(slice.Length, length - offset);
+                _whole = false;
+                await read(offset, slice.AsMemory(0, count), ct);
+                var args = new Dictionary<string, object?>
+                {
+                    ["uploadId"] = _uploadId, ["offset"] = offset, ["data"] = Convert.ToBase64String(slice, 0, count)
+                };
+                if (await AskAsync(PasteFileMethods.Append, args, ct) is null) continue;
+                _misses = 0;
+                offset += count;
+                onSent?.Invoke(offset);
+            }
+            else if (!ended)
+            {
+                if (!_whole && changed()) throw FileUploadException.Changed();
+                _whole = true;
+                ended = await AskAsync(PasteFileMethods.End, new() { ["uploadId"] = _uploadId }, ct) is not null;
+            }
+            else return;
         }
     }
 
@@ -162,9 +200,11 @@ internal sealed class HostFileUpload(HostRequest request, Func<TimeSpan, Cancell
         return null;
     }
 
-    private async Task GiveUpAsync()
+    /// <summary>Has the host drop its copy, if there is one.</summary>
+    public async Task GiveUpAsync()
     {
         if (_uploadId is not { } id) return;
+        _uploadId = null;
         using var patience = new CancellationTokenSource(GiveUpPatience);
         try { await request(PasteFileMethods.Abort, new() { ["uploadId"] = id }, patience.Token); }
         catch (Exception ex)

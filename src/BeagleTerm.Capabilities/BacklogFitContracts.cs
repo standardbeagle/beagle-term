@@ -14,12 +14,14 @@ namespace BeagleTerm.Capabilities;
 /// Whether it would soon get to an item that no host was chosen for: it has a place, and few items of its own are due before it. Null: an older
 /// session server, which does not keep such items apart.
 /// </param>
+/// <param name="TakesFiles">Whether an item's attached files can go there with it. Null: an older session server, which would drop them, or a refusal.</param>
 public sealed record BacklogFit(
     [property: JsonPropertyName("refusal")] string? Refusal,
     [property: JsonPropertyName("hasPlace")] bool HasPlace,
     [property: JsonPropertyName("load")] double? Load,
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("isFree")] bool? IsFree = null);
+    [property: JsonPropertyName("isFree")] bool? IsFree = null,
+    [property: JsonPropertyName("takesFiles")] bool? TakesFiles = null);
 
 public static class BacklogFitRefusals
 {

@@ -330,8 +330,8 @@ internal static partial class DeviceGate
                 && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
-        // Files on an answer are files sent to a host, whoever may answer.
-        if (AnswerTypes.Contains(type) && payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("files", out var files)
+        // Files on an answer or on new work are files sent to a host, whoever may answer or start agents.
+        if ((type == "backlog:add" || AnswerTypes.Contains(type)) && payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("files", out var files)
             && files.ValueKind != JsonValueKind.Null && !scopes.Contains(Files)) return "scope";
         if (type == "backlog:add") return RefuseAgentStart(payload);
         if (type == "process:open-url") return RefuseOpenUrl(payload);

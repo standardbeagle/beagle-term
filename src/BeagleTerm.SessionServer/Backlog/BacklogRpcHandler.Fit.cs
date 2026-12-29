@@ -62,14 +62,14 @@ internal sealed partial class BacklogRpcHandler
         if (!await Task.Run(() => agent is null ? BacklogAgents.All.Any(HasAgent) : HasAgent(agent), ct).ConfigureAwait(false))
             return new(BacklogFitRefusals.NoAgent, false, null, agent is null ? BacklogService.NoAgentText : $"{agent} isn't installed on this host");
         if (Service.Pause.Blocks(entry.Key))
-            return new(BacklogFitRefusals.Paused, false, null, "Paused on this host");
+            return new(BacklogFitRefusals.Paused, false, null, "Paused on this host", TakesFiles: TakesFiles);
 
         var (running, most) = (Service.RunningCount, Service.MaxRunning);
         var hasPlace = running < most && Service.NoRoom is null;
         var isFree = hasPlace && Service.DueCount < Math.Min(most - running, MostDue);
         var use = await UseAsync(ct).ConfigureAwait(false);
         var agents = Service.IsLimitSet ? $"{running} of {most} agents running" : $"{running} agent{(running == 1 ? "" : "s")} running";
-        return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}", isFree);
+        return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}", isFree, TakesFiles);
     }
 
     private async Task<(double Load, string Text)?> UseAsync(CancellationToken ct)

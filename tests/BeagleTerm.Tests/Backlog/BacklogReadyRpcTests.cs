@@ -238,7 +238,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
             (await CallAsync("backlog.fit", new { project, agent = "claude" })).GetProperty("result").Deserialize<BacklogFit>()!;
         _service.ProjectRoot = _ => "/w/app";
         _handler.HasAgent = _ => true;
-        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running", IsFree: true), await Fit());
+        Assert.Equal(new BacklogFit(null, true, null, "0 of 2 agents running", IsFree: true, TakesFiles: false), await Fit());
         // Two of its own that are ready go before one that no host was chosen for.
         var own = new List<string?>();
         foreach (var prompt in new[] { "x", "y" })

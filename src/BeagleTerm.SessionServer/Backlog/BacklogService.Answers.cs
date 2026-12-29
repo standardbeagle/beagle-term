@@ -83,7 +83,7 @@ internal sealed partial class BacklogService
         }
         if (updated is not null)
         {
-            foreach (var gone in covered) Removed?.Invoke(gone);
+            foreach (var gone in covered) Gone(gone);
             Changed?.Invoke(updated);
             if (updated.IsWaiting)
             {

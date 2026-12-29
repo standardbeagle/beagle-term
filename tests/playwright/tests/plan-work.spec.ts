@@ -2,12 +2,14 @@
 /**
  * "Plan work" on a project's page, over a real daemon with stand-ins for the programs: a talk in a terminal, in /claude and in
  * /acp. Each opens in the project's folder, is told about the project, and shows the user that it was. The last choice is one press.
+ *
+ * And "Add work" with files: chosen, dropped and pasted, they are on the item, and its agent is told where they are.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { acpChat, acpChatHeader, acpChatMessages, chatMessages, claudeChat, closeAllSessions, readXtermContent, waitForSession } from '../fixtures';
 import { countAttachments, installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
@@ -108,4 +110,74 @@ test('in /acp: the first message carries the brief, folded, and the next talk ca
 
   await plan(page, 'chat', 'copilot', 'mock/model-b');
   await expect(acpChat(page).filter({ visible: true })).toContainText('Mock Model B', { timeout: 60_000 });
+});
+
+/** A file as the browser gives it to the page, from a drag or the clipboard: neither can be scripted for real. */
+async function giveFile(target: Locator, kind: 'drop' | 'paste', name: string, content: string) {
+  await target.evaluate((el, { kind, name, content }) => {
+    const data = new DataTransfer();
+    data.items.add(new File([content], name, { type: name.endsWith('.png') ? 'image/png' : 'text/plain' }));
+    if (kind === 'paste') return void el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    for (const type of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, { kind, name, content });
+}
+
+test('Add work takes files that are chosen, dropped and pasted, and the agent gets them', async ({ page }) => {
+  const repo = path.join(home, name);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'start']);
+  await request(page, 'backlog:pause');
+  let id = '';
+  try {
+    await page.evaluate(async (key) => {
+      const { addWork } = (await import('/src/lib/stores/add-work.svelte.ts' as string)) as any;
+      addWork.open({ project: key });
+      addWork.choose({ hostKey: 'local', project: key });
+    }, key);
+    const form = page.getByTestId('add-work');
+    await form.getByTestId('question-attach-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('chosen') });
+    await giveFile(form, 'drop', 'log.txt', 'dropped');
+    await giveFile(form.getByTestId('add-work-prompt'), 'paste', 'shot.png', 'pasted');
+    const complete = form.locator('[data-testid="chat-attachment"][data-state="complete"]');
+    await expect(complete).toHaveCount(3, { timeout: 30_000 });
+
+    // Unassigned keeps them on this computer, and closing the form keeps them on the form.
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
+    await page.evaluate(async () => ((await import('/src/lib/stores/add-work.svelte.ts' as string)) as any).addWork.open());
+    await expect(complete).toHaveCount(3);
+    await shot(page, 'add-work-files');
+    await form.getByTestId('add-work-agent').selectOption('claude');
+    await form.getByTestId('add-work-submit').click();
+    await expect(form).toHaveCount(0, { timeout: 30_000 });
+
+    const item = (await request(page, 'backlog:list')).items.find((i: any) => i.project === key);
+    id = item.id;
+    expect(item.files.map((f: any) => f.name)).toEqual(['notes.txt', 'log.txt', 'shot.png']);
+    expect(item.files.map((f: any) => fs.readFileSync(f.path, 'utf8'))).toEqual(['chosen', 'dropped', 'pasted']);
+
+    await openProject(page, key);
+    await page.getByTestId('plan-frame').locator(`[data-item="${id}"] [data-work-key]`).click({ timeout: 30_000 });
+    await expect(page.getByTestId('work-files')).toContainText('shot.png');
+    await shot(page, 'work-detail-files');
+
+    await request(page, 'backlog:resume');
+    // What it waits for, so that a failure says why the agent did not start.
+    const start = async () => {
+      const now = (await request(page, 'backlog:list')).items.find((i: any) => i.id === id);
+      return now.processId ? 'started' : `${now.state}: ${now.waitingText ?? now.reason ?? ''}`;
+    };
+    await expect.poll(start, { timeout: 60_000 }).toBe('started');
+    // A new terminal is given 10 s to be recorded before the window can place it: until then the button says it is on no desktop.
+    const terminal = page.getByTestId('work-detail').getByRole('button', { name: 'Terminal' });
+    await expect(async () => {
+      if (await terminal.isVisible()) await terminal.click({ timeout: 2_000 });
+      await expect.poll(() => readXtermContent(page), { timeout: 3_000 }).toContain('Got file: - /');
+    }).toPass({ timeout: 60_000 });
+    // Long paths wrap.
+    const told = (await readXtermContent(page)).replace(/\n/g, '');
+    for (const f of item.files) expect(told).toContain(`Got file: - ${f.path}`);
+  } finally {
+    await request(page, 'backlog:resume').catch(() => {});
+    if (id) await request(page, 'backlog:remove', { id }).catch(() => {});
+  }
 });
