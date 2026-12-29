@@ -131,18 +131,4 @@ public sealed class StandardInputEncodingTests : IDisposable
             leading: ["-c", "alias.ask=!git hash-object --stdin #", "ask"]);
         Assert.Equal(BlobId(Text), (await model.AskAsync("system", Text, CancellationToken.None))?.Trim());
     }
-
-    [Fact]
-    public async Task AMessageToAnAgent_ArrivesAsUtf8()
-    {
-        await InitAsync();
-        using var session = new SessionServer.AiSession("s", "git", ["cat-file", "--batch-check"], Repo);
-        var line = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        session.OutputReceived += (_, text) => line.TrySetResult(text);
-        session.Start();
-
-        session.Write(Text + "\n");
-
-        Assert.Equal(Text + " missing", await line.Task.WaitAsync(TestTimeouts.Hang)); // git repeats the name it was asked for
-    }
 }

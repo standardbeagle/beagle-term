@@ -96,6 +96,18 @@ internal static class LayoutWire
             // Where it was last seen working (JSON the window recorded): the Projects lens keeps a
             // terminal under its project while its host cannot be reached. Null = never reported.
             place = p.Place,
+            // What the row is to the desktop's console ("cli" | "extra-shell" | "machine-shell"; CliRoles). A machine
+            // shell is never a tab: without this the window drew one for it, and the console never connected it.
+            role = p.Role,
+            // The console's machines, target and shell; on its own row only.
+            console = p.Console is { } c
+                ? new
+                {
+                    hosts = c.Hosts.Select(h => new { hostKey = h.HostKey, number = h.Number, processId = h.ProcessId, closed = h.Closed }).ToArray(),
+                    target = c.Target,
+                    shell = c.Shell,
+                }
+                : null,
             // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
             // exactly as desktop.changed rows are. Null = never placed = a pane.
             placement = p.Placement is { } pl

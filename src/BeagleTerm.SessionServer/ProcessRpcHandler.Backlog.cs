@@ -169,16 +169,48 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// The rest of a Stop's account: how many wake-ups the agent scheduled for itself, and whether its closing message
-    /// ends on a question (<see cref="Posts.TextQuestion"/>, the one rule). The message is read here and kept nowhere.
+    /// ends on a question (<see cref="Posts.TextQuestion"/>, the one rule). The end of the message goes with it, without
+    /// any token of a terminal: a finished item keeps it (<see cref="BacklogItem.LastMessage"/>).
     /// </summary>
-    private static (int? WakeUps, bool? Asked) StopAccountOf(JsonElement background)
+    private static (int? WakeUps, bool? Asked, string? Said) StopAccountOf(JsonElement background)
     {
-        if (background.ValueKind != JsonValueKind.Object) return (null, null);
+        if (background.ValueKind != JsonValueKind.Object) return (null, null, null);
         int? wakeUps = background.TryGetProperty("wakeups", out var w) && w.ValueKind == JsonValueKind.Number
             && w.TryGetInt32(out var n) && n >= 0 ? n : null;
-        bool? asked = background.TryGetProperty("said", out var s) && s.ValueKind == JsonValueKind.String
-            ? Posts.TextQuestion.Find(s.GetString()) is not null : null;
-        return (wakeUps, asked);
+        var said = background.TryGetProperty("said", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+        return (wakeUps, said is null ? null : Posts.TextQuestion.Find(said) is not null, EndOf(said));
+    }
+
+    /// <summary>The most of a closing message that is kept.</summary>
+    internal const int MaxLastMessageChars = 4000;
+
+    private static string? EndOf(string? said)
+    {
+        if (string.IsNullOrWhiteSpace(said)) return null;
+        var text = ProcessTokens.Redact(said).Trim();
+        if (text.Length <= MaxLastMessageChars) return text;
+        var from = text.Length - MaxLastMessageChars + 1;
+        if (char.IsLowSurrogate(text[from])) from++;
+        return "…" + text[from..];
+    }
+
+    /// <summary>What a terminal shows of itself that could keep a finished agent's session open; null when it is gone.</summary>
+    internal BacklogTerminalFacts? CloseFactsOf(string processId) =>
+        !TryGetLiveProcess(processId, out var p) ? null
+            : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said);
+
+    private static string MarkOf(ManagedProcess p) => $"{p.Draft.UserInputSeq}.{p.Draft.OtherInputSeq}.{p.RestAccount.Stop?.At.Ticks}";
+
+    /// <summary>
+    /// Ends a finished agent's terminal as if somebody had closed it, if nobody has turned to it since <paramref name="mark"/>. Its transcript stays,
+    /// and the backlog hears of the end like of any other. False: it was not ended.
+    /// </summary>
+    internal async Task<bool> CloseFinishedAsync(string processId, string mark)
+    {
+        if (!TryGetLiveProcess(processId, out var p) || CloseFactsOf(processId) is not { Unread: 0, Typing: false, Window: false } now || now.Mark != mark
+            || HasOpenQuestion(processId)) return false;
+        await p.TerminateAsync().ConfigureAwait(false);
+        return true;
     }
 
     /// <summary>The accounts claude's agents start on: a backlog item's and a chat thread's. Null: nothing here can tell.</summary>
@@ -203,8 +235,10 @@ internal sealed partial class ProcessRpcHandler
             if (none is not null) return BacklogStartResult.Waiting(BacklogWaits.RunningCap, none);
         }
         var env = ClaudeConversationAccount.EnvironmentFor(account);
-        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort,
-            ownFolder: item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null,
+        var ownFolder = item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null;
+        if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
+            await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
+        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
             skipPermissions: item.PermissionsSkipped == true);
         ManagedProcess managed;
         int? pane = null;

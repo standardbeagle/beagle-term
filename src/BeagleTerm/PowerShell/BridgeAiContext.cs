@@ -7,9 +7,7 @@ namespace BeagleTerm.PowerShell;
 /// <summary>
 /// A bridge session's <see cref="ISessionAgents"/>: ACP sessions on the session's
 /// host, each operation one JSON-RPC call through the session's bridge accessor. Reached as
-/// <see cref="BridgeSessionContext.Agents"/>. The <c>ai.*</c> create/input/close it also carried
-/// had no caller (AGENTS.md: "<c>ai.*</c> has no production caller") and are gone; the daemon's
-/// <c>AiRpcHandler</c> surface is untouched.
+/// <see cref="BridgeSessionContext.Agents"/>.
 /// </summary>
 internal sealed class BridgeAiContext : ISessionAgents
 {

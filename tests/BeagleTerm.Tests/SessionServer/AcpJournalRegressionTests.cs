@@ -329,7 +329,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         // queued for an earlier attach is dropped, because the new one replays it.)
         entry.Attach(client.Id);
         long cursor = 0;
-        Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, entry.TakeReplayBatch(client.Id, ref cursor).Select(NotificationContent));
+        Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, entry.TakeReplayBatch(entry.LastAttach, ref cursor)!.Select(NotificationContent));
     }
 
     private static string? NotificationContent(string line)
@@ -362,7 +362,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
         entry.Attach(client.Id);
         long cursor = 0;
-        Assert.Equal(expected, entry.TakeReplayBatch(client.Id, ref cursor).Select(NotificationContent));
+        Assert.Equal(expected, entry.TakeReplayBatch(entry.LastAttach, ref cursor)!.Select(NotificationContent));
         Assert.Equal(expected, (await _store.LoadAsync("acp", "s"))!.Lines.Select(NotificationContent));
     }
 
@@ -461,7 +461,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.True(producerFinished, "The drain must not hold a lock across notification delivery");
         entry.Attach(client.Id);
         long cursor = 0;
-        var replay = entry.TakeReplayBatch(client.Id, ref cursor);
+        var replay = entry.TakeReplayBatch(entry.LastAttach, ref cursor)!;
         static string? Content(string line) => JsonDocument.Parse(line).RootElement
             .GetProperty("params").GetProperty("content").GetString();
         Assert.Equal(new[] { "A1", "A2", "B", "C" }, replay.Select(Content));

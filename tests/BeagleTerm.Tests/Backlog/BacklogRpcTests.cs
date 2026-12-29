@@ -350,12 +350,22 @@ public sealed class BacklogRpcTests : IDisposable
             .GetProperty("result").GetProperty("item");
         Assert.Equal("gemini-helium-high", item.GetProperty("model").GetString());
         Assert.False(item.TryGetProperty("effort", out _));
+        Assert.Contains("without permission questions", item.GetProperty("permissions").GetProperty("text").GetString());
+        item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = false }))
+            .GetProperty("result").GetProperty("item");
         Assert.False(item.TryGetProperty("permissions", out _));
+        Assert.True(item.GetProperty("asksPermissions").GetBoolean());
+
+        // One that was at work before agy stopped asking still asks, and is not said to run without questions.
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy" }))
+            .GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        _handler.Service.Store.Put(_handler.Service.Store.Get(id)! with { State = BacklogStates.Running, ProcessId = "p-old" });
+        var old = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetString() == id);
+        Assert.False(old.TryGetProperty("permissions", out _));
 
         string? ReasonOf(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString();
         Assert.Equal("bad-model", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", model = "gemini-4-argon-high" })));
         Assert.Equal("bad-model", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", effort = "huge" })));
-        Assert.Equal("window-only", ReasonOf(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = true })));
 
         var agents = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("agents").EnumerateArray()
             .ToDictionary(a => a.GetProperty("agent").GetString()!, a => a.GetProperty("models").EnumerateArray().Select(m => m.GetString()).ToList());
@@ -377,6 +387,32 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("folder:" + RepoPaths.Canonicalize(folder), item.GetProperty("project").GetString());
         Assert.Equal(folder, item.GetProperty("cwd").GetString());
         Assert.Equal("agy", item.GetProperty("agent").GetString());
+    }
+
+    [Fact]
+    public async Task An_item_is_kept_open_for_a_bounded_time_and_says_what_keeps_it_open()
+    {
+        var peer = NewPeer();
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Equal("not-running", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 30 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 24 * 60 + 1 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.stayOpen", new { id, minutes = -1 })));
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.stayOpen", new { id = "bl_none", minutes = 5 })));
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        _handler.Service.Store.Put(_handler.Service.Store.Get(id)! with
+        {
+            State = BacklogStates.Running, ProcessId = "p-a", LastMessage = "Done.",
+            Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, now, new BacklogKept(BacklogKeepsOpen.Request, "pull request #7 is a draft")),
+        });
+        var item = (await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 30 })).GetProperty("result").GetProperty("item");
+        Assert.Equal(now.AddMinutes(30), item.GetProperty("stayOpenUntil").GetDateTime().ToUniversalTime());
+        Assert.Equal("Done.", item.GetProperty("lastMessage").GetString());
+        Assert.Equal(("keptOpen", "request", "finished, stays open: pull request #7 is a draft"), (item.GetProperty("close").GetProperty("step").GetString(),
+            item.GetProperty("close").GetProperty("reason").GetString(), item.GetProperty("close").GetProperty("text").GetString()));
+        item = (await CallAsync(peer, "backlog.stayOpen", new { id, minutes = 0 })).GetProperty("result").GetProperty("item");
+        Assert.False(item.TryGetProperty("stayOpenUntil", out _));
     }
 
     [Fact]

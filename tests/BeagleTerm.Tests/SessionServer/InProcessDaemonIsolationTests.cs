@@ -11,12 +11,11 @@ namespace BeagleTerm.Tests.Sessions;
 /// daemon, with other test daemons, or with a test run in another checkout.
 ///
 /// <para>
-/// Every constructor used <c>new SessionRegistry()</c> — the developer's REAL
-/// <c>~/.config/beagleterm/sessions.kdl</c> — so every in-process daemon's <c>SaveState</c> raced
-/// every other one's (and the real daemon's) on one file. The <c>SessionStore()</c> trap again, with
-/// a crash attached: Windows reports a racing replace as <c>UnauthorizedAccessException</c>, the
-/// save was the first unguarded step of <c>DisposeAsync</c>, and the listener was never closed —
-/// the next test failed with <c>SocketInUseException</c> on <c>local-server-9110.sock</c>.
+/// Every constructor used one file in the developer's REAL <c>~/.config/beagleterm</c>, so every
+/// in-process daemon's <c>SaveState</c> raced every other one's (and the real daemon's). The
+/// <c>SessionStore()</c> trap again, with a crash attached: the save was the first unguarded step of
+/// <c>DisposeAsync</c>, and the listener was never closed — the next test failed with
+/// <c>SocketInUseException</c> on <c>local-server-9110.sock</c>.
 /// </para>
 /// </summary>
 [Collection("IntegrationServer")]
@@ -25,45 +24,48 @@ public class InProcessDaemonIsolationTests
     private static int Seed() => Random.Shared.Next(40000, 60000);
 
     [Fact]
-    public async Task ASeededDaemonKeepsItsRegistryOutOfTheUsersConfig()
+    public async Task ASeededDaemonKeepsItsStateOutOfTheUsersData()
     {
         var server = new BeagleTerm.SessionServer.SessionServer(Seed());
-        var registry = server.RegistryPathForTest;
+        var stateRoot = server.IsolatedStateRootForTests!;
         try
         {
             var realConfig = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "beagleterm");
-            Assert.False(registry.StartsWith(realConfig, StringComparison.OrdinalIgnoreCase),
-                $"a test daemon saves into the user's real config: {registry}");
-            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
+            Assert.False(stateRoot.StartsWith(realConfig, StringComparison.OrdinalIgnoreCase),
+                $"a test daemon saves into the user's real config: {stateRoot}");
+            Assert.StartsWith(TestTemp.Root, stateRoot, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Path.Combine(stateRoot, "transcripts"), server.TranscriptsForTests!.Root);
+            Assert.True(File.Exists(Path.Combine(stateRoot, "desktops.db")),
+                "the test daemon's desktops.db is not in its private state directory");
 
+            server.ProcessHandlerForTests.NameMemory.Remember("claude:isolation", "a title");
             server.SaveState();
-            Assert.True(File.Exists(registry));
+            Assert.True(File.Exists(Path.Combine(stateRoot, "terminal-names.json")),
+                "what SaveState lands is not in the private state directory");
         }
         finally
         {
             await server.DisposeAsync();
         }
 
-        // Removed with the daemon, like its transcripts: a test leaves nothing behind.
-        Assert.False(File.Exists(registry), "the test daemon's registry outlived it");
+        // Removed with the daemon: a test leaves nothing behind.
+        Assert.False(Directory.Exists(stateRoot), "the test daemon's state directory outlived it");
     }
 
     /// <summary>
-    /// The remote-mode test daemon (what <c>InProcessSessionServer</c> builds) keeps its registry —
-    /// and with it desktops.db and the transcripts, which share its directory — in a temp dir that
-    /// goes with it. The production constructor opened and migrated the user's real desktops.db, so
+    /// The remote-mode test daemon (what <c>InProcessSessionServer</c> builds) keeps its
+    /// state (desktops.db, the transcripts) in a temp dir that goes with it. The production constructor opened and migrated the user's real desktops.db, so
     /// a machine whose database a newer build had migrated failed every in-process suite.
     /// </summary>
     [Fact]
     public async Task TheIsolatedRemoteDaemonKeepsItsStateOutOfTheUsersData()
     {
         var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
-        var registry = server.RegistryPathForTest;
-        var stateRoot = Path.GetDirectoryName(registry)!;
+        var stateRoot = server.IsolatedStateRootForTests!;
         try
         {
-            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith(TestTemp.Root, stateRoot, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(stateRoot, "desktops.db")),
                 "the test daemon's desktops.db is not in its private state directory");
             Assert.False(string.IsNullOrEmpty(server.AuthKey), "remote mode must still require auth");
@@ -120,7 +122,7 @@ public class InProcessDaemonIsolationTests
         {
             // The same seed is allowed (the live-socket refusal test depends on it); sharing the
             // persisted state is not — one disposing would delete the other's live directory.
-            Assert.NotEqual(a.RegistryPathForTest, b.RegistryPathForTest);
+            Assert.NotEqual(a.IsolatedStateRootForTests, b.IsolatedStateRootForTests);
         }
         finally
         {
@@ -134,14 +136,14 @@ public class InProcessDaemonIsolationTests
     /// unguarded step of <c>DisposeAsync</c>, so the exception skipped closing and unlinking the
     /// listener: the daemon's socket stayed bound, and the next daemon on that path (the next test,
     /// in ClientDisconnectSurvivalTests' 2026-09-24 run) failed with <c>SocketInUseException</c>.
-    /// A directory where the registry file goes makes every save fail, deterministically.
+    /// See <see cref="MakeSavesFail"/>.
     /// </summary>
     [Fact]
     public async Task DisposeReleasesTheSocketEvenWhenSavingStateFails()
     {
         var seed = Seed();
         var server = new BeagleTerm.SessionServer.SessionServer(seed);
-        Directory.CreateDirectory(server.RegistryPathForTest);
+        MakeSavesFail(server);
         await server.StartLocalAsync();
         var socketPath = server.LocalSocketPath;
 
@@ -169,7 +171,7 @@ public class InProcessDaemonIsolationTests
     public async Task AShutdownRequestStillStopsWhenSavingStateFails()
     {
         var server = IsolatedDaemon.Create();
-        Directory.CreateDirectory(server.RegistryPathForTest);
+        MakeSavesFail(server);
         var hook = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         server.EnableRemoteShutdown(reason => hook.TrySetResult(reason));
         try
@@ -242,6 +244,16 @@ public class InProcessDaemonIsolationTests
             await seeded.DisposeAsync();
             await remote.DisposeAsync();
         }
+    }
+
+    /// <summary>
+    /// A directory where the terminal names file goes, and a title still to be written there: the save
+    /// that <c>SaveState</c> waits for fails, deterministically.
+    /// </summary>
+    private static void MakeSavesFail(BeagleTerm.SessionServer.SessionServer server)
+    {
+        Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "terminal-names.json"));
+        server.ProcessHandlerForTests.NameMemory.Remember("claude:save-fails", "a title");
     }
 
     /// <summary>The path the product's own rule gives a socket under this run's socket root.</summary>

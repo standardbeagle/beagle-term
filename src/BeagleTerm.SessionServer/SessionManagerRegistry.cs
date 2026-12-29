@@ -136,13 +136,6 @@ internal sealed class SessionManagerRegistry
         }
     }
 
-    /// <summary>A snapshot of the ids <paramref name="clientId"/> holds.</summary>
-    public string[] ClientSessionIds(string clientId)
-    {
-        if (!_clientSessions.TryGetValue(clientId, out var sessions)) return [];
-        lock (sessions) { return sessions.ToArray(); }
-    }
-
     /// <summary>Removes and returns a disconnected client's set, for its cleanup to walk once.</summary>
     public string[]? TakeClientSessions(string clientId)
     {

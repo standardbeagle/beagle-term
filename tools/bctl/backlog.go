@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,9 +80,9 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                         [--rule TAG=AGENT[:MODEL[:EFFORT]] … | --no-rules] [--ask-permissions]
                                     Change what it starts, for the items it imports from now on.
                                     --model default and --effort default leave it to the agent's CLI;
-                                    --rule replaces all its rules. --ask-permissions takes back the
-                                    leave to run agy without permission questions, which only the
-                                    user can give, in the window
+                                    --rule replaces all its rules. --ask-permissions has agy ask for
+                                    permission also in a worktree of its own; only the user can end
+                                    that, in the window, or remove such a source
   bctl backlog source list     The sources, with what each last pull found, the kinds
                                     this host has with the settings each takes, and the models and
                                     efforts of each agent
@@ -339,6 +340,12 @@ type backlogItem struct {
 	Activity    *string `json:"activity"`
 	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
 	Slot *backlogSlot `json:"slot"`
+	// Close is what becomes of the session of a finished item, in the daemon's words: what keeps it open, or that it closed itself.
+	Close *struct {
+		Step string `json:"step"`
+		Text string `json:"text"`
+	} `json:"close"`
+	LastMessage *string `json:"lastMessage"`
 	// Planning is absent on a host that starts items without a plan.
 	Planning *backlogPlanning `json:"planning"`
 	ExitCode *int             `json:"exitCode"`
@@ -491,7 +498,12 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 				note = it.Planning.note()
 			}
 			if it.Slot != nil && it.State == "running" {
+				if it.Close != nil {
+					it.Slot.Text = &it.Close.Text
+				}
 				note = it.Slot.note()
+			} else if it.Close != nil {
+				note = it.Close.Text
 			}
 			if r := deref(it.Reason); r != "" {
 				if note != "" {
@@ -569,7 +581,7 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 func init() {
 	// --project left out: pause, resume and clear mean every project.
 	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
-		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1}, "--project")
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1, "stay_open": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {
@@ -1002,6 +1014,10 @@ func pausedText(p backlogPaused) string {
 	return "not paused: queued items start when there is room"
 }
 
+func (s backlogSourceRow) startsAgy() bool {
+	return s.Agent == "agy" || slices.ContainsFunc(s.Rules, func(r backlogTagRule) bool { return r.Agent == "agy" })
+}
+
 // backlogSourceSetting is one NAME=VALUE of `source add`.
 var backlogSourceSetting = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]{0,31})=(.*)$`)
 
@@ -1080,8 +1096,12 @@ func printBacklogSources(out io.Writer, r backlogSourcesReply) {
 			for _, rule := range s.Rules {
 				fmt.Fprintf(out, "%s  tagged %s: %s\n", s.ID, rule.Tag, rule.backlogStart)
 			}
-			if s.SkipPermissions {
-				fmt.Fprintf(out, "%s  agy runs without permission questions, in a worktree of its own\n", s.ID)
+			if s.startsAgy() {
+				how := "asks for permission"
+				if s.SkipPermissions {
+					how = "runs without permission questions, in a worktree of its own"
+				}
+				fmt.Fprintf(out, "%s  agy %s\n", s.ID, how)
 			}
 		}
 	}

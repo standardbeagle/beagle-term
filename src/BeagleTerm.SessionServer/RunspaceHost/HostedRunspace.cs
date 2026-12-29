@@ -33,12 +33,8 @@ internal sealed class HostedRunspace : IAsyncDisposable
 
     internal static readonly TimeSpan StopDeadline = TimeSpan.FromSeconds(30);
 
-    /// <summary>Events held for an execution nobody has claimed yet (an adopter's running command, before it binds): at most this many.</summary>
-    internal const int MaxHeldEvents = 20_000;
-
     private readonly object _lock = new();
     private readonly ConcurrentDictionary<string, ExecutionSink> _executions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Queue<RunspaceHostEvent>> _unclaimed = new(StringComparer.Ordinal);
     private RunspaceHostClient _client;
     private Process? _process;
     private int _lost;
@@ -126,25 +122,6 @@ internal sealed class HostedRunspace : IAsyncDisposable
         finally { _executions.TryRemove(executionId, out _); }
     }
 
-    /// <summary>
-    /// Claims an execution the host was already running when this daemon connected (an adopter's, §11.6):
-    /// events held for it are delivered first, in order, then the rest as they come.
-    /// </summary>
-    public async Task<ExecutionResult> ResumeExecutionAsync(string executionId,
-        Action<OutputBlock> onOutput, Action<ObjectData> onObject, Action<string> onError,
-        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray, CancellationToken ct)
-    {
-        var sink = new ExecutionSink { OnOutput = onOutput, OnObject = onObject, OnError = onError, OnXray = onXray };
-        lock (_lock)
-        {
-            if (!_executions.TryAdd(executionId, sink)) throw new InvalidOperationException("execution id in use");
-            if (_unclaimed.Remove(executionId, out var held))
-                foreach (var e in held) Deliver(sink, e);
-        }
-        try { return await AwaitCompletionAsync(executionId, sink, ct).ConfigureAwait(false); }
-        finally { _executions.TryRemove(executionId, out _); }
-    }
-
     /// <summary>The session's directory as the last finished execution reported it (a failed one too).</summary>
     public string? LastReportedCwd { get; private set; }
 
@@ -214,16 +191,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         if (e.ExecutionId is not { } id) return;
         lock (_lock)
         {
-            if (_executions.TryGetValue(id, out var sink))
-            {
-                Deliver(sink, e);
-                return;
-            }
-            // Not (yet) claimed: an adopter's running command whose stream began before the manager
-            // that resumes it existed. Held, bounded; the oldest goes first past the bound.
-            if (!_unclaimed.TryGetValue(id, out var held)) _unclaimed[id] = held = new Queue<RunspaceHostEvent>();
-            held.Enqueue(e);
-            while (held.Count > MaxHeldEvents) held.Dequeue();
+            if (_executions.TryGetValue(id, out var sink)) Deliver(sink, e);
         }
     }
 
@@ -347,8 +315,6 @@ internal sealed class HostedRunspace : IAsyncDisposable
         var reply = Call("cwd.sync", new JsonObject { ["path"] = path });
         return (reply?["failure"]?.GetValue<string>(), reply?["cwd"]?.GetValue<string>() ?? "");
     }
-
-    public RunspaceHostInfo ReadInfo() => As<RunspaceHostInfo>(Call("info", null)) ?? Info;
 
     public Dictionary<string, string> GetEnvironmentVariables() => As<Dictionary<string, string>>(Call("env.snapshot", null)) ?? new();
     public Dictionary<string, string> GetEnvironmentOverlay() => As<Dictionary<string, string>>(Call("env.overlay", null)) ?? new();

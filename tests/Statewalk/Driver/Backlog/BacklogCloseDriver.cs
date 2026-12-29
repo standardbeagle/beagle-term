@@ -1,0 +1,250 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json.Nodes;
+using BeagleTerm.Capabilities;
+using BeagleTerm.Sessions;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
+using Microsoft.Extensions.Time.Testing;
+
+namespace BeagleTerm.Statewalk;
+
+/// <summary>
+/// models/backlog-close.kdl against a BacklogService wired as the daemon wires it: to a ProcessRpcHandler that holds the item's claude terminal
+/// (a <see cref="FeedPty"/>), and to a BranchLedger over a real repository in which the item has a worktree. One test clock for all.
+///
+/// Bindings, each followed by one service tick and one look at what may close:
+///   prompt, stopDone, stopBehind  process.reportActivity, as <c>bctl activity hook</c> sends it with the terminal's own token
+///   commit, leaveFile, openRequest, settled   git in the worktree, a merge into main, and what GitHub answers
+///   ask, message                  the answers of the notice store and the mailbox to "is there one?"
+///   type, open                    a key of the user's, and a window's claim of the terminal
+///   stayOpen, giveUp              BacklogService.StayOpen and SetLanding, as backlog.stayOpen and backlog.finish call them
+///   over                          each of those taken back
+///   minutesPass…, stayPasses      the test clock moves on in half minutes, with a tick and a look after each
+/// Observed: whether the terminal's program was ended, and what the item says of it.
+/// </summary>
+sealed class BacklogCloseDriver : IScenarioDriver
+{
+    public const string Fixture = "backlog-one-close";
+    private const string Said = "Merged and deployed.";
+
+    private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly ProcessRpcHandler _processes;
+    private readonly Peer _self, _window;
+    private readonly FeedPty _pty = new(pid: 1);
+    private readonly ManagedProcess _term;
+    private readonly string _token;
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "sw-close-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly BacklogService _backlog;
+    private string _item = "";
+    private string _keeps = "Nothing", _work = "OnMain";
+    private int _files;
+    private GitHubWork _requests = new(GitHubWorkStates.Ok);
+
+    private string Checkout => Path.Combine(_root, "app");
+    private BacklogItem Item => _backlog.Store.Get(_item)!;
+
+    public BacklogCloseDriver()
+    {
+        Directory.CreateDirectory(Checkout);
+        _processes = new ProcessRpcHandler(new(), _clients)
+        {
+            ActivityClock = _time, HostCpuOverride = _ => TimeSpan.Zero,
+            UnreadMailOf = _ => _keeps == "Mail" ? 1 : 0, HasOpenQuestion = _ => _keeps == "Question",
+        };
+        _self = new Peer(_clients);
+        _window = new Peer(_clients);
+        var id = "sw-close-" + Guid.NewGuid().ToString("N")[..8];
+        _term = new ManagedProcess(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, _pty, onExited: (_, pid, _) => _backlog!.OnExited(pid, 129), hasScreen: true)
+        { ProcessTable = () => [new(1, 0, "claude", [], CpuTicks: 0)], StatusClock = _time };
+        _term.AttachAndStartReading(null);
+        _processes.SeedProcessForTest(_term);
+        _token = ProcessTokens.Issue(id);
+        var main = new BacklogMain(_time);
+        _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
+        {
+            NudgeOnChange = false,
+            InstanceId = "statewalk",
+            ProjectRoot = _ => Checkout,
+            AgentFolders = () => [Checkout], // so that the item gets a worktree
+            Worktrees = new GitBacklogWorktrees(),
+            Main = main,
+            Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_root, "drops"), _time), _time)
+            {
+                FoldersOf = _ => [Checkout], RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(_requests),
+            },
+            IsLive = _processes.RunsOrEndIsUntold,
+            FactsOf = pid => _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
+            CloseFactsOf = _processes.CloseFactsOf,
+            CloseTerminal = _processes.CloseFinishedAsync,
+            Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Started(id)),
+        };
+    }
+
+    public async Task<Reply?> StartAsync()
+    {
+        await GitAsync(Checkout, "init", "-q", "-b", "main");
+        await GitAsync(Checkout, "commit", "-q", "--allow-empty", "-m", "first");
+        if (await HookAsync("UserPromptSubmit", ActivityClassifier.Working) is { } refused) return Reply.Fault($"the fixture's prompt was refused: {refused.Code}");
+        _item = _backlog.Add(new BacklogService.AddRequest("folder:/app", "app", BacklogAgents.Claude, "do it", "work", null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        await LookAsync();
+        if (Item is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the fixture's item did not start in a worktree");
+        _backlog.Runs(_term.Model.Id, "c-1");
+        return null;
+    }
+
+    public void Dispose()
+    {
+        ProcessTokens.Revoke(_term.Model.Id);
+        try { _backlog.CleanupsSettled().Wait(Waits.Bound); } catch (Exception) { }
+        _backlog.Dispose();
+        try { _term.Dispose(); } catch (Exception) { }
+        try { Directory.Delete(_root, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+        Reply? refused = null;
+        var tree = Item.Worktree!.Path;
+        switch (r.Action)
+        {
+            case "prompt": refused = await HookAsync("UserPromptSubmit", ActivityClassifier.Working); break;
+            case "stopDone": refused = await HookAsync("Stop", ActivityClassifier.Idle, Account()); break;
+            case "stopBehind":
+                refused = await HookAsync("Stop", ActivityClassifier.Idle, Account(new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
+                break;
+            case "commit":
+                await File.WriteAllTextAsync(Path.Combine(tree, $"work{++_files}.txt"), "work\n");
+                await GitAsync(tree, "add", "-A");
+                await GitAsync(tree, "commit", "-q", "-m", "work");
+                _work = "Commit";
+                break;
+            case "leaveFile":
+                await File.WriteAllTextAsync(Path.Combine(tree, "left.txt"), "left\n");
+                _work = "File";
+                break;
+            case "openRequest":
+                _requests = new GitHubWork(GitHubWorkStates.Ok, PullRequestsTotal: 1)
+                {
+                    PullRequests = [new GitHubPullRequest(7, "work", "https://example.com/7", null, true, 0, _time.GetUtcNow().ToUnixTimeMilliseconds(), Item.Worktree.Branch, "", false,
+                        "yes", null, [], new GitHubChecks("passed", 1, 0, 0, 0, 0, [], []), null, [])],
+                };
+                _work = "Request";
+                break;
+            case "settled":
+                if (_work == "Commit") await GitAsync(Checkout, "merge", "-q", "--ff-only", Item.Worktree.Branch);
+                File.Delete(Path.Combine(tree, "left.txt"));
+                _requests = new GitHubWork(GitHubWorkStates.Ok);
+                _work = "OnMain";
+                break;
+            case "ask": _keeps = "Question"; break;
+            case "message": _keeps = "Mail"; break;
+            case "type":
+                _term.Draft.ObserveUser("w"u8);
+                _keeps = "Typing";
+                break;
+            case "open":
+                if (!_term.TryClaim(_window.Client, 100, 30)) return Reply.Fault("the terminal was not the window's to have");
+                _keeps = "Window";
+                break;
+            case "stayOpen":
+                if (_backlog.StayOpen(_item, TimeSpan.FromHours(1)) != BacklogService.Outcome.Done) return Reply.Fault("the word to stay open was not taken");
+                _keeps = "Stay";
+                break;
+            case "giveUp":
+                _backlog.SetLanding(_item, BacklogLanding.GivenUp, _term.Model.Id);
+                _keeps = "Unsolved";
+                break;
+            case "over":
+                if (_keeps == "Typing") _term.Draft.ObserveUser([0x15]);
+                if (_keeps == "Window" && !_term.DetachIf(_window.Client)) return Reply.Fault("the window did not hold the terminal");
+                _keeps = "Nothing";
+                break;
+            case "minutesPassClosed" or "minutesPassOpen": await PassAsync(TimeSpan.FromMinutes(5)); break;
+            case "stayPasses": await PassAsync(TimeSpan.FromHours(1)); break;
+            default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+        }
+        if (refused is not null) return refused;
+        await LookAsync();
+        if (_keeps == "Stay" && !(Item.StayOpen is { } stay && stay.Until > _time.GetUtcNow().UtcDateTime)) _keeps = "Nothing";
+        // The end of a program is told once its output has been read.
+        if (_pty.Ended && !await Waits.UntilAsync(() => Item.State == BacklogStates.Finished)) return Reply.Fault("its program was ended, and its item goes on");
+        return Reply.Done();
+    }
+
+    private async Task LookAsync()
+    {
+        await _backlog.TickAsync(CancellationToken.None);
+        await _backlog.CloseFinishedAsync(CancellationToken.None);
+    }
+
+    private async Task PassAsync(TimeSpan time)
+    {
+        var step = TimeSpan.FromSeconds(30);
+        for (var passed = TimeSpan.Zero; passed < time && !_pty.Ended; passed += step)
+        {
+            _time.Advance(step);
+            await LookAsync();
+        }
+    }
+
+    private static JsonObject Account(params JsonNode[] tasks) => new() { ["tasks"] = new JsonArray(tasks), ["wakeups"] = 0, ["said"] = Said };
+
+    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null)
+    {
+        var args = new JsonObject
+        {
+            ["processId"] = _term.Model.Id, ["callerToken"] = _token, ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
+            ["state"] = state, ["lifecycle"] = "hook:" + hook, ["at"] = _time.GetUtcNow().ToUnixTimeMilliseconds(),
+        };
+        if (background is not null) args["background"] = background;
+        return Rpc.Refusal(await Rpc.CallAsync(_processes, _self, "process.reportActivity", args));
+    }
+
+    private static async Task GitAsync(string dir, params string[] args)
+    {
+        var r = await RepositoryGit.RunAsync(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args], CancellationToken.None);
+        if (r.ExitCode != 0) throw new InvalidOperationException($"git {string.Join(' ', args)}: {r.Stderr}");
+    }
+
+    public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(Observe(machine));
+
+    private Reply Observe(string machine)
+    {
+        var item = Item;
+        if (_pty.Ended)
+        {
+            if (item is not { State: BacklogStates.Finished, Succeeded: true, Close.Step: BacklogCloseStep.Closed, LastMessage: Said, Conversation: "c-1" })
+                return Reply.Fault($"closed, and its item is {item.State}, done {item.Succeeded}, {item.Close?.Step}, “{item.LastMessage}”");
+        }
+        else if (item is not { State: BacklogStates.Running }) return Reply.Fault("the item ended, and its terminal goes on");
+        // What it says keeps it open is what does.
+        var says = item.Close is { Step: BacklogCloseStep.KeptOpen, Keeps.By: var by } ? by.ToString() : null;
+        return machine switch
+        {
+            "Session" => Reply.Ok(_pty.Ended ? "Closed" : "Open"),
+            "Turn" => _pty.Ended ? Reply.Ok("Done") : _backlog.SlotOf(item)?.Kind switch
+            {
+                null => Reply.Ok("Working"),
+                // A question, too, is read off the slot: its turn is over behind it.
+                BacklogSlotKind.Waiting when _processes.BacklogFactsOf(_term.Model.Id) is { Activity: "ready" } => Reply.Ok("Done"),
+                BacklogSlotKind.Waiting => Reply.Ok("Behind"),
+                BacklogSlotKind.Done => Reply.Ok("Done"),
+                _ => Reply.Fault("nobody can tell whether its agent is finished"),
+            },
+            "Work" => says is "Work" or "Request" && (says == "Request") != (_work == "Request") || says is "Work" && _work == "OnMain"
+                ? Reply.Fault($"kept open for {says}, with its work {_work}") : Reply.Ok(_work),
+            "Keeps" => says is "Mail" or "Typing" or "Window" or "Stay" or "Unsolved" && says != _keeps
+                ? Reply.Fault($"kept open for {says}, not for {_keeps}")
+                : Reply.Ok(_keeps),
+            _ => Reply.Unsupported($"no observation for {machine}"),
+        };
+    }
+}

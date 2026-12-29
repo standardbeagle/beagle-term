@@ -36,6 +36,61 @@ internal sealed class BranchReader(BacklogMain main)
     /// <summary>Whether a remote's branch was pushed from here, which stays so until it is at another commit.</summary>
     private readonly ConcurrentDictionary<(string Folder, string Name, string Tip), bool> _pushed = new();
 
+    /// <summary>What a folder has checked out, by the name <see cref="ReadAsync"/> gives it: a branch, or a commit. Null: git did not say.</summary>
+    public static async Task<string?> StandsOnAsync(string folder, CancellationToken ct)
+    {
+        var branch = await RepositoryGit.ReadAsync(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"], ct).ConfigureAwait(false);
+        if (branch is { ExitCode: 0, TimedOut: false } && branch.Stdout.Trim() is { Length: > 0 } name) return name;
+        if (branch.TimedOut || branch.ExitCode != 1) return null;
+        return (await RepositoryGit.CommitAsync(folder, "HEAD", ct).ConfigureAwait(false)).Sha is { } commit ? commit[..12] : null;
+    }
+
+    /// <summary>What was committed in a folder before it moved on, by git's own record of what stood there (the reflog).</summary>
+    /// <param name="Left">The last commit before each move, and the branch it was made on, or the commit when it was on none; null: not known.</param>
+    /// <param name="Any">False: git keeps no such record here.</param>
+    internal sealed record Trail(IReadOnlyList<(string Tip, string? On)> Left, bool Any);
+
+    /// <summary>
+    /// The commits a folder has moved away from since then. What stands there now is <see cref="StandsOnAsync"/>'s, and what was only looked
+    /// at, pulled or taken over by a fast-forward is none of them. Null: git did not say.
+    /// </summary>
+    public static async Task<Trail?> TrailAsync(string folder, DateTime since, CancellationToken ct)
+    {
+        var log = await RepositoryGit.ReadAsync(folder, ["log", "--walk-reflogs", "--date=unix", "--format=%H%x00%gd%x00%gs", "HEAD", "--"], ct).ConfigureAwait(false);
+        if (!Whole(log)) return null;
+        const string Moved = "checkout: moving from ";
+        var from = new DateTimeOffset(since).ToUnixTimeSeconds();
+        var left = new List<(string, string?)>();
+        // Newest first: what is older than a move was done where it moved from.
+        string? on = null;
+        var hasMoved = false;
+        var lines = Lines(log.Stdout);
+        foreach (var line in lines)
+        {
+            if (line.Split('\0', 3) is not [var tip, var at, var what] || at.IndexOf('{') is not (>= 0 and var open)
+                || !long.TryParse(at.AsSpan(open + 1).TrimEnd('}'), NumberStyles.None, CultureInfo.InvariantCulture, out var second)) return null;
+            if (second < from) break;
+            if (what.StartsWith(Moved, StringComparison.Ordinal) && what.IndexOf(" to ", Moved.Length, StringComparison.Ordinal) is > 0 and var end)
+                (on, hasMoved) = (what[Moved.Length..end], true);
+            // A branch may have been made of what a reset took away. It says nothing of where a rebase came from.
+            else if (what.StartsWith("reset", StringComparison.Ordinal)) hasMoved = true;
+            else if (what.StartsWith("rebase (start)", StringComparison.Ordinal)) (on, hasMoved) = (null, true);
+            else if (hasMoved && what.Length > 0 && !what.StartsWith("pull", StringComparison.Ordinal) && !what.EndsWith(": Fast-forward", StringComparison.Ordinal))
+            {
+                left.Add((tip, on));
+                hasMoved = false;
+            }
+        }
+        return new(left, lines.Count > 0);
+    }
+
+    /// <summary>The local branches that hold a commit; null: git did not say.</summary>
+    public static async Task<IReadOnlyList<string>?> HoldersOfAsync(string folder, string commit, CancellationToken ct)
+    {
+        var r = await RepositoryGit.ReadAsync(folder, ["for-each-ref", "--contains", commit, "--format=%(refname)", Heads], ct).ConfigureAwait(false);
+        return Whole(r) ? [.. Lines(r.Stdout).Select(n => n[Heads.Length..])] : null;
+    }
+
     /// <param name="only">Those to read, by name; null: all of them.</param>
     public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
     {

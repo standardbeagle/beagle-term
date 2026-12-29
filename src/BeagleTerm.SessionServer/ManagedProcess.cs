@@ -1000,12 +1000,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="wakeUps">With a Stop: how many wake-ups the agent scheduled for itself; null when it did not say.</param>
     /// <param name="asked">With a Stop: whether its closing message ends on a question to the user; null when it did not say.</param>
     internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null,
-        int? wakeUps = null, bool? asked = null)
+        int? wakeUps = null, bool? asked = null, string? said = null)
     {
         lock (_activityLock)
         {
             var asks = state == ActivityClassifier.NeedsInput && AsksAnotherLocked(source, evidence, now);
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked, said))
             {
                 CountStatementLocked(now, asks: asks);
                 RememberAskLocked(asks);
@@ -1031,11 +1031,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// while its background half stood, and a reader between the two saw "finished" before "a job still runs".
     /// </summary>
     internal void ReportTurnEnd(string state, string source, string? evidence, DateTime now, DateTime? fired,
-        IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent, int? wakeUps, bool? asked)
+        IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent, int? wakeUps, bool? asked, string? said = null)
     {
         var closed = false;
         lock (_activityLock)
-            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked, said))
             {
                 // A newer list landed first: it stands, and this account spoke for another one.
                 if (fired < _backgroundFired) _stopAccount = null;
@@ -1071,7 +1071,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>False when the report is older news and nothing of it was applied.</summary>
     private bool ReportLifecycleLocked(string state, string source, string? evidence, DateTime now, DateTime? fired = null,
-        int? wakeUps = null, bool? asked = null)
+        int? wakeUps = null, bool? asked = null, string? said = null)
     {
         var had = _lifecycle;
         var stop = state == ActivityClassifier.Idle && source == StopHookSource;
@@ -1091,7 +1091,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A Stop's account speaks for the rest it began, and only a Stop gives one: every Stop replaces it, with "did not
         // say" where it carries nothing. A new turn, a turn that was cut off (Interrupt, StopFailure) or a session started
         // anew ends it. Claude Code's idle reminder (Notification) is that same rest.
-        if (stop) _stopAccount = new StopAccount(wakeUps, asked, _lifecycle.At);
+        if (stop) _stopAccount = new StopAccount(wakeUps, asked, _lifecycle.At, Said: said);
         else if (state != ActivityClassifier.Idle || source != NotificationHookSource) _stopAccount = null;
         if (had?.State != state || had.Source != source)
             ServerLog.Log($"activity: {Model.Id} reported {state} ({source})");
@@ -1412,11 +1412,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// What the agent's Stop said about the turn it ended, beside the tasks still running: how many wake-ups it scheduled
-    /// for itself, whether its closing message ends on a question to the user, and when. Null members: it did not say.
+    /// for itself, whether its closing message ends on a question to the user, that message (<c>Said</c>, no token in it), and when. Null members: it did not say.
     /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone;
     /// for agy, its program status does (<see cref="AgyAccountLocked"/>).
     /// </summary>
-    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At, bool NeverSaysAsked = false);
+    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At, bool NeverSaysAsked = false, string? Said = null);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
     internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
@@ -4128,7 +4128,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 SubagentSawWorkAt = _subagentSawWorkAt,
                 AgentSession = _agentSession,
                 AgentSessionSince = _agentSession is null ? null : _agentSessionSince,
-                Stop = _stopAccount is { } stop ? new LiveUpgrade.HandedStop(stop.WakeUps, stop.Asked, stop.At) : null,
+                Stop = _stopAccount is { } stop ? new LiveUpgrade.HandedStop(stop.WakeUps, stop.Asked, stop.At, stop.Said) : null,
                 TurnOverSinceReport = _turnOverSinceReport,
                 HeldFor = _heldFor,
                 HeldAt = _heldFor is null ? null : _heldAt,
@@ -4179,7 +4179,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;
-            _stopAccount = state.Stop is { } stop ? new StopAccount(stop.WakeUps, stop.Asked, stop.At) : null;
+            _stopAccount = state.Stop is { } stop ? new StopAccount(stop.WakeUps, stop.Asked, stop.At, Said: stop.Said) : null;
             // An older donor names neither: its report in force is the only time known, and nothing older than that lands.
             _turnFloor = state.TurnFloor ?? _lifecycle?.Fired;
             _backgroundFired = state.BackgroundFired

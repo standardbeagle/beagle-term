@@ -2,7 +2,7 @@ using Xunit;
 using BeagleTerm.SessionServer;
 
 // Namespace deliberately avoids ".SessionServer." — the fast gate filters that segment out,
-// and this is a pure function that should run on every change. Matches AiSessionManagerTests.
+// and this is a pure function that should run on every change.
 namespace BeagleTerm.Tests.AiSession;
 
 /// <summary>

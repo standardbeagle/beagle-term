@@ -364,6 +364,14 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-unsolved'))).toBe('It ends without solving its task, as was said.');
   });
 
+  it('keeps what its agent said last readable once its terminal has closed itself', async () => {
+    await seed([wire('shut', { state: 'finished', close: { step: 'closed', text: 'closed by itself' }, lastMessage: 'Merged as #7.', planning: { revision: 1, plan: PLAN, landing: 'waiting' } })]);
+    await render();
+    await click(one('work-show-finished'));
+    await click(titleOf('shut'));
+    expect(words(one('work-last-message'))).toBe('Merged as #7.');
+  });
+
   it('lets the user say that a running item ends without solving its task, once', async () => {
     const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
     await seed([works(false)]);
@@ -1165,24 +1173,25 @@ describe('the trackers a project imports from', () => {
     expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('Fill in the tag of each rule, or remove it.');
     await type(one('source-rule')!.querySelector('input')!, ' neon ');
     await choose(one<HTMLSelectElement>('rule-model')!, 'gemini-4-neon-high');
-    expect(one<HTMLInputElement>('source-skip')!.checked).toBe(false);
+    expect(one<HTMLInputElement>('source-skip')!.checked).toBe(true);
+    expect(words(one('work-source-form'))).toContain('any command as you, also outside its worktree');
     await submit();
-    const start = { agent: 'claude', model: 'opus', effort: null, rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }], skipPermissions: false };
+    const start = { agent: 'claude', model: 'opus', effort: null, rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }], skipPermissions: true };
     expect(sent('backlog:addSource').at(-1)).toMatchObject(start);
     const source = { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' }, ...start };
     await answer('backlog:addSource', { source });
     expect(words(one('work-source'))).toContain('New ones run with Claude, opus');
-    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high');
+    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity runs without permission questions, in a worktree of its own');
 
     // Changed later, with what it has filled in.
     await click(one('work-source-change'));
     expect(one('source-rule')!.querySelector('input')!.value).toBe('neon');
     await click(one('source-skip'));
     await click(one('work-source-form')!.querySelector('button[type="submit"]'));
-    expect(sent('backlog:updateSource').at(-1)).toMatchObject({ id: 'src_2', ...start, skipPermissions: true });
-    await answer('backlog:updateSource', { source: { ...source, skipPermissions: true } });
+    expect(sent('backlog:updateSource').at(-1)).toMatchObject({ id: 'src_2', ...start, skipPermissions: false });
+    await answer('backlog:updateSource', { source: { ...source, skipPermissions: false } });
     expect(one('work-source-form')).toBeNull();
-    expect(words(one('work-source-rules'))).toContain('without permission questions');
+    expect(words(one('work-source-rules'))).toContain('Antigravity asks for permission');
   });
 
   it('keeps what is filled in when the host goes away, and says so when it is sent', async () => {

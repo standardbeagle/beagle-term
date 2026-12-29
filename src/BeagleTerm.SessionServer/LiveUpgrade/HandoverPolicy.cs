@@ -96,7 +96,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.takeHere", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
-        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.stayOpen", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
         "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
         // A terminal's status-bar items (in memory; in the manifest).
         "status.set", "status.clear",
@@ -160,7 +160,7 @@ internal static class HandoverPolicy
         "process.ackOutput",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.
         "acp.input", "acp.close", "acp.abort", "acp.permissionResponse", "acp.setConfigOption", "acp.setPermission", "acp.attach",
-        "acp.detach", "acp.watch", "acp.unwatch", "acp.terminalKill", "ai.input", "ai.close", "ai.attach", "ai.detach",
+        "acp.detach", "acp.watch", "acp.unwatch", "acp.terminalKill",
         // Subscriptions, waits that change nothing, and what is tied to a connection (locks and signals among them).
         "events.subscribe", "events.unsubscribe", "operation.subscribe", "operation.wait",
         FormatsRpcHandler.ReportMethod, FormatsRpcHandler.GetMethod,
@@ -183,7 +183,7 @@ internal static class HandoverPolicy
         "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse", "piece.correct",
         // Reads.
         "template.list", "shell.list",
-        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
+        "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "copilot.transcript",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",

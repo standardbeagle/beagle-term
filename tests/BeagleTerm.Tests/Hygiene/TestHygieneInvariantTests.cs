@@ -241,11 +241,11 @@ public class TestHygieneInvariantTests
     }
 
     private static readonly Regex RealStateConstructor = new(
-        @"\bnew\s+(?:[A-Za-z_][\w]*\s*\.\s*)*(?<type>SessionServer|SessionStore|SessionRegistry)\s*\(\s*\)");
+        @"\bnew\s+(?:[A-Za-z_][\w]*\s*\.\s*)*(?<type>SessionServer|SessionStore)\s*\(\s*\)");
 
-    // The parameterless constructors of these three open the developer's REAL state: SessionStore()
-    // ~/.config/beagleterm/sessions.db, SessionRegistry() sessions.kdl, and the production daemon
-    // SessionServer() its desktops.db (migrated on open), registry and transcripts. A test run
+    // The parameterless constructors of these two open the developer's REAL state: SessionStore()
+    // ~/.config/beagleterm/sessions.db, and the production daemon SessionServer() its
+    // desktops.db (migrated on open) and transcripts. A test run
     // migrated the live databases this way, and once a newer build had moved desktops.db past this
     // tree's schema every in-process suite failed at fixture setup. Not allowlistable in spirit:
     // use TempStore.Create(), a path overload, or SessionServer.CreateIsolatedForTests().
@@ -266,7 +266,7 @@ public class TestHygieneInvariantTests
         }
 
         AssertClean("R7", violations,
-            "Never construct SessionStore(), SessionRegistry() or SessionServer() with no arguments in a test: each opens " +
+            "Never construct SessionStore() or SessionServer() with no arguments in a test: each opens " +
             "(and the stores migrate) the developer's real files. Test runs migrated the live databases this way, and once " +
             "a newer build had moved desktops.db past this tree's schema, every in-process suite failed at fixture setup. " +
             "Do not allowlist it. Use TempStore.Create() / a temp path overload, or " +
