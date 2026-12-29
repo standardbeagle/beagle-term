@@ -204,7 +204,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (one.State == BacklogStates.Finished)
                 {
                     if (LandingAtEnd(one) is var landing && landing != one.Landing) _store.Put(one = one with { Landing = landing });
-                    if (one is { ExitCode: 0, EndedAt: { } end }) Measure(one, end);
+                    if (one is { Succeeded: true, EndedAt: { } end }) Measure(one, end);
                 }
                 changed.Add(one);
             }
@@ -220,7 +220,7 @@ internal sealed partial class BacklogService : IDisposable
             Changed?.Invoke(i);
             if (i.IsActive) continue;
             CleanUpWorktree(i);
-            if (!i.MayBeRunning) EndLease(i, i is { State: BacklogStates.Finished, ExitCode: 0 }, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
+            if (!i.MayBeRunning) EndLease(i, i.Succeeded, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
         }
         if (changed.Any(i => !i.IsActive)) TrimEnded();
         return living;
@@ -673,13 +673,15 @@ internal sealed partial class BacklogService : IDisposable
         var plansFirst = PlansFirst;
         BacklogItem next;
         BacklogItem? elsewhere = null;
+        DateTime? asked;
+        bool mayPassLimit;
         string? checkout;
         var now = Now;
         MainLook? look = null;
-        if (_toLookAt is { } asked)
+        if (_toLookAt is { } toLookAt)
         {
             _toLookAt = null;
-            look = await LookAtMainAsync(asked, ct).ConfigureAwait(false);
+            look = await LookAtMainAsync(toLookAt, ct).ConfigureAwait(false);
             if (!look.Fits) return true; // it is Entered now, or waits; the next one may go
             // An agent whose files were free may have gone on while main was read.
             ReadSlots();
@@ -690,15 +692,16 @@ internal sealed partial class BacklogService : IDisposable
             var items = _store.List();
             var running = SlotsHeld(items);
             // A thread that waits asked before this start: the user is waiting for it.
-            if (running + ThreadsWaiting(now) >= MaxRunning)
+            var full = running + ThreadsWaiting(now) >= MaxRunning;
+            // Not one whose last worktree is still being removed: the new one would go where that one is.
+            HashSet<string> cleaning;
+            lock (_cleanups) cleaning = [.. _cleaning];
+            var candidate = BacklogOrder.Next(items.Where(i => !cleaning.Contains(i.Id) && (!full || i.MayPassLimit)), HeldNow, _lastStart, now);
+            if (full && candidate is null)
             {
                 SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
                 return false;
             }
-            // Not one whose last worktree is still being removed: the new one would go where that one is.
-            HashSet<string> cleaning;
-            lock (_cleanups) cleaning = [.. _cleaning];
-            var candidate = BacklogOrder.Next(cleaning.Count == 0 ? items : items.Where(i => !cleaning.Contains(i.Id)).ToList(), HeldNow, _lastStart, now);
             if (candidate is null || start is null)
             {
                 SetBlocked(null, null);
@@ -730,6 +733,7 @@ internal sealed partial class BacklogService : IDisposable
             }
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
             checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
+            (asked, mayPassLimit) = (candidate.StartAskedAt, candidate.MayPassLimit);
             next = candidate with
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
@@ -837,7 +841,7 @@ internal sealed partial class BacklogService : IDisposable
                     // Recorded already (Record), before it was made.
                     if (worktree is null && (apart || MustBeApart())) throw new BacklogFolderTakenException();
                 }
-                if (SlotLostWhileStarting(next.Id) is { } full)
+                if (SlotLostWhileStarting(next.Id, mayPassLimit) is { } full)
                     result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
                 else
                 {
@@ -944,6 +948,8 @@ internal sealed partial class BacklogService : IDisposable
         }
 
         BacklogItem after;
+        // It was no try when it only has to wait, so what was asked for stands, unless its task is another one now.
+        if (BackInLine(_store.Get(next.Id) ?? next) == BacklogStates.Entered) asked = null;
         lock (_gate)
         {
             // The item may have been changed meanwhile (reorder, priority): keep those, apply the outcome.
@@ -965,7 +971,7 @@ internal sealed partial class BacklogService : IDisposable
             }
             else if (result.Wait is { } wait)
             {
-                after = current with { State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1) };
+                after = current with { State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1), StartAskedAt = asked };
                 // A pause says so itself on every item it holds (WaitOf), and one whose files were taken says that when it is weighed
                 // again: neither is what the other items wait for.
                 if (!OnlyItsOwn(wait)) SetBlocked(wait, result.Reason);
@@ -974,7 +980,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 after = current with
                 {
-                    State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1), Reason = result.Reason,
+                    State = BackInLine(current), Attempts = Math.Max(0, current.Attempts - 1), Reason = result.Reason, StartAskedAt = asked,
                     NotBefore = Now + later,
                 };
             }
@@ -1169,16 +1175,17 @@ internal sealed partial class BacklogService : IDisposable
             }
             if (item is not null)
             {
+                item = AtEnd(item);
                 done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item) };
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
-                if (exitCode == 0) Measure(item, at);
+                if (done.Succeeded) Measure(item, at);
             }
         }
         if (done is null) return;
         Changed?.Invoke(done);
         CleanUpWorktree(done);
-        EndLease(done, exitCode == 0, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
+        EndLease(done, done.Succeeded, exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
         FollowSoon();
@@ -1310,7 +1317,7 @@ internal sealed partial class BacklogService : IDisposable
     private IReadOnlyList<BacklogSourceConfig>? DismissedBy(IEnumerable<BacklogItem> leaving)
     {
         var unfinished = leaving.Where(i => i.SourceId is not null
-            && i is not { State: BacklogStates.Finished, ExitCode: 0, Lease.State: BacklogLease.Completed }).ToList();
+            && i is not { Succeeded: true, Lease.State: BacklogLease.Completed }).ToList();
         return unfinished.Count > 0 ? Dismissed?.Invoke(unfinished) : null;
     }
 
@@ -1887,18 +1894,25 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private void ReadSlots()
     {
-        var wentOn = new List<BacklogItem>();
-        lock (_slotReads) ReadSlotsInto(wentOn);
-        if (wentOn.Count == 0) return;
+        List<BacklogItem> wentOn = [], done = [];
+        lock (_slotReads) ReadSlotsInto(wentOn, done);
+        if (wentOn.Count + done.Count == 0) return;
+        foreach (var i in done)
+        {
+            ServerLog.Log($"backlog: {i.Id}'s agent had said that it is done, and its turn is over; its files are free until it goes on");
+            Changed?.Invoke(i);
+        }
         foreach (var i in wentOn)
         {
             ServerLog.Log($"backlog: {i.Id}'s agent went on; it holds its files again");
             Changed?.Invoke(i);
         }
         Settle();
+        // Soon, so that what it does from now on is told from what it had done.
+        if (done.Count > 0) LookSoon();
     }
 
-    private void ReadSlotsInto(List<BacklogItem> wentOn)
+    private void ReadSlotsInto(List<BacklogItem> wentOn, List<BacklogItem> done)
     {
         var read = new Dictionary<string, BacklogAgentFacts?>(StringComparer.Ordinal);
         foreach (var i in _store.List())
@@ -1916,6 +1930,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var now = Now;
             foreach (var gone in _slots.Keys.Where(id => !read.ContainsKey(id)).ToList()) _slots.Remove(gone);
+            foreach (var gone in _saidBefore.Keys.Where(id => !read.ContainsKey(id)).ToList()) _saidBefore.Remove(gone);
             foreach (var gone in _asked.Keys.Where(id => !read.ContainsKey(id)).ToList()) _asked.Remove(gone);
             foreach (var (id, facts) in read)
             {
@@ -1925,9 +1940,15 @@ internal sealed partial class BacklogService : IDisposable
                 else _slots[id] = slot;
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
+                    if (freed.LandingSaid is not null) _saidBefore[id] = freed;
                     var holds = HoldAgain(freed);
                     _store.Put(holds);
                     wentOn.Add(holds);
+                }
+                else if (!_displaced && CarryOutWord(_store.Get(id), slot) is { } said)
+                {
+                    _store.Put(said);
+                    done.Add(said);
                 }
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
@@ -1959,9 +1980,11 @@ internal sealed partial class BacklogService : IDisposable
     /// The cap's text when the slot <paramref name="id"/> is starting into has gone: booking room, taking the source's lease
     /// and making a worktree take a while, and a finished agent the user prompted meanwhile holds its slot again.
     /// </summary>
-    private string? SlotLostWhileStarting(string id)
+    /// <param name="mayPassLimit">The user started it over the limit: who went on is still seen, as its files may be taken.</param>
+    private string? SlotLostWhileStarting(string id, bool mayPassLimit)
     {
         RefreshSlots();
+        if (mayPassLimit) return null;
         lock (_gate)
         {
             var items = _store.List();

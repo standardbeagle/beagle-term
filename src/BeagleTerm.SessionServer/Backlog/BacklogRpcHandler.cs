@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
-/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true only from the user's
@@ -301,10 +301,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, wrong, "bad-model", ct);
             return;
         }
-        var priority = request.GetStringParam("priority") ?? BacklogPriority.Normal;
-        if (!BacklogPriority.IsValid(priority))
+        if (BacklogPriority.Named(request.GetStringParam("priority") ?? BacklogPriority.Normal) is not { } priority)
         {
-            await RefuseAsync(client, request, "The priority must be urgent, high, normal or low", "bad-request", ct);
+            await RefuseAsync(client, request, PriorityText, "bad-request", ct);
             return;
         }
         var title = request.GetStringParam("title");
@@ -351,7 +350,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         var held = request.GetParam("held") is { ValueKind: JsonValueKind.True };
         if (held && !Service.PlansFirst)
         {
-            await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back", "unsupported", ct);
+            await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back. Pause the project first instead", "unsupported", ct);
             return;
         }
         // From another host: nobody chose its agent and priority for the next item here, and an agent's hold stays an agent's.
@@ -386,7 +385,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
         if (item is null)
         {
-            await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} queued items", "too-many", ct);
+            await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} waiting items. Remove some, or let some run first", "too-many", ct);
             return;
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
@@ -695,14 +694,14 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         return null;
     }
 
-    private Task RefuseOutcomeAsync(ServerClient client, JsonRpcRequest request, BacklogService.Outcome outcome, CancellationToken ct) =>
+    private Task RefuseOutcomeAsync(ServerClient client, JsonRpcRequest request, BacklogService.Outcome outcome, CancellationToken ct, BacklogItem? item = null) =>
         outcome switch
         {
             BacklogService.Outcome.NotFound => RefuseAsync(client, request, "No such backlog item", "not-found", ct),
             BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
-            BacklogService.Outcome.NotReady => RefuseAsync(client, request, "That item is not ready to run yet", "not-ready", ct),
+            BacklogService.Outcome.NotReady => RefuseAsync(client, request, NotReadyText(item), "not-ready", ct),
             BacklogService.Outcome.AsksUser => RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct),
             BacklogService.Outcome.UsersHold => RefuseAsync(client, request, "The user put it back, and lets it go on in the window", "held", ct),
             BacklogService.Outcome.AtWork => RefuseAsync(client, request, "Its agent is at work, and the backlog must know which files it changes. End its terminal first", "at-work", ct),
@@ -712,7 +711,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
-            _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
+            _ => RefuseAsync(client, request, "That item has already started, so it can't be changed or moved. End its terminal to stop it, or add another item", "not-queued", ct),
         };
 
     private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -752,25 +751,28 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         var before = Clean(Text("beforeId"), MaxIdChars);
         var position = Text("position");
         var priority = Text("priority");
+        if (priority is not null && (priority = BacklogPriority.Named(priority)) is null) return (null, PriorityText);
         if (get("rank") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told)
         {
             if (told.ValueKind != JsonValueKind.Number || !told.TryGetDouble(out var rank) || !double.IsFinite(rank)) return (null, "The rank is invalid");
             if (before is not null || position is not null || priority is null || ReadPlace(get("from")) is not { } from)
                 return (null, "A rank goes with a priority and from: they are the places a move's undo names");
-            return BacklogPriority.IsValid(priority) ? (new(id, null, null, priority, rank, from), null) : (null, "The priority is invalid");
+            return (new(id, null, null, priority, rank, from), null);
         }
         if (before is null && position is not ("top" or "bottom")) return (null, "Give beforeId, or position top or bottom");
         if (priority is null) return (new(id, before, position), null);
         if (before is not null) return (null, "An item put before another takes that one's priority; give a priority only with a position");
-        return BacklogPriority.IsValid(priority) ? (new(id, null, position, priority), null) : (null, "The priority is invalid");
+        return (new(id, null, position, priority), null);
         string? Text(string name) => get(name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
     }
 
+    private const string PriorityText = "The priority must be urgent, high, normal (or medium) or low";
+
     private static BacklogService.MovePlace? ReadPlace(JsonElement? place) =>
         place is { ValueKind: JsonValueKind.Object } p
-        && p.TryGetProperty("priority", out var priority) && priority.ValueKind == JsonValueKind.String && BacklogPriority.IsValid(priority.GetString()!)
+        && p.TryGetProperty("priority", out var name) && name.ValueKind == JsonValueKind.String && BacklogPriority.Named(name.GetString()) is { } priority
         && p.TryGetProperty("rank", out var told) && told.ValueKind == JsonValueKind.Number && told.TryGetDouble(out var rank) && double.IsFinite(rank)
-            ? new(priority.GetString()!, rank) : null;
+            ? new(priority, rank) : null;
 
     // ---- the plan (DESIGN.md §9.1) ----------------------------------------------------------------------------------
 
@@ -878,14 +880,17 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        var priority = request.GetStringParam("priority");
+        var askedPriority = request.GetStringParam("priority");
+        var priority = BacklogPriority.Named(askedPriority);
         var title = request.GetStringParam("title");
         var prompt = request.GetStringParam("prompt");
-        if ((priority is not null && !BacklogPriority.IsValid(priority))
-            || (title is not null && (title.Length > BacklogNames.MaxTitleChars || title.Any(char.IsControl)))
-            || (prompt is not null && (prompt.Length > MaxPromptChars || prompt.Contains('\0'))))
+        var wrong = askedPriority is not null && priority is null ? PriorityText
+            : title is not null && (title.Length > BacklogNames.MaxTitleChars || title.Any(char.IsControl)) ? $"A title is at most {BacklogNames.MaxTitleChars} characters on one line"
+            : prompt is not null && (prompt.Length > MaxPromptChars || prompt.Contains('\0')) ? $"A prompt is at most {MaxPromptChars} characters"
+            : null;
+        if (wrong is not null)
         {
-            await RefuseAsync(client, request, "The priority, title or prompt is invalid", "bad-request", ct);
+            await RefuseAsync(client, request, wrong, "bad-request", ct);
             return;
         }
         client.TryDeclareWindow(request);
@@ -899,7 +904,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         var (outcome, item) = Service.Retry(id);
         if (outcome == BacklogService.Outcome.NotQueued)
-            await RefuseAsync(client, request, "Only a failed or finished item can be tried again", "not-ended", ct);
+            await RefuseAsync(client, request, item is { IsWaiting: true } ? "It has not run yet, so there is nothing to try again: it starts by itself, and first with Start now" : "Its agent is at work. End its terminal first, then it can be tried again", "not-ended", ct);
         else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }

@@ -20,11 +20,16 @@ namespace BeagleTerm.SessionServer.HubGuard;
 /// <para>
 /// <b>How.</b> Every terminal on such a host gets <see cref="ShimDirName"/> first on PATH (<see cref="ApplyEnvironment"/>):
 /// one two-line <c>sh</c> script per tool in <see cref="Tools"/>, written by the daemon (<see cref="EnsureShims"/>), that
-/// execs <c>bctl guard run &lt;tool&gt; -- args</c>. bctl finds the real tool on PATH past the shims and asks
-/// <see cref="Method"/>; the daemon walks the asker's parents up to itself (<see cref="AgentAbove"/>), reads the
+/// execs <c>bctl guard run &lt;tool&gt; -- args</c>. bctl finds the tool on PATH past the shims and asks
+/// <see cref="Method"/>; the daemon walks the asker's parents up to itself (<see cref="Above"/>), reads the
 /// override from the asker's own environment (<see cref="HubOk"/>), and answers what to exec or why not
 /// (<see cref="Decide"/>). bctl decides nothing: it execs the answer, prints the refusal, or, when no daemon answers,
 /// runs the tool (a broken guard must never stop a terminal).
+/// </para>
+/// <para>
+/// <b>Once.</b> The next tool on PATH (<c>real</c>) may be tman's own shim, which looks the tool up from the front of PATH
+/// and so hands the step back here. So a capped step is <c>tman run</c> of the tool itself (<c>bare</c>), and a step that
+/// already runs under a <c>tman run</c> is not wrapped again. (2026-12-28: one <c>go vet .</c> became 17 nested runs.)
 /// </para>
 /// <para>
 /// <b>Who.</b> A step with an agent process (<see cref="AgentProcessDetector.Match"/>) among its parents, below this
@@ -183,23 +188,36 @@ internal static class HubStepGuard
 
     // ---- who asked: the agent above the step, if any ---------------------------------------------------------------
 
+    /// <param name="Agent">The nearest agent above the step, or null: the user typed it.</param>
+    /// <param name="InTmanRun">Whether the step is already inside a <c>tman run</c>: one its agent started, or, with no
+    /// agent, one in its terminal. A run that holds the agent itself does not count.</param>
+    internal readonly record struct StepParents(string? Agent, bool InTmanRun);
+
     /// <summary>
-    /// The agent among <paramref name="asker"/>'s parents below the daemon (<paramref name="daemonPid"/>), or null: none
-    /// is (the user typed it), or the asker is not in one of this daemon's terminals at all (not this daemon's to judge).
+    /// What stands between <paramref name="asker"/> and the daemon (<paramref name="daemonPid"/>); nothing when the asker is
+    /// not in one of this daemon's terminals at all (not this daemon's to judge).
     /// </summary>
-    internal static string? AgentAbove(int asker, int daemonPid, Func<int, AgentProcessDetector.ProcInfo?> lookup)
+    internal static StepParents Above(int asker, int daemonPid, Func<int, AgentProcessDetector.ProcInfo?> lookup)
     {
         string? agent = null;
+        var inTmanRun = false;
         var pid = lookup(asker)?.ParentPid ?? 0;
         for (var i = 0; i < 64 && pid > 1; i++)
         {
-            if (pid == daemonPid) return agent;
-            if (lookup(pid) is not { } p) return null;
-            agent ??= AgentProcessDetector.Match(p);
+            if (pid == daemonPid) return new StepParents(agent, inTmanRun);
+            if (lookup(pid) is not { } p) return default;
+            if (agent is null)
+            {
+                agent = AgentProcessDetector.Match(p);
+                inTmanRun |= IsTmanRun(p);
+            }
             pid = p.ParentPid;
         }
-        return null;
+        return default;
     }
+
+    private static bool IsTmanRun(AgentProcessDetector.ProcInfo p) =>
+        Path.GetFileName(p.Name) == "tman" && p.Args.Count > 0 && p.Args[0] == "run";
 
     /// <summary>One process of this host from <c>/proc</c> (its name as argv[0] names it, and its arguments), or null.</summary>
     internal static AgentProcessDetector.ProcInfo? ReadProc(int pid, string root = "/proc")
@@ -242,22 +260,25 @@ internal static class HubStepGuard
     internal sealed record Decision(string Action, IReadOnlyList<string>? Exec, string? Message);
 
     /// <summary>
-    /// What <paramref name="tool"/> (found at <paramref name="real"/>) run with <paramref name="args"/> does: an agent's
-    /// heavy step is refused with the host's advice, its small step runs under <paramref name="tman"/>'s cap, and
-    /// anything else (the user's step, an overridden one, one that is not a step) runs as it is.
+    /// What <paramref name="tool"/> run with <paramref name="args"/> does: an agent's heavy step is refused with the host's
+    /// advice, its small step runs under <paramref name="tman"/>'s cap, and anything else (the user's step, an overridden
+    /// one, one that is not a step) runs as it is. "As it is" is <paramref name="real"/>, the next tool on PATH, which may
+    /// be tman's shim; under a <c>tman run</c>, this one or one already there (<paramref name="inTmanRun"/>), it is
+    /// <paramref name="bare"/>, the tool itself (null from an older bctl: <paramref name="real"/>).
     /// </summary>
     internal static Decision Decide(string tool, string real, IReadOnlyList<string> args, string? tman, string? agent, bool hubOk,
-        TmanConfig config)
+        TmanConfig config, string? bare = null, bool inTmanRun = false)
     {
-        var asIs = new Decision("run", [real, .. args], null);
+        bare ??= real;
+        var asIs = new Decision("run", [inTmanRun ? bare : real, .. args], null);
         if (agent is null || hubOk) return asIs;
         switch (Classify(tool, args))
         {
             case Weight.Heavy:
                 return new Decision("refuse", null, RefusalText(tool, args, agent, config));
-            case Weight.Small when tman is { Length: > 0 }:
+            case Weight.Small when tman is { Length: > 0 } && !inTmanRun:
                 string[] queue = config.HasHubSteps ? ["--queue", HubStepsQueue] : ["--no-queue"];
-                return new Decision("capped", [tman, "run", .. queue, "--", real, .. args], null);
+                return new Decision("capped", [tman, "run", .. queue, "--", bare, .. args], null);
             default:
                 return asIs;
         }

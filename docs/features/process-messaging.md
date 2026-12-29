@@ -75,7 +75,7 @@ Returns `{processes: [row], daemonInstanceId}`. Each row has:
 
 ### `msg.send {to?, text, mode?, from?, replyTo?, thread?, interrupt?, submit?, force?, retryOf?, noPing?, whenReady?, timeoutMs?}`
 
-Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?, queued?, timeoutMs?, enterPresses?, submitted?, waitedMs?}]}`.
+Returns `{messageId, thread, from, results: [{address, processId, delivered, mode, reason?, state?, holderClientId?, waitedForDraftMs?, draftExpired?, queued?, timeoutMs?, enterPresses?, submitted?, waitedMs?, note?}]}`.
 
 `waitedForDraftMs` is present when a typed delivery waited for the user's unfinished line (see
 "Draft wait" below); `draftExpired: true` says the draft window ran out and the line was typed in
@@ -321,8 +321,8 @@ does that for mailbox mail: the idle ping.
 
 ### Idle ping (`MailboxPing`)
 
-When a terminal has unread mailbox messages and is, or becomes, `idle`, the daemon types one line and
-presses Enter:
+When a terminal has unread mailbox messages and its agent's turn is over, or ends, the daemon types one
+line and presses Enter:
 
     [beagleterm] 1 unread message from %9 claude (m1-3f9a1c): read it with message_read (or bctl msg recv)
 
@@ -331,17 +331,25 @@ never a body.
 
 - **Who gets it.** A terminal with a screen, a process token (`BEAGLE_PROCESS_TOKEN`: it can read its
   mailbox), an agent CLI the daemon recognises in it (`ManagedProcess.DetectedAgent`, the classifier's
-  own rule — spawned as one, or found running under the shell), and an `idle` verdict that is not the
+  own rule — spawned as one, or found running under the shell), and a verdict that is not the
   generic stdin match. A plain shell never gets one: the line would run as a command. Nor does an
   agent the classifier knows only by name (opencode, aider, … — `ActivityClassifier.HasPromptRules`
   false): its idle only means quiet, a question on its screen reads the same, and the Enter could
   answer it. The daemon logs `ping skipped: no prompt rules for <agent>`.
-- **When.** Two triggers, no poll of its own: a pingable message is delivered while the terminal is
-  idle, or the activity tick (`ActivityPublisher`) sees the terminal change to `idle` with a ping owed.
-  Never at `working`, never at `needs-input` (the Enter would answer the prompt's highlighted choice).
+- **When.** Two triggers, no poll of its own: a pingable message is delivered while the agent's
+  turn is over, or the activity tick (`ActivityPublisher`) sees the turn end with a ping owed. "Over" is
+  `idle`, or `working` only because of a background job the agent left running
+  (`TerminalInputWriter.AtPrompt`): it sits at its prompt, and the job may run for hours. Never in the
+  middle of a turn, never at `needs-input` (the Enter would answer the prompt's highlighted choice).
+- **Many agents.** Two pings of one daemon are at least 2 seconds apart (`MailboxPing.Spacing`), so a
+  message to many agents does not start all their turns at once. Each is checked again when its turn comes.
+- **What the sender hears.** For an agent that is not in a turn, the `msg.send` result has `state` (`idle`,
+  also with a background job running, or `needs-input`) and a `note`: that it is woken now, or why not
+  (an unsent line of the user's, an open question, `noPing`, pings off). `bctl msg send` prints it. A
+  message to another host does not carry it yet.
 - **The user's line.** It waits for the user's draft like a typed send (`BEAGLE_DRAFT_WAIT_SECONDS`),
   then re-checks everything. Unlike a typed send it never goes in after an expired draft: any unsent
-  text left in the terminal skips the ping, and the next change to idle tries again.
+  text left in the terminal skips the ping, and the end of the next turn tries again.
 - **Held terminals.** No ownership check and no Allow / Deny question: the ping is the daemon's own
   fixed line, on the user's behalf, typed only into an idle agent with an empty input line. A question
   per mail would interrupt more than the line it guards.

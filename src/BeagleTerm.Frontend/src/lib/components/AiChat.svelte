@@ -653,7 +653,9 @@
       }
       return;
     }
-    if (ctrlCArmed) disarmCtrlC();
+    // Ctrl pressed anew for the second Ctrl+C is a keydown of its own: a lone modifier keeps the first press.
+    const loneModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key);
+    if (ctrlCArmed && !loneModifier) disarmCtrlC();
     if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
   }
 

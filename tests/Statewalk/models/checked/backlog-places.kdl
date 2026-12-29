@@ -10,15 +10,19 @@
 // A daemon that takes over has not seen anybody rest: it counts everyone again, and lets them go after the same minutes.
 // A job elsewhere may never end: `a` then stays Away, and the queue goes on.
 //
-// Safety: no terminal opens while the count is at the cap (`a-start-stays-under-the-cap`). That an agent that works is never
+// The user may start one ready item over the cap ("Start now" in a window). Only that item passes, one start at a time as ever, and
+// the next one waits until the count is under the cap again. An agent that asks for a start only puts the item first.
+//
+// Safety: no terminal opens while the count is at the cap, but for the one the user let pass (`a-start-stays-under-the-cap`). That an agent that works is never
 // stopped to get there is in the moves: none leads from Works but its own.
-// The unprotected variant does not count again: statewalk check finds
-// rest-a, leave-a, weigh-b, go-on-a, count-b, open-b-over.
+// The variants: a start does not count again (`unprotected`): rest-a, leave-a, weigh-b, go-on-a, count-b, open-b-over; and an agent's
+// word passes the cap like the user's (`any-word`).
 model "backlog-places"
 fixture "one-place-three-items"
 
 actor "agent" role="agent"
 actor "daemon" role="daemon"
+actor "user" role="user"
 
 machine "First" {
     state "Works" initial=#true terminal=#true observe="its agent works, and counts"
@@ -110,31 +114,50 @@ machine "Third" {
     state "Works" terminal=#true observe="its agent works, and counts"
     instance "c"
 
-    action "weigh-c" description="the scheduler sees a free place" {
+    action "weigh-c" description="the scheduler sees a free place, or the user's word, and no other start is under way" {
         move from="Queued" to="Weighed"
         roles "daemon"
-        requires "a is Away and b is Away" bound=#true
+        requires "(a is Away and b is Away) or (u is ByUser and not (b is Weighed or b is Counted))" bound=#true
     }
     action "count-c" description="everything is ready: the places are counted once more" {
         move from="Weighed" to="Counted"
         roles "daemon"
-        requires "a is Away and b is Away" bound=#true
+        requires "(a is Away and b is Away) or u is ByUser" bound=#true
     }
-    action "open-c" description="its terminal opens into a free place" {
+    action "open-c" description="its terminal opens into a free place, or over the cap as the user said" {
         move from="Counted" to="Works"
         roles "daemon"
-        requires "a is Away and b is Away" bound=#true
+        requires "(a is Away and b is Away) or u is ByUser" bound=#true
     }
     action "open-c-over" description="its terminal opens while the count is at the cap" {
         move from="Counted" to="Works"
         roles "daemon"
-        requires "not (a is Away and b is Away)" bound=#true
+        requires "not (a is Away and b is Away) and not (u is ByUser)" bound=#true
         effect instance="o" from="Kept" to="Broken"
     }
     action "put-back-c" description="the place went back to an agent: it waits on" {
         move from="Weighed" to="Queued"
         roles "daemon"
-        requires "not (a is Away and b is Away)" bound=#true
+        requires "not (a is Away and b is Away) and not (u is ByUser)" bound=#true
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true terminal=#true observe="nobody asked for the third item"
+    state "ByAgent" terminal=#true observe="an agent asked for it: it goes first when there is a place"
+    state "ByUser" terminal=#true observe="the user pressed Start now in a window"
+    instance "u"
+
+    action "agent-asks" description="bctl backlog start" {
+        move from="None" to="ByAgent"
+        roles "agent"
+        requires "c is Queued" bound=#true
+    }
+    action "user-asks" description="Start now" {
+        move from="None" to="ByUser"
+        move from="ByAgent" to="ByUser"
+        roles "user"
+        requires "c is Queued" bound=#true
     }
 }
 
@@ -148,5 +171,10 @@ invariant "a-start-stays-under-the-cap" "o is Kept"
 
 variant "unprotected" expect="a-start-stays-under-the-cap" description="a start does not count again before it opens the terminal" {
     remove "Second.count-b" "requires" from="a is Away"
-    remove "Third.count-c" "requires" from="a is Away and b is Away"
+    remove "Third.count-c" "requires" from="(a is Away and b is Away) or u is ByUser"
+}
+
+variant "any-word" expect="a-start-stays-under-the-cap" description="whoever asks for a start passes the cap" {
+    change "Third.weigh-c" "requires" from="(a is Away and b is Away) or (u is ByUser and not (b is Weighed or b is Counted))" to="(a is Away and b is Away) or (not (u is None) and not (b is Weighed or b is Counted))"
+    change "Third.count-c" "requires" from="(a is Away and b is Away) or u is ByUser" to="(a is Away and b is Away) or not (u is None)"
 }

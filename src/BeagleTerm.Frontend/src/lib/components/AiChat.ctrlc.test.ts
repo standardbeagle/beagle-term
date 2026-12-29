@@ -52,6 +52,10 @@ function ctrlC(el: Element) {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
 }
 
+function press(el: Element, key: string, init: KeyboardEventInit = {}) {
+  el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+}
+
 function connected(): AiChatSession {
   const session = createAiChatSession();
   session.open({});
@@ -102,6 +106,45 @@ describe('Ctrl+C in an agent chat', () => {
     ctrlC(input);
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends when Ctrl is let go and pressed anew between the two', async () => {
+    const onEnd = vi.fn();
+    const el = mountChat(connected(), { onEnd });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    press(input, 'Control', { ctrlKey: true });
+    ctrlC(input);
+    await tick();
+    expect(el.querySelector('[data-testid="chat-ctrl-c-hint"]')).not.toBeNull();
+    press(input, 'Control', { ctrlKey: true });
+    await tick();
+    expect(onEnd).not.toHaveBeenCalled();
+    ctrlC(input);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Control', 'Shift', 'Alt', 'Meta'])('%s on its own keeps the first press', async (key) => {
+    const el = mountChat(connected(), {});
+    await tick();
+    const input = el.querySelector('textarea')!;
+    ctrlC(input);
+    press(input, key);
+    await tick();
+    expect(el.querySelector('[data-testid="chat-ctrl-c-hint"]')).not.toBeNull();
+  });
+
+  it('any other key takes the first press back', async () => {
+    const onEnd = vi.fn();
+    const el = mountChat(connected(), { onEnd });
+    await tick();
+    const input = el.querySelector('textarea')!;
+    ctrlC(input);
+    press(input, 'ArrowLeft');
+    await tick();
+    expect(el.querySelector('[data-testid="chat-ctrl-c-hint"]')).toBeNull();
+    ctrlC(input);
+    expect(onEnd).not.toHaveBeenCalled();
   });
 
   it('forgets the first press after the window', async () => {

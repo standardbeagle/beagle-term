@@ -111,6 +111,75 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_user_starts_one_ready_item_over_the_limit_and_an_agent_does_not()
+    {
+        var s = NewService(maxRunning: 1);
+        var (busy, wanted, clash, next) = (Add(s), Add(s), Add(s), Add(s));
+        Give(s, busy, Plan("src/busy"));
+        await s.TickAsync(CancellationToken.None);
+        Give(s, wanted, Plan("src/wanted"));
+        Give(s, clash, Plan("src/busy"));
+        Give(s, next, Plan("src/next"));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.StartNext(wanted, 1).Outcome);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy], _started);
+
+        // It needs the files of the one that runs: the user's word does not change that.
+        Assert.Equal(BacklogService.Outcome.NotReady, s.StartNext(clash, 1, byUser: true).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, s.StartNext(wanted, 1, byUser: true).Outcome);
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy, wanted], _started);
+        Assert.Equal((BacklogStates.Ready, 2), (State(s, next), s.RunningCount));
+
+        // Two run where one may: the next one waits for both.
+        s.OnExited("p-" + busy, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy, wanted], _started);
+    }
+
+    private sealed class NoRoomAtFirst : IBacklogCapacity
+    {
+        public bool HasRoom;
+        public string Name => "test";
+        public BacklogRoom Check(BacklogItem item) => new(HasRoom ? BacklogRoom.Free : BacklogRoom.Full, HasRoom ? null : "full");
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
+    }
+
+    [Fact]
+    public async Task What_the_user_started_waits_for_the_machine_and_keeps_its_word_when_a_start_came_to_nothing()
+    {
+        var s = NewService(maxRunning: 1);
+        var room = new NoRoomAtFirst { HasRoom = true };
+        s.Capacity = room;
+        var (busy, wanted) = (Add(s), Add(s));
+        Give(s, busy, Plan("src/busy"));
+        await s.TickAsync(CancellationToken.None);
+        Give(s, wanted, Plan("src/wanted"));
+        s.StartNext(wanted, 1, byUser: true);
+        room.HasRoom = false;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy], _started);
+
+        room.HasRoom = true;
+        var starting = false;
+        _worktrees.Making = () =>
+        {
+            if (starting) return;
+            starting = true;
+            s.SetPaused(null, true);
+        };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Ready, true), (State(s, wanted), s.Store.Get(wanted)!.MayPassLimit));
+        s.SetPaused(null, false);
+        // Not before the folder of the start that came to nothing is gone.
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([busy, wanted], _started);
+    }
+
+    [Fact]
     public async Task A_new_item_is_entered_and_does_not_start_however_urgent()
     {
         var s = NewService();
@@ -435,6 +504,37 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
         s.OnExited("p-" + open, 0);
         Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
+    }
+
+    [Theory]
+    [InlineData("rests")]
+    [InlineData("asks")]
+    [InlineData("screen")] // only its screen says that its turn is over
+    public async Task What_an_agent_says_of_its_own_item_within_its_turn_counts_once_that_is_over(string how)
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed, "p-other"));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((true, BacklogStates.Entered), (s.Store.Get(open)!.HoldsFiles, State(s, next)));
+
+        facts["p-" + open] = how switch { "asks" => Rests() with { Asked = true }, "screen" => Rests(said: false), _ => Rests() };
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.Store.Get(open)!.HoldsFiles);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogLanding.Landed, false), (State(s, open), s.Store.Get(open)!.Landing, s.Store.Get(open)!.HoldsFiles));
+        Assert.NotEqual(BacklogStates.Entered, State(s, next));
     }
 
     [Theory]

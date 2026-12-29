@@ -33,7 +33,7 @@ func backlogMCPTools() []mcpTool {
 				"model":    model,
 				"effort":   effort,
 				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
-				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default) | low."},
+				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default; medium is the same) | low."},
 				"desktop":  str("The desktop (id or name) to put its terminal on when it starts."),
 				"estimate": map[string]any{"type": "object", "description": "What it will use: {cores, mem_mb}."},
 				"source": map[string]any{"type": "object",
@@ -332,7 +332,7 @@ func backlogByProject(method string) func(s *mcpServer, a map[string]any) (strin
 	}
 }
 
-var movePriority = map[string]any{"type": "string", "enum": []string{"urgent", "high", "normal", "low"},
+var movePriority = map[string]any{"type": "string", "enum": backlogPriorities,
 	"description": "With position: the priority it takes. Default: the one it has."}
 
 // moveArgs is a move as the daemon takes it, from before_id or position.
@@ -358,7 +358,7 @@ func moveArgs(a map[string]any, id string) (map[string]any, error) {
 		params["position"] = pos
 	}
 	if priority != "" {
-		params["priority"] = priority
+		params["priority"] = backlogPriority(priority)
 	}
 	return params, nil
 }

@@ -11,7 +11,7 @@ paths:
 the host's tman config sets a `run-ceiling` (tman's statement that runs there are held small: the fleet's agent hub),
 every terminal gets `hub-guard/` first on PATH: one two-line `sh` shim per tool (`go`, `dotnet`, `npm`, `pnpm`, `yarn`,
 `bun`, `cargo`, `pytest`, `make`), written by the daemon, that execs `bctl guard run <tool> -- args`. bctl finds the
-real tool past the shims and asks `guard.check`; the daemon walks the asker's parents from `/proc` up to itself, and a
+tool past the shims and asks `guard.check`; the daemon walks the asker's parents from `/proc` up to itself, and a
 step with an agent process (`AgentProcessDetector.Match`) above it is the agent's: heavy → refused with the
 run-ceiling's own `advice` naming the command (exit 126), small → run under tman's cap in `hub-steps`; the user's own
 step at a prompt, one that is not a build or test, and one whose asker's environment has the override
@@ -24,3 +24,13 @@ only after a per-user trust step, opencode and agy have none, and on 2026-12-18 
 path or `python -m pytest` passes it; tman's run-ceiling still caps every run). `BEAGLE_HUB_GUARD=off` (daemon or
 session) turns it off, `on` turns it on without a run-ceiling; only the real daemon writes shims
 (`HubStepGuard.ShimRoot`), so no test reads a developer's tman config.
+
+**A step runs once, though the next tool on PATH may hand it back.** tman's own shims (`~/.local/share/tman/shims`) look
+the tool up from the front of PATH, find the guard, and know a step again only by its pid. So bctl sends two paths:
+`real`, the next tool past the guard (perhaps tman's shim), and `bare`, the next one that is no wrapper
+(`guardIsWrapper`). What the daemon puts under `tman run` is always `bare`: the shim there is a new pid, and on 2026-12-28
+one `go vet .` became 17 nested runs that way. A step already inside a `tman run` below its agent (`HubStepGuard.Above`)
+is judged but not wrapped again, and runs `bare`; so does a step no daemon answered for, and one that came back to the
+same process (`BEAGLE_HUB_GUARD_PASS`, pid and tool). Everything else runs `real`, so tman's shim keeps applying to the
+user's steps. A new wrapper on PATH that looks tools up again belongs in `guardIsWrapper`;
+`TestGuardAndTmanShimRunAStepExactlyOnce` runs guard and shim in both orders.

@@ -42,6 +42,15 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}
 }
 
+func TestBacklogDoneWithinTheTurnSaysWhenItCounts(t *testing.T) {
+	for planning, want := range map[string]string{`{"saidDone":true}`: "once your turn is over", `{"landing":"landed"}`: "its files are free"} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.finish": {`{"item":{"id":"bl_a","state":"running","priority":"high","planning":` + planning + `}}`}}}
+		if code, _, out := runBacklogTest(t, c, backlogTestEnv("", true, nil), "done", "bl_a"); code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, no %q in %q", code, want, out)
+		}
+	}
+}
+
 func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
 	for first, want := range map[string]string{
 		`{"what":"One reader","serves":["bl_a","bl_b"]}`: "Refactored first: One reader\nIt serves: bl_a, bl_b\n",
