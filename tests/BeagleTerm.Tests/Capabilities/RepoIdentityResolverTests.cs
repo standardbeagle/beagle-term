@@ -270,6 +270,20 @@ public sealed class RepoIdentityResolverTests : IDisposable
     // ---- the cache ----
 
     [Fact]
+    public void ARepositoryReadWhileGitWasStillWritingIt_IsReadAgain()
+    {
+        // `git init` stands in the folder it makes: a look at that program's place finds a .git with no HEAD yet.
+        var repo = Path.Combine(_root, "half-written");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        var cache = new RepoIdentityCache();
+        Assert.Equal(RepoIdentityStates.Error, cache.Get(repo).State);
+
+        File.WriteAllText(Path.Combine(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+
+        Assert.Equal(RepoIdentityStates.Repo, cache.Get(repo).State);
+    }
+
+    [Fact]
     public void Cache_rereads_after_its_ttl_and_on_refresh_only()
     {
         var clock = new FakeTimeProvider();

@@ -1,4 +1,4 @@
-// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea } from '../fixtures';
 
@@ -24,23 +24,32 @@ test('a pipeline shows each stage with what it passed on', async ({ localPage: p
   const strip = block.getByTestId('pipeline-xray');
   await expect(strip).toBeVisible({ timeout: 15_000 });
   const stages = strip.getByTestId('xray-stage');
-  await expect(stages).toHaveCount(2);
-  await expect(stages.nth(0)).toContainText('10');
-  await expect(stages.nth(1)).toContainText('3');
-  await stages.nth(1).click();
+  // `1..10` puts objects into the pipeline too, so it is a stage of its own (PipelineXrayPlan.IsTappable).
+  await expect(stages).toHaveText([/^\s*1\.\.10\s*10\s*$/, /^\s*ForEach-Object .*\}\s*10\s*$/, /^\s*Where-Object N -gt 7\s*3\s*$/]);
+  await stages.nth(2).click();
   await expect(block.getByTestId('xray-detail')).toBeVisible();
 });
 
 test('ticked rows become $sel and Pipe to… prefills the next command', async ({ localPage: page }) => {
-  const block = await run(page, '1..5 | ForEach-Object { [pscustomobject]@{ N = $_; Name = "row$_" } }');
-  await block.locator('.grid-filter').fill('row2');
-  await expect(block.getByTestId('grid-count')).toContainText('1');
-  await block.locator('tbody .row-select').first().check();
-  await expect(block.getByTestId('grid-selection')).toContainText('1', { timeout: 10_000 });
+  // Processes: of PowerShell's own objects only they get this grid. Files get the file listing, and custom
+  // objects have no columns.
+  const block = await run(page, 'Get-Process | Sort-Object ProcessName -Unique | Select-Object -First 5');
+  // A result opens in the Styled view; its header offers the grid.
+  await block.getByRole('button', { name: 'Grid', exact: true }).click();
+  const rows = block.locator('.object-grid [data-tree-row]');
+  await expect(rows).toHaveCount(5);
+  // The longest of five different names is part of no other, so it leaves one row.
+  const names = await rows.evaluateAll((all) => all.map((row) => row.querySelectorAll('.cell')[3].textContent!.trim()));
+  const name = names.reduce((a, b) => (b.length > a.length ? b : a));
+  await block.locator('.grid-filter').fill(`ProcessName:${name}`);
+  await expect(block.getByTestId('grid-count')).toHaveText('1 of 5');
+  await block.getByRole('checkbox', { name: 'Select row for $sel' }).check();
+  // "1 selected" is the page's own count; this is the session's answer that it has the row.
+  await expect(block.getByTestId('grid-selection')).toHaveText('1 in $sel', { timeout: 10_000 });
 
   await block.getByRole('button', { name: 'Pipe to…' }).click();
   await expect(textarea(page)).toHaveValue(/^\$sel \| $/);
 
   const check = await run(page, '$sel.Name');
-  await expect(check.locator('.content')).toContainText('row2', { timeout: 15_000 });
+  await expect(check.locator('.content')).toContainText(name, { timeout: 15_000 });
 });

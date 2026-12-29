@@ -163,6 +163,8 @@ async function startMockTui(page: Page, typeahead?: string) {
  * What reaches the PROGRAM after that is the program's: a Windows console program that starts
  * reading after the keys arrived may drop them (node does), which no terminal can prevent. What
  * the frontend owes is that the keys were sent to that process and to nothing else.
+ *
+ * The terminal's own reports that it gained or lost the focus are left out: one may fall between two keys.
  */
 function captureTerminalInput(page: Page): () => string {
   let sent = '';
@@ -176,7 +178,7 @@ function captureTerminalInput(page: Page): () => string {
       } catch { /* not one frame of JSON */ }
     });
   });
-  return () => sent;
+  return () => sent.replace(/\x1b\[[IO]/g, '');
 }
 
 /** Where each key went, and whether something swallowed it (window, bubble phase: after every handler). */
