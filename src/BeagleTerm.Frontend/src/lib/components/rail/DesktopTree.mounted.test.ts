@@ -64,15 +64,18 @@ function sent(type: string): Record<string, unknown>[] {
 const proc = (id: string, name: string) => ({
   id, name, type: 'powershell', state: 'running', isForeground: false, sourceKind: 'local'
 });
+const terminal = (id: string, name: string) => ({
+  ...proc(id, name), type: 'pty', command: name, args: [], daemonProcessId: `dp-${id}`, daemonInstanceId: 'i1'
+});
 
-/** Two attached desktops: A (active) and B, two shells each. */
+/** Two attached desktops: A (active) and B, a console and a terminal each. */
 function restore() {
   emit('desktop:restored', {
     desktops: [
       { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: 'pA1',
-        processes: [proc('pA1', 'build'), proc('pA2', 'logs')], attachments: [] },
+        processes: [proc('pA1', 'build'), terminal('pA2', 'logs')], attachments: [] },
       { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: 'pB1',
-        processes: [proc('pB1', 'server'), proc('pB2', 'worker')], attachments: [] }
+        processes: [proc('pB1', 'server'), terminal('pB2', 'worker')], attachments: [] }
     ]
   });
   flushSync();
@@ -339,9 +342,9 @@ describe('processes are managed from their rows (no process taskbar)', () => {
     const kill = vi.spyOn(desktopStore, 'killProcess').mockImplementation(() => {});
     try {
       await render();
-      procRow('pA2').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+      procRow('pA1').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
       await settle();
-      expect(kill).toHaveBeenCalledWith('dA', 'pA2');
+      expect(kill).toHaveBeenCalledWith('dA', 'pA1');
     } finally {
       kill.mockRestore();
     }
@@ -410,7 +413,7 @@ describe('an exited tile\'s row', () => {
 
 /** "When I click on some of the items they reorder in the list": a click shows an item, it never moves one. */
 describe('the order of the rows', () => {
-  const pty = (id: string) => ({ ...proc(id, id), type: 'pty', command: id, daemonProcessId: `dp-${id}`, daemonInstanceId: 'i1', args: [] });
+  const pty = (id: string) => terminal(id, id);
   const chats = [{ id: 'chat-1', kind: 'acp', processId: 'chat', session: { sessionId: 's1', isConnected: true, isProcessing: false, blockedOnUser: false, lastActivityAt: 0, init: {} } }];
   let forgetChats = () => {};
   const keys = () => visibleKeys().filter((k) => !k!.startsWith('desktop:'));
@@ -427,7 +430,7 @@ describe('the order of the rows', () => {
         { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: 'con',
           processes: [
             { ...proc('con', 'PowerShell'), role: 'cli' }, pty('idle'), pty('docked'),
-            { ...proc('chat', 'Chat'), type: 'agent', command: 'acp', sessionKey: 'chat-1' }, pty('working'), pty('asks'), proc('shell', 'PowerShell')
+            { ...proc('chat', 'Chat'), type: 'agent', command: 'acp', sessionKey: 'chat-1' }, pty('working'), pty('asks'), pty('shell')
           ], attachments: [] },
         { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: 'pB1', processes: [proc('pB1', 'server')], attachments: [] }
       ]

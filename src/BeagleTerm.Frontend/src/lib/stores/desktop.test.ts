@@ -40,6 +40,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     reconnect: vi.fn(),
+    disconnect: vi.fn(() => Promise.resolve({ retained: false }))
   }
 }));
 
@@ -280,8 +281,8 @@ describe('session:created binds only this page\'s own open', () => {
       { id: 'sm-ssh', connectionKind: 'ssh', connectionUri: 'ssh://my-server' },
     ]);
     desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-local');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh', 'proc-ssh');
-    const procOf = (id: string) => desktopStore.desktops[0].processes.find((p) => p.id === id)!;
+    desktopStore.createPowerShellProcess(desktopStore.createDesktop(), 'sm-ssh', 'proc-ssh');
+    const procOf = (id: string) => desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === id)!;
 
     emit('session:created', { sessionId: 'sess-guess-local', name: 'PowerShell' });
     emit('session:created', { sessionId: 'sess-guess-ssh', name: 'PowerShell', host: 'ssh://my-server' });
@@ -582,8 +583,8 @@ describe('workspace:progress process matching', () => {
     ]);
     desktopStore.createPowerShellProcess(desktopId, 'sm-a');
     const docked = foregroundProcess()!.id;
-    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-c');
+    desktopStore.createPtyProcess(desktopId, 'htop', [], 'sm-b');
+    desktopStore.createPtyProcess(desktopId, 'htop', [], 'sm-c');
     desktopStore.dockProcess(desktopId, docked);
     expect(dockStore.isDocked(desktopId, docked)).toBe(true);
     const order = () => desktopStore.desktops.find((d) => d.id === desktopId)!.processes.map((p) => p.id);
@@ -617,7 +618,7 @@ describe('workspace:progress process matching', () => {
     ]);
     desktopStore.createPowerShellProcess(desktopId, 'sm-a');
     const first = foregroundProcess()!.id;
-    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
+    desktopStore.createPtyProcess(desktopId, 'htop', [], 'sm-b');
     const front = foregroundProcess()!.id;
     expect(front).not.toBe(first);
 
@@ -653,7 +654,7 @@ describe('workspace:progress process matching', () => {
     ]);
     desktopStore.createPowerShellProcess(desktopId, 'sm-a');
     const first = foregroundProcess()!.id;
-    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
+    desktopStore.createPtyProcess(desktopId, 'htop', [], 'sm-b');
     dockStore.dock(desktopId, first);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -957,9 +958,11 @@ describe('desktop:restored focus selection', () => {
           {
             id: 'p-prof', type: 'powershell', name: 'Build box', isForeground: true,
             sourceKind: 'ssh', sourceUri: 'workspace://deploy@build:22', connectionProfileId: 'prof-1'
-          },
-          { id: 'p-plain', type: 'powershell', name: 'box', sourceKind: 'ssh', sourceUri: 'workspace://box' }
+          }
         ]
+      }, {
+        id: 'd2', name: 'd2', sortOrder: 1, isActive: false,
+        processes: [{ id: 'p-plain', type: 'powershell', name: 'box', sourceKind: 'ssh', sourceUri: 'workspace://box' }]
       }]
     });
     await Promise.resolve();
@@ -1084,14 +1087,14 @@ describe('workspace:error handler', () => {
       { id: 'sm-wsl-b', connectionKind: 'wsl', connectionUri: 'wsl://Debian' },
     ]);
     desktopStore.createPowerShellProcess(desktopId, 'sm-wsl-a');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-wsl-b');
-
-    expect(desktopStore.desktops[0].processes).toHaveLength(2);
+    desktopStore.createPowerShellProcess(desktopStore.createDesktop(), 'sm-wsl-b');
+    const pending = () => desktopStore.desktops.flatMap((d) => d.processes);
+    expect(pending()).toHaveLength(2);
 
     emit('workspace:error', { host: 'wsl://Ubuntu', error: 'Timed out' });
 
-    // Only one removed -- the handler uses break after the first match
-    expect(desktopStore.desktops[0].processes).toHaveLength(1);
+    // Only the one on that host is removed.
+    expect(pending().map((p) => p.sessionManagerId)).toEqual(['sm-wsl-b']);
   });
 
   /**
@@ -1331,23 +1334,25 @@ describe('session:error handler', () => {
   it('refuses to guess between two pending local tabs', () => {
     const desktopId = desktopStore.desktops[0].id;
     desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
-    expect(desktopStore.desktops[0].processes).toHaveLength(2);
+    desktopStore.createPowerShellProcess(desktopStore.createDesktop(), 'sm-local-x');
+    const pending = () => desktopStore.desktops.flatMap((d) => d.processes);
+    expect(pending()).toHaveLength(2);
 
     emit('session:error', { error: 'runspace failed' });
 
-    expect(desktopStore.desktops[0].processes).toHaveLength(2);
+    expect(pending()).toHaveLength(2);
   });
 
   it('removes exactly the named tab when a processId is given', () => {
     const desktopId = desktopStore.desktops[0].id;
     desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
-    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
-    const [first, second] = desktopStore.desktops[0].processes;
+    desktopStore.createPowerShellProcess(desktopStore.createDesktop(), 'sm-local-x');
+    const pending = () => desktopStore.desktops.flatMap((d) => d.processes);
+    const [first, second] = pending();
 
     emit('session:error', { error: 'runspace failed', processId: second.id });
 
-    expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual([first.id]);
+    expect(pending().map((p) => p.id)).toEqual([first.id]);
   });
 });
 
@@ -1460,6 +1465,13 @@ describe('updating one execution leaves the others as they were', () => {
   });
 });
 
+/** Process `i` of desktop d1: its console first, then terminals. */
+const paneRow = (i: number, front: number) => ({
+  id: `d1-p${i}`, name: `p${i}`, isForeground: i === front,
+  ...(i === 0 ? { type: 'powershell', sessionId: 's0' }
+    : { type: 'pty', command: 'htop', args: [], daemonProcessId: `dp-${i}`, daemonInstanceId: 'daemon-A' })
+});
+
 describe('foregrounding the split partner', () => {
   beforeEach(() => {
     handlers.clear();
@@ -1475,7 +1487,7 @@ describe('foregrounding the split partner', () => {
     emit('desktop:restored', {
       desktops: [{
         id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
-        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 0 }))
+        processes: [0, 1, 2].map((i) => paneRow(i, 0))
       }]
     });
     desktopStore.splitWith('d1', 'd1-p1');
@@ -1507,7 +1519,7 @@ describe('splitting beside a partner from a split that is not on screen', () => 
     emit('desktop:restored', {
       desktops: [{
         id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
-        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 2 })),
+        processes: [0, 1, 2].map((i) => paneRow(i, 2)),
         attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
       }]
     });
@@ -1536,7 +1548,7 @@ describe("a pane header's Split right / Split down", () => {
     emit('desktop:restored', {
       desktops: [{
         id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
-        processes: [0, 1].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 1 })),
+        processes: [0, 1].map((i) => paneRow(i, 1)),
         attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
       }]
     });
@@ -1556,7 +1568,7 @@ describe("a pane header's Split right / Split down", () => {
     emit('desktop:restored', {
       desktops: [{
         id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
-        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 1 })),
+        processes: [0, 1, 2].map((i) => paneRow(i, 1)),
         attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
       }]
     });

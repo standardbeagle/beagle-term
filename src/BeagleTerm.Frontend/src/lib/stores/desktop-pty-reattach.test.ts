@@ -97,6 +97,7 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { consoleStore } from './console.svelte';
 import { RESTART_OWNER_GONE } from './inline-pty-restart';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
@@ -153,6 +154,7 @@ describe('inline PTY reattach on restore', () => {
     mockCreateSessionManager.mockClear();
     mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-wsl' });
     interruptions.reset();
+    consoleStore._reset();
     desktopStore.cleanup();
     desktopStore.initialize();
   });
@@ -827,6 +829,10 @@ describe('inline PTY reattach on restore', () => {
 
   it.each(['this build', 'an older daemon'] as const)('shows one command window for a desktop with two shells, and the second one\'s work in it (%s)', async (from) => {
     restoreWithSecondShell(from);
+    if (from === 'an older daemon') {
+      const [ask] = sent('desktop:foldIntoCli') as { correlationId: string }[];
+      emit('desktop:foldIntoCli:error', { correlationId: ask.correlationId, error: 'The CLI already has a shell on that machine', reason: 'machine-taken' });
+    }
     await vi.waitFor(() => expect(askedHistoryOf('sm-second')).toBe(true));
     expect(desktopStore.desktops[0].processes.map((p) => [p.id, p.cliRole])).toEqual([['proc-ps', 'cli']]);
     emit('sm:history', { ...RUNNING_HISTORY, sessionManagerId: 'sm-second' });
@@ -847,7 +853,7 @@ describe('inline PTY reattach on restore', () => {
     restoreWithSecondShell('this build');
     await vi.waitFor(() => expect(sent('sm:merge-shell').length).toBe(1));
     const [ask] = sent('sm:merge-shell') as { sessionManagerId: string; into: string; correlationId: string }[];
-    expect(ask).toMatchObject({ sessionManagerId: 'sm-second', into: 'proc-ps' });
+    expect(ask).toMatchObject({ sessionManagerId: 'sm-second', into: 'sm-cli' });
     // Something runs in it: kept, and its row with it.
     emit('sm:merge-shell:result', { correlationId: ask.correlationId, merged: false, busy: true });
     for (let i = 0; i < 5; i++) await Promise.resolve();

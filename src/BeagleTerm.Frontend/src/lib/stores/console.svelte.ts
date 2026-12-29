@@ -636,7 +636,7 @@ function createConsoleStore() {
       withdrawWhenBack(cli.id, acceptId, 'ctrl-c', onTaken);
     },
 
-    /** Test seam. */
+    /** Test seam. What listens stays: a listener is its owner's to remove, and restore's is registered once per page. */
     _reset(): void {
       toWithdraw.clear();
       stopWatchingLink?.();
@@ -646,7 +646,6 @@ function createConsoleStore() {
       unsupported.clear();
       shellHere.clear();
       merging.clear();
-      readyListeners.clear();
     }
   };
 }

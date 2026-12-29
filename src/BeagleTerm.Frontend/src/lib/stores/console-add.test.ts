@@ -238,6 +238,7 @@ describe('a shell asked for on a desktop that has its console', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('is a machine of that console, which comes to the front', async () => {
+    createSessionManager.mockReturnValue(new Promise(() => {}));
     await openInConsole('d', cli, DEAD);
     expect(tryRequest.mock.calls.filter(([m]) => m === 'desktop:addMachineShell')).toHaveLength(1);
     expect(desk.fronted).toEqual([['d', 'cli']]);
