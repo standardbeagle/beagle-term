@@ -15,6 +15,7 @@ public partial class MessageRpcTests
     private static Rig PingRig(bool mateHeldByWindow = false, bool windowDeclared = false)
     {
         var rig = NewRig(mateHeldByWindow, windowDeclared, ping: true);
+        rig.Handler.Ping.Spacing = TimeSpan.Zero; // its own test sets it
         // Every terminal the daemon spawns gets one; the rig's processes are seeded, so they are issued here.
         ProcessTokens.Issue("p-mate");
         ProcessTokens.Issue("p-lead");
@@ -107,6 +108,90 @@ public partial class MessageRpcTests
         await TickAsync(publisher, rig, ActivityClassifier.Working);
         await TickAsync(publisher, rig, ActivityClassifier.Idle);
         Assert.Equal(1, Pings(rig.MatePty));
+    }
+
+    private static void LeaveAJobRunning(Rig rig) =>
+        rig.Mate.ReportBackground(new ActivityClassifier.BackgroundWork(0, 1, 0));
+
+    [Fact]
+    public async Task Ping_ATurnThatIsOverWithABackgroundJobRunning_IsPingedOnce_WhenMailArrives()
+    {
+        var rig = PingRig();
+        using var publisher = new ActivityPublisher(rig.Processes);
+        LeaveAJobRunning(rig);
+        await TickAsync(publisher, rig, ActivityClassifier.Idle);
+        Assert.True(rig.Mate.CurrentActivity(DateTime.UtcNow) is { State: ActivityClassifier.Working, InBackground: true });
+
+        var sent = Delivery(await MailAsync(rig), rig.MatePane);
+        await SettledAsync(rig);
+        await TickAsync(publisher, rig, ActivityClassifier.Idle);
+        Assert.Equal(1, Pings(rig.MatePty));
+        Assert.Equal("idle", sent.GetProperty("state").GetString());
+        Assert.Contains("starts a turn", sent.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task Ping_ATurnThatEndsWithABackgroundJobRunning_IsPingedThen_AndNotAgainWhenTheJobEnds()
+    {
+        var rig = PingRig();
+        using var publisher = new ActivityPublisher(rig.Processes);
+        LeaveAJobRunning(rig);
+        await TickAsync(publisher, rig, ActivityClassifier.Working);
+        var sent = Delivery(await MailAsync(rig), rig.MatePane);
+        await SettledAsync(rig);
+        Assert.Equal("", rig.MatePty.Typed);
+        Assert.False(sent.TryGetProperty("note", out var note) && note.ValueKind != JsonValueKind.Null);
+
+        await TickAsync(publisher, rig, ActivityClassifier.Idle);
+        Assert.Equal(1, Pings(rig.MatePty));
+        rig.Mate.ReportBackground(null);
+        await TickAsync(publisher, rig, ActivityClassifier.Idle);
+        Assert.Equal(1, Pings(rig.MatePty));
+    }
+
+    [Fact]
+    public async Task Ping_WithABackgroundJobRunning_IsStillNeverTypedAtAQuestion_NorOverUnsentText()
+    {
+        var rig = PingRig();
+        var time = DraftClock(rig);
+        using var publisher = new ActivityPublisher(rig.Processes);
+        LeaveAJobRunning(rig);
+        await TickAsync(publisher, rig, ActivityClassifier.NeedsInput);
+        var asked = Delivery(await MailAsync(rig), rig.MatePane);
+        await SettledAsync(rig);
+        Assert.Equal("", rig.MatePty.Typed);
+        Assert.Equal("needs-input", asked.GetProperty("state").GetString());
+
+        rig.Mate.Draft.ObserveUser("half a thou"u8);
+        rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        publisher.Poll(DateTime.UtcNow);
+        var drafting = Delivery(await MailAsync(rig, "two"), rig.MatePane);
+        time.Advance(UserDraft.DefaultWait + TimeSpan.FromSeconds(1));
+        await SettledAsync(rig);
+        Assert.Equal("", rig.MatePty.Typed);
+        Assert.Contains("unsent line", drafting.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task Ping_ABurstToManyAgents_StartsThemOneAfterAnother()
+    {
+        var rig = PingRig();
+        var time = WriterClock(rig);
+        rig.Handler.Ping.Spacing = TimeSpan.FromSeconds(2);
+        var agents = new List<(ManagedProcess Agent, ChunkPty Pty)>();
+        for (var i = 0; i < 3; i++)
+        {
+            agents.Add(await ClaudeAtPromptAsync(rig, time));
+            ProcessTokens.Issue(agents[i].Agent.Id);
+        }
+        var start = time.GetUtcNow();
+        foreach (var (agent, _) in agents)
+            await CallAsync(rig, "msg.send", new { to = agent.Id, text = "hi", from = rig.LeadPane });
+
+        await AdvanceUntil(time, () => agents.All(a => a.Pty.Writes.Length > 0), "every agent is pinged");
+        var at = agents.Select(a => a.Pty.Writes[0].At).Order().ToList();
+        Assert.True(at[1] - at[0] >= TimeSpan.FromSeconds(2) && at[2] - at[1] >= TimeSpan.FromSeconds(2),
+            string.Join(", ", at.Select(t => t - start)));
     }
 
     [Fact]

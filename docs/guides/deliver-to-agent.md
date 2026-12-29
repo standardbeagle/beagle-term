@@ -54,9 +54,9 @@ The daemon puts the message in the terminal's mailbox. What happens next depends
   blocked with the mail as its reason, so the agent reads it before it goes idle. Each message is acked
   `via: hook` once shown, which is what `msg status` reports.
 - **An agent sitting idle at its prompt** runs no hooks. BeagleTerm's idle ping types one line into
-  its terminal naming the message ids (never the text), only while it is idle and the user has no
-  unsent line there. Turn it off for a session server with `BEAGLE_MAILBOX_PING=off`. The user decides
-  that.
+  its terminal naming the message ids (never the text), only while its turn is over (a background
+  job it left running does not count) and the user has no unsent line there. Turn it off for a
+  session server with `BEAGLE_MAILBOX_PING=off`. The user decides that.
 - **Codex, Gemini and other agents** read their mailbox with `bctl msg recv` or the MCP tools
   `message_read` / `message_ack`. Where their CLI has a hook that can add context, the same
   `bctl msg hook <event>` command prints Claude Code's hook format. Adapting it to another CLI's

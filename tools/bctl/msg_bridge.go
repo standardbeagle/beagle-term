@@ -124,8 +124,8 @@ func runMsgBridge(c caller, sub string, args []string, asJSON bool, stdin func()
 			fmt.Fprintf(errOut, "%s failed: %s\n", reply.MessageID, firstNonEmpty(d.Note, d.Reason, "refused"))
 		} else {
 			fmt.Fprintf(out, "%s %s %s\n", reply.MessageID, status, d.Address)
-			// Kept for a host that is away, or not all of the text was sent: said beside the line tools read, which stays as it was.
-			if (d.Queued || d.Redacted) && d.Note != "" {
+			// Kept for a host that is away, not all of the text sent, or the recipient is idle: said beside the line tools read, which stays as it was.
+			if d.Note != "" {
 				fmt.Fprintf(errOut, "bctl: %s\n", d.Note)
 			}
 		}
