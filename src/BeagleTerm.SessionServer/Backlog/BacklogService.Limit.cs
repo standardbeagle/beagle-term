@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Capabilities.AiUsage;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
@@ -29,16 +31,24 @@ internal sealed partial class BacklogService
     /// <summary>Whether an agent's AI account would run out before it refills. Not known is no. Null: nothing here can tell.</summary>
     public Func<string, CancellationToken, Task<bool>>? IsAgentShort { get; set; }
 
+    /// <summary>The accounts claude's agents start on. Null: nothing here can tell.</summary>
+    public ClaudeAgentAccounts? Accounts { get; set; }
+
+    /// <summary>Why no <paramref name="agent"/> at all may start, whatever the limit and the user's word; null: one may.</summary>
+    private string? NoAccountFor(string agent) => agent == BacklogAgents.Claude ? Accounts?.NoneBecause : null;
+
     /// <summary>Why one more of <paramref name="agent"/> may not start beside <paramref name="taken"/> that run or go first; null: it may. Under <c>_gate</c>.</summary>
     private string? NoPlaceFor(string agent, int taken, int running, IReadOnlyList<BacklogItem> items) =>
-        taken >= MaxRunning ? RunningCapText(running, items)
+        NoAccountFor(agent) is { } none ? none
+        : taken >= MaxRunning ? RunningCapText(running, items)
         : !IsLimitSet && taken >= DefaultMaxRunning && _shortAgents.Contains(agent)
             ? $"{running} agents running, and the AI account of {agent} would run out before it refills, so no more of them start"
         : null;
 
-    /// <summary>Asked only where the answer decides: without a set number, on a machine that can tell its room.</summary>
+    /// <summary>What an account has left is asked only where the answer decides: without a set number, on a machine that can tell its room.</summary>
     private async Task LookAtAccountsAsync(CancellationToken ct)
     {
+        if (Accounts is { } accounts) await accounts.LookAsync(ct).ConfigureAwait(false);
         if (IsAgentShort is not { } ask || IsLimitSet || Now - _accountsLookedAt < AccountsLookedAtEvery || MaxRunning <= DefaultMaxRunning) return;
         _accountsLookedAt = Now;
         var isShort = new HashSet<string>(StringComparer.Ordinal);

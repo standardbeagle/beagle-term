@@ -60,10 +60,10 @@ public sealed class BacklogReadyServiceTests : IDisposable
         },
     };
 
-    private string Add(BacklogService s, string project = "a", string priority = BacklogPriority.Normal)
+    private string Add(BacklogService s, string project = "a", string priority = BacklogPriority.Normal, string agent = BacklogAgents.Claude)
     {
         _time.Advance(TimeSpan.FromMilliseconds(1));
-        return s.Add(new BacklogService.AddRequest(project, project, BacklogAgents.Claude, "do it", null, null, priority, null, null, null)).Item!.Id;
+        return s.Add(new BacklogService.AddRequest(project, project, agent, "do it", null, null, priority, null, null, null)).Item!.Id;
     }
 
     private WorkPlan Plan(params string[] touches) => new() { Summary = "change it", Touches = touches, CheckedCommit = Commit('a'), CheckedAt = _time.GetUtcNow().UtcDateTime, Revision = 0, WrittenBy = "agent", WrittenAt = _time.GetUtcNow().UtcDateTime };
@@ -198,6 +198,39 @@ public sealed class BacklogReadyServiceTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(2));
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(5, _started.Count);
+    }
+
+    /// <summary>
+    /// With every Claude account used up nothing of claude's starts, not even by the user's word, whatever the limit; agy's work goes on.
+    /// The threads of a chat wait with the same reason, and all go on once an account has room.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(null)]
+    public async Task Without_an_account_for_agents_claude_waits_and_says_why_while_agy_works(int? limit)
+    {
+        var why = "\"why\":\"alice: 86% used\"";
+        var s = NewService(maxRunning: limit);
+        s.Capacity = new NoRoomAtFirst { HasRoom = true };
+        s.Accounts = new(new(_ => "/x/ai-usage", (_, _) => Task.FromResult<BeagleTerm.SessionServer.Capabilities.HostToolOutput?>(
+            new($$"""{"accounts":[{"id":"a"}],{{why}}}""", 0))), _time);
+        var (claude, agy) = (Add(s), Add(s, agent: BacklogAgents.Agy));
+        Give(s, claude, Plan("src/a"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Contains("alice: 86% used", s.CapacityNow().Text);
+        Assert.Contains("alice: 86% used", s.TryTake("thread"));
+
+        s.StartNext(claude, 1, byUser: true);
+        Give(s, agy, Plan("src/b"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([agy], _started);
+
+        why = "\"pick\":\"a\",\"launch\":\"\"";
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([agy, claude], _started);
+        Assert.Null(s.TryTake("thread"));
     }
 
     private sealed class NoRoomAtFirst : IBacklogCapacity

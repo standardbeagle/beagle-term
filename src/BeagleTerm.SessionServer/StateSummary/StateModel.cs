@@ -62,6 +62,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     public string Model { get; }
     internal string[] Leading { get; }
+    internal bool HasKey => _apiKey() is not null;
 
     /// <summary>
     /// The model to use on this host, or null — with the reason — when there is none: the summarizer is off.
@@ -125,8 +126,8 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
 
-    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used.</summary>
-    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false)
+    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used. <paramref name="account"/> is the config folder it runs in, null the daemon's own.</summary>
+    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false, string? account = null)
     {
         var key = _apiKey();
         var dir = folder ?? Directory.CreateTempSubdirectory("beagle-state-summary-").FullName;
@@ -147,6 +148,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
             psi.Environment.Remove(v);
         if (key is not null) psi.Environment[ApiKeySecret] = key;
+        if (account is not null) ClaudeConversationAccount.Apply(psi.Environment!, account);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(_timeout);

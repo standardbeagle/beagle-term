@@ -67,6 +67,33 @@ public sealed partial class ClaudeChatQueueIntegrationTests
         await UntilAsync(() => RestStates(client, pid).Contains("resting"), "the rest to be announced");
     }
 
+    /// <summary>A thread is an agent: it starts on the account picked for agents, and its chat, which is the person's, does not.</summary>
+    [SkippableFact]
+    public async Task AThreadStartsOnTheAccountPickedForAgents_AndWakesOnTheSameOne()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            var picked = Path.Combine(_bin, "accounts", "ai");
+            server.ProcessHandlerForTests.AgentAccounts = new(new(_ => "/x/ai-usage", (_, _) => Task.FromResult<BeagleTerm.SessionServer.Capabilities.HostToolOutput?>(
+                new(JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = picked }), 0))));
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = await StartThreadAsync(client, claude);
+            string? AccountOf(string pid) => server.ProcessHandlerForTests.TryGetLiveProcess(pid, out var p)
+                ? p.LaunchEnv?.GetValueOrDefault(ClaudeConversationAccount.Variable) : "gone";
+            Assert.Equal((picked, null), (AccountOf(thread.Id), AccountOf(thread.Chat)));
+
+            picked = Path.Combine(_bin, "accounts", "other");
+            await RestAsync(server, client, thread.Id);
+            await QueueAsync(client, thread.Id, "add", "go on");
+            await UntilAsync(() => RestStates(client, thread.Id).Contains("started"), "the thread to start again");
+            Assert.EndsWith("ai", AccountOf(thread.Id));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     private static bool Exited(DaemonWireClient client, string pid) => client.Notifications()
         .Any(e => Method(e) == "process.exited" && Params(e).GetProperty("processId").GetString() == pid);
 
