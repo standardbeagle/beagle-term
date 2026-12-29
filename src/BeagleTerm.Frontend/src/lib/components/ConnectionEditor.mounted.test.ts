@@ -262,6 +262,19 @@ describe('ConnectionEditor save', () => {
     expect(store.createProfile).toHaveBeenCalledTimes(1);
   });
 
+  it('a Mosh profile has the fields of the SSH sign-in it starts with', async () => {
+    store.profiles = [{ id: 'p-m', name: 'Build box', transportKind: 'mosh', hostname: 'build.example.test', port: 22, authMethod: 'agent', sortOrder: 0 }];
+    store.updateProfile.mockReturnValue(new Promise(() => {}));
+    await open();
+
+    expect(host!.querySelector('[data-testid="mosh-about"]')?.textContent).toContain('UDP');
+    await type('ce-hostname', 'other.example.test');
+    button(/^Save$/)!.click();
+    await settle();
+    expect(store.updateProfile).toHaveBeenCalledWith('p-m',
+      expect.objectContaining({ transportKind: 'mosh', hostname: 'other.example.test', port: 22, authMethod: 'agent' }), expect.anything());
+  });
+
   it('closing the editor under a pending save shows nothing and abandons it', async () => {
     let signal: AbortSignal | undefined;
     store.createProfile.mockImplementation((_p: unknown, opts: { signal: AbortSignal }) => {
@@ -310,7 +323,7 @@ describe('ConnectionEditor checks', () => {
     button(/\+ Add/)!.click();
     await settle();
     const options = [...host!.querySelectorAll<HTMLOptionElement>('#ce-kind option')].map((o) => o.value);
-    expect(options).toEqual(['ssh', 'wsl', 'psremote']);
+    expect(options).toEqual(['ssh', 'mosh', 'wsl', 'psremote']);
   });
 
   it('an existing Docker profile says why it cannot connect', async () => {

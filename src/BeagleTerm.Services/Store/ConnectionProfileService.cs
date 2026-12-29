@@ -44,7 +44,7 @@ public sealed class ReadOnlyProfileException : InvalidOperationException
 public sealed class ConnectionProfileService
 {
     private static readonly HashSet<string> ValidTransportKinds =
-        new(StringComparer.OrdinalIgnoreCase) { "ssh", "wsl", "docker", "local", BeagleTerm.Pty.Transport.PsRemoteTransportConfig.Scheme };
+        new(StringComparer.OrdinalIgnoreCase) { "ssh", "wsl", "docker", "local", BeagleTerm.Pty.Transport.MoshTransportConfig.Scheme, BeagleTerm.Pty.Transport.PsRemoteTransportConfig.Scheme };
 
     private static readonly HashSet<string> ValidAuthMethods =
         new(StringComparer.OrdinalIgnoreCase) { "agent", "keyfile", "password" };
@@ -379,6 +379,7 @@ public sealed class ConnectionProfileService
         switch (profile.TransportKind.ToLowerInvariant())
         {
             case "ssh":
+            case BeagleTerm.Pty.Transport.MoshTransportConfig.Scheme:
                 if (string.IsNullOrWhiteSpace(profile.Hostname))
                     throw new ArgumentException("Hostname is required for SSH profiles");
                 if (profile.Port < 1 || profile.Port > 65535)

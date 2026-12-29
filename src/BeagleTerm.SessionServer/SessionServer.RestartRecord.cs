@@ -259,7 +259,7 @@ public sealed partial class SessionServer
 
     /// <summary>Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.</summary>
     private bool IsOnAnotherComputer(ManagedProcess p) =>
-        ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote);
+        BeagleTerm.Sessions.ConnectionKinds.IsOnAnotherComputer(ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind);
 
     private RestartEntry? RestartEntryOf(ManagedProcess p)
     {

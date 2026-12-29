@@ -1,0 +1,137 @@
+// A terminal on a host with a stock mosh-server (SessionServer/Mosh/MoshPtyConnection, Core/Mosh): what the network, the program
+// and the user can do to it, in any order, and what the terminal then says.
+//
+// Mosh has no connection that could break. A host that is not heard is silent, and nobody can tell a network that is away from a
+// computer that is gone. So silence ends nothing (`silence-is-not-an-end`): the terminal says since when, keeps what is typed, and
+// goes on by itself when the host is heard again, from whatever address (`typing-arrives`). Only three things end it: the program
+// there, the user, and a first answer that never comes, which is UDP that does not get through (`never-answered`).
+//
+// A terminal closed while the host is away leaves its program running there: the host can't be told. mosh-server ends it after 30
+// days without a word (MoshServerLaunch.Script).
+//
+// The variant `silence-ends` is what an ordinary connection does: it takes a silence for the end.
+model "mosh-connection"
+fixture "mosh-terminal"
+
+actor "window" role="window"
+
+machine "Terminal" {
+    state "Starting" initial=#true observe="(the server is started; nothing has come from it)" description="BeagleTerm waits for the first answer over UDP."
+    state "Up" observe="link: up" description="The host is heard."
+    state "Silent" observe="link: silent, with the time it was last heard" description="The host has not been heard for ten seconds. The terminal stays, and says since when."
+    state "Ended" terminal=#true observe="(the terminal has ended)" description="The terminal is over."
+    state "NoAnswer" terminal=#true observe="(no terminal; the connect failed, with the offer to use SSH)" description="UDP does not get through. The user is offered SSH."
+    instance "t"
+
+    action "answer" environment=#true description="the first answer of the host arrives" {
+        move from="Starting" to="Up"
+        roles "window"
+        requires "n is Through" bound=#true
+    }
+    action "giveUp" environment=#true description="no answer came in time" {
+        move from="Starting" to="NoAnswer"
+        roles "window"
+        requires "n is Away" bound=#true
+    }
+    action "fallSilent" environment=#true description="ten seconds pass without a word" {
+        move from="Up" to="Silent"
+        roles "window"
+        requires "n is Away" bound=#true
+    }
+}
+
+machine "Network" {
+    state "Through" initial=#true terminal=#true observe="(datagrams arrive)" description="The network carries UDP to the host."
+    state "Away" terminal=#true observe="(no datagram arrives, either way)" description="No network, a sleeping computer, or a firewall."
+    instance "n"
+
+    action "lose" environment=#true description="the network goes away" {
+        move from="Through" to="Away"
+        roles "window"
+        requires "t in (Starting, Up)" bound=#true
+    }
+    action "comeBack" environment=#true description="the network comes back, with the program still running" {
+        move from="Away" to="Through"
+        roles "window"
+        requires "(t in (Starting, Up, Silent) and p is Running)" bound=#true
+        effect instance="t" from="Silent" to="Up"
+        effect instance="y" from="Waiting" to="Arrived"
+    }
+    action "comeBackToAnEnd" environment=#true description="the network comes back, and the program has ended meanwhile" {
+        move from="Away" to="Through"
+        roles "window"
+        requires "(t in (Up, Silent) and p is Gone)" bound=#true
+        effect instance="t" from="Up" to="Ended"
+        effect instance="t" from="Silent" to="Ended"
+    }
+}
+
+machine "Program" {
+    state "Running" initial=#true terminal=#true observe="(the program runs on the host)" description="The program on the host runs."
+    state "Gone" terminal=#true observe="(the program there has ended)" description="The program on the host has ended."
+    instance "p"
+
+    action "exit" environment=#true description="the program ends, and the host can say so" {
+        move from="Running" to="Gone"
+        roles "window"
+        requires "(t is Up and n is Through)" bound=#true
+        effect instance="t" from="Up" to="Ended"
+    }
+    action "exitUnheard" environment=#true description="the program ends while the network is away" {
+        move from="Running" to="Gone"
+        roles "window"
+        requires "(t in (Up, Silent) and n is Away)" bound=#true
+    }
+}
+
+machine "User" {
+    state "Here" initial=#true terminal=#true observe="(the user has not closed it)" description="The user has the terminal open."
+    state "Left" terminal=#true observe="(the user closed it)" description="The user closed the terminal."
+    instance "u"
+
+    action "close" environment=#true description="the user closes the terminal, and the host ends the program" {
+        move from="Here" to="Left"
+        roles "window"
+        requires "(t is Up and n is Through)" bound=#true
+        effect instance="t" from="Up" to="Ended"
+        effect instance="p" from="Running" to="Gone"
+    }
+    action "closeUnheard" environment=#true description="the user closes the terminal while the network is away" {
+        move from="Here" to="Left"
+        roles "window"
+        requires "(t in (Up, Silent) and n is Away)" bound=#true
+        effect instance="t" from="Up" to="Ended"
+        effect instance="t" from="Silent" to="Ended"
+    }
+}
+
+machine "Typing" {
+    state "Nothing" initial=#true terminal=#true observe="(nothing was typed)" description="Nothing has been typed."
+    state "Waiting" terminal=#true observe="(typed, and not at the host)" description="What was typed is kept until the host is heard."
+    state "Arrived" terminal=#true observe="(the program has it, once)" description="The program has what was typed, once."
+    instance "y"
+
+    action "type" environment=#true description="the user types, and it arrives" {
+        move from="Nothing" to="Arrived"
+        roles "window"
+        requires "(t is Up and n is Through)" bound=#true
+    }
+    action "typeUnheard" environment=#true description="the user types while the network is away" {
+        move from="Nothing" to="Waiting"
+        roles "window"
+        requires "(t in (Up, Silent) and n is Away)" bound=#true
+    }
+}
+
+invariant "silence-is-not-an-end" "t is Ended => (p is Gone or u is Left)"
+invariant "typing-arrives" "(t is Up and n is Through) => not (y is Waiting)"
+invariant "never-answered" "t is NoAnswer => (n is Away and y is Nothing)"
+
+variant "silence-ends" expect="silence-is-not-an-end" description="a silence is taken for the end, as on an ordinary connection" {
+    add "Terminal" {
+        action "takenForDead" environment=#true description="the silence is taken for the end" {
+            move from="Silent" to="Ended"
+            roles "window"
+        }
+    }
+}

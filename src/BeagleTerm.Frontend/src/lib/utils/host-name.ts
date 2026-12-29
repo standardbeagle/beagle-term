@@ -163,9 +163,9 @@ export function hostTitleOf(hostKey: string | null | undefined, label?: string |
   return `${shown}${also} · ${key}`;
 }
 
-/** `user@host:port` → its parts; null for any other key (local, a WSL distro, psremote:…). */
+/** `user@host:port` → its parts; null for any other key (local, a WSL distro, psremote:…, mosh:…). */
 export function parseSshKey(key: string): { user: string; host: string; port: string } | null {
-  if (key.includes('://') || /^psremote:/i.test(key)) return null;
+  if (key.includes('://') || /^(psremote|mosh):/i.test(key)) return null;
   const m = key.match(/^([^@]*)@(.+?)(?::(\d+))?$/);
   if (!m) return null;
   return { user: m[1], host: m[2], port: m[3] ?? '' };

@@ -26,6 +26,14 @@ describe('remote links', () => {
     expect(remoteLinks.of('p1')).toBeUndefined();
   });
 
+  it('says calmly when a Mosh host was last heard from, however long ago', () => {
+    say('process:activity', link({ via: 'mosh', link: 'silent', silentSince: '2026-01-05T03:00:00Z' }));
+    const text = remoteLinkText(remoteLinks.of('p1')!, NOW)!;
+    expect(text).toMatch(/^srv01 was last heard from at /);
+    expect(text).toContain('goes on by itself');
+    expect(text).not.toContain('lost');
+  });
+
   it('says why a terminal was lost, also after its end', () => {
     say('process:activity', link({ link: 'silent' }));
     say('process:exited', link({ link: 'lost', reason: 'The session there has ended.', missing: 2048 }));

@@ -4,6 +4,9 @@ paths:
   - "src/BeagleTerm/Pty/Transport/BridgeManagerSet.cs"
   - "src/BeagleTerm/Pty/Transport/*TransportConfig*.cs"
   - "src/BeagleTerm/Pty/Transport/Ssh*.cs"
+  - "src/BeagleTerm/Pty/Transport/Mosh/**"
+  - "src/BeagleTerm.Core/Mosh/**"
+  - "src/BeagleTerm.SessionServer/Mosh/**"
   - "src/BeagleTerm.Core/Pty/Transport/TransportConfig*.cs"
   - "src/BeagleTerm/App/TransportResolver.cs"
   - "src/BeagleTerm/App/EventBridge.cs"
@@ -45,6 +48,13 @@ needed them, and each set of copies had drifted:
   page reconnects the tab on its own host and sends the command again), as spawn, input and resize
   already were — an SSH tab whose manager had been retired ran `cd /tmp; Get-Location` on this
   computer and printed `C:\tmp` under the host's badge (`command-host` model).
+
+- *Mosh* — `mosh://` is an `SshEndpointConfig` served by the LOCAL daemon (`ServedByLocalDaemon`), since it has no session server
+  of its own. The daemon owns the UDP side and the terminal (`SessionServer/Mosh`); only the window can sign in. So the daemon answers
+  a connect or a spawn that needs a new mosh-server with `JsonRpcProtocol.MoshStartRequired`, the window starts one
+  (`MoshStarter`) and sends the request again with the `mosh` parameter. That parameter holds the session's key: it goes into that
+  one request, never into a log, a record or a reply. The protocol code is clean-room; never read Mosh's GPL source for it.
+  → docs/features/mosh.md
 
 - *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
   `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by

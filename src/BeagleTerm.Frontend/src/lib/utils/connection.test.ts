@@ -22,6 +22,10 @@ describe('connectionKindFromString', () => {
     expect(connectionKindFromString('workspace')).toBe('ssh');
   });
 
+  it('returns mosh for mosh kind', () => {
+    expect(connectionKindFromString('mosh')).toBe('mosh');
+  });
+
   it('returns local for unknown kind', () => {
     expect(connectionKindFromString('unknown-kind')).toBe('local');
   });

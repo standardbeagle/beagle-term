@@ -1,3 +1,5 @@
+using BeagleTerm.Pty.Transport;
+
 namespace BeagleTerm.App;
 
 /// <summary>
@@ -10,7 +12,7 @@ public static class LaunchUrl
     // A scheme the page can open as a session. Anything else is refused rather than passed on: the
     // page would turn an unknown scheme into an error tab, and a launch argument is not the place
     // to learn that.
-    private static readonly string[] Schemes = { "wsl", "ssh", "workspace" };
+    private static readonly string[] Schemes = { "wsl", "ssh", "workspace", MoshTransportConfig.Scheme };
 
     /// <summary>The host URI to open, or null when the argument is absent or not an openable host.</summary>
     public static string? ValidOpenUri(string? value)

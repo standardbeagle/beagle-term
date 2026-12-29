@@ -12,7 +12,7 @@ public sealed record HostInputResolution
     /// <summary>Why the text cannot be connected to, in words for the person typing; null when it can.</summary>
     public string? Error { get; init; }
 
-    /// <summary><c>workspace</c>, <c>wsl</c> or <c>psremote</c>; null with an <see cref="Error"/>.</summary>
+    /// <summary><c>workspace</c>, <c>mosh</c>, <c>wsl</c> or <c>psremote</c>; null with an <see cref="Error"/>.</summary>
     public string? Kind { get; init; }
 
     /// <summary>The URI the connect is made with.</summary>
@@ -91,6 +91,14 @@ public static partial class HostInputResolver
             }
         }
 
+        // Mosh signs in over SSH, so its address is read as SSH's is.
+        const string mosh = MoshTransportConfig.Scheme + "://";
+        if (text.StartsWith(mosh, StringComparison.OrdinalIgnoreCase))
+        {
+            var ssh = Resolve("workspace://" + text[mosh.Length..], sshHosts, localUser);
+            return ssh.Uri is null ? ssh : ssh with { Kind = MoshTransportConfig.Scheme, Uri = mosh + ssh.Uri["workspace://".Length..] };
+        }
+
         string target;
         int? flagPort = null;
         if (text.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
@@ -98,7 +106,7 @@ public static partial class HostInputResolver
         else if (text.StartsWith("workspace://", StringComparison.OrdinalIgnoreCase))
             target = text[12..].TrimEnd('/');
         else if (text.Contains("://", StringComparison.Ordinal))
-            return new HostInputResolution { Error = "Only ssh://, workspace://, wsl:// and psremote:// addresses can be opened here" };
+            return new HostInputResolution { Error = "Only ssh://, workspace://, mosh://, wsl:// and psremote:// addresses can be opened here" };
         else if (!TryReadSshCommand(text, out target, out flagPort, out var commandError))
             return new HostInputResolution { Error = commandError };
 

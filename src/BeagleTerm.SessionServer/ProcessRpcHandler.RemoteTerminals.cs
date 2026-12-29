@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Mosh;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.SessionServer.RemoteTerminals;
 using BeagleTerm.Terminal;
@@ -7,7 +8,8 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// <c>process.spawn {remote: {mayCompile}}</c>: a terminal on the other computer of a PowerShell remoting session. Only a caller
+/// <c>process.spawn {remote: {mayCompile}}</c>: a terminal on the other computer of a PowerShell remoting
+/// session, or with <c>{mosh}</c> of a Mosh session. Only a caller
 /// that says so gets one, and only there: without it such a session refuses a terminal as before, and with it a session of this
 /// computer refuses.
 /// </summary>
@@ -35,7 +37,7 @@ internal sealed partial class ProcessRpcHandler
             await RefuseAsync("'remote' must be an object", "BadRequest");
             return;
         }
-        if (sm.Remote is not { } remote)
+        if (sm.HostLabelElsewhere is not { } hostLabel)
         {
             await RefuseAsync("This session is not connected to another computer", "NotRemote");
             return;
@@ -62,6 +64,14 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
 
+        using var mosh = MoshStart.Read(how.TryGetProperty(MoshStart.Param, out var given) ? given : null);
+        if (mosh is null && sm.NeedsMoshStart(command))
+        {
+            // Before the start is noted: nothing has begun, and the same request comes again.
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.MoshStartRequired, $"{hostLabel} needs a mosh-server started for this terminal", ct);
+            return;
+        }
+
         var processId = SessionManagerInstance.NewProcessId();
         if (start is not null)
         {
@@ -77,7 +87,10 @@ internal sealed partial class ProcessRpcHandler
         try
         {
             var mayCompile = how.TryGetProperty("mayCompile", out var yes) && yes.ValueKind == JsonValueKind.True;
-            var managed = await sm.StartRemoteTerminalAsync(command, args, folder, cols, rows, mayCompile, processId, OnProcessExited, ct);
+            var managed = sm.Mosh is not null
+                ? await sm.StartMoshTerminalAsync(command, args, mosh, cols, rows, processId, OnProcessExited, ct)
+                    ?? throw new RemoteTerminalRefusedException("Ended", $"The first terminal on {hostLabel} has ended already. Open another.")
+                : await sm.StartRemoteTerminalAsync(command, args, folder, cols, rows, mayCompile, processId, OnProcessExited, ct);
 
             // Before it can be found: whoever takes it from then on is its owner.
             _processOwners[managed.Id] = client.Id;
@@ -101,7 +114,7 @@ internal sealed partial class ProcessRpcHandler
                     command = managed.Model.Command,
                     args = managed.Model.Args,
                     cwd = folder,
-                    remote = new { host = remote.Config.HostLabel },
+                    remote = new { host = hostLabel },
                 }, ct))
                 managed.TellIfTaken(client);
             else NobodyHeard(client, managed);

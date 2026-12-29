@@ -1230,7 +1230,7 @@ function Initialize-Fixtures {
 # Returns the ports that gave no banner.
 function Get-FixturePortsUnreachableFromWindows {
     $missing = [System.Collections.Generic.List[int]]::new()
-    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230, 2231) {
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230, 2231, 2233) {
         $client = [System.Net.Sockets.TcpClient]::new()
         $ok = $false
         try {
@@ -1261,7 +1261,7 @@ function Confirm-FixturesReachableFromWindows {
 
 # Whether every fixture container is answering. Each SSH port, and the PTY container running.
 function Test-FixturesUp {
-    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230, 2231) {
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230, 2231, 2233) {
         & wsl.exe bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port' 2>/dev/null"
         if ($LASTEXITCODE -ne 0) { return $false }
     }

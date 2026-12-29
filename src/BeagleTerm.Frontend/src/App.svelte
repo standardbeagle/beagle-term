@@ -394,9 +394,9 @@
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
 
-    // Detect connection URIs (wsl://Distro, ssh://host, workspace://host, psremote://host)
+    // Detect connection URIs (wsl://Distro, ssh://host, workspace://host, mosh://host, psremote://host)
     // and route them through the connection handler instead of raw execution.
-    const uriMatch = command.match(/^(wsl|ssh|workspace|psremote):\/\/(.+)$/i);
+    const uriMatch = command.match(/^(wsl|ssh|workspace|mosh|psremote):\/\/(.+)$/i);
     if (uriMatch) {
       const kind = uriMatch[1].toLowerCase();
       const name = uriMatch[2];
@@ -820,7 +820,7 @@
           // That is the same silent degradation the ssh:// scheme is on record for, and the
           // failure it produces is the worst kind — commands run somewhere the user did not ask
           // for, with the address they typed still on screen.
-          const KNOWN_SCHEMES = ['local', 'wsl', 'ssh', 'workspace', 'docker'];
+          const KNOWN_SCHEMES = ['local', 'wsl', 'ssh', 'workspace', 'mosh', 'docker'];
           if (!KNOWN_SCHEMES.includes(scheme)) {
             notificationStore.showToast(
               'Could not open session',

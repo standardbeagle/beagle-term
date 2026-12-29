@@ -113,6 +113,15 @@ public class ConnectionProfileServiceTests : IDisposable
     }
 
     [Fact]
+    public void Create_AMoshProfile_FollowsTheRulesOfSsh()
+    {
+        var profile = MakeSshProfile("Test") with { TransportKind = "mosh" };
+        Assert.Throws<ArgumentException>(() => _service.Create(profile with { Hostname = null }));
+        Assert.Throws<ArgumentException>(() => _service.Create(profile with { Port = 0 }));
+        Assert.Equal("mosh", _service.Create(profile).TransportKind);
+    }
+
+    [Fact]
     public void Create_SshWithoutHostname_Throws()
     {
         var profile = MakeSshProfile("Test") with { Hostname = null };

@@ -11,7 +11,7 @@ export interface HostResolution {
   input?: string;
   /** Why the text cannot be connected to; absent when it can. */
   error?: string | null;
-  kind?: 'workspace' | 'wsl' | 'psremote' | null;
+  kind?: 'workspace' | 'wsl' | 'psremote' | 'mosh' | null;
   uri?: string | null;
   host?: string | null;
   user?: string | null;
@@ -30,9 +30,10 @@ export function isConnectable(r: HostResolution | null | undefined): r is HostRe
 /** One line saying what Enter will connect to: `beagle@10.0.0.7:2222`. */
 export function resolutionTarget(r: HostResolution): string {
   if (r.kind === 'wsl' || r.kind === 'psremote') return r.uri ?? '';
+  const scheme = r.kind === 'mosh' ? 'mosh://' : '';
   const host = r.host && r.host.includes(':') ? `[${r.host}]` : r.host ?? '';
   const port = r.port && r.port !== 22 ? `:${r.port}` : '';
-  return `${r.user ? `${r.user}@` : ''}${host}${port}`;
+  return `${scheme}${r.user ? `${r.user}@` : ''}${host}${port}`;
 }
 
 /** Where the answer came from, in words: the Host block it goes through, or that there is none. */
@@ -54,7 +55,7 @@ export function resolutionSource(r: HostResolution): string {
  * and on a new box that is often not the account that exists there (root, ubuntu, pi).
  */
 export function defaultUserNote(r: HostResolution): string | null {
-  if (r.kind !== 'workspace' || !r.userIsDefault || !r.user) return null;
+  if ((r.kind !== 'workspace' && r.kind !== 'mosh') || !r.userIsDefault || !r.user) return null;
   return `as ${r.user}, your user name here; type name@${r.alias ?? r.host ?? 'host'} to log in as someone else`;
 }
 

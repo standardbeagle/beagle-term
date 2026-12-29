@@ -437,6 +437,20 @@ describe('a pending connection that completes after it was cancelled', () => {
     expect(mockDisconnect.mock.calls.map((c) => (c[1] as { processId: string }).processId)).not.toContain(sibling.id);
   });
 
+  it('a Mosh tab is a terminal with the login shell from the start, and opens no console', async () => {
+    desktopStore.createAndConnectProcess('d1', 'mosh', 'mosh://dev@devbox', 'devbox');
+    const tab = () => desktopStore.desktops.find((d) => d.id === 'd1')!.processes[0];
+    expect(tab()).toMatchObject({ type: 'pty', command: '', args: [], sessionKey: tab().id, source: { kind: 'mosh', uri: 'mosh://dev@devbox' } });
+
+    resolveConnect({ sessionManagerId: 'sm-mosh' });
+    await settle();
+
+    expect(tab().sessionManagerId).toBe('sm-mosh');
+    expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab' || c[0] === 'createSession')).toBeUndefined();
+    const outputs = desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs);
+    expect(outputs.filter((o) => o.type === 'pty')).toHaveLength(1);
+  });
+
   it('still opens the tab when the stub survived', async () => {
     desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
 

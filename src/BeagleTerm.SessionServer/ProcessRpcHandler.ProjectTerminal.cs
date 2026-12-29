@@ -33,7 +33,7 @@ internal sealed partial class ProcessRpcHandler
     /// sorted first. Null when there is none, which is "no session yet", not a failed start.
     /// </summary>
     internal SessionManagerInstance? AnyLocalManager
-        => _sessionManagers.Values.Where(m => m.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote)
+        => _sessionManagers.Values.Where(m => !m.IsElsewhere)
             .OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
 
     private void RegisterProjectTerminalMethods() => Register("process.spawnInProject", RpcWork.NewWork, HandleSpawnInProject);

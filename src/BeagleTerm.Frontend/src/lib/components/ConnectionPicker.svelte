@@ -216,10 +216,11 @@
     ssh: 'SSH',
     wsl: 'WSL',
     docker: 'Docker',
+    mosh: 'Mosh',
     psremote: 'PowerShell Remoting'
   };
 
-  const kindOrder = ['ssh', 'wsl', 'psremote', 'docker'];
+  const kindOrder = ['ssh', 'mosh', 'wsl', 'psremote', 'docker'];
 
   let filteredByKind = $derived(() => {
     const byKind = sessionStore.profilesByKind;
