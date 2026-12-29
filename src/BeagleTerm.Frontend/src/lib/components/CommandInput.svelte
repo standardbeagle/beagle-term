@@ -148,7 +148,12 @@
     run: (line) => { void handleExecute(line); },
     onSearchChange: (view) => { searchView = view; },
   });
-  const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
+  /** What stands in the folder's place while the machine the line goes to has no shell: the bar keeps its line. */
+  const targetWithoutShell = $derived.by(() => {
+    if (!isCli || !effectiveMachine || effectiveMachine.home) return undefined;
+    const status = consoleStore.statusOf(effectiveMachine, cli);
+    return status === 'connecting' ? 'connecting… · will start in ~' : status === 'failed' ? 'not connected' : undefined;
+  });
   const promptSm = $derived(
     promptSmId
       ? sessionManagerStore.getSessionManager(promptSmId)
@@ -715,6 +720,8 @@
   let rootElement = $state<HTMLDivElement | undefined>(undefined);
   let wasExecuting = false;
   let inputFocused = $state(false);
+  /** The entry names the key that brings the keyboard to it. */
+  const focusHintShown = $derived(!busy && !inputFocused && !!hintCombo && desktopStore.isSessionReady && !linkNoteShown);
 
   // Past ten rows the textarea scrolls; the mirror behind it does not, so it has to be
   // scrolled by hand or the phantom suffix stops tracking the caret on long input.
@@ -1729,8 +1736,8 @@
   </button>
   {/if}
   <div class="place">
-  {#if targetConnecting}
-    <span class="prompt-cwd" data-testid="prompt-cwd">connecting… · will start in ~</span>
+  {#if targetWithoutShell}
+    <span class="prompt-cwd" data-testid="prompt-cwd">{targetWithoutShell}</span>
   {:else if desktopStore.isSessionReady || !desktopStore.connectionStatus}
     {#if shellDiffers}
       <span class="prompt-shell-wrap">
@@ -1768,7 +1775,7 @@
     </div>
   {/if}
   <div class="bar-entry">
-  {#if !targetConnecting && !desktopStore.isSessionReady && desktopStore.connectionStatus}
+  {#if !targetWithoutShell && !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
       <span class="connecting-spinner" aria-hidden="true"></span>
     </span>
@@ -1781,7 +1788,10 @@
       {#if stacked}{searchView.failed ? 'no match' : 'search'}{:else}{searchView.failed ? '(failed reverse-i-search)' : '(reverse-i-search)'}{/if}`<span class="rs-query" data-testid="reverse-search-query">{searchView.query}</span>':
     </span>
   {/if}
-  <div class="input-wrapper">
+  <div
+    class="input-wrapper"
+    title={focusHintShown ? `${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})` : undefined}
+  >
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
@@ -1824,21 +1834,12 @@
     ></textarea>
 
     <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
-    {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
-      <!-- For the mouse, and to name the keys: Tab goes to the input itself, and this goes once the input has the focus. -->
-      <button
-        type="button"
-        tabindex="-1"
-        data-no-tab
-        class="focus-hint"
-        class:beside-line={desktopStore.inputBuffer !== ''}
-        data-testid="focus-hint"
-        title={`${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})`}
-        onclick={() => inputElement?.focus()}
-      >
+    {#if focusHintShown}
+      <!-- Names the keys only. A click goes to the input beneath, which takes the focus; the wrapper has the tooltip. -->
+      <span class="focus-hint way-to-entry" class:beside-line={desktopStore.inputBuffer !== ''} data-testid="focus-hint">
         <kbd>{hintCombo}</kbd>
         <span class="focus-hint-label">{terminalHasKeyboard ? 'to leave the terminal' : 'to focus'}</span>
-      </button>
+      </span>
     {/if}
     {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
       <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type, or the focus leaves the
@@ -2394,6 +2395,9 @@
     bottom: 0;
     transform: none;
   }
+
+  /* Wide enough to lie over the middle of a short entry: every click there is the entry's. */
+  .way-to-entry { pointer-events: none; cursor: text; }
 
   .focus-hint:hover {
     opacity: 1;

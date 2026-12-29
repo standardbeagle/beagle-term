@@ -125,8 +125,11 @@ internal sealed class BacklogSources : IDisposable
 
     internal sealed record AddOutcome(BacklogSourceConfig? Source, string? Reason, string? Message);
 
+    internal const string OnlyUserEndsAsking = "Agents ask for permission here; only the user can change that, in the window";
+
     /// <summary>Adds a source for a project the caller has already resolved. Settings are checked here and by the adapter.</summary>
-    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, SourceStart start)
+    /// <param name="byUser">Another's asks for permission where one of the kind in the project does: a second one would be a way around it.</param>
+    public AddOutcome Add(string kind, string project, string projectName, IReadOnlyDictionary<string, string> settings, SourceStart start, bool byUser = true)
     {
         if (!_adapters.TryGetValue(kind, out var adapter))
             return new(null, "unknown-kind", $"No source adapter named {kind} (this host has: {string.Join(", ", _adapters.Keys.Order())})");
@@ -152,6 +155,7 @@ internal sealed class BacklogSources : IDisposable
             if (all.Count >= MaxSources) refused = new(null, "too-many", $"A host keeps at most {MaxSources} sources");
             else if (all.Any(s => s.Kind == kind && s.Project == project && SameSettings(s.Settings, clean)))
                 refused = new(null, "duplicate", "That project already has this source");
+            if (!byUser && all.Any(s => s.Kind == kind && s.Project == project && s.AsksPermissions)) start = start with { AsksPermissions = true };
             return refused is not null ? null : With(new BacklogSourceConfig
             {
                 Id = "src_" + Guid.NewGuid().ToString("N")[..10],
@@ -175,7 +179,7 @@ internal sealed class BacklogSources : IDisposable
 
     private static BacklogSourceConfig With(BacklogSourceConfig source, SourceStart start) => source with
     {
-        Agent = start.Agent, Model = start.Model, Effort = start.Effort, Rules = start.Rules ?? [], SkipPermissions = start.SkipPermissions,
+        Agent = start.Agent, Model = start.Model, Effort = start.Effort, Rules = start.Rules ?? [], AsksPermissions = start.AsksPermissions,
     };
 
     /// <summary>
@@ -183,17 +187,16 @@ internal sealed class BacklogSources : IDisposable
     /// it again, the only way before this, dropped them and their plans.
     /// </summary>
     /// <param name="change">Given what they start now, what they are to start.</param>
-    /// <param name="byUser">Only the user widens what runs without permission questions.</param>
+    /// <param name="byUser">Only the user ends that agy asks for permission.</param>
     public AddOutcome Update(string id, Func<SourceStart, SourceStart> change, bool byUser)
     {
         (string Reason, string Message)? wrong = null;
         var (outcome, source) = _service.ChangeSource(id, now =>
         {
-            var was = new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.SkipPermissions);
+            var was = new SourceStart(now.Agent, now.Model, now.Effort, now.Rules, now.AsksPermissions);
             var start = change(was);
             wrong = start.Problem();
-            if (wrong is null && !byUser && was.SkipPermissions && start.SkipPermissions && !start.StartsTheSameAgentsAs(was))
-                wrong = ("window-only", "The user lets agy run without permission questions here, so only they can change which tasks it gets, in the window; or have it ask again in the same change");
+            if (wrong is null && !byUser && was.AsksPermissions && !start.AsksPermissions) wrong = ("window-only", OnlyUserEndsAsking);
             return wrong is null ? With(now, start) : null;
         });
         if (wrong is { } why) return new(null, why.Reason, why.Message);
@@ -214,8 +217,10 @@ internal sealed class BacklogSources : IDisposable
     /// starting or running: that run's lease is kept and given back through the source, so wait for it (or pause the
     /// project) first. Ended items keep their badge and link.
     /// </summary>
-    public RemoveOutcome Remove(string id)
+    /// <param name="byUser">Only the user removes one whose agy asks for permission: added again, it would ask no more.</param>
+    public RemoveOutcome Remove(string id, bool byUser = true)
     {
+        if (!byUser && _service.Store.Source(id) is { AsksPermissions: true }) return new(false, "window-only", 0);
         var (outcome, _, items) = _service.RemoveSource(id, (source, all) =>
         {
             const string why = "its source was removed from the backlog";
@@ -359,7 +364,7 @@ internal sealed class BacklogSources : IDisposable
                 said.Prompt, said.Title, Cwd: null, said.Priority,
                 Estimate: null, Desktop: null,
                 new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id),
-                Model: model, Effort: effort, SkipPermissions: current.SkipPermissions && agent == BacklogAgents.Agy));
+                Model: model, Effort: effort));
             if (added == BacklogService.Outcome.Done) imported++;
             // The next pull brings the rest: they are still ready there.
             else if (added == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
