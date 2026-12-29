@@ -118,9 +118,9 @@ public sealed partial class LayoutService
             Load();
             var (d, i) = CliLocked(consoleId);
             var settings = EnsureSettings(d.Processes[i], homeHostKey, null);
-            if (settings.Open(hostKey) is { } open)
+            if (settings.Open(hostKey, homeHostKey) is { } open)
             {
-                var retargeted = target && settings.Target != hostKey ? settings with { Target = hostKey } : settings;
+                var retargeted = target && settings.Target != open.HostKey ? settings with { Target = open.HostKey } : settings;
                 if (!ReferenceEquals(retargeted, d.Processes[i].Console)) WriteCliLocked(d, i, retargeted);
                 return (d.Id, open, false, retargeted);
             }
@@ -169,7 +169,7 @@ public sealed partial class LayoutService
             var next = settings with
             {
                 Hosts = settings.Hosts.Select(h => h == open ? h with { Closed = true } : h).ToList(),
-                Target = settings.Target == hostKey ? home.HostKey : settings.Target,
+                Target = settings.Target == open.HostKey ? home.HostKey : settings.Target,
             };
             var before = CaptureLocked();
             var wasPending = _removedProcessIds.Contains(open.ProcessId);
@@ -188,7 +188,7 @@ public sealed partial class LayoutService
                 if (!wasPending && removed is not null) _removedProcessIds.Remove(removed.Id);
                 throw;
             }
-            var cancelled = _store.SettleWaitingConsoleCommands(consoleId, hostKey, ConsoleQueueStates.Cancelled,
+            var cancelled = _store.SettleWaitingConsoleCommands(consoleId, open.HostKey, ConsoleQueueStates.Cancelled,
                 "machine-closed", DateTime.UtcNow);
             return (d.Id, removed, cancelled, next);
         }
@@ -205,13 +205,14 @@ public sealed partial class LayoutService
             Load();
             var (d, i) = CliLocked(consoleId);
             var settings = EnsureSettings(d.Processes[i], homeHostKey, shell);
-            if (hostKey is not null && settings.Open(hostKey) is null)
+            var open = hostKey is null ? null : settings.Open(hostKey, homeHostKey);
+            if (hostKey is not null && open is null)
                 throw new ConsoleOpException("That machine is not in this CLI", "unknown-machine");
-            if (ifTarget is not null && settings.Target != ifTarget)
+            if (ifTarget is not null && settings.Target != (settings.Open(ifTarget, homeHostKey)?.HostKey ?? ifTarget))
                 throw new ConsoleOpException("The next command already runs on another machine", "target-moved");
             if (shell is not null && !ConsoleSettings.IsShell(shell))
                 throw new ConsoleOpException("Unknown shell", "unknown-shell");
-            var next = settings with { Target = hostKey ?? settings.Target, Shell = shell ?? settings.Shell };
+            var next = settings with { Target = open?.HostKey ?? settings.Target, Shell = shell ?? settings.Shell };
             if (next != d.Processes[i].Console) WriteCliLocked(d, i, next);
             return (d.Id, next);
         }
@@ -234,7 +235,7 @@ public sealed partial class LayoutService
                 throw new ConsoleOpException("That shell is not an extra shell", "not-extra-shell");
             var i = d.Processes.FindIndex(p => p.Id == cliId);
             var settings = EnsureSettings(d.Processes[i], homeHostKey, null);
-            if (settings.Open(hostKey) is not null)
+            if (settings.Open(hostKey, homeHostKey) is not null)
                 throw new ConsoleOpException("The CLI already has a shell on that machine", "machine-taken");
             if (settings.Hosts.Count >= ConsoleSettings.MaxHosts)
                 throw new ConsoleOpException("This CLI has too many machines", "too-many-machines");
@@ -268,14 +269,14 @@ public sealed partial class LayoutService
             var (d, i) = CliLocked(consoleId);
             var settings = EnsureSettings(d.Processes[i], homeHostKey, null);
             if (!ReferenceEquals(settings, d.Processes[i].Console)) WriteCliLocked(d, i, settings);
-            if (settings.Open(hostKey) is null)
+            if (settings.Open(hostKey, homeHostKey) is not { } open)
             {
                 // A retry of a request accepted before the machine closed still gets its row back.
                 if (_store.ReadConsoleQueue(consoleId).FirstOrDefault(e => e.RequestId == requestId) is { } earlier)
                     return (d.Id, earlier, false);
                 throw new ConsoleOpException("That machine is not in this CLI", "unknown-machine");
             }
-            var accepted = _store.AcceptConsoleCommand(consoleId, requestId, hostKey, command, place, DateTime.UtcNow)
+            var accepted = _store.AcceptConsoleCommand(consoleId, requestId, open.HostKey, command, place, DateTime.UtcNow)
                 ?? throw new ConsoleOpException("Unknown console", "unknown-console");
             return (d.Id, accepted.Entry, accepted.Created);
         }

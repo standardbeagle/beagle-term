@@ -331,7 +331,9 @@ reader, and it cannot be renamed. It is listed first on its desktop.
   desktop with a connected tab.
 - **Connecting, failed, cancelled** are the machine's states, shown where the console's machines are: the target
   button (turning arc, `⊘`) and the machine's row in the target dialog — `connecting… · will start in ~ · Cancel`,
-  `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). Cancel asks
+  `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). The console's own machine has Retry
+  whenever it is not connected. One machine is one entry, with or without the default port in its key.
+  Cancel asks
   the transport to stop (`workspace:cancel`) and settles the row at once, so its waiting commands fail and nothing runs
   later or elsewhere; a connect that lands after a Cancel is ended, not kept. A connect that fails on its own also
   raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). It also

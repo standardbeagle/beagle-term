@@ -35,13 +35,14 @@
   let error = $state<string | null>(null);
   const place = $derived(addable.find((p) => p.hostKey === form?.hostKey));
   const takes = $derived((form && backlogStore.host(form.hostKey)?.agents) ?? []);
-  const startsAgy = $derived(!!form && [form.start, ...form.start.rules].some((s) => s.agent === 'agy'));
+  const givesAgy = (s: BacklogSourceStart) => [s, ...s.rules].some((r) => r.agent === 'agy');
+  const startsAgy = $derived(!!form && givesAgy(form.start));
   const wanted = $derived(form?.changes ? [] : form?.kinds.find((k) => k.kind === form?.kind)?.settings ?? []);
 
   function open() {
     error = null;
     const [{ hostKey, kinds }] = addable;
-    form = { hostKey, kinds, kind: kinds[0].kind, settings: {}, start: { agent: 'claude', model: null, effort: null, rules: [], skipPermissions: false } };
+    form = { hostKey, kinds, kind: kinds[0].kind, settings: {}, start: { agent: 'claude', model: null, effort: null, rules: [], skipPermissions: true } };
   }
   function edit(s: BacklogSourceInfo & { hostKey: string }) {
     error = null;
@@ -68,7 +69,7 @@
     }
     const settings = Object.fromEntries(Object.entries(form.settings).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v !== ''));
     const missing = wanted.find((s) => s.required && !settings[s.name]);
-    const start = { ...$state.snapshot(form.start), rules: form.start.rules.map((r) => ({ ...r, tag: r.tag.trim() })), skipPermissions: startsAgy && form.start.skipPermissions };
+    const start = { ...$state.snapshot(form.start), rules: form.start.rules.map((r) => ({ ...r, tag: r.tag.trim() })) };
     error = missing ? `Fill in ${missing.name}.` : start.rules.some((r) => !r.tag) ? 'Fill in the tag of each rule, or remove it.' : null;
     if (error) return;
     busy = true;
@@ -88,7 +89,7 @@
     const waiting = plural(s.queued, 'waits', 'wait');
     return `${s.lastPullAt ? `Read ${ageText(Date.parse(s.lastPullAt), now)}, ${waiting} from it${s.skipped ? `, ${s.skipped} skipped` : ''}` : 'Not read yet'}. New ones run with ${runsWith(source)}`;
   }
-  const rulesOf = (s: BacklogSourceInfo) => [...s.rules.map((r) => `Tagged ${r.tag}: ${runsWith(r)}`), ...(s.skipPermissions ? ['Antigravity runs without permission questions, in a worktree of its own'] : [])].join('. ');
+  const rulesOf = (s: BacklogSourceInfo) => [...s.rules.map((r) => `Tagged ${r.tag}: ${runsWith(r)}`), ...(givesAgy(s) ? [s.skipPermissions ? 'Antigravity runs without permission questions, in a worktree of its own' : 'Antigravity asks for permission'] : [])].join('. ');
 </script>
 
 {#if sources.length > 0 || form || (addable.length > 0 && planAccess.mayManage)}
@@ -132,7 +133,7 @@
           <div><button type="button" class="plan-link" data-testid="source-rule-add" onclick={addRule}>Other agent for a tag</button></div>
           {#if startsAgy}
             <label class="check"><input type="checkbox" checked={form.start.skipPermissions} data-testid="source-skip" onchange={(e) => { if (form) form.start.skipPermissions = e.currentTarget.checked; }} /><span>Let Antigravity work without permission questions</span>
-              <small>It can then run any command as you, without asking. Only in a worktree of its own; where none can be made, it asks.</small></label>
+              <small>It can then run any command as you, also outside its worktree. Only in a worktree of its own; where none can be made, it asks.</small></label>
           {/if}
         {/if}
         <div><button type="submit" class="plan-btn primary" disabled={busy}>{form.changes ? (busy ? 'Saving' : 'Save') : busy ? 'Adding' : 'Import'}</button> <button type="button" class="plan-btn" onclick={() => { form = null; error = null; }}>Cancel</button></div>

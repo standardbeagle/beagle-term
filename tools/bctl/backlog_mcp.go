@@ -312,7 +312,7 @@ func backlogMCPTools() []mcpTool {
 				"model":           model,
 				"effort":          effort,
 				"rules":           rules,
-				"ask_permissions": flag("Take back the leave to run agy without permission questions. Only the user can give it, in the window."),
+				"ask_permissions": flag("Have agy ask for permission also in a worktree of its own. Only the user can end that, in the window."),
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				id, err := requireStr(a, "id")

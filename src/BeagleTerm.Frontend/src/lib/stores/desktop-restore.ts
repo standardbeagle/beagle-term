@@ -162,15 +162,15 @@ export function createReconnectTracker(now: () => number = Date.now) {
  * Not when its session was connected AFTER the link was lost: that connect already ran on the
  * recovered link, and re-running it races whatever the session is doing — the command typed
  * right after a connect completes into a session the rebind has just replaced, and shows no
- * output. And not when it has no session and no failed connect on record: its own connect is in
- * flight and owns it. Both were unreachable while the page keyed processes by a URI that did not
+ * output. And not while a first connect is out (`connecting`): that one owns the process. With no
+ * session and none out, nothing else would ever connect it. Both were unreachable while the page keyed processes by a URI that did not
  * match the backend's connection key, which is why a rebind "never" collided with a connect.
  */
 export function needsRebindAfterRecovery(
-  proc: { hasSession: boolean; hasFailedConnect: boolean; sessionConnectedAt?: number },
+  proc: { hasSession: boolean; hasFailedConnect: boolean; connecting: boolean; sessionConnectedAt?: number },
   lossAt: number | undefined
 ): boolean {
-  if (!proc.hasSession) return proc.hasFailedConnect;
+  if (!proc.hasSession) return proc.hasFailedConnect || !proc.connecting;
   if (lossAt === undefined || proc.sessionConnectedAt === undefined) return true;
   return proc.sessionConnectedAt < lossAt;
 }
@@ -1353,6 +1353,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (connectionKey !== null && !needsRebindAfterRecovery({
           hasSession: !!p.sessionManagerId,
           hasFailedConnect: !!restoreStatus.connectFailure(p.id),
+          // A terminal is checked against its own daemon process, not connected here.
+          connecting: p.type !== 'powershell' || connectsOut.has(p.id),
           sessionConnectedAt: p.sessionManagerId
             ? sessionManagerStore.getSessionManager(p.sessionManagerId)?.connectedAt
             : undefined
@@ -1376,7 +1378,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     }
     // A console's other machines have a session each and no tab. Once connected, onShellSettled below reads what ran there.
     const since = (sessionManagerId: string) => !needsRebindAfterRecovery({
-      hasSession: true, hasFailedConnect: false, sessionConnectedAt: sessionManagerStore.getSessionManager(sessionManagerId)?.connectedAt
+      hasSession: true, hasFailedConnect: false, connecting: false, sessionConnectedAt: sessionManagerStore.getSessionManager(sessionManagerId)?.connectedAt
     }, lossAt);
     for (const shell of consoleStore.shellsToReconnect(connectionKey, since)) {
       onHost(shell.hostKey, () => consoleStore.reconnect(shell.processId));

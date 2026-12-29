@@ -49,8 +49,27 @@ public sealed record ConsoleSettings(IReadOnlyList<ConsoleHost> Hosts, string? T
         catch (JsonException) { return null; }
     }
 
-    /// <summary>The open machine with this key, or null.</summary>
-    public ConsoleHost? Open(string hostKey) => Hosts.FirstOrDefault(h => !h.Closed && h.HostKey == hostKey);
+    /// <summary>
+    /// The open machine with this key, with or without the default port, or null. <paramref name="homeHostKey"/> is the
+    /// key the window knows the home machine by now: once connected it has the port an ssh config gave it.
+    /// </summary>
+    public ConsoleHost? Open(string hostKey, string? homeHostKey = null) =>
+        Hosts.FirstOrDefault(h => !h.Closed && h.HostKey == hostKey)
+        ?? Hosts.FirstOrDefault(h => !h.Closed && IsSameMachine(h.HostKey, hostKey))
+        ?? (homeHostKey is not null && IsSameMachine(homeHostKey, hostKey)
+            ? Hosts.FirstOrDefault(h => !h.Closed && h.ProcessId is null) : null);
+
+    /// <summary>
+    /// Whether two connection keys name one machine: a process that has not connected is keyed by its URI, which
+    /// leaves the default port out (<c>u@h</c>), and by <c>u@h:22</c> once it has.
+    /// </summary>
+    public static bool IsSameMachine(string a, string b) => WithPort(a) == WithPort(b);
+
+    private static string WithPort(string key)
+    {
+        var host = key[(key.LastIndexOf('@') + 1)..];
+        return host.Length == key.Length || host.Length == 0 || host.Contains(':') ? key : key + ":22";
+    }
 }
 
 /// <summary>States of an accepted command (<c>console_queue.state</c>). <c>queued</c> is never one: it qualifies waiting.</summary>

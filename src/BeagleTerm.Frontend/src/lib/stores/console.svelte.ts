@@ -15,6 +15,8 @@ import { LINK_DOWN_CODE } from './late-delivery';
 import { sessionManagerStore } from './session-manager.svelte';
 import { processConnectionKey, connectionStore, LOCAL_CONNECTION_KEY, type HostSetup } from './connection.svelte';
 import { notificationStore } from './notifications.svelte';
+import { restoreStatus } from './restore-status.svelte';
+import { isSameMachine } from '../utils/connection';
 import { hostLabelOf } from '../utils/host-name';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectionKind } from '../types/session-models';
@@ -34,6 +36,8 @@ export type ShellStatus = 'ready' | 'connecting' | 'failed';
 interface MachineShell {
   processId: string;
   hostKey: string;
+  /** The key its session was made under, when that is not its row's id (a folded shell that was attached). */
+  sessionKey?: string;
   kind: ConnectionKind;
   uri: string;
   label: string;
@@ -172,7 +176,7 @@ function createConsoleStore() {
     const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
     shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, setup: undefined, cancelled: false, attempt });
     const uri = shell.kind === 'local' ? null : shell.uri;
-    const opened = sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId,
+    const opened = sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.sessionKey ?? shell.processId,
       ...connectOptions(shell.profileId, byUser));
     return opened
       .then((result) => {
@@ -217,6 +221,13 @@ function createConsoleStore() {
       const shell = h.processId ? shells.get(h.processId) : undefined;
       return shell?.kind === other.kind && shell.uri === other.uri && shell.profileId === other.profileId;
     })?.hostKey;
+  }
+
+  /** A machine shell this window has no row for, connected by its machine's key. */
+  function shellByKey(processId: string, hostKey: string): MachineShell {
+    const kind: ConnectionKind = hostKey === LOCAL_CONNECTION_KEY ? 'local' : hostKey.includes('@') ? 'ssh' : 'wsl';
+    const uri = kind === 'local' ? '' : `${kind === 'ssh' ? 'workspace' : 'wsl'}://${hostKey}`;
+    return { processId, hostKey, kind, uri, label: hostLabelOf(hostKey), status: 'failed' };
   }
 
   const readyListeners = new Set<(processId: string) => void>();
@@ -279,12 +290,18 @@ function createConsoleStore() {
     /** A machine shell's state, for the button and the dialog. The home machine is the CLI's own process. */
     statusOf(machine: ConsoleMachine | undefined, cli: DesktopProcess | undefined): ShellStatus {
       if (!machine) return 'connecting';
-      if (machine.home || !machine.processId) return cli?.sessionManagerId ? 'ready' : cli?.connectionStatus?.startsWith('Failed') ? 'failed' : 'connecting';
-      return shells.get(machine.processId)?.status ?? 'connecting';
+      if (machine.home || !machine.processId) {
+        return cli?.sessionManagerId ? 'ready' : cli && restoreStatus.connectFailure(cli.id) ? 'failed' : 'connecting';
+      }
+      // No shell of it here (another window added it): nothing is connecting it, so it asks for Retry.
+      return shells.get(machine.processId)?.status ?? 'failed';
     },
 
-    errorOf(machine: ConsoleMachine | undefined): string | undefined {
-      return machine?.processId ? shells.get(machine.processId)?.error : undefined;
+    errorOf(machine: ConsoleMachine | undefined, cli?: DesktopProcess): string | undefined {
+      if (machine?.home) return cli && restoreStatus.connectFailure(cli.id)?.message;
+      if (!machine?.processId) return undefined;
+      const shell = shells.get(machine.processId);
+      return shell ? shell.error : 'Not connected in this window.';
     },
 
     /** What the machine's host needs first, when that is why its last connect ended. */
@@ -317,14 +334,15 @@ function createConsoleStore() {
      */
     cancelledOn(hostKey: string): void {
       for (const shell of [...shells.values()]) {
-        if (shell.hostKey === hostKey && shell.status === 'connecting') markCancelled(shell);
+        if (isSameMachine(shell.hostKey, hostKey) && shell.status === 'connecting') markCancelled(shell);
       }
     },
 
     /** Connects a failed or cancelled machine shell again, under the same row (and so the same runspace key). */
     retry(machine: ConsoleMachine | undefined): boolean {
-      const shell = machine?.processId ? shells.get(machine.processId) : undefined;
-      if (!shell || shell.status !== 'failed') return false;
+      if (!machine?.processId) return false;
+      const shell = shells.get(machine.processId) ?? shellByKey(machine.processId, machine.hostKey);
+      if (shell.status !== 'failed') return false;
       void connect(shell, true);
       return true;
     },
@@ -467,11 +485,14 @@ function createConsoleStore() {
     /** Whether the CLI already has a shell on `shell`'s machine (Fold is then refused, with the reason). */
     holdsMachineOf(cli: DesktopProcess, shell: DesktopProcess): boolean {
       const key = processConnectionKey(shell);
-      return this.machinesOf(cli).some((m) => m.hostKey === key);
+      return this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
     },
 
     /** Restores the machine shells a desktop's rows named (they are never tabs). */
-    restoreShells(rows: { id: string; sourceKind?: string | null; sourceUri?: string | null; name?: string }[]): void {
+    restoreShells(rows: {
+      id: string; sourceKind?: string | null; sourceUri?: string | null; name?: string;
+      sessionKey?: string | null; connectionProfileId?: string | null;
+    }[]): void {
       for (const row of rows) {
         if (shells.has(row.id)) continue;
         let hostKey: string | undefined;
@@ -479,7 +500,9 @@ function createConsoleStore() {
         const kind = (row.sourceKind ?? 'local') as ConnectionKind;
         void connect({
           processId: row.id, hostKey: hostKey ?? LOCAL_CONNECTION_KEY, kind,
-          uri: row.sourceUri ?? '', label: row.name ?? 'shell', status: 'connecting'
+          uri: row.sourceUri ?? '', label: row.name ?? 'shell', status: 'connecting',
+          ...(row.sessionKey ? { sessionKey: row.sessionKey } : {}),
+          ...(row.connectionProfileId ? { profileId: row.connectionProfileId } : {})
         });
       }
     },
@@ -493,7 +516,7 @@ function createConsoleStore() {
       return [...shells.values()].filter((s) => {
         if (s.cancelled) return false;
         if (connectionKey === null) return true;
-        if (s.hostKey !== connectionKey || s.status === 'connecting') return false;
+        if (!isSameMachine(s.hostKey, connectionKey) || s.status === 'connecting') return false;
         return s.status === 'failed' || !s.sessionManagerId || !connectedSince(s.sessionManagerId);
       }).map(({ processId, hostKey }) => ({ processId, hostKey }));
     },
