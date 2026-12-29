@@ -167,8 +167,15 @@ test('Add work takes files that are chosen, dropped and pasted, and the agent ge
       return now.processId ? 'started' : `${now.state}: ${now.waitingText ?? now.reason ?? ''}`;
     };
     await expect.poll(start, { timeout: 60_000 }).toBe('started');
-    await page.getByTestId('work-detail').getByRole('button', { name: 'Terminal' }).click({ timeout: 30_000 });
-    await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('Got file: - /');
+    // A new terminal is given 10 s to be recorded before the window can place it: until then the button says it is on no desktop.
+    const terminal = page.getByTestId('work-detail').getByRole('button', { name: 'Terminal' });
+    await expect(async () => {
+      if (await terminal.isVisible()) await terminal.click({ timeout: 2_000 });
+      await expect.poll(() => readXtermContent(page), { timeout: 3_000 }).toContain('Got file: - /');
+    }).toPass({ timeout: 60_000 });
+    // Long paths wrap.
+    const told = (await readXtermContent(page)).replace(/\n/g, '');
+    for (const f of item.files) expect(told).toContain(`Got file: - ${f.path}`);
   } finally {
     await request(page, 'backlog:resume').catch(() => {});
     if (id) await request(page, 'backlog:remove', { id }).catch(() => {});
