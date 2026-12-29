@@ -42,7 +42,7 @@ public sealed class PlanNamedFilesTests : IDisposable
     public void What_is_no_path_outside_the_project_is_not_looked_for()
     {
         var project = Path.Combine(_home.Path, "app");
-        var named = Read($"See https://example.com/docs/x.md, docs/y.md, /claude, ~/a/.../BRIEF.md and {Path.Combine(project, "README.md")}", project);
+        var named = Read($"See https://example.com/docs/x.md, docs/y.md, /claude, ~/a/.../BRIEF.md, //host/s/x.md, /\\host\\s\\x.md and {Path.Combine(project, "README.md")}", project);
         Assert.Equal("", Told(named));
     }
 
@@ -54,6 +54,26 @@ public sealed class PlanNamedFilesTests : IDisposable
         Assert.Equal(["~/gone.md"], named.MissingFirst);
         Assert.Contains("~/gone.md", PlanNamedFiles.Problem(named.MissingFirst));
         Assert.Contains("~/out/report.html", Told(named));
+    }
+
+    [Theory]
+    [InlineData("Read first: ~/a.md, ~/b.md, then write the report to ~/out.md", 2)]
+    [InlineData("Read first: ~/a.md. The report goes to ~/out.md", 1)]
+    [InlineData("Read this first: **~/a.md** and ~/then/write.md", 2)]
+    public void What_the_same_line_says_to_write_is_not_to_be_read_first(string prompt, int first) =>
+        Assert.Equal(first, Read(prompt).MissingFirst.Count);
+
+    [Theory]
+    [InlineData("**~/a.md**")]
+    [InlineData("|~/a.md|")]
+    [InlineData("_~/a.md_")]
+    [InlineData("~/a.md#goals")]
+    [InlineData("~/a.md:10-20")]
+    [InlineData("~/a.md:12:3.")]
+    public void A_path_is_found_however_the_text_marks_it(string prompt)
+    {
+        Write("a.md", "it");
+        Assert.Equal("~/a.md", Assert.Single(Read(prompt).Files).Path);
     }
 
     [Fact]

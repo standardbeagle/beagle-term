@@ -166,6 +166,13 @@ public sealed class BacklogReadyRpcTests : IDisposable
             Assert.Equal("question", await Send(id, its));
             Assert.Null(await Send(id, null));
 
+            // What a source brought is a program's; of an older build's item nobody knows whose it is.
+            id = await Asked(null);
+            _service.Store.Put(_service.Store.Get(id)! with { AddedBy = null });
+            Assert.Equal("question", await Send(id, null));
+            _service.Store.Put(_service.Store.Get(id)! with { Source = new BacklogSource("worktrack", "t", null, "src_1") });
+            Assert.Null(await Send(id, null));
+
             // The user's own item, and a question somebody sent on purpose.
             id = await Asked(null, window: true);
             Assert.Equal("question", await Send(id, its));

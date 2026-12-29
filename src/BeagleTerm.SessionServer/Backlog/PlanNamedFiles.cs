@@ -26,15 +26,20 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
     private static readonly HashSet<string> Documents = new(StringComparer.OrdinalIgnoreCase)
         { ".md", ".markdown", ".txt", ".rst", ".adoc", ".html", ".diff", ".patch" };
 
-    // From the start of a word, so neither a URL nor a relative path; "//" would be another computer on Windows.
-    [GeneratedRegex(@"(?<![^\s""'`(\[<{,;:=])(?:~[/\\]|/(?!/)|[A-Za-z]:[\\/])[^\s""'`<>()\[\]{},;|]+")]
+    // From the start of a word, so neither a URL nor a relative path; two slashes of either kind would be another computer on Windows.
+    [GeneratedRegex(@"(?<![^\s""'`(\[<{,;:=*_|])(?:~[/\\]|/(?![/\\])|[A-Za-z]:[\\/])[^\s""'`<>()\[\]{},;|]+")]
     private static partial Regex NamedPath();
 
     [GeneratedRegex(@"\bread(?:\s+\w+){0,2}\s+first\b", RegexOptions.IgnoreCase)]
     private static partial Regex ReadFirst();
 
-    [GeneratedRegex(@"(?::\d+){1,2}$")]
-    private static partial Regex LineNumber();
+    // What is to be read ends with the sentence, or where the line goes on to what is to be done.
+    [GeneratedRegex(@"[.;!?](?=\s|$)|(?<=\s)(?:then|write|save|put)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ReadingEnds();
+
+    /// <summary>The place in a file: <c>:12</c>, <c>:12:3</c>, <c>:10-20</c> or <c>#heading</c>.</summary>
+    [GeneratedRegex(@"(?:(?::\d+(?:-\d+)?){1,2}|(?<=\.\w+)#.*)$")]
+    private static partial Regex PlaceInFile();
 
     /// <param name="project">The project's own folder: the planner reads its copy of that.</param>
     public static PlanNamedFiles Read(string prompt, string home, string? project)
@@ -95,8 +100,9 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
         foreach (var line in prompt.Split('\n'))
         {
             var first = ReadFirst().Match(line);
+            var ends = !first.Success ? 0 : ReadingEnds().Match(line, first.Index + first.Length) is { Success: true } end ? end.Index : line.Length;
             foreach (Match m in NamedPath().Matches(line))
-                yield return (LineNumber().Replace(m.Value.TrimEnd('.', ':', '!', '?', '*'), ""), first.Success && m.Index > first.Index);
+                yield return (PlaceInFile().Replace(m.Value.TrimEnd('.', ':', '!', '?', '*', '_'), ""), first.Success && m.Index > first.Index && m.Index < ends);
         }
     }
 
@@ -104,6 +110,8 @@ internal sealed partial record PlanNamedFiles(IReadOnlyList<PlanNamedFiles.Given
     {
         // "..." stands for a part somebody left out, so it is no path.
         if (named.Length > MaxPathChars || named.Any(char.IsControl) || named.Split('/', '\\').Contains("...")) return null;
+        // On Windows only a drive's: other forms of a whole path reach devices and other computers.
+        if (OperatingSystem.IsWindows() && named[0] != '~' && named[1] != ':') return null;
         var path = named[0] == '~' ? Path.Combine(home, named[2..].TrimStart('/', '\\')) : named;
         return Path.IsPathFullyQualified(path) ? Path.GetFullPath(path) : null;
     }

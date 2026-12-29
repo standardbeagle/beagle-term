@@ -166,7 +166,7 @@ with the task, to either planner.
   from a tracker, and must not bring a key file to a model. A link is followed only to another document. Secrets the daemon holds are taken out;
   one it doesn't know, written in a document, is not noticed.
 - At most 12 files, 48,000 characters of each and 120,000 in all. The planner is told what was cut or left out, and why.
-- A file on a line that says "read first" must be there. When it is not, the plan fails with the path as its reason, before a planner is asked, so it costs no try
+- A file named after "read first", in the same sentence, must be there. When it is not, the plan fails with the path as its reason, before a planner is asked, so it costs no try
   and is looked at again five minutes later. Of any other missing file the planner is told; it names those it can't plan without (`missingFiles`), which fails
   the plan in the same way and counts as a try.
 - A missing file is never a question for the user.
@@ -183,7 +183,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   not for a later one with the same words. A plan asks 20 questions at most.
 - What the planner asked, whoever added the item may settle with a plan of their own, as long as the user has answered none of it (`BacklogItem.MayReplaceQuestion`):
   the terminal that added it, or for an item of a source or of a program outside a terminal, such a program. A question in a plan that was sent stays the user's,
-  and so does any question on an item they added in the window.
+  and so does any question on an item they added in the window, or on one of an older build, which did not record who added it.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
 - "Plan now" is outside every limit.
 - "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
