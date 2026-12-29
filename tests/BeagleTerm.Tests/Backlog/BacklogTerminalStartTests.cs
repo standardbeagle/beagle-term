@@ -45,7 +45,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
         _processes.SpawnBacklogOverride = (_, args, _, _, _) => { given = args; throw new IOException("enough"); };
         var item = _item with
         {
-            Agent = "agy", Model = "gemini-helium-high", SkipPermissions = true, PermissionsSkipped = own, WorktreeState = "active",
+            Agent = "agy", Model = "gemini-helium-high", PermissionsSkipped = own, WorktreeState = "active",
             Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", _dir.Path),
         };
         await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
@@ -53,6 +53,29 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal(own, given.Contains("--dangerously-skip-permissions"));
         Assert.Equal(own, given.Contains("--settings"));
         Assert.Equal(["-i", "do it"], given[^2..]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Claude_trusts_its_own_worktree_before_it_starts_and_no_other_folder(bool own)
+    {
+        var account = Directory.CreateDirectory(Path.Combine(_dir.Path, "account")).FullName;
+        var (config, checkout) = (Path.Combine(account, ".claude.json"), Path.Combine(_dir.Path, "checkout"));
+        File.WriteAllText(config, "{}");
+        string? atStart = null;
+        _processes.SpawnBacklogOverride = (_, _, _, _, _) => { atStart = File.ReadAllText(config); throw new IOException("enough"); };
+        _processes.AgentAccounts = Accounts(System.Text.Json.JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = account }));
+        var item = _item with { WorktreeState = "active", Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", checkout) };
+
+        await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
+
+        if (!own) Assert.Equal("{}", atStart);
+        else
+        {
+            var trusted = Assert.Single(System.Text.Json.JsonDocument.Parse(atStart!).RootElement.GetProperty("projects").EnumerateObject());
+            Assert.Equal((_dir.Path.Replace('\\', '/'), true), (trusted.Name, trusted.Value.GetProperty("hasTrustDialogAccepted").GetBoolean()));
+        }
     }
 
     private static ClaudeAgentAccounts Accounts(string json, int exitCode = 0) =>

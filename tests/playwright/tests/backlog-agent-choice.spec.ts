@@ -73,7 +73,7 @@ test('an item and a tracker\'s tags choose the model an agent starts on', async 
     await page.keyboard.press('Escape');
     await openProject(page, key);
 
-    // Everything on Claude, but what is tagged neon on that model, and not asked for permissions.
+    // Everything on Claude, but what is tagged neon on that model; Antigravity asks nothing unless it is told to.
     await frame.getByTestId('work-source-add').click();
     const source = frame.getByTestId('work-source-form');
     await source.locator('input[type="text"]').first().fill(`e2e-${run}`);
@@ -81,7 +81,7 @@ test('an item and a tracker\'s tags choose the model an agent starts on', async 
     await source.getByTestId('source-rule-add').click();
     await source.getByTestId('source-rule').locator('input').fill('neon');
     await source.getByTestId('rule-model').selectOption('gemini-4-neon-high');
-    await source.getByTestId('source-skip').check();
+    await expect(source.getByTestId('source-skip')).toBeChecked();
     await source.locator('button[type="submit"]').click();
     await expect(source).toHaveCount(0);
     const kept = async () => (await request(page, 'backlog:listSources')).sources.find((s: any) => s.settings.workspace === `e2e-${run}`);

@@ -76,6 +76,15 @@ export function connectionKeyFromUri(uri?: string): string | undefined {
   return match[2] || undefined;
 }
 
+/**
+ * Whether two connection keys name one machine. A process that has not connected is keyed by its URI, which leaves the
+ * default port out (`u@h`), and by `u@h:22` once it has. The daemon's rule (`ConsoleSettings.IsSameMachine`).
+ */
+export function isSameMachine(a: string, b: string): boolean {
+  const withPort = (key: string) => (/@[^:@]+$/.test(key) ? `${key}:22` : key);
+  return withPort(a) === withPort(b);
+}
+
 const HOST_ROUTE = 'host:';
 
 /** The route id of a host itself (stores/host-links.svelte.ts), linked or not. */

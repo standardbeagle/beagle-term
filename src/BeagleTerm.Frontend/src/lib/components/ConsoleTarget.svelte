@@ -7,6 +7,7 @@
    * It replaces the old PS / bash toggle and takes no more width than it did.
    */
   import { onDestroy, tick } from 'svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { consoleStore, type OtherMachine } from '$lib/stores/console.svelte';
   import { addMachineTo } from '$lib/stores/console-add';
@@ -322,7 +323,7 @@
           {#each shownMine as m (m.hostKey)}
             {@const st = consoleStore.statusOf(m, cli)}
             {@const cancelled = st === 'failed' && consoleStore.wasCancelled(m)}
-            {@const failure = st === 'failed' ? consoleStore.errorOf(m) : undefined}
+            {@const failure = st === 'failed' ? consoleStore.errorOf(m, cli) : undefined}
             <div class="row" role="row" class:pending={!pendingOther && pendingHost === m.hostKey}
               data-testid="console-machine-row" data-status={st} data-label={m.label}>
               <button
@@ -337,10 +338,15 @@
                 {#if st === 'failed'}<span class="off">⊘</span>{/if}
                 <span class="label" title={m.label}>{m.label}</span>
                 <span class="state">
-                  {#if st === 'connecting'}connecting… · will start in ~{:else if cancelled}cancelled{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
+                  {#if st === 'connecting'}connecting…{m.home ? '' : ' · will start in ~'}{:else if cancelled}cancelled{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
                 </span>
               </button>
-              {#if !m.home && st === 'connecting'}
+              {#if m.home && cli && st !== 'ready'}
+                <span class="cell actions" role="gridcell" data-action>
+                  <button type="button" data-action data-testid="console-machine-retry"
+                    onclick={() => void desktopStore.rebindProcess(cli.id, true)}>Retry</button>
+                </span>
+              {:else if !m.home && st === 'connecting'}
                 <span class="cell actions" role="gridcell" data-action>
                   <button type="button" data-action data-testid="console-machine-cancel"
                     title={`Stop connecting to ${m.label}. Its waiting commands fail; nothing runs elsewhere.`}
@@ -430,8 +436,9 @@
   }
   .target-button.no-once .of-once,
   .target-button.no-shell .of-shell,
-  /* The bar's folder line says "connecting…" there; the ring would cut the machine's name. */
-  .target-button.no-shell .arc { display: none; }
+  /* The bar's folder line says "connecting…" or "not connected" there; the mark would cut the machine's name. */
+  .target-button.no-shell .arc,
+  .target-button.no-shell .off { display: none; }
   /* The narrowest bar holds the longest name and the arrow, with nothing to spare. */
   .target-button.no-shell {
     gap: calc(2 * var(--px));
