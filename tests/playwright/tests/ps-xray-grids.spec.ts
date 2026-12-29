@@ -24,10 +24,9 @@ test('a pipeline shows each stage with what it passed on', async ({ localPage: p
   const strip = block.getByTestId('pipeline-xray');
   await expect(strip).toBeVisible({ timeout: 15_000 });
   const stages = strip.getByTestId('xray-stage');
-  await expect(stages).toHaveCount(2);
-  await expect(stages.nth(0)).toContainText('10');
-  await expect(stages.nth(1)).toContainText('3');
-  await stages.nth(1).click();
+  // `1..10` puts objects into the pipeline too, so it is a stage of its own (PipelineXrayPlan.IsTappable).
+  await expect(stages).toHaveText([/^\s*1\.\.10\s*10\s*$/, /^\s*ForEach-Object .*\}\s*10\s*$/, /^\s*Where-Object N -gt 7\s*3\s*$/]);
+  await stages.nth(2).click();
   await expect(block.getByTestId('xray-detail')).toBeVisible();
 });
 
