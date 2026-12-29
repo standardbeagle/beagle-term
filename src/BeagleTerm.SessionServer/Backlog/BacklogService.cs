@@ -2014,7 +2014,7 @@ internal sealed partial class BacklogService : IDisposable
     /// record each time, so a daemon that takes over knows it too, and it ends with the record. Under <c>_gate</c>.
     /// </summary>
     private BacklogSlot? SlotFor(BacklogItem item) =>
-        _store.SlotOf(item) is { } slot
+        KnownSlot(item) is { } slot
             ? item.IsFreed && slot.Kind == BacklogSlotKind.Unsure ? slot with { Free = true } : slot
             : null;
 
@@ -2022,8 +2022,17 @@ internal sealed partial class BacklogService : IDisposable
     private bool HoldsSlot(BacklogItem i) =>
         i.IsActive && !(i.State == BacklogStates.Running && SlotFor(i) is { Free: true });
 
+    /// <summary>
+    /// Running items whose terminal is not here: it may still be handed over, or be taken over late after a crash. Nothing is known of their
+    /// agents until then, so they hold their slots; what was kept of their rest is left as it is, for the look that finds the terminal.
+    /// </summary>
+    private readonly HashSet<string> _away = new(StringComparer.Ordinal);
+
+    /// <summary>The slot of an agent known to rest; null: it works, or nothing is known of it. Under <c>_gate</c>.</summary>
+    private BacklogSlot? KnownSlot(BacklogItem item) => _away.Contains(item.Id) ? null : _store.RestOf(item)?.Slot;
+
     private bool IsFinishedWaiting(BacklogItem i) =>
-        i.State == BacklogStates.Running && _store.SlotOf(i) is { Finished: true };
+        i.State == BacklogStates.Running && KnownSlot(i) is { Finished: true };
 
     /// <summary>Reads every running item's agent, and the chats' threads, and moves the slots on.</summary>
     private void RefreshSlots()
@@ -2077,13 +2086,21 @@ internal sealed partial class BacklogService : IDisposable
         {
             var now = Now;
             var resting = new List<RestingAgent>();
+            _away.Clear();
             foreach (var gone in _saidBefore.Keys.Where(id => !read.ContainsKey(id)).ToList()) _saidBefore.Remove(gone);
             foreach (var gone in _asked.Keys.Where(id => !read.ContainsKey(id)).ToList()) _asked.Remove(gone);
             foreach (var (id, (seen, facts)) in read)
             {
-                var was = _store.SlotOf(seen);
+                var kept = _store.RestOf(seen);
+                if (kept is not null && facts is null && !IsLive(seen.ProcessId!))
+                {
+                    _away.Add(id);
+                    resting.Add(kept);
+                    continue;
+                }
+                var was = kept?.Slot;
                 var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
-                if (slot is not null) resting.Add(new RestingAgent(id, seen.ProcessId!, slot));
+                if (slot is not null) resting.Add(new RestingAgent(id, seen.ProcessId!, seen.DaemonInstanceId, slot));
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
                     if (freed.LandingSaid is not null) _saidBefore[id] = freed;

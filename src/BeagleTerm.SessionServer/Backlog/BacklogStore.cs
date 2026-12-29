@@ -168,12 +168,16 @@ internal sealed class BacklogStore
         }
     }
 
-    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, Dictionary<string, RestingAgent> Slots, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db) =>
-        (ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id),
-         ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
-         ReadRows<RestingAgent>(db, "SELECT slot_json FROM slots", s => s is { ProcessId.Length: > 0, Slot: not null } ? s.ItemId : ""),
-         ReadRuns(db),
-         ReadPause(db));
+    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, Dictionary<string, RestingAgent> Slots, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db)
+    {
+        var items = ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id);
+        return (items,
+            ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
+            ReadRows<RestingAgent>(db, "SELECT slot_json FROM slots", s =>
+                s is { ItemId: { } id, Slot: not null } && items.TryGetValue(id, out var item) && item.ProcessId == s.ProcessId && item.DaemonInstanceId == s.Daemon ? id : ""),
+            ReadRuns(db),
+            ReadPause(db));
+    }
 
     /// <summary>The newest <see cref="MaxRuns"/>, oldest first, as they are added.</summary>
     private static List<BacklogRun> ReadRuns(SqliteConnection db)
@@ -591,9 +595,9 @@ internal sealed class BacklogStore
     }
 
     /// <summary>The slot of the agent that runs the item now, as last seen by this daemon or the one before it; null: it works, or is not known.</summary>
-    public BacklogSlot? SlotOf(BacklogItem item)
+    public RestingAgent? RestOf(BacklogItem item)
     {
-        lock (_lock) return _slots.TryGetValue(item.Id, out var rest) && rest.ProcessId == item.ProcessId ? rest.Slot : null;
+        lock (_lock) return _slots.TryGetValue(item.Id, out var rest) && rest.ProcessId == item.ProcessId ? rest : null;
     }
 
     /// <summary>What a look at the agents saw: every one that rests. Only what differs is written, so a look that saw nothing new writes nothing.</summary>

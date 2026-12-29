@@ -71,7 +71,7 @@ public sealed class BacklogRestartSlotTests
                 State = BacklogStates.Running, ProcessId = id, DaemonInstanceId = Daemon.InstanceId, StartedAt = rested,
             })]);
             backlog.Store.SetSlots([Rest(waits, asks: false), Rest(asks, asks: true)]);
-            RestingAgent Rest(string id, bool asks) => new("bl_" + id, id, new BacklogSlot(BacklogSlotKind.Waiting, "it waits", rested, rested, Finished: false, Asks: asks));
+            RestingAgent Rest(string id, bool asks) => new("bl_" + id, id, Daemon.InstanceId, new BacklogSlot(BacklogSlotKind.Waiting, "it waits", rested, rested, Finished: false, Asks: asks));
             await UntilAsync(() => Counted(donor, agents) == works, () => "before the restart: " + Counted(donor, agents));
 
             successor = Daemon.CreateSuccessorForTests(donor);

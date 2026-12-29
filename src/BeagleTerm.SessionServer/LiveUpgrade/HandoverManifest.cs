@@ -265,10 +265,20 @@ internal sealed record HandedShellResume
 /// </summary>
 internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWaitWatch.Seen? Waits)
 {
-    /// <summary>Only since when it is quiet: every look moves the rest, and a look alone is no reason to write a crash note.</summary>
-    internal HandedRest WithoutLooks() => new(Quiet(Host), new(Quiet(Waits?.Beside), null, null, null));
+    /// <summary>
+    /// How old the looks in a crash note may get. The next daemon allows no more CPU for a long gap than for two minutes
+    /// (<see cref="Backlog.HostUse.LongestGap"/>), and an agent that waits uses that much in about an hour.
+    /// </summary>
+    internal static readonly TimeSpan NoteAge = TimeSpan.FromMinutes(10);
 
-    private static Backlog.HostUse.Look? Quiet(Backlog.HostUse.Look? look) => look is null ? null : new(TimeSpan.Zero, default, look.QuietSince);
+    /// <summary>What of this is a reason to write a crash note: since when it is quiet, and a look in another <see cref="NoteAge"/> than the noted one's.</summary>
+    internal HandedRest ForNoteFacts()
+    {
+        var looks = new[] { Host?.At, Waits?.Beside?.At }.Concat(Waits?.Uses?.Values.Select(u => (DateTime?)u.At) ?? []);
+        var last = looks.Max() ?? default;
+        return new(new(TimeSpan.Zero, new DateTime(last.Ticks - last.Ticks % NoteAge.Ticks, DateTimeKind.Utc), Host?.QuietSince),
+            new(new(TimeSpan.Zero, default, Waits?.Beside?.QuietSince), null, null, null));
+    }
 }
 
 /// <summary>

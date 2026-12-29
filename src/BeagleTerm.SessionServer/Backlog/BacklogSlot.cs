@@ -160,6 +160,7 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
 
 /// <summary>
 /// The slot of a running item whose agent rests, as <see cref="BacklogStore"/> keeps it across a restart and a live upgrade. It is
-/// about the agent in <paramref name="ProcessId"/> only: an item started again begins without one.
+/// about the agent in <paramref name="ProcessId"/> only: an item started again begins without one. <paramref name="Daemon"/> is the
+/// item's when this was seen: an older build that ran since took the item over and did not look after its slot, so the two differ then.
 /// </summary>
-internal sealed record RestingAgent(string ItemId, string ProcessId, BacklogSlot Slot);
+internal sealed record RestingAgent(string ItemId, string ProcessId, string? Daemon, BacklogSlot Slot);

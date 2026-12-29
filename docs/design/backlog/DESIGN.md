@@ -386,7 +386,8 @@ says that its turn is over`.
 - A restart changes no slot. `backlog.db` (`slots`) keeps each agent's rest: what it is, since when, and whether its slot is free.
   The next daemon counts from there at once, and a grace under way goes on. What the agent's processes had used of the host goes with its
   terminal (`HandedRest`), as do the account and who started what, so one that worked meanwhile is seen to have. An agent whose state
-  the next daemon can't establish holds its slot.
+  the next daemon can't establish holds its slot, and so does one whose terminal is taken over late, until then. What is kept is dropped
+  when an older build ran since: the row names the daemon that had the item.
 - The fleet's `agents` booking (§4) follows the same rule, for every agent terminal and not only the backlog's:
   [fleet-allocation](../../features/fleet-allocation.md), "A resting agent books nothing".
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of

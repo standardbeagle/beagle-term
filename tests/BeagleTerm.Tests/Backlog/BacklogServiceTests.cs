@@ -339,6 +339,46 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(2, fourth.RunningCount);
     }
 
+    /// <summary>After a crash a terminal that did not answer is taken over later: its agent holds a slot until then, and no longer.</summary>
+    [Fact]
+    public async Task A_terminal_taken_over_late_finds_its_slot_as_it_was()
+    {
+        var s = NewService(Db, maxRunning: 1);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.FactsOf = _ => Away();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogSlot.QuietGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(0, s.RunningCount);
+
+        _live.Clear();
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = pid => _live.Contains(pid) ? Away() : null;
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, 1), (next.Store.Get(item.Id)!.State, next.RunningCount));
+        _live.Add("p-" + item.Id);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(0, next.RunningCount);
+    }
+
+    /// <summary>A build from before the slots were kept took the terminals over: what is kept is of a rest it knew nothing of.</summary>
+    [Fact]
+    public async Task A_slot_kept_before_an_older_build_ran_says_nothing()
+    {
+        var s = NewService(Db, maxRunning: 1);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.FactsOf = _ => Away();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogSlot.QuietGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.SlotOf(s.Store.Get(item.Id)!) is { Free: true });
+
+        s.Store.Put(s.Store.Get(item.Id)! with { DaemonInstanceId = "older-build" });
+        Assert.Null(new BacklogStore(Db).RestOf(s.Store.Get(item.Id)!));
+    }
+
     [Fact]
     public async Task A_restart_within_the_grace_goes_on_counting_from_when_the_agent_came_to_rest()
     {
