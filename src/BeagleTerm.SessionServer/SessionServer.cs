@@ -1785,11 +1785,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
         var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);
+        var questions = new Backlog.BacklogPlanQuestions(service, _noticeHandler.Store);
+        _noticeHandler.AnswerItemRound = questions.Answer;
         _backlogHandler = new Backlog.BacklogRpcHandler(service, _projectHandler.Registry, sources)
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             NameOfTerminal = _processHandler.NameOf,
+            Questions = questions,
             Uploads = _capabilities.Paste,
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
             Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
@@ -1820,7 +1823,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
-        })], _backlogHandler.Service.AskingUser());
+        })]);
     }
 
     /// <summary>

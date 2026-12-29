@@ -48,7 +48,8 @@ internal sealed record RoundOption(string Id, string Label, string? Detail);
 /// One question of a round, as the spec defines it (docs/protocols/program-question.md, Questions). <see cref="Kind"/>
 /// is <c>choice</c>, <c>multi</c>, <c>text</c>, <c>confirm</c>, or one of the vendor kinds BeagleTerm lists
 /// (<c>beagleterm.scale</c>, <c>beagleterm.rank</c>). <see cref="DefaultChoices"/> / <see cref="DefaultText"/> are
-/// what the PROGRAM will use if the round expires — shown, never applied.
+/// what the PROGRAM will use if the round expires — shown, never applied. <see cref="Why"/> says in a line why it asks or recommends;
+/// only a plan's questions have it.
 /// </summary>
 internal sealed record RoundQuestion(
     string Id,
@@ -63,7 +64,8 @@ internal sealed record RoundQuestion(
     bool Required,
     IReadOnlyList<string>? DefaultChoices,
     string? DefaultText,
-    ScaleSpec? Scale = null);
+    ScaleSpec? Scale = null,
+    string? Why = null);
 
 /// <summary>A <c>beagleterm.scale</c> question's range: the answer's text is a number in it, on the step.</summary>
 internal sealed record ScaleSpec(double Min, double Max, double Step, string? MinLabel, string? MaxLabel);

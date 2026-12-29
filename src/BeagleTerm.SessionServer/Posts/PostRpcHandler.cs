@@ -103,6 +103,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<Post, JsonRpcRequest, IReadOnlyList<AnswerFile>, (Post? Recorded, string? Error, string? Reason)>? AnswerRound { get; set; }
 
+    /// <summary>The same for a round of BeagleTerm's own about a backlog item (<see cref="Backlog.BacklogPlanQuestions.Answer"/>), with the <c>answers</c> of the request.</summary>
+    internal Func<Post, JsonElement?, IReadOnlyList<AnswerFile>, (Post? Recorded, string? Error, string? Reason)>? AnswerItemRound { get; set; }
+
+    private (Post? Recorded, string? Error, string? Reason)? AnswerRoundOf(Post post, JsonRpcRequest request, IReadOnlyList<AnswerFile> files) =>
+        PostStore.IsOfItem(post) ? AnswerItemRound?.Invoke(post, request.GetParam("answers"), files) : AnswerRound?.Invoke(post, request, files);
+
     /// <summary>
     /// Both sides of a round's diff offer, read when the user opens it (<see cref="ProgramQuestion.ProgramQuestionService"/>):
     /// <c>post.roundDiff {id}</c>, the window's only.
@@ -806,7 +812,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null && actionId is not null && Store.Get(id) is { Surface: not null } fromSurface)
         {
             // A surface post's button is an answer to it, as surface.action would deliver it.
-            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: (p, attached) => AnswerRound?.Invoke(p, request, attached)), fromSurface, ct);
+            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: (p, attached) => AnswerRoundOf(p, request, attached)), fromSurface, ct);
             return;
         }
         // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).

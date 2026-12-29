@@ -34,8 +34,11 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: () => 'connected'
 }));
 
-const { openTerminalOf } = vi.hoisted(() => ({ openTerminalOf: vi.fn(async (_id: string): Promise<string | null> => null) }));
-vi.mock('$lib/stores/plan-open', async (orig) => ({ ...(await orig<typeof import('$lib/stores/plan-open')>()), openTerminalOf }));
+const { openTerminalOf, openPlanQuestion } = vi.hoisted(() => ({
+  openTerminalOf: vi.fn(async (_id: string): Promise<string | null> => null),
+  openPlanQuestion: vi.fn(async (_hostKey: string, _itemId: string): Promise<string | null> => null)
+}));
+vi.mock('$lib/stores/plan-open', async (orig) => ({ ...(await orig<typeof import('$lib/stores/plan-open')>()), openTerminalOf, openPlanQuestion }));
 
 import axe from 'axe-core';
 import { mount, unmount, tick, flushSync } from 'svelte';
@@ -132,6 +135,7 @@ async function choose(el: HTMLSelectElement, value: string) {
 beforeEach(() => {
   mockSend.mockReset();
   openTerminalOf.mockClear();
+  openPlanQuestion.mockClear();
   backlogStore.reset();
   projectRegistry.reset();
   host = document.body.appendChild(document.createElement('div'));
@@ -212,22 +216,25 @@ describe('the backlog on Next days', () => {
     expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(false);
   });
 
-  it('gives a plan\'s question a place for the answer, and sends it with the plan it belongs to', async () => {
-    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep the old form?'] } })]);
+  it('opens a plan\'s question where every question is answered, from the row and from the detail, and says why it cannot', async () => {
+    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep the old form?'] }, asks: true })]);
     await render();
     expect(words(row('e1'))).toContain('Question for you: Keep the old form?');
     await click(one('work-answer', row('e1')));
-    const form = one('work-answer-form')!;
-    const send = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(send.disabled).toBe(true);
-    await type(form.querySelector('textarea')!, ' Yes, for a release ');
-    await click(send);
-    expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
+    expect(openPlanQuestion.mock.calls).toEqual([['local', 'e1']]);
+    await click(titleOf('e1'));
+    const asked = one('work-question')!;
+    expect(words(asked)).toContain('Keep the old form?');
+    expect(asked.querySelector('textarea, input, form')).toBeNull();
+    openPlanQuestion.mockResolvedValueOnce('Its question has not come through.');
+    await click(asked.querySelector('button'));
+    expect(openPlanQuestion).toHaveBeenCalledTimes(2);
+    expect(words(one('work-detail'))).toContain('Its question has not come through.');
   });
 
   it('asks nothing more once its host has the answer and the new plan is still to come', async () => {
     await seed([entered('e1', 'question', 'You answered; it waits for a new plan', {
-      plan: { ...PLAN, questions: ['Keep it?'] }, asked: true, answered: true, waits: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
+      plan: { ...PLAN, questions: ['Keep it?'] }, asks: false, answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
     })]);
     await render();
     expect(one('work-answer', row('e1'))).toBeFalsy();
@@ -238,18 +245,21 @@ describe('the backlog on Next days', () => {
 
   it('says why no new plan came after an answer, and plans again without another one', async () => {
     const plan = { ...PLAN, questions: ['Keep it?'] };
-    await seed([entered('asks', 'question', 'x', { plan }), entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }] })]);
+    await seed([entered('asks', 'question', 'x', { plan, asks: true }),
+      entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', asks: false, answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }] })],
+    { plans: { onItsOwn: true, writer: true } });
     await render();
     const again = () => [...one('work-detail')!.querySelectorAll<HTMLButtonElement>('.acts button')].find((b) => words(b) === 'Plan again');
-    await click(one('work-answer', row('asks')));
+    await click(titleOf('asks'));
     expect(again()).toBeUndefined();
-    await click(one('work-answer', row('failed')));
-    expect(words(one('work-answer-form'))).toContain('The last try at a new plan gave none: The plan could not be written. Your answer is kept');
+    await click(titleOf('failed'));
+    expect(one('work-question')).toBeNull();
+    expect(words(one('work-detail'))).toContain('You answered. The last try at a new plan gave none: The plan could not be written');
     await click(again()!);
     expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'failed' });
   });
 
-  it('opens the item from "Needs you", on its project or on the page that lists it already', async () => {
+  it('opens the item of an older host\'s question from "Needs you", on its project or on the page that lists it already', async () => {
     await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep it?'] } })]);
     const ask = { ...waiting('question', 'Keep it?', { itemId: 'e1', project: 'app', key: APP }), projectKey: APP, hostKey: 'local', hostLabel: 'this PC' };
     planView.open('overview');
@@ -264,7 +274,7 @@ describe('the backlog on Next days', () => {
     await render();
     await click(here.querySelector('button'));
     expect([planView.page, planView.pieceId]).toEqual(['days', 'e1']);
-    expect(one('work-answer-form')).not.toBeNull();
+    expect(one('work-question')).not.toBeNull();
   });
 
   it('asks for a plan now, and lets an item that was put back go on', async () => {
@@ -440,23 +450,6 @@ describe('the backlog on Next days', () => {
     expect(said()).toEqual([expect.stringContaining('Second')]);
     await click(one('work-refused')!.querySelector('button'));
     expect(said()).toEqual([]);
-  });
-
-  it('keeps an answer that is being written when its host goes away, and drops it once it is sent', async () => {
-    const item = entered('half', 'question', 'A question', { plan: { ...PLAN, questions: ['Keep it?'] } });
-    await seed([item]);
-    await render();
-    await click(titleOf('half'));
-    const field = () => one('work-answer-form')!.querySelector('textarea')!;
-    await type(field(), 'Yes, bec');
-    await seed([]);
-    expect(one('work-detail')).toBeNull();
-    await seed([item]);
-    expect(field().value).toBe('Yes, bec');
-    await click(one('work-answer-form')!.querySelector('button'));
-    await answer('backlog:answerPlan', { item });
-    expect(field().value).toBe('');
-    expect(workActs.hasDrafts).toBe(false);
   });
 
   it('orders entered items from the detail, one act at a time, and says what was refused', async () => {

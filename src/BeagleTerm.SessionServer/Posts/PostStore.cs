@@ -102,8 +102,11 @@ internal sealed partial class PostStore
     /// can be resumed (the answer waits for it). What a post offers (<see cref="TakesAnswer"/>) and what an answer to it
     /// is told both ask here. A surface's answer is judged where it is delivered (<see cref="AnswerDelivery.Deliver"/>).
     /// </summary>
-    internal bool Hears(Post n) =>
+    internal bool Hears(Post n) => IsOfItem(n) ||
         n.From.ProcessId is { } pid && (n.Surface is not null || IsLive(pid) || (n.OfAgent && AwaitsResume(pid)));
+
+    /// <summary>BeagleTerm asks it for a backlog item: its answer goes to that, and only what becomes of the item takes it away.</summary>
+    internal static bool IsOfItem(Post n) => n.Round?.Bind == ProgramQuestion.PostRound.BindItem;
 
     /// <summary>Whether the window offers a reply box on a post: it asks in plain words, and somebody may hear the reply.</summary>
     internal bool IsReplyable(Post n) => PostAsks.IsReplyable(n) && MayHear(n);
@@ -578,7 +581,7 @@ internal sealed partial class PostStore
         Post stored;
         List<Post> evicted;
         bool full;
-        draft = draft with { Work = draft.From.ProcessId is { } poster ? WorkOf(poster) : null };
+        draft = draft with { Work = draft.From.ProcessId is { } poster ? WorkOf(poster) : draft.Work };
         lock (_lock)
         {
             var now = Now;
@@ -757,12 +760,21 @@ internal sealed partial class PostStore
     /// </summary>
     public IReadOnlyList<Post> Dismiss(IReadOnlyCollection<string>? ids, string? projectKey, Func<Post, bool>? allow = null, string reason = "dismissed")
     {
-        List<Post> removed = [], closed = [], left = [], kept = [];
+        List<Post> removed = [], closed = [], left = [], kept = [], putAway = [];
         lock (_lock)
         {
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
+                // Its item waits for the answer all the same, and shows it: this only takes it off the lists.
+                if (reason == "dismissed" && IsOfItem(n) && StillWaits(n))
+                {
+                    var away = n with { ReadAt = n.ReadAt ?? now, ClearedAt = n.ClearedAt ?? now, SnoozedUntil = null };
+                    _posts[_posts.IndexOf(n)] = away;
+                    putAway.Add(away);
+                    left.Add(n);
+                    continue;
+                }
                 if (reason == "dismissed" && ErrandWaits(n)) { kept.Add(n); continue; }
                 if (InboxRule.WasQuestion(n) || ErrandWasDone(n) || (n.Standing && reason != "withdrawn"))
                 {
@@ -790,7 +802,7 @@ internal sealed partial class PostStore
             }
             if (removed.Count > 0) DropUnusedPagesLocked();
         }
-        foreach (var c in closed) { Persist(c); Changed?.Invoke(c); }
+        foreach (var c in closed.Concat(putAway)) { Persist(c); Changed?.Invoke(c); }
         // As in MarkRead: an older window has dropped it.
         foreach (var n in kept) Changed?.Invoke(n);
         if (removed.Count > 0) Removed?.Invoke(removed, reason);
@@ -1388,6 +1400,8 @@ internal sealed partial class PostStore
         question = n.Ask is { } q ? PostAsks.QuestionWire(q) : null,
         // A Program Question / Edit round (docs/protocols): its questions or file, claimed app, expiry, state.
         round = n.Round is not null ? ProgramQuestion.RoundState.WindowWire(n) : null,
+        // The backlog item it was asked for: whoever shows the item finds its open question by it.
+        itemId = n.Work?.ItemId,
         // Where the poster hears the answer (surface.waitEvent's surfaceId), for a post that asks.
         answerSurfaceId = n.Asks ? n.AnswerThread : null,
         answer = n.Answer is { } a ? PostAsks.AnswerWire(n, a) : null,

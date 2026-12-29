@@ -13,7 +13,6 @@
   import { addWork } from '$lib/stores/add-work.svelte';
   import { planView, type PlanPage } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-  import { workActs } from '$lib/stores/work-acts.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { projectsKnown } from '$lib/utils/plan-overview';
   import AddWork from '$lib/components/plan/AddWork.svelte';
@@ -43,8 +42,8 @@
     void planView.page;
     void transport.scopes().catch(() => {});
   });
-  // The Add work form and the answers to a plan keep their text (and files) when they are closed, where the look at the page's fields does not see it.
-  const typed = $derived(addWork.prompt.trim() !== '' || addWork.title.trim() !== '' || addWork.files.items.length > 0 || workActs.hasDrafts);
+  // The Add work form keeps its text (and files) when it is closed, where the look at the page's fields does not see it.
+  const typed = $derived(addWork.prompt.trim() !== '' || addWork.title.trim() !== '' || addWork.files.items.length > 0);
   $effect(() => (typed ? holdUpdates() : undefined));
   // A move that was only looked at is let go with the pages.
   onDestroy(() => projectPlanStore.cancelMove());

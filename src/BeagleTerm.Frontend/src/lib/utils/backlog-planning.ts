@@ -59,8 +59,8 @@ export interface ItemPlanning {
   asked: boolean;
   /** The user answered every question of this plan. */
   answered: boolean;
-  /** Nothing is asked of the user any more: the plan that follows from their answers is still to come. */
-  waits: boolean;
+  /** Its plan's questions wait for the user, in the post that names the item (`planRoundOf`). */
+  asks: boolean;
   /** Why the last try gave none. */
   problem: string | null;
   /** It starts as soon as there is a place. */
@@ -146,7 +146,8 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
     since: num(r.since),
     asked: r.asked === true,
     answered: r.answered === true,
-    waits: r.waits === true,
+    // A daemon from before it said so asks until it says that the answer waits for a plan.
+    asks: typeof r.asks === 'boolean' ? r.asks : code === 'question' && r.waits !== true,
     problem: str(r.problem),
     startAsked: r.startAsked === true,
     why: why && code ? { code, itemId: str(why.itemId), about: str(why.about), text: str(why.text) ?? 'Not ready' } : null,

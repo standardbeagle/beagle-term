@@ -49,6 +49,8 @@ internal static class PlanTurn
         return BacklogOrder.WithinProject(entered.Where(i => mayPlan(i) && (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
                 && (why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.NeedsMissing) || IsUrgentAndChanged(i)
+                    // The user has answered, and the try that followed came to nothing.
+                    || i.PlanAnswered && why(i)?.Why == NotReady.Question
                     // Its plan never waits for what the overview says it needs first.
                     || i is { Priority: BacklogPriority.Urgent, Plan: null } && why(i)?.Why == NotReady.WaitsFor)))
             // One whose plan is out of date keeps its files from those behind it until it is looked at, in other projects too, so it is not put off.
@@ -109,7 +111,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         "Find out which files and folders the work will change, and which ones it relies on without changing them. " +
         "Name files where you can and folders only where the work really spreads over them: other agents work beside this one, and two pieces that change more than a few of the same files must wait for each other. " +
         "Answer with one JSON object and nothing else: " +
-        "{\"summary\":text,\"touches\":[path],\"changesNothing\":true|false,\"reliesOn\":[path],\"testedBy\":text,\"needs\":{\"cores\":number|null,\"memMb\":number|null,\"kind\":\"linux\"|\"windows\"|null},\"dependsOn\":[id],\"size\":\"s\"|\"m\"|\"l\"|\"xl\",\"refactorFirst\":{\"what\":text,\"serves\":[id]}|null,\"questions\":[text],\"missingFiles\":[path]}. " +
+        "{\"summary\":text,\"touches\":[path],\"changesNothing\":true|false,\"reliesOn\":[path],\"testedBy\":text,\"needs\":{\"cores\":number|null,\"memMb\":number|null,\"kind\":\"linux\"|\"windows\"|null},\"dependsOn\":[id],\"size\":\"s\"|\"m\"|\"l\"|\"xl\",\"refactorFirst\":{\"what\":text,\"serves\":[id]}|null,\"questions\":[{\"question\":text,\"options\":[{\"label\":text,\"detail\":text|null}],\"recommended\":label|null,\"why\":text|null}],\"missingFiles\":[path]}. " +
         "Paths are relative to the repository's root, without wildcards. The summary says in a few plain sentences what will change and how. " +
         "changesNothing is true only for work that leaves every file of the repository as it is, such as judging, reading or reporting, or a report kept elsewhere; touches is then empty. Never make up a path for such work. " +
         "dependsOn names other items, by the ids you are given, whose work must be on main first. " +
@@ -117,6 +119,8 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         "refactorFirst says what, and by their ids which of the items it serves, this one included. Choose the smallest change of concepts, and only what an item you were given needs. " +
         "When none is worth it, what says why in one sentence and serves is empty. For work of size s or m it is null. " +
         "questions holds only what the person who wrote the task alone can decide and what changes the work; leave it empty when there is a sensible choice, and state that choice in the summary. " +
+        "Where you can name the likely answers, give 2 to 8 as options, each label a few words and its detail one sentence; recommended is the label of the one you would take, and why says in one sentence why. " +
+        "The person can always answer in their own words, so never add an option for that; without likely answers options is empty. " +
         "The task may name files outside the repository, or have files attached. You can't open those: the text of the ones that could be read is given with the task, and says more about the work. " +
         "Attached pictures are the exception: they are named with the task, and you read them. " +
         "Never ask for a file or its text in questions, and never name broad folders as a guess because you miss one. " +
@@ -185,7 +189,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         {
             sb.Append("\nIt was planned before. The old plan: ").Append(old.Summary)
                 .Append("\nIt touched: ").AppendJoin(", ", old.Touches.Take(MaxPathsEach)).Append('\n');
-            foreach (var q in old.Questions.Where(q => (request.Item.PlanAnswers ?? []).All(a => a.Question != q))) sb.Append("It asks the user, who has not answered yet: ").Append(q).Append("\nAsk that again unless the code answers it.\n");
+            foreach (var q in old.Questions.Where(q => (request.Item.PlanAnswers ?? []).All(a => a.Question != q || a.ToPlan != old.Revision))) sb.Append("It asks the user, who has not answered yet: ").Append(q).Append("\nAsk that again unless the code answers it.\n");
             if (old.DependsOn.Count > 0) sb.Append("It waited for these items: ").AppendJoin(", ", old.DependsOn).Append(". Name only those that are in the list below and still needed.\n");
             if (old.ChangedSince.Count > 0) sb.Append("The code changed since, in: ").AppendJoin(", ", old.ChangedSince.Take(MaxPathsEach)).Append('\n');
         }
@@ -214,6 +218,9 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
             string? Text(string name) => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
             string[] List(string name) => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
                 ? [.. v.EnumerateArray().Select(e => e.GetString() ?? "").Where(t => t.Length > 0)] : [];
+            var asked = new List<PlanChoices>();
+            if (o.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array)
+                asked.AddRange(questions.EnumerateArray().Select(ReadQuestion).Where(q => q.Question.Length > 0));
             if (List("missingFiles") is { Length: > 0 } missing) return (null, PlanNamedFiles.Problem(missing));
             WorkNeeds? needs = null;
             if (o.TryGetProperty("needs", out var n) && n.ValueKind == JsonValueKind.Object)
@@ -226,9 +233,23 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
             return (new WorkPlan
             {
                 Revision = 0, Summary = Text("summary") ?? "", Touches = List("touches"), ChangesNothing = o.TryGetProperty("changesNothing", out var nothing) && nothing.ValueKind == JsonValueKind.True, ReliesOn = List("reliesOn"), TestedBy = Text("testedBy"), Needs = needs,
-                DependsOn = List("dependsOn"), Size = Text("size"), RefactorFirst = first, Questions = List("questions"), CheckedCommit = commit, CheckedAt = now, WrittenBy = by, WrittenAt = now,
+                DependsOn = List("dependsOn"), Size = Text("size"), RefactorFirst = first, 
+                Questions = [.. asked.Select(q => q.Question)], Choices = asked.Exists(IsHelp) ? [.. asked.Where(IsHelp)] : null, CheckedCommit = commit, CheckedAt = now, WrittenBy = by, WrittenAt = now,
             }, null);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return (null, "The planning agent's answer was not a plan"); }
+
+        static bool IsHelp(PlanChoices q) => q.Options.Count > 0 || q.Recommended is not null || q.Why is not null;
+    }
+
+    /// <summary>A question as text alone, as every plan had it once, or with what helps to answer it. Any other shape is no plan.</summary>
+    private static PlanChoices ReadQuestion(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object) return new(e.GetString()?.Trim() ?? "", []);
+        string? Text(JsonElement of, string name) => of.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null && v.GetString()?.Trim() is { Length: > 0 } t ? t : null;
+        return new(Text(e, "question") ?? "",
+            e.TryGetProperty("options", out var options) && options.ValueKind != JsonValueKind.Null
+                ? [.. options.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Object ? new PlanOption(Text(x, "label") ?? "", Text(x, "detail")) : new PlanOption(x.GetString()?.Trim() ?? ""))] : [],
+            Text(e, "recommended"), Text(e, "why"));
     }
 }
