@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Mosh;
 using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer.Mosh;
@@ -49,7 +50,7 @@ internal sealed class MoshPtyConnection : IPtyConnection, ITerminalWithState, IE
         _state = NewState(silent: false);
         ReaderStream = new Reader(this);
         WriterStream = new Writer(this);
-        _watch = time.CreateTimer(_ => Watch(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _watch = time.CreateTimer(CallbackGuard.ForTimer("mosh link state", m => ServerLog.Log(m), Watch), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     /// <summary>Speaks to a server that was just started. Null when nothing came back in time: UDP does not get through.</summary>
