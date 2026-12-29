@@ -41,8 +41,6 @@ interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?
 const KNOWN: readonly KnownFault[] = [
   { rule: 'unreachable', configs: /^tablet-/, what: /^button\[pty-links-button\]$/, detail: /^"Links on this screen" [1-8]px cut by /,
     why: 'the links button in a terminal of one or two lines: 7 px of its foot is cut' },
-  { rule: 'covered', what: /textarea\.input$/, detail: /^"Enter command\.\.\." under (focus-hint > kbd|button\[focus-hint\])$/,
-    why: 'accepted: over the middle of a short entry stands the way out of a terminal, and pressing it puts the cursor in the entry' },
 ];
 
 // ---- configurations -------------------------------------------------------------------------------------------------
