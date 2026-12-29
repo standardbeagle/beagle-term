@@ -118,6 +118,9 @@ retry, or an item's terminal exiting. Ticks never overlap.
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
    `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   "Start now" in a window lets that one ready item start although the cap is reached (`BacklogItem.MayPassLimit`; statewalk model
+   `backlog-places`). It still needs the provider's room, its files free and no pause, and nothing else starts until the count is under the cap
+   again. An agent's `bctl backlog start` only puts the item first.
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item

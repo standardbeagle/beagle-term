@@ -23,7 +23,8 @@ const backlogReadyUsage = `
                                     questions: []}. commit is the full id of the commit you read;
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
-  bctl backlog start ID        Start a ready item before the others, as soon as there is room
+  bctl backlog start ID        Start a ready item before the others, as soon as there is room.
+                                    "Start now" in the window starts it over the limit of agents too
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
                                     The work of an item is on main, or was given up: other items may

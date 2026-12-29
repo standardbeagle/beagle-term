@@ -159,8 +159,9 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleStart(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
         if (GetIntParam(request, "revision") is not { } revision) await RefuseAsync(client, request, "Give the revision of the plan you saw", "bad-request", ct);
-        else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision)), ct);
+        else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision, client.IsWindow)), ct);
     }
 
     private async Task HandleHold(ServerClient client, JsonRpcRequest request, CancellationToken ct)

@@ -49,7 +49,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
             args => args.TryGetProperty("most", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetInt32(out var most) ? new() { ["most"] = most } : null));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
         register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
-        register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, StartArgs));
+        register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, q => StartArgs(q) is { } args ? Window.Into(args) : null));
         register("backlog:answerPlan", p => RelayAsync("backlog:answerPlan", "backlog.answerPlan", p, AnswerArgs));
         register("backlog:hold", p => RelayAsync("backlog:hold", "backlog.hold", p, q => FlagArgs(q, "held")));
         register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, q => FlagArgs(q, "landed")));
