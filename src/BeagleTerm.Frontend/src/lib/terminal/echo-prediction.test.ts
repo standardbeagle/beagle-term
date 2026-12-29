@@ -4,6 +4,7 @@ import { EchoPrediction, MIN_PATIENCE_MS, type EchoScreen } from './echo-predict
 /** A program's screen that only `echo` and `say` change. */
 class Host implements EchoScreen {
   cols = 20;
+  rows = 10;
   row = 0;
   col = 0;
   scrolled = 0;
@@ -32,12 +33,13 @@ function echoing() {
 describe('EchoPrediction', () => {
   it('draws nothing until the program has echoed a letter', () => {
     const host = new Host();
+    host.say('$ ');
     const echo = new EchoPrediction();
     echo.typed('ls', host, 0);
     expect(echo.letters(host)).toBeNull();
     host.say('l');
     echo.drawn(host, 100);
-    expect(echo.letters(host)).toEqual({ row: 0, col: 1, text: 's' });
+    expect(echo.letters(host)).toEqual({ row: 0, col: 3, text: 's' });
   });
 
   it('draws the next letters at once, where they will stand', () => {
@@ -89,18 +91,18 @@ describe('EchoPrediction', () => {
     expect(echo.letters(host)).toBeNull();
   });
 
-  describe('behind an Enter', () => {
-    /** Echoes `text` one letter at a time, and sees nothing drawn after any of them. */
-    function echoesUnseen(host: Host, echo: EchoPrediction, text: string, from: number) {
-      let now = from;
-      for (const ch of text) {
-        host.say(ch);
-        echo.drawn(host, now);
-        expect(echo.letters(host)).toBeNull();
-        now += 10;
-      }
+  /** Echoes `text` one letter at a time, and sees nothing drawn after any of them. */
+  function echoesUnseen(host: Host, echo: EchoPrediction, text: string, from: number) {
+    let now = from;
+    for (const ch of text) {
+      host.say(ch);
+      echo.drawn(host, now);
+      expect(echo.letters(host)).toBeNull();
+      now += 10;
     }
+  }
 
+  describe('behind an Enter', () => {
     it('an echoed letter proves nothing for those behind it on an empty line', () => {
       const { host, echo } = echoing();
       echo.typed('\r', host, 200);
@@ -198,6 +200,143 @@ describe('EchoPrediction', () => {
     });
   });
 
+  describe('behind an Enter it was not told of', () => {
+    it.each([
+      ['an empty line', ''],
+      ['a blank', '    '],
+      ['letters from before it was made', 'let']
+    ])('a new one draws nothing behind %s', (_name, front) => {
+      const host = new Host();
+      host.say(`$ sleep 30\n${front}`);
+      const echo = new EchoPrediction();
+      for (const ch of 'letters') echo.typed(ch, host, 0);
+      echoesUnseen(host, echo, 'letter', 100);
+    });
+
+    it('nor behind letters that were still on their way when it was made', () => {
+      const host = new Host();
+      host.say('$ sleep 30\n');
+      const echo = new EchoPrediction();
+      echo.typed('t', host, 0);
+      host.say('let');
+      echo.drawn(host, 50); // not the one expected there
+      host.say('t');
+      echo.drawn(host, 60);
+      for (const ch of 'ers') echo.typed(ch, host, 100);
+      echoesUnseen(host, echo, 'er', 200);
+    });
+
+    it('nor when what was held for the program comes as one', () => {
+      const host = new Host();
+      const echo = new EchoPrediction();
+      echo.typed('sleep 30\rlet', host, 0);
+      host.say('sleep 30\nlet');
+      echo.drawn(host, 100);
+      for (const ch of 'ters') echo.typed(ch, host, 110);
+      echoesUnseen(host, echo, 'ter', 210);
+    });
+
+    it.each(['', 'let'])('one from elsewhere is seen by where the cursor stands: %j', (front) => {
+      const { host, echo } = echoing();
+      host.say(`\n${front}`);
+      echo.drawn(host, 200);
+      for (const ch of 'letters') echo.typed(ch, host, 300);
+      echoesUnseen(host, echo, 'letter', 400);
+    });
+
+    it('also in the same row, and after a key that acts', () => {
+      const { host, echo } = echoing();
+      echo.typed('\x7f', host, 150);
+      host.col = 0;
+      host.say('   ');
+      host.col = 0;
+      echo.drawn(host, 200);
+      for (const ch of 'letters') echo.typed(ch, host, 300);
+      echoesUnseen(host, echo, 'letter', 400);
+    });
+
+    it('draws again at the next prompt', () => {
+      const { host, echo } = echoing();
+      host.say('\nout\n$ ');
+      echo.drawn(host, 200);
+      echo.typed('ls', host, 300);
+      host.say('l');
+      echo.drawn(host, 400);
+      expect(echo.letters(host)).toEqual({ row: 2, col: 3, text: 's' });
+    });
+
+    it('a key that acts on the line of a known prompt is none', () => {
+      const { host, echo } = echoing();
+      echo.typed('\x1b[A', host, 200);
+      host.say('bc');
+      echo.drawn(host, 300);
+      echo.typed('de', host, 310);
+      host.say('d');
+      echo.drawn(host, 410);
+      expect(echo.letters(host)).toEqual({ row: 0, col: 6, text: 'e' });
+    });
+  });
+
+  describe('a command typed and entered before its echo', () => {
+    /** `$ ` with `before` above it, where `ls` and an Enter are on their way. */
+    function quick(before = '') {
+      const host = new Host();
+      host.say(`${before}$ `);
+      const echo = new EchoPrediction();
+      echo.typed('l', host, 0);
+      echo.typed('s', host, 10);
+      echo.typed('\r', host, 20);
+      return { host, echo };
+    }
+
+    it.each(['', '$ ls\n'])('draws again at the same prompt below it, with %j above', (before) => {
+      const { host, echo } = quick(before);
+      host.say('ls\nout\n$ ');
+      echo.drawn(host, 100);
+      echo.typed('cd', host, 200);
+      host.say('c');
+      echo.drawn(host, 300);
+      expect(echo.letters(host)).toEqual({ row: host.row, col: 3, text: 'd' });
+    });
+
+    it.each(['', '$ ls\n', '$ l\n'])('not on the old line, echoed in part, with %j above', (before) => {
+      const { host, echo } = quick(before);
+      host.say('l');
+      echo.drawn(host, 100);
+      for (const ch of 'sudo') echo.typed(ch, host, 110);
+      echoesUnseen(host, echo, 's', 200);
+    });
+
+    it('not at a prompt that hides, nor on an empty line', () => {
+      for (const next of ['PIN: ', '']) {
+        const { host, echo } = quick();
+        host.say(`ls\n${next}`);
+        echo.drawn(host, 100);
+        for (const ch of 'letters') echo.typed(ch, host, 110);
+        if (next) echo.drawn(host, 200);
+        else echoesUnseen(host, echo, 'letter', 200);
+        expect(echo.letters(host)).toBeNull();
+      }
+    });
+
+    it('not when letters typed since look like the old line', () => {
+      const { host, echo } = quick();
+      host.say('ls\n');
+      echo.drawn(host, 100);
+      for (const ch of '$ letters') echo.typed(ch, host, 110);
+      echoesUnseen(host, echo, '$ letter', 200);
+    });
+
+    it('not once another size has moved the lines', () => {
+      const { host, echo } = quick();
+      echo.forget();
+      host.say('ls\n$ '); // could be a line from further up
+      echo.drawn(host, 100);
+      echo.typed('cd', host, 200);
+      echoesUnseen(host, echo, 'c', 300);
+    });
+  });
+
   it('a blank in a hidden prompt is no echo', () => {
     const host = new Host();
     const echo = new EchoPrediction();
@@ -239,6 +378,7 @@ describe('EchoPrediction', () => {
 
   it('stays out of the way where the echo is quick', () => {
     const host = new Host();
+    host.say('$ ');
     const echo = new EchoPrediction();
     echo.typed('a', host, 0);
     host.say('a');
