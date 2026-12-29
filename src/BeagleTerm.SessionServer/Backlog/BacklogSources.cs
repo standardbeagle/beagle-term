@@ -64,7 +64,7 @@ internal sealed class BacklogSources : IDisposable
     /// Items whose lease is being given back or completed; true once the item, or its source, was removed meanwhile: if that did
     /// not reach the source, it is told once more at once, for nobody else knows of it any more.
     /// </summary>
-    private readonly Dictionary<string, bool> _ending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BacklogItem?> _ending = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _renewals = new(StringComparer.Ordinal);
     /// <summary>Under <see cref="_lock"/>: items whose source could not be told of their end, and when it is told again.</summary>
     private readonly Dictionary<string, (DateTime Next, TimeSpan Wait)> _endRetry = new(StringComparer.Ordinal);
@@ -517,7 +517,12 @@ internal sealed class BacklogSources : IDisposable
     {
         if (item.Lease is not { IsHeld: true } lease || item.SourceId is not { } id || item.Source?.Ref is not { } reference) return null;
         if (_service.Store.Source(id) is not { } source || !_adapters.TryGetValue(source.Kind, out var adapter)) return null;
-        try { return adapter.StartNote(source, reference, lease); }
+        try
+        {
+            return adapter.StartNote(source, reference, lease) is { } note
+                ? $"{note} If you end without solving it, say so first with `bctl backlog done {item.Id} --given-up`: it is then given back, however you exit."
+                : null;
+        }
         catch (Exception ex)
         {
             ServerLog.Log($"backlog: {source.Kind} start note failed ({ex.GetType().Name})");
@@ -659,9 +664,9 @@ internal sealed class BacklogSources : IDisposable
             succeeded |= item.Succeeded;
             // The lease stays marked held, so the renewal pass of whoever serves next gives it back.
             if (_frozen) return;
-            if (!_ending.TryAdd(item.Id, false))
+            if (!_ending.TryAdd(item.Id, null))
             {
-                if (leaves || removed is not null) _ending[item.Id] = true;
+                if (leaves || removed is not null) _ending[item.Id] = item;
                 return;
             }
             // Now: it may be removed as well before the source is told.
@@ -682,7 +687,7 @@ internal sealed class BacklogSources : IDisposable
                 }
                 if (await EndAsync(item, succeeded, why, source, again: removed is null).ConfigureAwait(false)) return;
                 lock (_lock)
-                    if (!_ending[item.Id])
+                    if (_ending[item.Id] is null)
                     {
                         // In this step: a removal after it asks by itself, and what it asks for is not ended below.
                         ending = !_ending.Remove(item.Id);
@@ -706,6 +711,24 @@ internal sealed class BacklogSources : IDisposable
     /// <summary>False when the source could not be told.</summary>
     /// <param name="again">A renewal pass may tell it later.</param>
     private async Task<bool> EndAsync(BacklogItem item, bool succeeded, string why, BacklogSourceConfig? source, bool again)
+    {
+        var completes = succeeded && _service.BeginCompleting(item.Id);
+        BacklogItem? left;
+        // After that: one taken out before it has left by now, with what was said of it until then.
+        lock (_lock) left = _ending.GetValueOrDefault(item.Id);
+        if (completes && left is { Succeeded: false })
+        {
+            _service.CompletingOver(item.Id);
+            completes = false;
+        }
+        if ((_service.Store.Get(item.Id) ?? left ?? item).Unsolved) why = BacklogService.EndedUnsolved;
+        else if (succeeded && !completes) why = "it is to be tried again";
+        succeeded = completes;
+        try { return await TellEndAsync(item, succeeded, why, source, again).ConfigureAwait(false); }
+        finally { if (succeeded) _service.CompletingOver(item.Id); }
+    }
+
+    private async Task<bool> TellEndAsync(BacklogItem item, bool succeeded, string why, BacklogSourceConfig? source, bool again)
     {
         if (item.Lease is not { } lease || item.Source?.Ref is not { } reference) return true;
         var told = false;

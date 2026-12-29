@@ -97,7 +97,8 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
       const ask = backlogAsk(item);
       if (ask) return { text: `Asks you: ${ask}`, tone: 'need' };
       const idle = item.slot ? slotText(item.slot, now) : null;
-      return quiet(idle ? `${agent}, ${idle}` : agent);
+      const words = idle ? `${agent}, ${idle}` : agent;
+      return quiet(item.unsolved ? `${words}. Not solved, as was said` : words);
     }
     case 'ready': {
       const plan = p?.plan;
@@ -108,7 +109,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
     case 'entered': return enteredNote(item, now, plans);
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
-    case 'finished': return quiet(p?.landing === 'waiting' ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
+    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' ? `${agent}. Its work is not on main yet, so others wait for the same files` : agent);
   }
 }
 

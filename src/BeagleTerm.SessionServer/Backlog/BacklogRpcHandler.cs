@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
-/// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true only from the user's
@@ -195,6 +195,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             startedAt = i.StartedAt,
             endedAt = i.EndedAt,
             exitCode = i.ExitCode,
+            // Said by its agent or the user: its task is not done, whatever the exit code.
+            unsolved = i.Unsolved,
             ranIn = i.RanIn,
             worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
             // Of its earlier starts, kept because they may hold work.

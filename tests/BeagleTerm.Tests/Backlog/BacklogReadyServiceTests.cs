@@ -562,9 +562,44 @@ public sealed class BacklogReadyServiceTests : IDisposable
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([open, next], _started);
         Assert.False(s.MaySettle(s.Store.Get(open)!));
-        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
+        // Its files are free already; that its task is not solved may still be said.
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.GivenUp));
+        Assert.Equal((BacklogLanding.Landed, true), (s.Store.Get(open)!.Landing, s.Store.Get(open)!.Unsolved));
         s.OnExited("p-" + open, 0);
         Assert.Equal((BacklogStates.Finished, BacklogLanding.Landed), (State(s, open), s.Store.Get(open)!.Landing));
+    }
+
+    [Fact]
+    public async Task An_item_called_not_solved_while_its_agent_works_holds_its_files_until_that_rests_and_its_terminal_goes_on()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.GivenUp));
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        var next = Add(s);
+        Give(s, next, Plan("src/one"));
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.GivenUp));
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        var now = s.Store.Get(open)!;
+        Assert.Equal((BacklogStates.Running, true, true, BacklogStates.Entered), (now.State, now.Unsolved, now.HoldsFiles, State(s, next)));
+
+        facts["p-" + open] = Rests();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        now = s.Store.Get(open)!;
+        Assert.Equal((BacklogStates.Running, true, false), (now.State, now.Unsolved, now.HoldsFiles));
+        Assert.NotEqual(BacklogStates.Entered, State(s, next));
+
+        // It was solved after all.
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed));
+        s.OnExited("p-" + open, 0);
+        Assert.True(s.Store.Get(open)!.Succeeded);
     }
 
     [Theory]

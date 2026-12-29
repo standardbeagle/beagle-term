@@ -346,6 +346,18 @@ describe('the backlog on Next days', () => {
     expect(offered()).toBe(true);
   });
 
+  it('lets the user say that a running item ends without solving its task, once', async () => {
+    const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
+    await seed([works(false)]);
+    await render();
+    await click(titleOf('works'));
+    await click(one('work-end-unsolved'));
+    expect(sent('backlog:finish').at(-1)).toMatchObject({ id: 'works', landed: false });
+    await answer('backlog:finish', { item: works(true) });
+    expect(one('work-end-unsolved')).toBeNull();
+    expect(one('work-unsolved')).not.toBeNull();
+  });
+
   it('removes after asking, tries a failed one again, and forgets what has ended but what its host keeps', async () => {
     await seed([ready('a'), wire('bad', { state: 'failed', reason: 'no folder' }), wire('kept', { state: 'finished', planning: { revision: 3, plan: PLAN, landing: 'waiting' } })]);
     await render();

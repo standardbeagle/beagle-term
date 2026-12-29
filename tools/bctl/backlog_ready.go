@@ -28,9 +28,11 @@ const backlogReadyUsage = `
                                     "Start now" in the window starts it over the limit of agents too
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
-                                    The work of an item is on main, or was given up: other items may
-                                    change its files again. Its agent has ended or has stopped working;
-                                    if it goes on, it needs its files again
+                                    The work of an item is on main: other items may change its files
+                                    again. Its agent has ended or has stopped working; if it goes on, it
+                                    needs its files again. --given-up: it ends without solving its task.
+                                    Say that at any time, also while it runs: its terminal goes on, its
+                                    files are free once its turn is over, and its task is not marked done
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. With --project also the
@@ -332,10 +334,19 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		var said struct {
 			Item struct {
+				Unsolved bool   `json:"unsolved"`
+				State    string `json:"state"`
 				Planning struct {
-					SaidDone bool `json:"saidDone"`
+					SaidDone bool   `json:"saidDone"`
+					Landing  string `json:"landing"`
 				} `json:"planning"`
 			} `json:"item"`
+		}
+		if json.Unmarshal(raw, &said) == nil && givenUp && said.Item.Unsolved {
+			if said.Item.State == "running" && said.Item.Planning.Landing == "" {
+				return r.item(raw, "noted as not solved; its task will not be marked done, and its files are free once its turn is over"), true
+			}
+			return r.item(raw, "noted as not solved; its task will not be marked done"), true
 		}
 		if json.Unmarshal(raw, &said) == nil && said.Item.Planning.SaidDone {
 			return r.item(raw, "noted; its files are free once your turn is over"), true
@@ -512,7 +523,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Of your own item you may say it before your turn ends; it counts from then. Other items may then change its files.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default), when the host can't see it; of your own item you may say it before your turn ends, and it counts from then. Other items may then change its files. Or say that an item ends without solving its task (landed: false): at any time, also while it runs, by you or for another item. Its task is then not marked done, also when the agent exits with 0.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")
