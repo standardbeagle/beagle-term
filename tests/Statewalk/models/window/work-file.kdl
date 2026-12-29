@@ -1,0 +1,107 @@
+// One file on the Add work form, from the drop until the item is added (add-work.svelte.ts, chat-attachments.svelte.ts;
+// docs/design/file-transfer.md, section 11). An upload is one session server's, so the file goes to the host that gets the item, and once more when
+// the user chooses another host, also in the middle of an upload.
+//
+// Safety: an added item has its file, whole, on its own host (`an-added-file-is-on-the-items-host`), and no other host keeps
+// a copy (`no-copy-on-the-other-host`). Each protection has a variant without it, and statewalk check finds the break in each:
+//   variant `unprotected`  Add does not wait for the file
+//   variant `leftover`     another host is chosen, and the copy on the one before is forgotten
+//
+// Driven against the window's own list of files by the window driver, which plays both hosts. How an upload fails and goes on is
+// `chat-attachment`; how the session server moves it into the item is tested in BacklogRpcTests.
+model "work-file"
+fixture "one-file-on-new-work"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="no file on the form"
+    state "Sending" terminal=#true observe="it is on its way to the chosen host"
+    state "Complete" terminal=#true observe="it can go with the item"
+    instance "file"
+
+    action "attach" environment=#true description="the user drops, pastes or chooses a file" {
+        move from="None" to="Sending"
+        roles "daemon"
+        requires "work is OnFirst" bound=#true
+        effect instance="first" from="None" to="Part"
+    }
+    action "arrives" environment=#true description="the chosen host has every byte" {
+        move from="Sending" to="Complete"
+        roles "daemon"
+        effect instance="first" from="Part" to="Whole"
+        effect instance="second" from="Part" to="Whole"
+    }
+    action "remove" environment=#true description="the user takes it off the form" {
+        move from="Sending" to="None"
+        move from="Complete" to="None"
+        roles "daemon"
+        effect instance="first" from="Part" to="None"
+        effect instance="first" from="Whole" to="None"
+        effect instance="second" from="Part" to="None"
+        effect instance="second" from="Whole" to="None"
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="nothing on this host"
+    state "Part" terminal=#true observe="an unfinished upload"
+    state "Whole" terminal=#true observe="a finished upload that no item has"
+    state "Given" terminal=#true observe="the item's"
+    instance "first"
+    instance "second"
+}
+
+machine "Work" {
+    state "OnFirst" initial=#true terminal=#true observe="a draft for the first host"
+    state "OnSecond" terminal=#true observe="a draft for the second host"
+    state "AddedOnFirst" terminal=#true observe="an item of the first host"
+    state "AddedOnSecond" terminal=#true observe="an item of the second host"
+    instance "work"
+
+    action "chooseSecond" environment=#true description="the user chooses the second host: the file is given up on the first, and sent anew" {
+        move from="OnFirst" to="OnSecond"
+        roles "daemon"
+        requires "file in (Sending, Complete)" bound=#true
+        effect instance="file" from="Complete" to="Sending"
+        effect instance="first" from="Part" to="None"
+        effect instance="first" from="Whole" to="None"
+        effect instance="second" from="None" to="Part"
+    }
+    action "chooseFirst" environment=#true description="the same the other way round" {
+        move from="OnSecond" to="OnFirst"
+        roles "daemon"
+        requires "file in (Sending, Complete)" bound=#true
+        effect instance="file" from="Complete" to="Sending"
+        effect instance="second" from="Part" to="None"
+        effect instance="second" from="Whole" to="None"
+        effect instance="first" from="None" to="Part"
+    }
+    action "addTooEarly" environment=#true description="Add while the file is not complete: nothing is added" {
+        move from="OnFirst" to="OnFirst"
+        move from="OnSecond" to="OnSecond"
+        roles "daemon"
+        requires "file is Sending" bound=#true
+    }
+    action "add" environment=#true description="Add" {
+        move from="OnFirst" to="AddedOnFirst"
+        move from="OnSecond" to="AddedOnSecond"
+        roles "daemon"
+        requires "file is Complete" bound=#true
+        effect instance="file" from="Complete" to="None"
+        effect instance="first" from="Whole" to="Given"
+        effect instance="second" from="Whole" to="Given"
+    }
+}
+
+invariant "an-added-file-is-on-the-items-host" "(work is AddedOnFirst => first is Given) and (work is AddedOnSecond => second is Given)"
+invariant "no-copy-on-the-other-host" "(work in (OnFirst, AddedOnFirst) => second is None) and (work in (OnSecond, AddedOnSecond) => first is None)"
+
+variant "unprotected" expect="an-added-file-is-on-the-items-host" description="Add does not wait for the file" {
+    change "Work.addTooEarly" "move" from="OnFirst" to="AddedOnFirst"
+}
+
+variant "leftover" expect="no-copy-on-the-other-host" description="the copy on the host before is forgotten" {
+    remove "Work.chooseSecond" "effect" instance="first" from="Part"
+    remove "Work.chooseSecond" "effect" instance="first" from="Whole"
+}

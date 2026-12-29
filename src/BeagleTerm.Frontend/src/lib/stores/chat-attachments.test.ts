@@ -90,6 +90,28 @@ describe('the files on a chat message', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'files:uploadEnd', payload: { sessionManagerId: 'sm-new' } });
   });
 
+  it('go to another host whole, and are given up on the one before', async () => {
+    const h = host();
+    const to = (sessionManagerId: string) => ({ for: 'backlog:add', route: () => ({ sessionManagerId }) });
+    const wire = (async (method: string, payload: Record<string, unknown>) => {
+      const r = await h.tryRequest(method, payload);
+      return method === 'files:uploadBegin' ? { ok: true, value: { ...(r as { value: object }).value, forAnswer: true } } : r;
+    }) as unknown as TryRequest;
+    const a = new ChatAttachments(wire, to('one'));
+    a.add([file('a'), file('b')]);
+    await vi.waitFor(() => expect(a.blocked).toBeNull());
+    expect(a.uploads()).toEqual(['u1', 'u2']);
+    a.add([file('c')]); // still on its way
+    a.retarget(to('two'));
+    expect(a.uploads()).toEqual([]);
+    await vi.waitFor(() => expect(a.blocked).toBeNull());
+    expect(a.items.map((i) => i.name)).toEqual(['a', 'b', 'c']);
+    const on = (id: string, method: string) => h.calls.filter((c) => c.payload.sessionManagerId === id && c.method === method);
+    expect(on('one', 'files:uploadAbort').map((c) => c.payload.uploadId).sort()).toEqual(on('one', 'files:uploadBegin').map((_, i) => `u${i + 1}`));
+    expect(on('two', 'files:uploadBegin').map((c) => c.payload.for)).toEqual(['backlog:add', 'backlog:add', 'backlog:add']);
+    expect(on('two', 'files:uploadAbort')).toEqual([]);
+  });
+
   it('say that a folder cannot be attached', () => {
     const a = new ChatAttachments(host().tryRequest);
     a.add([], 1);

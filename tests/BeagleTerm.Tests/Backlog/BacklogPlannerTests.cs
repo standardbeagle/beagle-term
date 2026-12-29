@@ -306,6 +306,34 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task What_is_attached_reaches_the_planner_as_text_or_as_a_picture_that_is_gone_afterwards()
+    {
+        BacklogFile Attached(string name, string text)
+        {
+            var path = Path.Combine(_temp.Path, name);
+            File.WriteAllText(path, text);
+            return new BacklogFile(name, path, text.Length, null);
+        }
+        string? folder = null;
+        var writer = new Writer(r =>
+        {
+            Assert.Contains(r.Named!.Files, f => f.Text == "the log");
+            folder = r.Pictures!.Folder;
+            Assert.True(File.Exists(Assert.Single(r.Pictures.Paths)));
+            Assert.Contains("attached", ClaudePlanWriter.Question(r));
+            return new(Plan("src"));
+        });
+        var s = NewService(writer);
+        var id = s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "", null, null, BacklogPriority.Normal, null, null, null,
+            Id: "bl_1a", Files: [Attached("log.txt", "the log"), Attached("shot.png", "png")])).Item!.Id;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id], writer.Asked);
+        Assert.NotNull(folder);
+        Assert.False(Directory.Exists(folder));
+        Assert.NotNull(s.Store.Get(id)!.Plan);
+    }
+
+    [Fact]
     public async Task A_claude_that_cannot_be_restricted_plans_nothing()
     {
         // Prints its arguments and knows no such switch: nothing of the project may reach it.

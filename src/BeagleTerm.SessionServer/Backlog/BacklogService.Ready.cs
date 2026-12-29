@@ -329,15 +329,26 @@ internal sealed partial class BacklogService
     /// <c>Moving</c>: it has only just come here, and until that is over no other move could take it out.
     /// </summary>
     /// <param name="ifUnassigned"><c>Changed</c> unless it still waits for a host that nobody chose: a move nobody asked for ends none that somebody did.</param>
-    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by, bool ifUnassigned = false) => ChangeWaiting(id, item => item with
+    /// <param name="bringsFiles">The mover takes attached files along. A window from before there were any does not, and the item would lose them.</param>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by, bool ifUnassigned = false, bool bringsFiles = false) => ChangeWaiting(id, item => item with
     {
         State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
         Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
             : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
     }, item => ifUnassigned && item is not { UnassignedHost: true, HeldAt: null, Move: null } ? Outcome.Changed
+        : !bringsFiles && item.Files is { Count: > 0 } ? Outcome.HasFiles : WhyNotMove(item));
+
+    /// <summary>Why the item can't go to another host now; null when it can. Asked before its files are copied there, and again as it is held back.</summary>
+    internal Outcome? WhyNotMove(string id)
+    {
+        lock (_gate) return _store.Get(id) is { } item ? WhyNotMove(item) : Outcome.NotFound;
+    }
+
+    private Outcome? WhyNotMove(BacklogItem item) =>
+        !item.IsWaiting ? Outcome.NotQueued
         : item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving
         // A move takes the task and its plan along, not what the user answered to its earlier agents.
-        : item.UserAnswers is { Count: > 0 } ? Outcome.HasAnswers : IsLinked(item) ? Outcome.Linked : null);
+        : HasAnswers(item) ? Outcome.HasAnswers : IsLinked(item) ? Outcome.Linked : null;
 
     /// <summary>
     /// It waits for another item here, or one here waits for it. Another host knows neither: the one would start too early, the other never.

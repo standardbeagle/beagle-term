@@ -13,9 +13,15 @@ internal static class PasteUploads
 {
     internal static void Finish(PasteRpcHandler paste, string uploadId, byte[] bytes)
     {
-        Assert.True(Call(paste, PasteFileMethods.Append, new { uploadId, offset = 0, data = Convert.ToBase64String(bytes) }).TryGetProperty("result", out _));
-        Assert.True(Call(paste, PasteFileMethods.End, new { uploadId }).TryGetProperty("result", out _));
+        Append(paste, uploadId, 0, bytes);
+        End(paste, uploadId);
     }
+
+    internal static void Append(PasteRpcHandler paste, string uploadId, long offset, byte[] bytes) =>
+        Assert.True(Call(paste, PasteFileMethods.Append, new { uploadId, offset, data = Convert.ToBase64String(bytes) }).TryGetProperty("result", out _));
+
+    internal static void End(PasteRpcHandler paste, string uploadId) =>
+        Assert.True(Call(paste, PasteFileMethods.End, new { uploadId }).TryGetProperty("result", out _));
 
     internal static bool GiveUp(PasteRpcHandler paste, string uploadId) =>
         Call(paste, PasteFileMethods.Abort, new { uploadId }).GetProperty("result").GetProperty("aborted").GetBoolean();

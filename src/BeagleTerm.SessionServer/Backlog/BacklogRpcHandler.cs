@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 
@@ -13,8 +14,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
-/// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>) → <c>{item}</c>.</item>
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?, files?: [{uploadId}]}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>;
+/// <c>files</c>: uploads begun for <see cref="BacklogFiles.UploadKey"/>, which <c>backlog.files {id}</c> then tells of) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
@@ -95,6 +97,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
         On("backlog.fit", HandleFit);
+        On("backlog.files", HandleFiles);
         On("backlog.unassigned", HandleUnassigned);
         On("backlog.takeHere", HandleTakeHere);
         On("backlog.remove", HandleRemove);
@@ -180,6 +183,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             permissions = i.PermissionsSkipped is not null || Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             prompt = i.Prompt,
             title = i.Title,
+            files = i.Files?.Select(FileWire).ToArray(),
             // What the user answered to earlier agents of it, which had ended: its next agent is told.
             answers = i.UserAnswers?.Select(a => new { postId = a.PostId, text = a.Text, at = a.At }).ToArray(),
             cwd = i.Cwd,
@@ -305,6 +309,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         if (string.IsNullOrWhiteSpace(prompt)) prompt = "";
+        if (AnswerFiles.Parse(request.GetParam("files")) is not { } uploads)
+        {
+            await RefuseAsync(client, request, "files is a list of {uploadId}", "bad-request", ct);
+            return;
+        }
         var agent = NotEmpty(request.GetStringParam("agent"));
         if (agent is not null && !BacklogAgents.IsValid(agent))
         {
@@ -407,10 +416,20 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             if (!await HasLeftoversAsync(client, request, key, ct)) return;
             if (prompt.Length == 0) (prompt, title) = (BacklogService.SettleAllPrompt, title ?? BacklogService.SettleAllTitle);
         }
+        var (attached, refusal) = Attach(uploads);
+        if (attached is null)
+        {
+            await RefuseAsync(client, request, refusal!, AnswerFiles.GoneReason, ct);
+            return;
+        }
+        // Not added, for whatever reason: the files are the draft's again.
+        using var _ = attached;
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(key, name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
-            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost));
+            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost,
+            Id: attached.ItemId, Files: attached.Files));
+        if (outcome == BacklogService.Outcome.Done) attached.Keep();
         if (outcome == BacklogService.Outcome.Duplicate)
         {
             await RefuseSecondSettlerAsync(client, request, item!, ct);
@@ -532,6 +551,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             agents = AgentsWire,
             // It keeps items no agent and no host was chosen for. An older one would start those on Claude, here.
             takesUnassigned = true,
+            takesFiles = TakesFiles,
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
@@ -754,6 +774,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
             BacklogService.Outcome.NoHost => RefuseAsync(client, request, "No host was chosen for it, and it is planned where it will run. Choose a host first", "no-host", ct),
             BacklogService.Outcome.HasAnswers => RefuseAsync(client, request, "It carries an answer of yours that its next agent is told here, so it can't go to another host", "has-answers", ct),
+            BacklogService.Outcome.HasFiles => RefuseAsync(client, request, "It has attached files, and this window is too old to bring them along. Update it", "has-files", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started, so it can't be changed or moved. End its terminal to stop it, or add another item", "not-queued", ct),

@@ -34,7 +34,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
 
     public async Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
     {
-        var (text, why, use, begun) = await AskAsync(folder, ClaudePlanWriter.SystemPrompt, ClaudePlanWriter.Question(request), ct).ConfigureAwait(false);
+        var (text, why, use, begun) = await AskAsync(folder, ClaudePlanWriter.SystemPrompt, ClaudePlanWriter.Question(request), ct, request.Pictures?.Folder).ConfigureAwait(false);
         if (text is null) return new(null, why, use, begun);
         var (plan, problem) = ClaudePlanWriter.Read(text, commit, (time ?? TimeProvider.System).GetUtcNow().UtcDateTime, Model);
         return new(plan, problem, use);
@@ -48,10 +48,10 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         return new(notes, notes is null ? "The planning agent's answer was not an overview" : null, use);
     }
 
-    private async Task<(string? Text, string? Problem, PlanUse? Use, bool Begun)> AskAsync(string copy, string system, string question, CancellationToken ct)
+    private async Task<(string? Text, string? Problem, PlanUse? Use, bool Begun)> AskAsync(string copy, string system, string question, CancellationToken ct, string? pictures = null)
     {
         // The folder is named in agy's permission rules, where these mean something else than themselves.
-        if (copy.Any(c => char.IsControl(c) || "()[]{}*?!,\"'`\\".Contains(c)))
+        if ((copy + pictures).Any(c => char.IsControl(c) || "()[]{}*?!,\"'`\\".Contains(c)))
             return (null, "agy can't be kept to reading a folder with this name", null, false);
         if (!await KeepsToReadingAsync(ct).ConfigureAwait(false)) return (null, "The agy on this host can't be kept to reading the project; update it", null, false);
         var own = Directory.CreateTempSubdirectory("beagle-plan-").FullName; // for this user only
@@ -59,11 +59,11 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         {
             var agents = Path.Combine(own, ".agents", "agents");
             Directory.CreateDirectory(agents);
-            await File.WriteAllTextAsync(Path.Combine(agents, AgentName + ".md"), AgentFile(copy, system), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(agents, AgentName + ".md"), AgentFile(copy, system, pictures), ct).ConfigureAwait(false);
             await File.WriteAllLinesAsync(Path.Combine(own, "files.txt"), FilesOf(copy), ct).ConfigureAwait(false);
             // Not on the command line, which every user of the host can read.
             await File.WriteAllTextAsync(Path.Combine(own, "question.txt"), question, ct).ConfigureAwait(false);
-            var ran = await ProcessRunner.RunCappedAsync(executable, [.. leading ?? [], .. Arguments(copy, own)], ct, new ProcessRunner.Options
+            var ran = await ProcessRunner.RunCappedAsync(executable, [.. leading ?? [], .. Arguments(copy, own, pictures)], ct, new ProcessRunner.Options
             {
                 WorkingDirectory = own, Timeout = ClaudePlanWriter.Timeout, MaxOutputBytes = MaxOutput, NullStandardInput = true, OutputEncoding = Encoding.UTF8,
                 // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
@@ -118,7 +118,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
     }
 
     /// <summary>Never <c>--add-dir</c> for the copy: it would run the project's hooks.</summary>
-    internal static List<string> Arguments(string copy, string own) =>
+    internal static List<string> Arguments(string copy, string own, string? pictures = null) =>
     [
         "--no-server", "--agent", AgentName, "--model", Model, "--output-format", "json",
         "--settings", JsonSerializer.Serialize(new
@@ -126,7 +126,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
             agentMode = "",
             permissions = new
             {
-                allow = new[] { $"read_file({copy})", $"read_file({own})" },
+                allow = new[] { copy, own, pictures }.OfType<string>().Select(f => $"read_file({f})").ToArray(),
                 deny = new[] { "command(*)", "write_file(*)", "edit_file(*)", "mcp(*)", "read_url(*)" },
             },
         }),
@@ -134,7 +134,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
     ];
 
     /// <summary>The budget is what gets an answer in time: without it, it read on for as long as it was let.</summary>
-    internal static string AgentFile(string copy, string system) =>
+    internal static string AgentFile(string copy, string system, string? pictures = null) =>
         $"""
         ---
         name: {AgentName}
@@ -144,7 +144,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         inheritCustomizations: false
         ---
         {system}
-        The repository is in {copy}; read its files by absolute path. You cannot search it: files.txt, in the folder you are in, names every file, one path per line. Read at most 25 files, and of a long file only the lines you need: you have ten minutes, and an answer that comes later is lost. You can read nothing outside these two folders, and trying to ends your work without an answer: when the task names a file anywhere else, do not open it: what could be read of it is in question.txt. When you know enough, answer.
+        The repository is in {copy}; read its files by absolute path. You cannot search it: files.txt, in the folder you are in, names every file, one path per line. Read at most 25 files, and of a long file only the lines you need: you have ten minutes, and an answer that comes later is lost. You can read nothing outside {(pictures is null ? "these two folders" : $"these two folders and {pictures}, which has the pictures attached to the task")}, and trying to ends your work without an answer: when the task names a file anywhere else, do not open it: what could be read of it is in question.txt. When you know enough, answer.
 
         """;
 
