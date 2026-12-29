@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gotoApp, readXtermContent, runCommand, statusMenu, textarea } from '../fixtures';
+import { gotoApp, readXtermContent, readXtermGeometry, runCommand, statusMenu, textarea } from '../fixtures';
 
 /**
  * "New agent here" (docs/features/ui-actions.md § Bundled actions), the whole chain: a folder's menu in the file tree
@@ -116,7 +116,12 @@ test('a repository folder\'s "New agent here" asks in one form, makes the worktr
       { timeout: 30_000, message: 'the opened terminal is focused' }).toBe(true);
     // ...and stands in <repo-parent>/<repo>-wt/<branch's last part>.
     const slug = branch.split('/').pop()!;
-    await page.keyboard.type('pwd');
+    // The form's column closes a moment later and the tile grows into its place. What a shell prints before that stays
+    // broken at a dozen columns. The two folder names then fit on one line, if the shell was told its new size.
+    await expect(queue(page)).toBeHidden({ timeout: 15_000 });
+    await expect.poll(async () => (await readXtermGeometry(page))?.cols ?? 0,
+      { timeout: 15_000, message: 'the tile grew when the form closed' }).toBeGreaterThan(40);
+    await page.keyboard.type("($PWD.Path -split '[\\\\/]')[-2..-1] -join '/'");
     await page.keyboard.press('Enter');
     await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toMatch(new RegExp(`repo-wt[\\\\/]${escapeRe(slug)}`));
     await shot(page, '4-terminal-in-worktree');
