@@ -219,6 +219,23 @@ public sealed class SmConnectProfileTests : IDisposable
         Assert.False(Single("sm:connected").TryGetProperty("profileId", out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AConnectSaysThatItIsAWindows(bool remote)
+    {
+        using var handler = new SmHandler(new MessageSender(_transport, new JsonSerializerOptions()), new CapturingManager(),
+            new Resolver(_workspaceManager), _registry, _store) { Window = BeagleTerm.App.WindowDeclaration.For(remote) };
+        handler.Register((type, h) => _routes[type] = h);
+        _workspaceManager.NextResult = """{ "sessionManagerId": "sm-w" }""";
+
+        await Connect("""{ "connectionKind": "ssh", "connectionUri": "workspace://u@h:22", "correlationId": "c1" }""");
+
+        var sent = Assert.Single(_workspaceManager.Connects);
+        Assert.True(sent.GetProperty("window").GetBoolean());
+        Assert.Equal(remote, sent.TryGetProperty("remote", out _));
+    }
+
     [Fact]
     public async Task WithoutAStore_AProfileConnectIsRefused()
     {
@@ -242,6 +259,7 @@ public sealed class SmConnectProfileTests : IDisposable
     private sealed class CapturingManager : ISessionBridgeManager
     {
         public ConcurrentQueue<TransportConfig> Configs { get; } = new();
+        public ConcurrentQueue<JsonElement> Connects { get; } = new();
         public string NextResult { get; set; } = """{ "sessionManagerId": "sm-x" }""";
         public Exception? Fail { get; set; }
         public string? Stage { get; set; }
@@ -252,7 +270,7 @@ public sealed class SmConnectProfileTests : IDisposable
             if (Stage is { } stage) progress?.Report(new ConnectionProgress(stage, "Working..."));
             if (Fail is { } fail) return Task.FromException<ISessionBridge>(fail);
             Configs.Enqueue(config);
-            return Task.FromResult<ISessionBridge>(new Bridge(NextResult));
+            return Task.FromResult<ISessionBridge>(new Bridge(NextResult, Connects));
         }
 
         public void RemoveBridge(TransportConfig config) { }
@@ -261,7 +279,7 @@ public sealed class SmConnectProfileTests : IDisposable
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
-    private sealed class Bridge(string result) : ISessionBridge
+    private sealed class Bridge(string result, ConcurrentQueue<JsonElement> connects) : ISessionBridge
     {
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
@@ -271,6 +289,7 @@ public sealed class SmConnectProfileTests : IDisposable
         {
             // Only sm.connect carries the session; capability negotiation gets an empty answer.
             var body = method == "sm.connect" ? result : "{}";
+            if (method == "sm.connect") connects.Enqueue(JsonSerializer.SerializeToElement(@params));
             return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse(body).RootElement.Clone(), null));
         }
 

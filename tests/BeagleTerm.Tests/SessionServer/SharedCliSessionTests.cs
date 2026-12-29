@@ -108,6 +108,20 @@ public sealed class SharedCliSessionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AWindowThatComesBack_HoldsTheSessionFromItsFirstRequest()
+    {
+        ManagerOf(await ConnectAsync(await NewClientAsync()));
+        // A new connection of the window's: nothing was subscribed on it yet, and the connect says what it is.
+        var window = await NewClientAsync();
+        ManagerOf(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "bctl-cli", window = true }));
+
+        var refused = await ConnectAsync(await NewClientAsync());
+
+        Assert.True(refused.TryGetProperty("error", out var error), refused.GetRawText());
+        Assert.Equal(OwnershipGuard.UserHeldMessage, error.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task AWindowThatAdoptedTheSession_KeepsItWhenItConnectsUnderTheKey()
     {
         var command = await NewClientAsync();

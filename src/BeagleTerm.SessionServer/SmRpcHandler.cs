@@ -149,6 +149,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         if (request.IsNotification) return;
+        client.TryDeclareWindow(request);
 
         var connectionKindStr = request.GetStringParam("connectionKind");
         if (string.IsNullOrEmpty(connectionKindStr))
@@ -310,6 +311,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // Hand the manager over from whoever held it.
             if (!IsSharedStart(client, indexKey, existing)) HandOver(client, existing);
             else if (LiveHolderOf(existing) is null) existing.RenewUnheld();
+            else existing.ReleaseWhenIdle = false; // the holder it named keeps it; the start needs it to stay
             ApplyClaudeTui(existing, request);
             ApplySmartCd(request);
 
