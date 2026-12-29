@@ -382,6 +382,9 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             _goalCarrier = new GoalCarrier(() => _dispatcher.Sender.Send("goal:changed", new Dictionary<string, object?>()));
             _goalCarrier.Follow(_services.BridgeManagers);
+            // Work that no host was chosen for goes to one that has room, whatever page is open.
+            _backlogAssigner = new BacklogHostAssigner(() => _services.LocalBridgeManager.CurrentBridge, runtimeResolver);
+            _backlogAssigner.Start();
         }
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
@@ -836,6 +839,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _phoneCourier?.Dispose();
         _savedScreensOnHosts?.Dispose();
         _goalCarrier?.Dispose();
+        _backlogAssigner?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
         _windowGrants?.Dispose();
@@ -887,6 +891,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
     /// <summary>Null in the web host.</summary>
     private GoalCarrier? _goalCarrier;
+    /// <summary>Null in the web host.</summary>
+    private BacklogHostAssigner? _backlogAssigner;
     /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
     private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;

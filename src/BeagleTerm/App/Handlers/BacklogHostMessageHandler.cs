@@ -9,7 +9,9 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// Which host an item of the backlog runs on. <c>plan:fit {project, agent?, hostKey?}</c> asks every connected host how well it could
 /// take one more agent for a project, and answers <c>{hosts, suggested}</c>; <c>hostKey</c> is the host chosen now
-/// (<see cref="BacklogFitRule"/>). <c>plan:rehost {hostKey, id, to}</c> gives an item that has not begun to another host.
+/// (<see cref="BacklogFitRule"/>). <c>plan:rehost {hostKey, id, to}</c> gives an item that has not begun to another host;
+/// with <c>to</c> the host it waits on, that one takes an item no host was chosen for. Those that nobody gives to a host are given by
+/// <see cref="BacklogHostAssigner"/>.
 ///
 /// The two hosts know nothing of each other, so the item is held back on both while it changes hands (statewalk model
 /// <c>backlog-rehost</c>): held here, the other host asked whether it can take it, added there held back, removed here if it is still this move's, let go on there. Cut
@@ -68,30 +70,42 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         await HandlerYield.OffReadThread();
         var scope = ReplyScope.ForMethod(_sender, "plan:rehost", RequestIds.From(payload));
         if (Str(payload, "hostKey", ConnectedHosts.MaxHostKeyChars) is not { } from || Str(payload, "to", ConnectedHosts.MaxHostKeyChars) is not { } to
-            || Str(payload, "id", MaxIdChars) is not { } id || from == to)
+            || Str(payload, "id", MaxIdChars) is not { } id)
         {
             scope.Error("Invalid request", "bad-request");
             return;
         }
-        using var budget = new CancellationTokenSource(MoveBudget);
-        var bridges = await Task.WhenAll(BridgeAsync(from), BridgeAsync(to)).ConfigureAwait(false);
-        var (here, there) = (bridges[0], bridges[1]);
+        var asked = BridgeAsync(from);
+        // One and the same bridge for one host: a move of an item to its own host would lose it.
+        var (here, there) = (await asked.ConfigureAwait(false), await (to == from ? asked : BridgeAsync(to)).ConfigureAwait(false));
         if (here is null || there is null)
         {
             scope.Error("Nothing was changed. One of the two hosts is not connected.", "not-connected");
             return;
         }
-        var (newId, error, code) = await MoveAsync(here, there, id, budget.Token).ConfigureAwait(false);
+        var (newId, error, code) = await GiveAsync(here, there, id, CancellationToken.None).ConfigureAwait(false);
         if (newId is null) scope.Error(error!, code);
         // Moved, and with an error still held back there.
         else scope.Result(new Dictionary<string, object?> { ["hostKey"] = to, ["id"] = newId, ["heldThere"] = error is not null });
     }
 
     /// <summary>What a host said to one step. Neither a result nor a refusal: no word, so it may have been done.</summary>
-    private sealed record Said(JsonElement? Result, string? Refusal, string? Reason)
+    internal sealed record Said(JsonElement? Result, string? Refusal, string? Reason)
     {
         public bool Refused => Refusal is not null;
         public bool Done => Result is not null;
+    }
+
+    /// <summary>Gives the item to a host: the one it waits on takes it in place, another one by a move. No <c>Id</c>: it was not given, and why. With both, it is held back there.</summary>
+    internal static async Task<(string? Id, string? Error, string? Code)> GiveAsync(ISessionBridge here, ISessionBridge there, string id, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(MoveBudget);
+        if (!ReferenceEquals(here, there)) return await MoveAsync(here, there, id, budget.Token).ConfigureAwait(false);
+        var taken = await AskAsync(here, "backlog.takeHere", new { id }, budget.Token).ConfigureAwait(false);
+        return taken.Done ? (id, null, null)
+            : taken.Refused ? (null, $"Nothing was changed. {taken.Refusal}.", taken.Reason)
+            : (null, "Its host did not answer. Look whether it has the item now.", "no-word");
     }
 
     private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id, CancellationToken ct)
@@ -124,13 +138,16 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
 
-        // A session server from before models adds it without a word, and its agent would start on another one than was chosen.
-        if (new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen))
+        // A session server from before models adds it without a word, and its agent would start on another one than was chosen. One from before
+        // items without an agent makes it Claude's.
+        var picks = Str(item, "agent", MaxAgentChars) is null && Str(copy, "agent", MaxAgentChars) is not null;
+        if (picks || new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen))
         {
+            var unable = picks ? "pick an agent for it" : "start its agent on the model chosen for it";
             var back = await AskAsync(there, "backlog.remove", new { id = newId, ifHeld = true, move }, ct).ConfigureAwait(false);
             return back.Done || back.Reason == "not-found"
-                ? (null, await PutBackAsync("The other host's session server is too old to start its agent on the model chosen for it").ConfigureAwait(false), "unsupported")
-                : (null, "The other host can't start its agent on the model chosen for it, and still lists a copy, held back. Remove that one, then let the item here go on.", "unsupported");
+                ? (null, await PutBackAsync($"The other host's session server is too old to {unable}").ConfigureAwait(false), "unsupported")
+                : (null, $"The other host can't {unable}, and still lists a copy, held back. Remove that one, then let the item here go on.", "unsupported");
         }
 
         // Somebody may have changed it, let it go on, removed it or moved it meanwhile: then the copy is one too many.
@@ -193,7 +210,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         return args;
     }
 
-    private static async Task<Said> AskAsync(ISessionBridge bridge, string method, object args, CancellationToken ct)
+    internal static async Task<Said> AskAsync(ISessionBridge bridge, string method, object args, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(ConnectedHosts.PerHostBudget);
@@ -229,6 +246,6 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static JsonElement? Prop(JsonElement p, string name) =>
         p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null ? v : null;
 
-    private static string? Str(JsonElement p, string name, int max) =>
+    internal static string? Str(JsonElement p, string name, int max) =>
         Prop(p, name) is { ValueKind: JsonValueKind.String } v && v.GetString() is { Length: > 0 } s && s.Length <= max && !s.Contains('\0') ? s : null;
 }
