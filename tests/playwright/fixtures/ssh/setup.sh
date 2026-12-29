@@ -148,11 +148,11 @@ CONTAINER_NAMES=()
 for entry in "${CONTAINERS[@]}"; do CONTAINER_NAMES+=("${entry%%:*}"); done
 
 # Where the payload goes in each container: the E2E backend's install directory. Remote session
-# servers are scoped by instance (RemoteHostLayout) and every E2E backend runs as `e2e`, so it
-# deploys into, reads its version marker from and starts its daemon out of ~/.beagle-term-e2e —
-# a payload in the default ~/.beagle-term would never be looked at. Keep in step with
-# tests/playwright/fixtures/remote-layout.ts and entrypoint.sh.
-E2E_SERVER_DIR=/home/testuser/.beagle-term-e2e
+# servers are scoped by instance (RemoteHostLayout), so the run's backend (BEAGLE_E2E_INSTANCE, `e2e`)
+# deploys into, reads its version marker from and starts its daemon out of ~/.beagle-term-<instance> —
+# a payload anywhere else would never be looked at, and the specs that need it would skip. Keep in
+# step with tests/playwright/fixtures/remote-layout.ts and entrypoint.sh.
+E2E_SERVER_DIR=".beagle-term-${BEAGLE_E2E_INSTANCE:-e2e}"
 
 # Containers that get the framework-dependent workspace server (nodotnet gets the SC one,
 # noserver gets none).
@@ -170,13 +170,14 @@ WORKSPACE_CONTAINERS=(
 # Copies the payload into containers that are CREATED but not started: the entrypoint fixes
 # ownership and the exec bit and starts the daemon on first start, so no container is restarted
 # to pick it up (the old per-run redeploy restarted seven containers at ~10s apiece). The payload
-# is read off the Windows mount once, into a tar on the docker host, and streamed from there.
+# is read off the Windows mount once, into a tar on the docker host, and streamed from there. The tar
+# names the directory itself: the image has only the one of `e2e`.
 deploy_payload() {
     local dir="$1"; shift
     local src="$dir"
     if $IS_WINDOWS; then src="/mnt${dir}"; fi
     echo "    Deploying $(basename "$dir") to: $*"
-    on_docker_host "set -e; t=\$(mktemp); trap 'rm -f \$t' EXIT; tar -C '$src' -cf \$t .; for c in $*; do docker cp - \$c:$E2E_SERVER_DIR < \$t; done" \
+    on_docker_host "set -e; t=\$(mktemp); trap 'rm -f \$t' EXIT; tar -C '$src' --transform 's,^\.,$E2E_SERVER_DIR,S' -cf \$t .; for c in $*; do docker cp - \$c:/home/testuser < \$t; done" \
         || { echo "    ERROR: deploying $(basename "$dir") failed" >&2; exit 1; }
 }
 
