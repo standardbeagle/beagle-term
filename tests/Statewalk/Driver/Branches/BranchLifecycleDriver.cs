@@ -19,6 +19,7 @@ namespace BeagleTerm.Statewalk;
 ///   settles                a tick in which only this branch's settling item may start; without one waiting, "Merge it" first
 ///   dropped                BranchLedger.DropAsync
 ///   itemRemoved            what backlog.remove and backlog.clear ask first (WorkLeftAsync), and ClearEnded with its answer
+///   allStarts, allExits    BacklogService.SettleBranches and a tick; OnExited
 ///   startsAtOnce, isHeld, starts   BacklogService.Add and a tick
 /// Observed: git's branches and worktrees, the remote's, main's files, the drop's bundle, and the service's items and their waits.
 /// </summary>
@@ -40,6 +41,8 @@ sealed class BranchLifecycleDriver : IScenarioDriver
     /// <summary>The item that may start in this tick; the others could not just now, and try again.</summary>
     private string? _turn;
     private string? _next;
+    /// <summary>The item that settles all branches.</summary>
+    private string? _all;
     private bool _over;
 
     public BranchLifecycleDriver()
@@ -141,6 +144,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
     public async Task<Reply> PerformAsync(Request r)
     {
         if (r.Machine == "Next") return await NextAsync(r.Action!);
+        if (r.Machine == "All") return await AllAsync(r.Action!);
         var item = _items[r.Instance!];
         var tree = item.Worktree!;
         switch (r.Action)
@@ -196,8 +200,34 @@ sealed class BranchLifecycleDriver : IScenarioDriver
         return Reply.Done();
     }
 
+    private async Task<Reply> AllAsync(string action)
+    {
+        switch (action)
+        {
+            case "allStarts":
+                _all = _backlog.SettleBranches(Project, "app").Item!.Id;
+                await TickAsync(_all);
+                break;
+            case "allExits": End(_backlog.Store.Get(_all!)!.ProcessId!, 0); break;
+            default: return Reply.Unsupported($"no binding for All.{action}");
+        }
+        await _backlog.CleanupsSettled();
+        await LookAsync();
+        return Reply.Done();
+    }
+
     public async Task<Reply> ObserveAsync(string machine, string instance)
     {
+        if (machine == "All")
+        {
+            if (_all is null) return Reply.Ok("None");
+            // Cleared with the ended ones: it left no work of its own.
+            if (_backlog.Store.Get(_all) is not { } all) return Reply.Ok("Ended");
+            if (all.IsWaiting) return _backlog.WaitOf(all).Item1 == BacklogWaits.Leftovers ? Reply.Ok("Held") : Reply.Fault($"it did not start: {all.Reason}");
+            if (!all.IsActive) return Reply.Ok("Ended");
+            if (all.Worktree is null) return Reply.Fault("it has no worktree of its own");
+            return Reply.Ok(_backlog.List().Any(i => i.Settles is not null && i.IsWaiting) ? "Doubled" : "Working");
+        }
         if (machine == "Next")
         {
             if (_next is null) return Reply.Ok("None");
