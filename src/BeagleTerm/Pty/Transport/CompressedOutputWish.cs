@@ -1,3 +1,5 @@
+using BeagleTerm.App;
+
 namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
