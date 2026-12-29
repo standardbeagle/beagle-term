@@ -22,13 +22,8 @@
 
   let { desktopId }: Props = $props();
 
-  // The worker is a block's terminal; ending it is the desktop store's act. After a reload the
-  // block has a new id, so the task finds it again by the worker's daemon process.
-  taskStore.setWorkerStopper((id) => desktopStore.endInlinePty(id));
-  taskStore.setWorkerLocator((key) => {
-    const pid = workerDaemonProcessId(key);
-    return (pid && desktopStore.locateDaemonProcessPane(pid)?.executionId) || null;
-  });
+  // The worker is a block's terminal: the desktop store knows whether it still waits for its process.
+  taskStore.setWorkerStarting((id) => desktopStore.getPendingInlineSpawn(id) !== undefined);
 
   // The daemon's tasks, in this window's order (dragged or Alt+arrowed).
   const tasks = $derived(taskOrderStore.ordered(desktopId, taskStore.tasksFor(desktopId)));
@@ -85,12 +80,17 @@
 
   async function finish(task: Task, acknowledge?: string[]) {
     busy[task.id] = true;
+    // What an earlier press said does not stand beside this one.
+    delete refusals[task.id];
+    delete notes[task.id];
     try {
       const r = await taskStore.finish(task.id, { acknowledgeLoss: acknowledge });
       if ('refused' in r) {
         refusals[task.id] = r;
       } else if (!r.done) {
-        notes[task.id] = 'Could not finish the task';
+        notes[task.id] = r.inUse
+          ? 'A program still uses the worktree folder. Close it, then press Finish again.'
+          : 'Could not finish the task';
       }
     } finally {
       busy[task.id] = false;

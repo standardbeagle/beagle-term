@@ -2852,8 +2852,6 @@ function createDesktopStore() {
         if (processId) proc.foregroundProcess(desktopId, processId);
       }
     },
-    /** Ends the live inline PTY a block holds (kill + forget its record). */
-    endInlinePty: (executionId: string) => exec.endInlinePty(executionId),
     shutdownDesktop,
     get detachedDesktops() {
       return detachedDesktops;

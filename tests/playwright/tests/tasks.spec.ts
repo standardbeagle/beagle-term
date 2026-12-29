@@ -46,6 +46,25 @@ test.describe('tasks', () => {
     expect(out).not.toContain('.task-');
   });
 
+  test('Finish pressed while the worker starts ends it and leaves no folder', async ({ localPage: page }) => {
+    const ta = textarea(page);
+    // It never ends by itself, and on Windows nobody can delete the folder it runs in.
+    await ta.fill('/task Still starting -- pwsh -NoProfile -Command "Start-Sleep 600"');
+    await ta.press('Enter');
+    const cards = page.locator('[data-testid="task-card"]');
+    await expect(cards).toHaveCount(1, { timeout: 30_000 });
+    await showTasks(page);
+    const worktree = (await cards.locator('.task-title').getAttribute('title'))!;
+    expect(worktree).toContain('.task-still-starting-');
+
+    await cards.getByRole('button', { name: 'Finish' }).click();
+    await expect(cards).toHaveCount(0, { timeout: 60_000 });
+
+    await runCommand(page, `"folder left: $(Test-Path -LiteralPath '${worktree}')"`);
+    await expect(page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last())
+      .toContainText('folder left: False');
+  });
+
   test('tasks on the dock sort by dragging the card or its handle, and the order survives a reload', async ({ localPage: page }) => {
     test.setTimeout(150_000);
     const cards = page.locator('[data-testid="task-card"]');
