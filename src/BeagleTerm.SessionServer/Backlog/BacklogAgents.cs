@@ -54,7 +54,8 @@ internal static class BacklogAgents
     /// With no prompt, the CLI alone: an interactive session at its own prompt.
     /// </summary>
     /// <param name="ownFolder">The worktree this server made for the item, or null when it works in the checkout.</param>
-    /// <param name="skipPermissions">Without permission questions; only in <paramref name="ownFolder"/>, and only agy.</param>
+    /// <param name="skipPermissions">Without permission questions; only in <paramref name="ownFolder"/>, and only agy. Claude has no option
+    /// to trust a folder: <see cref="ClaudeWorktreeTrust"/>.</param>
     public static (string Command, string[] Args) Argv(string agent, string prompt, string? model = null, string? effort = null,
         string? ownFolder = null, bool skipPermissions = false)
     {
