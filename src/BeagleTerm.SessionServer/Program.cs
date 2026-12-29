@@ -278,6 +278,13 @@ static int StartRefused(SocketInUseException ex)
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
+    // FIRST, before anything that writes to Console or can spawn a child. The ignored SIGINT/SIGQUIT
+    // this daemon inherits from the shell's background-job setup passes through exec into every PTY
+    // child, whose Ctrl+C is then dead for its whole life. And the first use of Console installs .NET's
+    // own handler, once: cleared after that it is gone for good, and SIGINT kills the daemon with no
+    // teardown. See NativeSignals.
+    NativeSignals.ClearInheritedSignalIgnores();
+
     ConfigurePowerShellSdk();
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
@@ -298,14 +305,6 @@ static async Task<int> RunDaemonAsync(string[] args)
     ConfigureEmulatorTrace();
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
-
-    // FIRST, before anything that can spawn a child. The ignored SIGINT/SIGQUIT this daemon
-    // inherits from the shell's background-job setup passes through exec into every PTY child
-    // (see NativeSignals). Doing this after StartAsync left a window in which an early client
-    // could create a PTY whose shell had a dead Ctrl+C for its whole life. It also has to stay
-    // ahead of PosixSignalRegistration below: .NET then installs a real handler, and a handler —
-    // unlike SIG_IGN — is reset to default across exec, which is what the children want.
-    NativeSignals.ClearInheritedSignalIgnores();
 
     // Also before anything can spawn a child: the remote launch turns the managed debugger
     // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
