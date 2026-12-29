@@ -71,6 +71,7 @@
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
+  import { consoleLinkWord, isConsole } from '$lib/stores/console-identity';
   import { buildProcessMenu } from '$lib/utils/process-menu';
   import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
   import { actionContextItems, actionRoute } from '$lib/stores/ui-actions-wiring';
@@ -150,6 +151,8 @@
     }
     const state: ActivityState = node.status === 'needs' ? 'needs-input' : node.status === 'working' ? 'working' : node.status === 'disconnected' ? 'disconnected' : 'ready';
     const proc = desktop.processes.find((p) => p.id === nodeProcessId(node));
+    const link = isConsole(proc) && state === 'ready' ? consoleLinkWord(proc!) : null;
+    if (link) return { word: link, tone: 'quiet' };
     if (proc?.type === 'powershell') return state === 'ready' ? null : { word: state === 'needs-input' ? 'needs you' : state, tone: state === 'needs-input' ? 'needs' : 'quiet' };
     if (proc) return processStateLine(proc, state, now);
     const id = 'activityId' in node ? node.activityId ?? undefined : undefined;
@@ -163,19 +166,17 @@
   interface TreeRow { node: RailNode; line: ProcessLine | null; twin?: string }
 
   /**
-   * The order they are drawn in: what needs the user first, then the rest in the desktop's own order with those of one
-   * project together. A state that changes moves only its own row. The shell in front stays first: it is where one is.
+   * The order they are drawn in: the desktop's console first, then the rest in the desktop's own order with those of one
+   * project together. What a row is doing is no part of it: a click or a state change marks a row and moves none.
    */
   function arrange(desktop: Desktop, nodes: readonly RailNode[]): TreeRow[] {
     const lines = nodes.map((node) => ({ key: node.key as string, node, line: lineOf(desktop, node) }));
     const twins = tellApart(lines.flatMap((l) => (l.line ? [{ key: l.key, line: l.line }] : [])));
-    const isCli = (n: RailNode) => n.kind === 'process' && desktop.processes.find((p) => p.id === n.processId)?.cliRole === 'cli';
+    const isCli = (n: RailNode) => n.kind === 'process' && isConsole(desktop.processes.find((p) => p.id === n.processId));
     const group = (l: (typeof lines)[number]) => (l.line?.leadIsProject ? l.line.lead : null);
     const cli = lines.filter((l) => isCli(l.node));
-    const rest = lines.filter((l) => !isCli(l.node));
-    const needs = rest.filter((l) => l.node.status === 'needs');
-    const others = together(rest.filter((l) => l.node.status !== 'needs'), group);
-    return [...cli, ...needs, ...others].map((l) => ({ node: l.node, line: l.line, twin: twins.get(l.key) }));
+    const rest = together(lines.filter((l) => !isCli(l.node)), group);
+    return [...cli, ...rest].map((l) => ({ node: l.node, line: l.line, twin: twins.get(l.key) }));
   }
 
   const agentIn = (node: RailNode) => ('activityId' in node && node.activityId ? processActivity.get(node.activityId)?.agent ?? null : null);
@@ -191,14 +192,14 @@
 
   /** What each desktop shows under it right now: nothing unless expanded on a wide rail. */
   const children = $derived.by(() => {
-    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; rows: TreeRow[]; hidden: number; usualAgent: string | null }>();
+    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; rows: TreeRow[]; hidden: number; late: readonly string[]; usualAgent: string | null }>();
     if (collapsed) return out;
     for (const d of desktopStore.desktops) {
       if (!railStore.isExpanded(d.id)) continue;
       const nodes = graph.nodesOf(d.id);
-      const page = railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0 } : visibleChildren(nodes);
+      const page = railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0, late: [] } : visibleChildren(nodes, railStore.keptLate(d.id));
       const arranged = arrange(d, page.shown);
-      out.set(d.id, { notes: notesOf(d.id), shown: arranged.map((r) => r.node), rows: arranged, hidden: page.hidden, usualAgent: usualAgentOf(page.shown) });
+      out.set(d.id, { notes: notesOf(d.id), shown: arranged.map((r) => r.node), rows: arranged, hidden: page.hidden, late: page.late, usualAgent: usualAgentOf(page.shown) });
     }
     return out;
   });
@@ -284,8 +285,24 @@
 
   // --- Focus -------------------------------------------------------------------------------------
 
-  /** Focus was in this tree and has not left it for somewhere else (plain: nothing renders it). */
-  let focusInTree = false;
+  /** Focus was in this tree and has not left it for somewhere else. */
+  let focusInTree = $state(false);
+  let pointerInTree = $state(false);
+
+  // A row past the tenth that was shown because it needed the user stays when it no longer does: it goes only once the
+  // user has left its desktop and is not in the list, so no row leaves from under the pointer or the keyboard.
+  $effect(() => {
+    const inList = focusInTree || pointerInTree;
+    const active = desktopStore.activeDesktopId;
+    for (const d of desktopStore.desktops) {
+      const late = children.get(d.id)?.late ?? [];
+      untrack(() => {
+        if (inList || d.id === active) railStore.keepLate(d.id, late);
+        else railStore.letLateGo(d.id);
+      });
+    }
+  });
+
   let prevKeys: string[] = [];
 
   function rowEl(key: string): HTMLElement | null {
@@ -596,7 +613,7 @@
         break;
       case 'rail:rename':
         if (isDesktop && !collapsed) onRenameRequest(row.desktopId);
-        else if (row.kind === 'node' && processOf(row.desktopId, row.node)) renamingKey = row.key;
+        else if (row.kind === 'node' && processOf(row.desktopId, row.node) && !(row.node.kind === 'process' && row.node.console)) renamingKey = row.key;
         break;
       case 'rail:move-up':
       case 'rail:move-down': {
@@ -887,6 +904,8 @@
   onkeydown={onKeydown}
   onfocusin={onFocusIn}
   onfocusout={onFocusOut}
+  onpointerenter={() => (pointerInTree = true)}
+  onpointerleave={() => (pointerInTree = false)}
 >
   {#each shownDesktops as desktop, idx (desktop.id)}
     {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}

@@ -15,6 +15,7 @@
   import { ago } from '../inbox-model';
   import { cardFactsOf, phoneCardOf, type CardLook } from '../card-facts';
   import type { TerminalCard } from '../terminals-model';
+  import { paneTileState } from '$lib/utils/tile-header';
   import CardHeader from './CardHeader.svelte';
   import { full } from '$lib/utils/formats.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
@@ -61,7 +62,7 @@
   aria-describedby={task ? taskId : undefined}
 >
   <StateRing state={card.state} announce={false} />
-  <CardHeader {identity} disambiguator={tell} {hideHost} />
+  <CardHeader {identity} disambiguator={tell} {hideHost} consoleState={paneTileState(card.state, 'shell').orb} />
   <span class="top">
     <span class="pill" data-state={card.noStatus ? 'no-status' : card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
     <span class="when" title={`In this state since ${full(card.since)}${lastActive ? ` · last active ${full(a.lastOutputAt ?? NaN)}` : ''}`}>{when}{#if lastActive}{' '}· active {lastActive}{/if}</span>

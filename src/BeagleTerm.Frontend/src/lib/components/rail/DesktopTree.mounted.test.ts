@@ -44,6 +44,9 @@ import axe from 'axe-core';
 import DesktopTree from './DesktopTree.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
+import { dockStore } from '$lib/stores/dock.svelte';
+import { railSources } from '$lib/stores/rail-sources';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -402,6 +405,120 @@ describe('an exited tile\'s row', () => {
     const pty = ptys[1];
     expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/theme-child' }));
     expect(tileRow()!.querySelector('[data-testid="ended-tile-actions"]')).toBeNull();
+  });
+});
+
+/** "When I click on some of the items they reorder in the list": a click shows an item, it never moves one. */
+describe('the order of the rows', () => {
+  const pty = (id: string) => ({ ...proc(id, id), type: 'pty', command: id, daemonProcessId: `dp-${id}`, daemonInstanceId: 'i1', args: [] });
+  const chats = [{ id: 'chat-1', kind: 'acp', processId: 'chat', session: { sessionId: 's1', isConnected: true, isProcessing: false, blockedOnUser: false, lastActivityAt: 0, init: {} } }];
+  let forgetChats = () => {};
+  const keys = () => visibleKeys().filter((k) => !k!.startsWith('desktop:'));
+  const say = async (id: string, state: string, agent: string | null = 'claude') => {
+    processActivity.apply({ processId: id, state, agent } as never);
+    await settle();
+  };
+
+  beforeEach(() => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [
+        { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: 'con',
+          processes: [
+            { ...proc('con', 'PowerShell'), role: 'cli' }, pty('idle'), pty('docked'),
+            { ...proc('chat', 'Chat'), type: 'agent', command: 'acp', sessionKey: 'chat-1' }, pty('working'), pty('asks'), proc('shell', 'PowerShell')
+          ], attachments: [] },
+        { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: 'pB1', processes: [proc('pB1', 'server')], attachments: [] }
+      ]
+    });
+    dockStore.dock('dA', 'docked');
+    forgetChats = railSources.registerChats('dA', () => chats as never);
+    flushSync();
+    railStore.setExpanded('dA', true);
+  });
+  afterEach(() => { forgetChats(); dockStore.cleanup(); });
+
+  // A chat no terminal here started is under the terminals.
+  const stored = ['con', 'idle', 'docked', 'working', 'asks', 'shell', 'chat'];
+  const shown = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="process-row"]')].map((e) => e.dataset.processId);
+
+  for (const id of stored) {
+    it(`a click on "${id}" moves nothing`, async () => {
+      await render();
+      await say('dp-idle', 'idle');
+      await say('dp-working', 'working');
+      await say('dp-asks', 'needs-input');
+      expect(shown()).toEqual(stored);
+      host!.querySelector<HTMLElement>(`[data-testid="process-row"][data-process-id="${id}"]`)!.click();
+      await settle();
+      expect(shown()).toEqual(stored);
+      expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual(['con', 'idle', 'docked', 'chat', 'working', 'asks', 'shell']);
+    });
+  }
+
+  it('one that starts and stops needing the user is marked in its place', async () => {
+    await render();
+    for (const state of ['needs-input', 'working', 'idle', 'needs-input']) {
+      await say('dp-working', state);
+      expect(shown(), state).toEqual(stored);
+    }
+    expect(host!.querySelector<HTMLElement>('[data-process-id="working"]')!.classList).toContain('needs-you');
+  });
+
+  describe('past the tenth row', () => {
+    /** Twelve terminals inside the console: rows that are no process of the desktop, so they fold behind "+ n more". */
+    async function many() {
+      for (let i = 1; i <= 12; i++) {
+        const block = desktopStore.createPtyExecution(`run${i}`, { args: [] })!;
+        desktopStore.registerInlineSpawn(block, `corr-${i}`);
+        emit('process:spawned', { correlationId: `corr-${i}`, processId: `in-${i}`, pid: i, sessionManagerId: 'sm' });
+      }
+      await render();
+      await settle();
+    }
+    const last = () => keys().includes('terminal:pty:in-12');
+    const enter = () => tree().dispatchEvent(new PointerEvent('pointerenter'));
+    const leave = () => tree().dispatchEvent(new PointerEvent('pointerleave'));
+
+    it('one shown because it needs the user stays until the user leaves the desktop', async () => {
+      await many();
+      expect(last()).toBe(false);
+      await say('in-12', 'needs-input');
+      expect(last()).toBe(true);
+      const before = keys();
+      await say('in-12', 'working');
+      expect(keys()).toEqual(before);
+      desktopStore.setActiveDesktop('dB');
+      await settle();
+      expect(last()).toBe(false);
+    });
+
+    it('it stays under the pointer when the desktop is left from the list itself', async () => {
+      await many();
+      await say('in-12', 'needs-input');
+      enter();
+      await say('in-12', 'idle');
+      desktopStore.setActiveDesktop('dB');
+      await settle();
+      expect(last()).toBe(true);
+      leave();
+      await settle();
+      expect(last()).toBe(false);
+    });
+
+    it('it stays while it has the keyboard', async () => {
+      await many();
+      await say('in-12', 'needs-input');
+      row('terminal:pty:in-12').focus();
+      await say('in-12', 'idle');
+      desktopStore.setActiveDesktop('dB');
+      await settle();
+      expect(last()).toBe(true);
+      (document.activeElement as HTMLElement).blur();
+      await settle();
+      expect(last()).toBe(false);
+    });
   });
 });
 

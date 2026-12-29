@@ -197,7 +197,8 @@ addressing by either still works).
 - The dock's cards and icons and the rail's rows say a program in one way (`processLineOf`, `processStateLine`,
   `utils/process-line.ts`): the project first, with its letters and steady colour (`utils/project-face.ts`), then the
   name, then what it is doing and for how long. Two that would read the same are told apart by branch, else by number
-  (`tellApart`). What needs the user is drawn first; the rest keep their order (`utils/list-order.ts`). An ended
+  (`tellApart`). Both lists keep the user's own order (`utils/list-order.ts`): what
+  needs the user is marked in its place, and a click or a change of state moves nothing. An ended
   terminal leaves both lists by itself, one that did not end cleanly only once it has been seen
   ([states](../states/ended-leaves.md)).
 - `hostName` from the daemon is its computer's name: the alias a user reaches it by is the GUI's

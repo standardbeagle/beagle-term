@@ -5,7 +5,7 @@
  * Needs only the frontend: the page's socket is answered with a fixed desktop (fixtures/fixed-desktop.ts) of the kind that
  * was unreadable: several agents started by one command line, on several projects, some with a title. It asks the page
  * what a person reads: the project first, no command line's options anywhere, no two that read the same, the one that
- * needs the user on top, nothing cut out of its box. Screenshots, dark and light, go to
+ * needs the user marked in its own place, nothing cut out of its box. Screenshots, dark and light, go to
  * `test-results/dock-list-shots/` at the repository root.
  */
 import { mkdirSync } from 'node:fs';
@@ -92,7 +92,7 @@ for (const count of [1, 5, 12]) {
       // Nothing an accessibility check finds in the rail: a row's name has the words it shows.
       const axe = await new AxeBuilder({ page }).include('nav.sidebar').analyze();
       expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
-      // The one waiting for the user leads: first in the dock's column, and in the rail right after the console.
+      // The one waiting for the user stands where the user has it, which is first here; in the rail right after the console.
       await expect(cards(page).first()).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toContainText('Ship the billing migration');
@@ -129,15 +129,23 @@ for (const colorScheme of ['dark', 'light'] as const) {
   });
 }
 
-test('a state that changes moves that one and nothing beside it', async ({ browser, baseURL }) => {
+test('a state that changes marks that one and moves nothing', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL, { count: 12 });
   try {
     const order = () => cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+    const railOrder = () => rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
     const before = await order();
+    const railBefore = await railOrder();
+    const asks = page.locator('.dock-card[data-process-id="t-idle"]');
+    await expect(asks).not.toContainText('needs you', { ignoreCase: true });
     await host.push!('process:activity', { ...host.terminals.find((t) => t.id === 't-idle')!.activity, processId: 't-idle', state: 'needs-input' });
-    await expect.poll(order).toEqual(['t-ask', 't-idle', ...before.filter((id) => id !== 't-ask' && id !== 't-idle')]);
+    await expect(asks).toContainText('needs you', { ignoreCase: true });
+    expect(await order(), 'asking moved a card').toEqual(before);
+    expect(await railOrder(), 'asking moved a row').toEqual(railBefore);
     await host.push!('process:activity', { ...host.terminals.find((t) => t.id === 't-idle')!.activity, processId: 't-idle' });
-    await expect.poll(order, 'answered, it goes back to its own place').toEqual(before);
+    await expect(asks).not.toContainText('needs you', { ignoreCase: true });
+    expect(await order(), 'an answer moved a card').toEqual(before);
+    expect(await railOrder(), 'an answer moved a row').toEqual(railBefore);
   } finally {
     await close();
   }

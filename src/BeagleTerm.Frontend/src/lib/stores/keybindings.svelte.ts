@@ -342,8 +342,8 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
   { keys: 'Left', action: 'dock:prev', description: 'Previous docked process', context: 'dock' },
   { keys: 'Home', action: 'dock:first', description: 'First docked process', context: 'dock' },
   { keys: 'End', action: 'dock:last', description: 'Last docked process', context: 'dock' },
-  { keys: 'Enter', action: 'dock:undock', description: 'Bring it back: off the dock, to the front, last in the list', context: 'dock' },
-  { keys: 'Space', action: 'dock:undock', description: 'Bring it back: off the dock, to the front, last in the list', context: 'dock' },
+  { keys: 'Enter', action: 'dock:undock', description: 'Bring it back: off the dock, to the front', context: 'dock' },
+  { keys: 'Space', action: 'dock:undock', description: 'Bring it back: off the dock, to the front', context: 'dock' },
   { keys: 'Delete', action: 'dock:shutdown', description: 'Shut it down (asks first)', context: 'dock' },
   { keys: 'Esc', action: 'dock:leave', description: 'Back to where you were', context: 'dock' },
 ];

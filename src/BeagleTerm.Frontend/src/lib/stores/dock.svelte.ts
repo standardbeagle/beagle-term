@@ -6,8 +6,8 @@
  * already draws: closing a desktop detaches it while its work continues, Disconnect freezes a
  * widget panel while Close disposes it, and a client disconnect releases an agent session rather
  * than killing it. A docked process keeps its session, its output and its place in the taskbar;
- * the only thing that changes is that the desktop stops giving it room. Undocking gives it back, at
- * the END of the desktop's process list — a click on its card does it, and so does bringing it to
+ * the only thing that changes is that the desktop stops giving it room. Undocking gives it back,
+ * its place in the desktop's process list unchanged — a click on its card does it, and so does bringing it to
  * the front any other way (process-state.svelte.ts foregroundProcess). There is no "look without
  * undocking": a docked process shown in front while it stayed docked was a second view of it behind
  * the dock, and a stale one of those outlived the reconnect that replaced its session.
@@ -468,19 +468,18 @@ function createDockStore() {
 
   /**
    * A placement the daemon holds (from a restore row or desktop.changed), applied without being
-   * sent back. `kind` null/undefined means "never placed": nothing to apply. True when it took the
-   * process off the dock.
+   * sent back. `kind` null/undefined means "never placed": nothing to apply.
    */
   function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined,
-    column?: string | null): boolean {
-    if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return false;
+    column?: string | null): void {
+    if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return;
     // The column is kept while it is a pane too: docking it again puts it back where it was.
     if (column !== undefined) setProcessColumn(processId, column);
     const current = dockedFor(desktopId);
     const docked = current.includes(processId);
     // Docked by another window: out of any tabs here too, so it is never in two places.
     if (kind === 'drawer') paneTabs.unfold(desktopId, processId);
-    if ((kind === 'drawer') === docked) return false;
+    if ((kind === 'drawer') === docked) return;
     const next = new Map(byDesktop);
     // A process docked under another desktop moved: it is only ever docked where it lives.
     for (const [d, ids] of next) {
@@ -501,7 +500,6 @@ function createDockStore() {
     }
     setDocked(next);
     notifyPlacement(desktopId, processId, kind, 'applied');
-    return kind === 'pane';
   }
 
   /**
@@ -632,9 +630,8 @@ function createDockStore() {
   }
 
   /**
-   * Out of the drawer. It drops in at the END of its desktop's process list (the daemon's
-   * SetPlacement moves its row there; desktop.svelte.ts onPlacement mirrors it) and adds no pane:
-   * whoever undocked it decides where it shows — a click on its card brings it to the front, a
+   * Out of the drawer. It keeps its place in its desktop's process list and adds no pane: whoever
+   * undocked it decides where it shows — a click on its card brings it to the front, a
    * tmux split lays it out beside its own new pane (tmux-panes.ts).
    */
   function undock(desktopId: string, processId: string): void {

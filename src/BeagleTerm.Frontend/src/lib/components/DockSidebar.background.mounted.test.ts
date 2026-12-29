@@ -164,16 +164,16 @@ describe('DockSidebar — background work among the docked terminals', () => {
     expect(layout().columns).toEqual([main]);
   });
 
-  it('a failed command stays, before what runs, and says how it ended', async () => {
+  it('a failed command stays where it is, and says how it ended', async () => {
     render();
     await work(running('bg1'), running('bg2'));
     await pass(WORK_SETTLE_MS);
     emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
     await settle();
-    expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['command:bg2', 'failed'], ['command:bg1', 'running']]);
+    expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['command:bg1', 'running'], ['command:bg2', 'failed']]);
   });
 
-  it('an agent that needs the user is first, the failed run right after it, then the rest', async () => {
+  it('an agent that needs the user and a failed run stay in their places', async () => {
     // A mini, so it shares the terminals' column: icons have their own.
     described.kind = { kind: 'monitor', view: 'mini', commandKey: 'htop' };
     activity.of.set('dp-asks', { state: 'needs-input', agent: 'claude' });
@@ -184,7 +184,7 @@ describe('DockSidebar — background work among the docked terminals', () => {
     emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
     await settle();
     const cards = () => [...host!.querySelectorAll<HTMLElement>('.dock-card')].map((e) => e.dataset.processId);
-    expect(cards()).toEqual(['asks', 'command:bg2', 'a', 'command:bg1']);
+    expect(cards()).toEqual(['a', 'asks', 'command:bg1', 'command:bg2']);
   });
 
   it('a waiting terminal shown nowhere says what it asks when pointed at', async () => {

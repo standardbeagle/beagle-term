@@ -40,6 +40,11 @@ async function open(browser: Browser, baseURL: string | undefined, over: {
   return { page, host, close: () => context.close() };
 }
 
+/** The column that holds the test run, and what is in it from the top: the docked terminals, then work by when it started. */
+const runColumn = (page: Page) => sidebar(page).locator('.dock-column', { has: page.locator('[data-process-id="command:b-test"]') });
+const columnOrder = (page: Page) => runColumn(page).locator('.dock-card').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+const STORED_ORDER = ['t-ask', 't-work', 'terminal:u-htop', 'command:b-lint', 'command:b-script', 'command:b-test'];
+
 const item = (page: Page, id: string) => workItems(page).and(page.locator(`[data-process-id="${id}"]`));
 
 /** Anything drawn past the dock's edge, and any state that is cut: it is the shortest thing there and the one a glance is for. */
@@ -77,15 +82,12 @@ for (const colorScheme of ['dark', 'light'] as const) {
     await close();
   });
 
-  test(`a test run that failed, ${colorScheme}: right after who needs you, in words, not red`, async ({ browser, baseURL }) => {
+  test(`a test run that failed, ${colorScheme}: in its own place, in words, not red`, async ({ browser, baseURL }) => {
     mkdirSync(SHOTS, { recursive: true });
     const { page, close } = await open(browser, baseURL, { colorScheme, testRun: 'failed' });
-    await expect(workItems(page).first()).toHaveAttribute('data-process-id', 'command:b-test');
-    // Its column: the agent that needs the user, then this, then the other terminals.
-    const column = sidebar(page).locator('.dock-column', { has: page.locator('[data-process-id="command:b-test"]') });
-    const cards = column.locator('.dock-card');
-    await expect(cards.nth(0)).toContainText('needs you', { ignoreCase: true });
-    await expect(cards.nth(1)).toHaveAttribute('data-process-id', 'command:b-test');
+    // A failure moves nothing (list-order.ts): it is marked where it stands, and counted with its column.
+    await expect.poll(() => columnOrder(page)).toEqual(STORED_ORDER);
+    await expect(runColumn(page).locator('.dock-count')).toHaveText(String(STORED_ORDER.length));
     const failed = item(page, 'command:b-test');
     await expect(failed.getByTestId('dock-work-state')).toHaveText('2 failed');
     await expect(failed).not.toHaveClass(/\balarm\b/);
@@ -173,15 +175,18 @@ test('pressing one opens its output, and one press of X closes it', async ({ bro
   await close();
 });
 
-test('tests that fail stay, first and counted, until they are seen', async ({ browser, baseURL }) => {
+test('tests that fail stay in their place, marked and counted, until they are seen', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL, { testRun: 'running' });
   const run = item(page, 'command:b-test');
   await expect(run).toHaveAttribute('data-state', 'running');
+  await expect.poll(() => columnOrder(page)).toEqual(STORED_ORDER);
   await host.push!('background:completed', { processId: 'b-test', ...FAILED_RUN });
   await expect(run).toHaveAttribute('data-state', 'failed');
   await expect(run.getByTestId('dock-work-state')).toHaveText('2 failed');
   await expect(dockOpen(run)).toHaveAttribute('aria-label', /2 failed/);
-  await expect(workItems(page).first()).toHaveAttribute('data-process-id', 'command:b-test');
+  await expect(run).not.toHaveClass(/\balarm\b/);
+  expect(await columnOrder(page), 'the failure moved something').toEqual(STORED_ORDER);
+  await expect(runColumn(page).locator('.dock-count')).toHaveText(String(STORED_ORDER.length));
   // Opened is seen: it goes when the output is closed.
   await run.click();
   await page.getByTestId('work-output-close').click();

@@ -24,6 +24,9 @@
   import { miniatureOf, runStyle } from '$lib/utils/preview-style';
   import { dockedKind } from '$lib/stores/docked-kind';
   import StateRing from './StateRing.svelte';
+  import ConsoleIcon from './ConsoleIcon.svelte';
+  import { consoleLink, isConsole } from '$lib/stores/console-identity';
+  import { paneTileState } from '$lib/utils/tile-header';
   import DockOpen from './DockOpen.svelte';
   import WorkGlyph from './WorkGlyph.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
@@ -73,8 +76,8 @@
     hasError?: boolean;
     collapsed: boolean;
     /**
-     * The card's one action — a click, Enter/Space, or the ↗: off the dock, into the front, at the
-     * end of the desktop's list. There is no "focus without undocking".
+     * The card's one action — a click, Enter/Space, or the ↗: off the dock, into the front. Its place
+     * in the desktop's list stays. There is no "focus without undocking".
      */
     onUndock: () => void;
     onContextMenu?: (e: MouseEvent) => void;
@@ -286,7 +289,7 @@
   const hostWord = $derived(sourceKind === 'local' ? null : sourceKind === 'workspace' ? 'ssh' : sourceKind);
   /** In the order it is drawn, so a spoken "click …" of what is read finds it. */
   const accessibleName = $derived(
-    `${identity.who}: ${[line.lead, hostWord, unread ? unreadWords(unread) : null].filter(Boolean).join(', ')}`
+    `${identity.console ? '' : `${identity.who}: `}${[line.lead, hostWord, unread ? unreadWords(unread) : null].filter(Boolean).join(', ')}`
     + ` — ${[process.state === 'exited' ? exitWords(process.exitCode, process.exitOutcome) : stateText(stateSaid), [line.about, branch].filter(Boolean).join(', ')].filter(Boolean).join('; ')}`
   );
 
@@ -363,6 +366,9 @@
   {/if}
 
   <!-- Whose work it is: the project's letters in its colour; who does it, or what kind of work a plain terminal runs, is the tag on the corner. -->
+  {#if isConsole(process)}
+    <ConsoleIcon state={paneTileState(ringState, 'shell').orb} link={consoleLink(process)} size="30px" />
+  {:else}
   <span class="dock-tile" class:project={!!face} class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
     {#if kind && !face}<WorkGlyph {kind} />{/if}
     <span
@@ -375,6 +381,7 @@
       data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
     >{#if kind && face}<WorkGlyph {kind} />{/if}</span>
   </span>
+  {/if}
 
   {#if !collapsed}
     <span class="dock-body">
@@ -444,8 +451,7 @@
     </span>
 
     <!--
-      The ↗ does what a click on the card does — undock, to the front, at the end of the desktop's
-      list. It stays as the visible sign that a click brings the process back. There is no "look
+      The ↗ does what a click on the card does — undock, to the front. It stays as the visible sign that a click brings the process back. There is no "look
       without undocking": that showed a docked process in front behind its own card, and a stale
       one of those outlived the reconnect that replaced its session.
     -->

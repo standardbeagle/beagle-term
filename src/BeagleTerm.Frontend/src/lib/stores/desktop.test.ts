@@ -133,6 +133,27 @@ describe('connectionStatus lifecycle', () => {
     expect(proc!.connectionStatus).toBe('Connecting to Ubuntu...');
   });
 
+  it('the first shell added to a desktop is its console, a later one is not', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-1', 'local', null);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-1');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-1');
+    expect(desktopStore.desktops[0].processes.map((p) => p.cliRole)).toEqual(['cli', undefined]);
+  });
+
+  it('a console moved to a desktop that has one is an extra shell there, and the shell left behind takes over', () => {
+    setupSessionManager('sm-1', 'local', null);
+    const d1 = desktopStore.desktops[0].id;
+    const d2 = desktopStore.createDesktop();
+    desktopStore.createPowerShellProcess(d1, 'sm-1');
+    desktopStore.createPowerShellProcess(d1, 'sm-1');
+    desktopStore.createPowerShellProcess(d2, 'sm-1');
+    const rowsOf = (id: string) => desktopStore.desktops.find((d) => d.id === id)!.processes;
+    expect(desktopStore.moveProcess(rowsOf(d1)[0].id, d2)).toBe(true);
+    expect(rowsOf(d1).map((p) => p.cliRole)).toEqual(['cli']);
+    expect(rowsOf(d2).map((p) => p.cliRole)).toEqual(['cli', 'extra-shell']);
+  });
+
   it('multiple progress messages update in sequence (latest wins)', () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
@@ -552,7 +573,7 @@ describe('workspace:progress process matching', () => {
     dockStore.cleanup();
   });
 
-  it('bringing a docked process to the front undocks it: off the dock, foreground, and LAST in the desktop\'s process order', async () => {
+  it('bringing a docked process to the front undocks it: off the dock, in front, and where it was in the desktop\'s process order', async () => {
     const { dockStore } = await import('./dock.svelte');
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManagers([
@@ -568,7 +589,8 @@ describe('workspace:progress process matching', () => {
     expect(dockStore.isDocked(desktopId, docked)).toBe(true);
     const order = () => desktopStore.desktops.find((d) => d.id === desktopId)!.processes.map((p) => p.id);
     // Docking does not move it: it keeps its slot while on the dock.
-    expect(order()[0]).toBe(docked);
+    const before = order();
+    expect(before[0]).toBe(docked);
     mockSend.mockClear();
 
     // A dock card's click (DockSidebar → App.handleProcessForeground → foregroundProcess).
@@ -577,9 +599,8 @@ describe('workspace:progress process matching', () => {
     expect(dockStore.isDocked(desktopId, docked)).toBe(false);
     const d = desktopStore.desktops.find((x) => x.id === desktopId)!;
     expect(d.foregroundProcessId).toBe(docked);
-    expect(order()).toHaveLength(3);
-    expect(order().at(-1)).toBe(docked);
-    // Persisted through the daemon's placement, which moves the row to the end the same way.
+    expect(order()).toEqual(before);
+    // Persisted through the daemon's placement, which moves no row either.
     expect(mockSend).toHaveBeenCalledWith('desktop:setPlacement', expect.objectContaining({ processId: docked, placement: 'pane' }));
     dockStore.cleanup();
   });

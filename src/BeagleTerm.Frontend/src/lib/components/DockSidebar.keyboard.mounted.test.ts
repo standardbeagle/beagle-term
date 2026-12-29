@@ -23,8 +23,9 @@ vi.mock('$lib/stores/rpc', async (importOriginal) => ({
   tryRequest: () => new Promise(() => {})
 }));
 vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
+const activity = vi.hoisted(() => ({ of: new Map<string, unknown>() }));
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: () => undefined, notification: () => undefined, nameOf: () => undefined, placeOf: () => undefined, statusCell: () => undefined }
+  processActivity: { get: (id: string) => activity.of.get(id), notification: () => undefined, nameOf: () => undefined, placeOf: () => undefined, statusCell: () => undefined }
 }));
 vi.mock('$lib/stores/process-preview.svelte', () => ({
   processPreview: { get: () => undefined, watch: () => () => {} }
@@ -84,6 +85,7 @@ function press(key: string) {
 
 beforeEach(() => {
   dockStore.cleanup();
+  activity.of.clear();
   for (const p of desktop.processes) dockStore.dock('d1', p.id);
 });
 
@@ -188,4 +190,30 @@ describe('DockSidebar — the dock key context', () => {
     await settle();
     expect(document.activeElement).toBe(before);
   });
+});
+
+/** "When I click on some of the items they reorder in the list": a card leaves by a click, and nothing else moves. */
+describe('DockSidebar — the order of the cards', () => {
+  const cards = () => [...host!.querySelectorAll<HTMLElement>('.dock-card')].map((e) => e.dataset.processId);
+
+  it('is the stored one, whatever a terminal is doing', () => {
+    activity.of.set('dp-b', { state: 'working', agent: 'claude' });
+    activity.of.set('dp-c', { state: 'needs-input', agent: 'claude' });
+    render();
+    expect(cards()).toEqual(['a', 'b', 'c']);
+    // Marked where it is.
+    expect(host!.querySelector<HTMLElement>('.dock-card[data-process-id="c"] .state-ring')!.dataset.state).toBe('needs-input');
+  });
+
+  for (const [id, state] of [['a', 'idle'], ['b', 'working'], ['c', 'needs-input']] as const) {
+    it(`a click on the one that is ${state} takes its card and moves no other`, async () => {
+      activity.of.set(`dp-${id}`, { state, agent: 'claude' });
+      render();
+      const before = cards();
+      card(id).click();
+      await settle();
+      expect(cards()).toEqual(before.filter((x) => x !== id));
+      expect(cards()).toEqual(['a', 'b', 'c'].filter((x) => x !== id));
+    });
+  }
 });

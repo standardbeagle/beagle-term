@@ -2860,7 +2860,7 @@ import type { Execution } from '$lib/types';
         role="group" tabindex="-1" aria-label={h?.label ?? ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
         >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
-          glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
+          glyph={h.glyph} console={h.console} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
           cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} keepButtons
           flow={paneProcess ? processRingFlow(paneProcess, h.state.orb === 'working' ? 'working' : 'ready') : undefined} />{/if}</div>
       {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
