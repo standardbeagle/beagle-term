@@ -109,6 +109,57 @@ public sealed class ProcessTitleTests
     }
 
     /// <summary>
+    /// A stop signal is handled to the end: the teardown runs (it hangs the terminals up before their PTYs close, and
+    /// removes the socket) and the server exits by itself. .NET used to end it as soon as the signal's handler returned.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("--daemon", "session-server.sock", "-TERM")]
+    [InlineData("--daemon", "session-server.sock", "-INT")]
+    [InlineData("--local", "local-server.sock", "-TERM")]
+    [InlineData("--local", "local-server.sock", "-INT")]
+    [Trait("Category", "Integration")]
+    public async Task AStopSignal_LetsTheTeardownFinish(string mode, string socket, string signal)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "signals are sent with kill");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+
+        using var dirs = new IsolatedDirs();
+        var socketPath = Path.Combine(dirs.Runtime, socket);
+        using var server = Start(dirs, mode);
+        try
+        {
+            using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+            // The socket comes earlier: a signal between the two still ends the process at once.
+            while (!Logged().Contains(StopSignals.ReadyLine))
+            {
+                Assert.False(server.HasExited, "the server exited before it handled signals");
+                await Task.Delay(100, cts.Token);
+            }
+            Assert.True(File.Exists(socketPath), "a serving server has its socket");
+
+            using (var kill = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("kill"), [signal, server.Id.ToString()]) { WorkingDirectory = AppContext.BaseDirectory })!) await kill.WaitForExitAsync(cts.Token);
+            await server.WaitForExitAsync(cts.Token);
+
+            Assert.Equal(0, server.ExitCode);
+            Assert.False(File.Exists(socketPath), $"the socket was left behind:\n{Logged()}");
+        }
+        finally
+        {
+            await Stop(server);
+        }
+
+        string Logged()
+        {
+            try
+            {
+                using var reader = new StreamReader(new FileStream(dirs.ServerLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                return reader.ReadToEnd();
+            }
+            catch (IOException) { return ""; } // not there yet
+        }
+    }
+
+    /// <summary>
     /// A session server that cannot start says why and exits. It used to die of an unhandled exception, which on Linux is
     /// an abort: a core dump and a crash record for a folder name that is too long (two of them on a build machine,
     /// which nobody could explain), and nothing in its own log.
@@ -161,6 +212,7 @@ public sealed class ProcessTitleTests
         // The test host points every daemon's log at one shared file (TestServerLogIsolation); this one's is its own.
         psi.Environment["BEAGLE_SERVER_LOG"] = dirs.ServerLog;
         psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        psi.Environment[StopSignals.BoundEnvVar] = ((int)TestTimeouts.Hang.TotalMilliseconds).ToString(); // the whole teardown, on a busy machine too
         psi.Environment["BEAGLE_PTY_HOST"] = "off";
         psi.Environment.Remove("BEAGLETERM_INSTANCE");
         foreach (var xdg in new[] { "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })

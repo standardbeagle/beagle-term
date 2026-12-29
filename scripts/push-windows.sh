@@ -86,7 +86,7 @@ if [ "$build" = 1 ]; then
     # Shown in the window, and a development build is never offered a public release as an update (BuildInfo.Channel).
     export BEAGLE_BUILD_CHANNEL=development
     # The Windows app plus the Linux payloads it deploys to WSL/SSH hosts; nothing else.
-    BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
+    BEAGLE_BUILD_FRONTEND_FIRST="${BEAGLE_BUILD_FRONTEND_FIRST:-1}" BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
 fi
 [ -f "$pkg/BeagleTerm.exe" ] || { echo "ERROR: no package at $pkg (run without --no-build)" >&2; exit 1; }
 if [ "$push" = 0 ]; then

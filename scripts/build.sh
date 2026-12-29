@@ -544,6 +544,9 @@ if command -v pigz >/dev/null 2>&1; then GZIP_CMD="pigz"; fi
 
 # The frontend and every payload whose RID the app is not also published for start now.
 lane_start frontend build_frontend
+# BEAGLE_BUILD_FRONTEND_FIRST=1 lets it end before .NET starts. Beside each other they peaked at 6.5 GB (2.4 the frontend,
+# 3.6 .NET), which a shared machine rarely has free: such a build waited longer for that memory than it saved.
+if [ "${BEAGLE_BUILD_FRONTEND_FIRST:-}" = 1 ]; then lane_join frontend; fi
 for server_rid in "${SERVER_RIDS[@]}"; do
     case " ${RIDS[*]} " in
         *" $server_rid "*) ;;

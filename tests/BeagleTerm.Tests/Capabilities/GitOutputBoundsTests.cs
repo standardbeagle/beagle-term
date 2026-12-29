@@ -120,7 +120,8 @@ public sealed class GitOutputBoundsTests
     [InlineData(GitCapabilityMethods.HistoryApply)]
     [InlineData(GitCapabilityMethods.HistoryGoBack)]
     [InlineData(GitCapabilityMethods.HistoryPush)]
-    public void AnOperationThatWritesCommits_HasNoDeadline(string method)
+    [InlineData(GitCapabilityMethods.WorktreeRemove)]
+    public void AnOperationThatMayTakeLong_HasNoDeadline(string method)
         => Assert.Null(new GitProxy(new NeverRespondingBridge()).TimeoutFor(method));
 
     [Fact]

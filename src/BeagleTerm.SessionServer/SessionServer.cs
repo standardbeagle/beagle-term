@@ -1239,6 +1239,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAddons();
         WireServices();
         WireHistoryTests();
+        _capabilities.Git.Terminals = _processHandler;
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1749,7 +1750,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ThreadWorkLeft = async thread =>
         {
             if (thread.Root is not { } root) return null;
-            var (left, problem) = await ledger.LeftAsync(root, new HashSet<string>(StringComparer.Ordinal) { thread.Branch }, CancellationToken.None);
+            var (left, problem) = await ledger.LeftAsync(root, name => name == thread.Branch, CancellationToken.None);
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();
@@ -1844,12 +1845,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         var backlog = _backlogHandler.Service;
         DateTime?[] times = [backlog.LastWorkOn(branch.Name), last is null || backlog.IsSettler(last.ProcessId) ? null : last.LastSeen];
         var lastAt = times.Max();
-        var seen = last is null ? null : new Branches.BranchSighting(last.ProcessId, last.LastSeen);
-        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt, seen);
+        if (branch.Worktree is not { } folder) return new([], false, agent, lastAt);
         bool Inside(string? cwd) => cwd is not null && Projects.ProjectRegistry.Within(cwd, folder);
         var there = _processHandler.LiveProcesses().Where(p => !p.IsReadOnly && Inside(_processHandler.CurrentCwdOf(p) ?? p.LaunchCwd)).Select(p => p.Id).ToList();
         return new([.. there.Where(id => RestFactsOf(id) is { } f && (f.Activity == "working" || f.InBackground || f.Helpers))],
-            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt, seen);
+            there.Count > 0 || _acpHandler.AgentFolders().Any(Inside) || _processHandler.ThreadFolders().Any(Inside), agent, lastAt);
     }
 
     /// <summary>What is known about an agent's rest, its open questions included: one account for every count of agents.</summary>
@@ -2114,7 +2114,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// does not wait for that: a TERM-then-KILL, a supervisor's short grace, a cgroup stop. A daemon on an SSH host took
     /// a SIGTERM from outside (2026-12-19), wrote nothing after it, and its inline <c>claude</c> died with it; with no
     /// ledger the next daemon had nothing to bring back, and the terminal stayed a tombstone the user had to resume by
-    /// hand. Recording is idempotent per terminal, so dispose's record adds only what started since. Never throws: the
+    /// hand. Dispose does not record again after this (<see cref="_savedOnSignal"/>). Never throws: the
     /// caller still has the run loop to end.
     /// </para>
     /// </summary>
@@ -2130,7 +2130,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Last: it is the largest, and the sender may not wait.
         KeepWhatIsCutOff();
+        _savedOnSignal = !HandedOver;
     }
+
+    /// <summary>
+    /// The teardown does not save again after <see cref="RecordAndSaveOnSignal"/>: when that took long, the sender has started the
+    /// next server by then, and the ledger is that one's.
+    /// </summary>
+    private volatile bool _savedOnSignal;
 
     /// <summary>
     /// Lands what is still being written — queued messages, transcripts, smart cd visits, terminal
@@ -3317,7 +3324,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
-        if (_pqListener is not null) await _pqListener.DisposeAsync();
+        if (_pqListener is { } questions)
+            await (_displaced || (_boundSocket && SomeoneElseClaimsEndpoint()) ? questions.LeaveAsync() : questions.DisposeAsync());
         _activityPublisher?.Dispose();
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
@@ -3332,7 +3340,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
         // it: recorded for the next daemon, not only on server.shutdown — unless it was handed over live.
-        if (!HandedOver && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
+        if (!HandedOver && !_savedOnSignal && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
         _shutdown?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
@@ -3341,8 +3349,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         // SocketInUseException. A teardown that stops halfway is worse than one that logs.
 
         // Save state for crash recovery before tearing down
-        RunDisposeStep("save-state", SaveState);
-        RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        if (!_savedOnSignal)
+        {
+            RunDisposeStep("save-state", SaveState);
+            RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        }
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);
@@ -3390,6 +3401,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         _clients.Clear();
 
+        // Whoever sent the stop signal may have waited only so long and started another server on this path: the socket, pid
+        // and key files there are that one's by now.
+        if (_boundSocket && SomeoneElseClaimsEndpoint())
+        {
+            _boundSocket = false;
+            AbandonListener(_listener);
+            _listener = null;
+        }
         try { _listener?.Close(); } catch { }
         try { _listener?.Dispose(); } catch { }
 
