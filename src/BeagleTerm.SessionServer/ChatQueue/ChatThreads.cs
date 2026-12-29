@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// The folder a new thread works in: its own git worktree (<paramref name="Root"/>, on <paramref name="Branch"/> from
 /// <paramref name="BaseSha"/> of <paramref name="Checkout"/>), and <paramref name="Cwd"/> in it, the same place in the
-/// project as the chat's own folder. <paramref name="Uncommitted"/> is how many changed files of the checkout it lacks.
+/// project as the chat's own folder. <paramref name="Uncommitted"/> is how many changed files of the chat's checkout it lacks.
 /// </summary>
 internal sealed record ChatThreadPlace(string Cwd, string Root, string Branch, string BaseSha, string Checkout, int Uncommitted);
 

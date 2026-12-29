@@ -120,7 +120,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string folder, IReadOnlySet<string> names, CancellationToken ct)
     {
         if (names.Count == 0 || !IsRepository(folder)) return ([], null);
-        if (await CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
+        if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
         var read = await _reader.ReadAsync(folder, ct, names.Contains).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
@@ -138,18 +138,13 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         string? closed = null;
         foreach (var folder in FoldersOf(project).Where(IsRepository))
         {
-            if (await CommonAsync(folder, ct).ConfigureAwait(false) is { } common) found.TryAdd(common, folder);
+            if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is { } common) found.TryAdd(common, folder);
             else closed = folder;
         }
         return ([.. found.Select(f => (f.Value, f.Key))], closed);
     }
 
     private static bool IsRepository(string folder) => Path.Exists(Path.Combine(folder, ".git"));
-
-    /// <summary>The git folder that all worktrees of a repository share; null outside git.</summary>
-    private static async Task<string?> CommonAsync(string folder, CancellationToken ct) =>
-        await RepositoryGit.ReadAsync(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct).ConfigureAwait(false)
-            is { ExitCode: 0, TimedOut: false } r ? r.Stdout.Trim() : null;
 
     /// <summary>Its name on the remote: one that differs from the branch here is listed as <c>origin/name</c>.</summary>
     private static string NameThere(BranchFacts facts) =>
