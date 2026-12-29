@@ -342,7 +342,23 @@ internal sealed class TranscriptStore : IAsyncDisposable
     }
 
     /// <summary>Appends one line. A line containing a newline is stored escaped, never split.</summary>
-    public void Append(string kind, string key, string line)
+    public void Append(string kind, string key, string line) => Append(kind, key, line, ack: null);
+
+    /// <summary>
+    /// <see cref="Append(string, string, string)"/>, completing when the line is in the file and faulting if it is not: for
+    /// a line whose other copy is deleted afterwards. Takes its place in the queue before it returns.
+    /// </summary>
+    internal Task AppendAsync(string kind, string key, string line)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Append(kind, key, line, ack);
+        return ack.Task;
+    }
+
+    /// <summary>Whether part of this transcript was moved to its archive.</summary>
+    internal bool HasArchive(string kind, string key) => File.Exists(ArchivePathOf(PathFor(kind, key)));
+
+    private void Append(string kind, string key, string line, TaskCompletionSource? ack)
     {
         // Every UTF-16 unit encodes to at least one UTF-8 byte, so a line longer than the limit in
         // chars is over it in bytes without being encoded. Anything shorter is measured in its final
@@ -351,6 +367,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (line.Length > MaxLineBytes)
         {
             Dropped(PathFor(kind, key), "it is over the size limit of a line");
+            ack?.TrySetException(new IOException("The line is over the size limit"));
             return;
         }
         var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
@@ -359,9 +376,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (bytes.Length > MaxLineBytes)
         {
             Dropped(PathFor(kind, key), "it is over the size limit of a line");
+            ack?.TrySetException(new IOException("The line is over the size limit"));
             return;
         }
-        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
+        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length, Ack = ack });
     }
 
     /// <summary>

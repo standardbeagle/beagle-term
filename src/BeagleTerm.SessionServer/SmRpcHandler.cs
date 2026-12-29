@@ -126,6 +126,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
         Register("sm.clearOutput", RpcWork.Plumbing, HandleSmClearOutput);
+        Register("sm.mergeShell", RpcWork.Plumbing, HandleSmMergeShell);
         Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
         Register("sm.markExecutionsCleared", RpcWork.Plumbing, HandleSmMarkExecutionsCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
@@ -1819,6 +1820,70 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 running = cleared.Running,
             }), SessionServer.ShutdownNotifyBound);
         await client.ReplyAsync(request, new { cleared = cleared.ExecutionIds.Count }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>sm.mergeShell { sessionId, into, processIds }</c> — a spare shell of a console (docs/features/cli.md) ends, and its
+    /// history joins that of the console's shell on the same machine, <c>into</c>. Only a shell nothing runs in: with
+    /// anything live it answers <c>{ merged: false, busy: true }</c> and changes nothing. The history is in the other
+    /// shell's transcript before the session stops, so a failure at any point leaves the spare as it was and asking again
+    /// goes on. A session that is already gone answers <c>{ merged: true, found: false }</c>. Only a caller that names the
+    /// shell and holds both.
+    /// </summary>
+    private async Task HandleSmMergeShell(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var spareId = request.GetStringParam("sessionId");
+        var intoId = request.GetStringParam("into");
+        if (string.IsNullOrEmpty(spareId) || string.IsNullOrEmpty(intoId) || spareId == intoId)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "'sessionId' and 'into' must name two sessions", null, cancellationToken);
+            return;
+        }
+        if (!_registry.TryGet(intoId, out var into))
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, intoId, cancellationToken);
+            return;
+        }
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, into.GuardedBy, cancellationToken)) return;
+        if (!_registry.TryGet(spareId, out _))
+        {
+            await client.ReplyAsync(request, new { merged = true, found = false }, cancellationToken);
+            return;
+        }
+        if (await ClearableManagerAsync(client, request, cancellationToken) is not { } spare) return;
+
+        using var keyLock = await _registry.EnterKeyLockAsync(SessionManagerRegistry.LockKeyOf(spare), cancellationToken);
+        // Asked again under the lock: another window can have attached, or ended it, meanwhile.
+        if (!_registry.TryGet(spareId, out var current) || !ReferenceEquals(current, spare))
+        {
+            await client.ReplyAsync(request, new { merged = true, found = false }, cancellationToken);
+            return;
+        }
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, spare.GuardedBy, cancellationToken)) return;
+        if (!spare.HasLiveWork)
+        {
+            try { await into.Console.AbsorbAsync(spare.Console); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                ServerLog.Log($"!! sm.mergeShell could not save the merged history: {ex.GetType().Name}: {ex.Message}");
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                    "The shell's history could not be saved with the console's; the shell is kept", new { reason = "transcript-not-written" }, cancellationToken);
+                return;
+            }
+        }
+        // After the write, which takes time: work that started meanwhile keeps the shell.
+        if (spare.HasLiveWork || !spare.TryCloseAdmissionUnlessSpawning(_ => true))
+        {
+            await client.ReplyAsync(request, new { merged = false, busy = true }, cancellationToken);
+            return;
+        }
+        // Its transcript goes only when all of it was taken over; an archived part is on disk alone, and stays there.
+        var stop = spare.Console.HoldsAll ? StopRequest.From(request) : StopRequest.Naming([]);
+        if (spare.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
+        try { await StopAndForgetAsync(spare, stop, cancellationToken, releaseKeyLock: keyLock.Release); }
+        finally { if (!_registry.TryGet(spareId, out _)) ForgetSessionState(spareId); }
+        await client.ReplyAsync(request, new { merged = true, found = true }, cancellationToken);
     }
 
     /// <summary>

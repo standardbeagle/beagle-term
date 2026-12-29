@@ -35,6 +35,7 @@ internal sealed class SmQueryRelay : IMessageHandler
     {
         register("sm:get-history", HandleSmGetHistoryAsync);
         register("sm:clear-output", RelayClearOutputAsync);
+        register("sm:merge-shell", RelayMergeShellAsync);
         register("sm:mark-cleared", p => RelayMarkClearedAsync(p, "sm:mark-cleared", "sm.markCleared"));
         // Single outputs: the same mark, naming executions instead of drawing a line.
         register("sm:mark-executions-cleared",
@@ -175,6 +176,39 @@ internal sealed class SmQueryRelay : IMessageHandler
         {
             ["sessionManagerId"] = sessionManagerId,
             ["removed"] = removed,
+        });
+    }
+
+    /// <summary>
+    /// A console's spare shell is merged into its shell on the same machine and ended (<c>sm.mergeShell</c>). Answers
+    /// <c>sm:merge-shell:result { merged, busy }</c>. A daemon that predates it keeps the shell: an error, and nothing changes.
+    /// </summary>
+    private async Task RelayMergeShellAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:merge-shell", ids, sessionManagerId);
+        var rpcParams = SessionParams(sessionManagerId);
+        if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        if (payload.TryGetProperty("into", out var into) && into.ValueKind == JsonValueKind.String) rpcParams["into"] = into.GetString();
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.mergeShell", rpcParams, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.mergeShell failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.mergeShell"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["merged"] = result.TryGetProperty("merged", out var merged) && merged.ValueKind == JsonValueKind.True,
+            ["busy"] = result.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True,
         });
     }
 
