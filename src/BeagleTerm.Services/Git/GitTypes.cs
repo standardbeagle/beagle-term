@@ -324,17 +324,6 @@ public record GitConflictRegion
 }
 
 /// <summary>
-/// A conflicted file with parsed conflict regions
-/// </summary>
-public record GitConflictFile
-{
-    public required string Path { get; init; }
-    public required string FullContent { get; init; }
-    public List<GitConflictRegion> Regions { get; init; } = new();
-    public int ConflictCount => Regions.Count;
-}
-
-/// <summary>
 /// Overall merge/rebase state of the repository
 /// </summary>
 public record GitMergeState

@@ -93,11 +93,6 @@ public sealed class SessionContextManager : IDisposable
         _localBridgeManager = localBridgeManager;
     }
 
-    /// <summary>
-    /// True when a local SessionServer bridge is available for routing local sessions.
-    /// </summary>
-    public bool HasLocalBridge => _localBridgeManager?.IsAvailable == true;
-
     public ISessionBridge? CurrentLocalBridge => _localBridgeManager?.CurrentBridge;
 
     /// <summary>

@@ -37,11 +37,7 @@ public sealed record ConsolePromptRequest(
     IReadOnlyList<ConsolePromptField> Fields,
     IReadOnlyList<ConsolePromptChoice>? Choices = null,
     IReadOnlyList<int>? DefaultChoices = null,
-    bool MultipleChoice = false)
-{
-    /// <summary>Whether any field is masked: the answer then holds a value that must never be shown or kept.</summary>
-    public bool HasSecureField => Fields.Any(f => f.Secure);
-}
+    bool MultipleChoice = false);
 
 /// <summary>
 /// The user's answer. <see cref="Values"/> holds plaintext while it crosses into the host, which turns a secure field's

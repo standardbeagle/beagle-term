@@ -187,20 +187,6 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         Assert.Equal("/work/whatever.sock", live!.SocketPath);
     }
 
-    [Fact]
-    public void StopRunning_DoesNotKillAProcessThatMerelyReusedThePid()
-    {
-        // If this were wrong the test runner would kill itself; the assertion is that we get here.
-        var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId)!.Value;
-        WriteEntry(OwnDirectory, Environment.ProcessId,
-            actual - TimeSpan.FromHours(1).Ticks);
-
-        var stopped = LocalServerDiscovery.StopRunning();
-
-        Assert.False(stopped);
-        Assert.False(File.Exists(LocalServerDiscovery.FilePath), "a stale entry is cleared");
-    }
-
     // Finding another instance's daemon is LocalServerStopProofTests.FindAll_AcrossInstances_FindsANamedInstanceThisUserHasRun:
     // instances are the ones this user has run (their data directories), never sibling folders of a shared directory.
 
@@ -281,10 +267,10 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     }
 
     /// <summary>
-    /// The same PID-reuse trap as <see cref="StopRunning_DoesNotKillAProcessThatMerelyReusedThePid"/>,
-    /// on the path <c>--stop-local</c> actually takes. The identity check has to hold on BOTH: the
-    /// read that discovers an entry and the stop that acts on it are seconds apart, and it is the
-    /// stop that kills a process tree.
+    /// The PID-reuse trap of <see cref="ReadLive_RejectsAnEntryWhosePidWasReusedByAnotherProcess"/>,
+    /// on the path <c>--stop-local</c> takes. The identity check has to hold on BOTH: the read that
+    /// discovers an entry and the stop that acts on it are seconds apart, and it is the stop that
+    /// kills a process tree.
     /// </summary>
     /// <remarks>
     /// Scoped deliberately, and this is a rule for every test in this file: <c>allInstances: true</c>

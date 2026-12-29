@@ -778,96 +778,6 @@ public sealed partial class SessionStore : IDisposable
         }
     }
 
-    // -- PTY Sessions ---------------------------------------------------------
-
-    /// <summary>
-    /// Most <c>pty_sessions</c> rows kept. The GUI upserts its live PTY sessions here at shutdown
-    /// and nothing reads them back, and session ids are fresh per run, so without a bound the
-    /// table gained a row per terminal per run for the life of the install. Each upsert keeps the
-    /// newest rows (by <c>last_attached_at</c>) and deletes the rest.
-    /// </summary>
-    public const int MaxPtySessionRows = 200;
-
-    public void UpsertPtySession(PtySessionRecord session)
-    {
-        const string sql = """
-            INSERT INTO pty_sessions
-                (id, name, command, cwd, host, transport_kind, pid, state, created_at, last_attached_at)
-            VALUES
-                (@id, @name, @command, @cwd, @host, @transportKind, @pid, @state, @createdAt, @lastAttachedAt)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                command = excluded.command,
-                cwd = excluded.cwd,
-                host = excluded.host,
-                transport_kind = excluded.transport_kind,
-                pid = excluded.pid,
-                state = excluded.state,
-                last_attached_at = excluded.last_attached_at
-            """;
-
-        lock (_connectionLock)
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = sql;
-            cmd.Parameters.AddWithValue("@id", session.Id);
-            cmd.Parameters.AddWithValue("@name", session.Name);
-            cmd.Parameters.AddWithValue("@command", session.Command);
-            cmd.Parameters.AddWithValue("@cwd", session.Cwd);
-            cmd.Parameters.AddWithValue("@host", session.Host);
-            cmd.Parameters.AddWithValue("@transportKind", session.TransportKind);
-            cmd.Parameters.AddWithValue("@pid", session.Pid);
-            cmd.Parameters.AddWithValue("@state", session.State);
-            cmd.Parameters.AddWithValue("@createdAt", session.CreatedAt.ToString("o"));
-            cmd.Parameters.AddWithValue("@lastAttachedAt", session.LastAttachedAt.ToString("o"));
-            cmd.ExecuteNonQuery();
-
-            using var prune = _connection.CreateCommand();
-            prune.CommandText = """
-                DELETE FROM pty_sessions WHERE id NOT IN (
-                    SELECT id FROM pty_sessions
-                    ORDER BY last_attached_at DESC, id DESC
-                    LIMIT @keep)
-                """;
-            prune.Parameters.AddWithValue("@keep", MaxPtySessionRows);
-            prune.ExecuteNonQuery();
-        }
-    }
-
-    public List<PtySessionRecord> GetAllPtySessions()
-    {
-        lock (_connectionLock)
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT * FROM pty_sessions ORDER BY last_attached_at DESC";
-
-            var results = new List<PtySessionRecord>();
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-                results.Add(ReadPtySession(reader));
-            return results;
-        }
-    }
-
-    public bool DeletePtySession(string id)
-    {
-        lock (_connectionLock)
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM pty_sessions WHERE id = @id";
-            cmd.Parameters.AddWithValue("@id", id);
-            return cmd.ExecuteNonQuery() > 0;
-        }
-    }
-
-    public void ClearPtySessions()
-    {
-        lock (_connectionLock)
-        {
-            Execute("DELETE FROM pty_sessions");
-        }
-    }
-
     /// <summary>
     /// Adds a history entry with deduplication: removes existing entries matching
     /// the same (command, sourceKind, sourceUri) key before inserting.
@@ -1266,23 +1176,6 @@ public sealed partial class SessionStore : IDisposable
             Cwd = GetNullableString(reader, "cwd"),
             Command = GetNullableString(reader, "command"),
             UsedAt = GetTimestamp(reader, "used_at"),
-        };
-    }
-
-    private static PtySessionRecord ReadPtySession(SqliteDataReader reader)
-    {
-        return new PtySessionRecord
-        {
-            Id = GetString(reader, "id"),
-            Name = GetString(reader, "name"),
-            Command = GetString(reader, "command"),
-            Cwd = GetString(reader, "cwd"),
-            Host = GetString(reader, "host"),
-            TransportKind = GetString(reader, "transport_kind"),
-            Pid = GetInt(reader, "pid"),
-            State = GetString(reader, "state"),
-            CreatedAt = GetTimestamp(reader, "created_at"),
-            LastAttachedAt = GetTimestamp(reader, "last_attached_at"),
         };
     }
 

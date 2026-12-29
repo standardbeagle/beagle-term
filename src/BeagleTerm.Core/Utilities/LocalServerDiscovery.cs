@@ -178,38 +178,6 @@ public static class LocalServerDiscovery
         try { File.Delete(FilePath); } catch { /* best effort */ }
     }
 
-    /// <summary>
-    /// Stops the recorded local daemon — the local analogue of <c>tmux kill-server</c>. Kills the
-    /// recorded live PID and clears the discovery entry. Returns true if a daemon was stopped.
-    /// Needed for a full local reset and (on Windows) to release the loaded-DLL locks before
-    /// rebuilding the SessionServer.
-    /// </summary>
-    /// <remarks>
-    /// Covers only the CURRENT runtime namespace. A daemon started under a different namespace —
-    /// which is how an isolated E2E backend separates itself, by its instance name — is invisible here, and reporting "no running daemon"
-    /// while one is very much running reads as "nothing to clean up" at the moment a stale daemon
-    /// is about to serve the next request with old code. Use <c>StopAll(allInstances: true)</c>
-    /// when that matters; it crosses the instance-isolation boundary, so it is asked for and not
-    /// assumed.
-    /// </remarks>
-    public static bool StopRunning(string reason = "stop requested", Action<string>? log = null)
-    {
-        var recorded = ReadLive();
-        var endpoint = recorded ?? AskSocket(SocketPath);
-        if (endpoint is null)
-        {
-            Clear();
-            return false;
-        }
-
-        // Clear only once the daemon is gone. Clearing first (as this did) left a daemon that
-        // refused the stop — another user's pid, a kill denied — running with no discovery entry,
-        // so the next launch started a second daemon beside it instead of finding this one.
-        var stopped = Stop(endpoint, recorded is not null ? FilePath : null, reason, log).Stopped;
-        if (stopped) Clear();
-        return stopped;
-    }
-
     /// <summary>A live local daemon found in some runtime namespace.</summary>
     /// <param name="Namespace">Runtime directory it was discovered in.</param>
     /// <param name="Endpoint">The daemon that SERVES the namespace's socket: the one a connect, a stop or an upgrade reaches.</param>
