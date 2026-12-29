@@ -212,6 +212,7 @@ public sealed class ProcessTitleTests
         // The test host points every daemon's log at one shared file (TestServerLogIsolation); this one's is its own.
         psi.Environment["BEAGLE_SERVER_LOG"] = dirs.ServerLog;
         psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        psi.Environment[StopSignals.BoundEnvVar] = ((int)TestTimeouts.Hang.TotalMilliseconds).ToString(); // the whole teardown, on a busy machine too
         psi.Environment["BEAGLE_PTY_HOST"] = "off";
         psi.Environment.Remove("BEAGLETERM_INSTANCE");
         foreach (var xdg in new[] { "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })

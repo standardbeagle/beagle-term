@@ -2154,7 +2154,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Last: it is the largest, and the sender may not wait.
         KeepWhatIsCutOff();
+        _savedOnSignal = !HandedOver;
     }
+
+    /// <summary>
+    /// The teardown does not save again after <see cref="RecordAndSaveOnSignal"/>: when that took long, the sender has started the
+    /// next server by then, and the files are that one's.
+    /// </summary>
+    private volatile bool _savedOnSignal;
 
     /// <summary>
     /// Saves all session metadata to the registry for crash recovery.
@@ -3356,7 +3363,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
         // it: recorded for the next daemon, not only on server.shutdown — unless it was handed over live.
-        if (!HandedOver && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
+        if (!HandedOver && !_savedOnSignal && _shutdown is not null) RunDisposeStep("shutdown-ledger", _shutdown.RecordAtFinalStop);
         _shutdown?.Dispose();
 
         // Every step below is fault-isolated, the same shape as the per-client cleanup: one
@@ -3365,8 +3372,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         // SocketInUseException. A teardown that stops halfway is worse than one that logs.
 
         // Save state for crash recovery before tearing down
-        RunDisposeStep("save-state", SaveState);
-        RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        if (!_savedOnSignal)
+        {
+            RunDisposeStep("save-state", SaveState);
+            RunDisposeStep("screens", () => KeepWhatIsCutOff());
+        }
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);

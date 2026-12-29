@@ -192,6 +192,7 @@ public sealed partial class SessionServer
         catch (SocketInUseException) { return EndpointCheck.Undecided; } // a server is starting on the path: look again next time
         using (bindLock)
         {
+            if (IsEnding) return EndpointCheck.NotServing; // told to stop while it waited for the lock
             // Another server bound it between the look and the lock: the path is its now.
             if (File.Exists(_socketPath))
                 return await AnswersHereAsync(ct).ConfigureAwait(false) == false ? await BecomeDisplacedAsync().ConfigureAwait(false) : EndpointCheck.Undecided;

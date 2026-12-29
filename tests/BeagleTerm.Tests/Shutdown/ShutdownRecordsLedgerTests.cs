@@ -73,13 +73,16 @@ public sealed class ShutdownRecordsLedgerTests
     /// <summary>
     /// A SIGTERM records the ledger in its handler, before any teardown: a sender that follows TERM with KILL, or a
     /// supervisor's short grace, leaves dispose no time. On an SSH host a SIGTERM from outside ended the daemon with
-    /// nothing written after it, and the inline claude it cut off was never brought back.
+    /// nothing written after it, and the inline claude it cut off was never brought back. The teardown leaves both files alone:
+    /// after a long save the next server has read them, and they are its own by then.
     /// </summary>
     [SkippableFact]
-    public async Task ATerminationSignal_RecordsTheLedger_BeforeAnyTeardown()
+    public async Task ATerminationSignal_RecordsTheLedger_BeforeAnyTeardown_AndOnlyThen()
     {
         SkipUnlessUnixShell();
         var server = Daemon.CreateIsolatedForTests();
+        server.KeepStateRootOnDisposeForTests = true;
+        var root = server.IsolatedStateRootForTests!;
         try
         {
             await using var client = await DaemonWireClient.ConnectAsync(server);
@@ -88,11 +91,18 @@ public sealed class ShutdownRecordsLedgerTests
             server.RecordAndSaveOnSignal();
 
             // Nothing disposed: the record is there although the daemon could be killed this instant.
-            Assert.NotNull(NextDaemonsView(server.IsolatedStateRootForTests!).Peek(processId));
+            Assert.NotNull(NextDaemonsView(root).Peek(processId));
+
+            string[] files = [Path.Combine(root, ShutdownLedger.FileName), Path.Combine(root, "sessions.kdl")];
+            Assert.All(files, file => Assert.True(File.Exists(file), $"{file} was not written"));
+            foreach (var file in files) File.Delete(file);
+            await server.DisposeAsync();
+            Assert.All(files, file => Assert.False(File.Exists(file), $"{file} was written again"));
         }
         finally
         {
             await server.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch { /* a test's temp dir */ }
         }
     }
 

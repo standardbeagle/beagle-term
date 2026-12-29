@@ -16,10 +16,15 @@ internal sealed class StopSignals : IDisposable
 {
     /// <summary>
     /// How long after a signal's save the process ends, finished or not: also when a teardown already under way is stuck.
-    /// Most senders never follow with a kill, and the remote restart starts the next server after 2 s, so this stays
-    /// below that. The teardown saves and hangs the terminals up first; what it had not reached ends with the process.
+    /// Most senders never follow with a kill, and the remote restart starts the next server after 2 s. The save before it
+    /// has no part in this: cut short, it would lose what the next server is to bring back. Terminals are hung up one after
+    /// the other; those not reached yet lose their PTY with the process.
     /// </summary>
-    public static readonly TimeSpan TeardownBound = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan TeardownBound =
+        int.TryParse(Environment.GetEnvironmentVariable(BoundEnvVar), out var ms) && ms > 0 ? TimeSpan.FromMilliseconds(ms) : TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Replaces <see cref="TeardownBound"/>, in milliseconds: a test of the whole teardown must not depend on the machine's load.</summary>
+    internal const string BoundEnvVar = "BEAGLE_STOP_BOUND_MS";
 
     /// <summary>Logged once a signal is handled here; before it, one ends the process at once.</summary>
     internal const string ReadyLine = "stop signals: handled from here";

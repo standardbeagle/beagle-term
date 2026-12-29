@@ -185,7 +185,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
     /// <summary>
     /// Terminals that ignore the hangup hold the teardown for seconds each, and whoever sent the stop signal may never send
-    /// another: the daemon ends anyway (<see cref="StopSignals.TeardownBound"/>).
+    /// another: the daemon ends anyway (<see cref="StopSignals"/>).
     /// </summary>
     [SkippableFact]
     public async Task AStopSignal_EndsTheDaemon_AlsoWhenItsTerminalsIgnoreTheHangup()
