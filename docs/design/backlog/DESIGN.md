@@ -31,7 +31,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `project`, `projectName` | The daemon's project key (`origin:…`, `repo:…`, `folder:…`; `ProjectRegistry`) and its display name. A client may name the project by key, by name, or by a path inside one of its checkouts. The daemon resolves it. An ambiguous name is refused with the candidates. |
 | `unassignedHost` | No host was chosen. It waits in the backlog of the user's own computer, unplanned (`no-host`), until a connected host takes it (§9.2). Its project may be one only another host has. |
 | host | Otherwise implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
-| `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI account lasts until it refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
+| `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI accounts last until one refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
 | `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
@@ -121,7 +121,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
    `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does. With neither, two may always run, and more
-   while the capacity provider can tell the machine's room and the item's own AI account lasts until it refills, never more than 16
+   while the capacity provider can tell the machine's room and the AI accounts of the item's agent last until one refills (below), never more than 16
    (`BacklogService.Limit.cs`, open decision 2). Where nothing can tell the room it stays at two: without tman, with the
    fleet gate off (no start is booked then), and on an agents queue without slots. Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
    "Start now" in a window lets that one ready item start although the cap is reached (`BacklogItem.MayPassLimit`; statewalk model
@@ -131,9 +131,20 @@ retry, or an item's terminal exiting. Ticks never overlap.
    **What bounds the number that work at once.** An agent whose wait ended goes on without asking, and counts from the next tick, before
    any start is considered: it goes before every new start. So more than the cap can work for a while, namely those that hold a slot and
    those whose waits end together. Three things pull it back: nothing starts while the count is at the cap or over it; without a set
-   number, no more than two agents run on an AI account that would run out before it refills; and an account's own limit stops its agents.
+   number, no more than two agents run on AI accounts that would all run out before one refills; and an account's own limit stops its agents.
    There is no ceiling over the agents that wait: they are bounded only by the items that may run beside each other (each keeps its
    files, §5.1).
+
+   **When an agent's AI accounts are short** (`AccountOutlookRules.ShortageOf`; the planner asks the same). All accounts of that agent this host is
+   signed in to count together: what is left of each week, up to the user's cap (ai-usage's `claudeCaps`), is spent at the slower pace
+   measured on those in use. They are short when that ends before the first of them refills, or when none has anything left. One
+   that lasts by itself is enough for no. An account of another host, one whose sign-in has ended and one that could not be read now do not count,
+   and not known is no. The wait names the accounts, how long they last and what the user can do.
+
+   **Going from one account to the next.** Every new Claude agent (an item, a chat's thread, the planner) starts on the account that
+   `ai-usage pace --agent --here` names, with that account's config folder, so new work moves on by itself while another account signed in on this
+   host has room. A session that runs keeps its folder and is never moved. When its account is used up it stops, until the refill or until
+   the user signs that folder in to another account (the Claude accounts card, one folder at a time) and presses Resume.
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item

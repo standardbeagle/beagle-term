@@ -8,7 +8,20 @@ using Account = BeagleTerm.Capabilities.AccountOutlook;
 namespace BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 
 /// <summary>One answer of ai-usage. <paramref name="TurnedAway"/>: a provider said it is asked too often.</summary>
-internal sealed record AccountReading(long At, IReadOnlyList<Account> Accounts, bool TurnedAway);
+/// <param name="Uses">What this host may use of each account, by the id it is shown with.</param>
+internal sealed record AccountReading(long At, IReadOnlyList<Account> Accounts, bool TurnedAway, IReadOnlyDictionary<string, AccountUse> Uses);
+
+/// <summary>What only this daemon needs to know of an account; the answer to a client does not hold it.</summary>
+/// <param name="Here">This host is signed in to it. True too when ai-usage does not say which host it runs on.</param>
+/// <param name="CapPct">How much of its week agents may use, where the user set that.</param>
+/// <param name="Now">Work goes on on it, so its pace is measured. One that rests has none.</param>
+internal sealed record AccountUse(bool Here, double? CapPct, bool Now);
+
+/// <summary>All accounts of one agent that this host may use, taken together, are used up before any of them refills.</summary>
+/// <param name="Names">Their names as anyone may see them.</param>
+/// <param name="LastsUntil">When, at the slower pace measured; null: nothing is left now.</param>
+/// <param name="RefillsAt">When the first of them can be used again; null when that is not known.</param>
+internal sealed record AccountShortage(IReadOnlyList<string> Names, DateTimeOffset? LastsUntil, DateTimeOffset? RefillsAt);
 
 /// <summary>The capability's decisions, as pure functions.</summary>
 internal static partial class AccountOutlookRules
@@ -46,16 +59,30 @@ internal static partial class AccountOutlookRules
             // Nothing read is not the same as nobody signed in. What went wrong can name machines, so it is not passed on.
             if (list.GetArrayLength() == 0 && Get(root, "hostErrors", JsonValueKind.Array) is { } errors && errors.GetArrayLength() > 0) return null;
             var accounts = new List<Account>();
+            var uses = new Dictionary<string, AccountUse>(StringComparer.Ordinal);
+            var here = Text(root, "here");
             var turnedAway = false;
             foreach (var a in list.EnumerateArray())
             {
                 if (Text(a, "tool") is not { } tool || Text(a, "id") is not { } id) continue;
                 turnedAway |= Get(a, "error", JsonValueKind.String)?.GetRawText().Contains("HTTP 429", StringComparison.Ordinal) == true;
-                if (accounts.Count < MaxAccounts && accounts.All(x => x.Id != id)) accounts.Add(Read(a, id, tool, at));
+                if (accounts.Count >= MaxAccounts || !uses.TryAdd(Opaque(id), UseOf(a, here, at))) continue;
+                accounts.Add(Read(a, id, tool, at));
             }
-            return new(at, accounts, turnedAway);
+            return new(at, accounts, turnedAway, uses);
         }
         catch (JsonException) { return null; }
+    }
+
+    /// <summary>A host has its default sign-in under its own name and every further one as "<c>host acct:name</c>"; its Windows side is another place.</summary>
+    private static AccountUse UseOf(JsonElement a, string? here, long at)
+    {
+        var ends = Get(a, "loginEnds", JsonValueKind.Object);
+        bool IsHere(string place) => (place == here || place.StartsWith(here + " acct:", StringComparison.Ordinal))
+            && !(ends is { } e && Time(e, place) <= at);
+        return new(here is null || Get(a, "hosts", JsonValueKind.Array) is { } hosts
+                && hosts.EnumerateArray().Any(h => Text(h) is { } place && IsHere(place)),
+            Number(a, "capPct"), Get(a, "use", JsonValueKind.Object) is { } use && Get(use, "now", JsonValueKind.True) is not null);
     }
 
     private static Account Read(JsonElement a, string id, string tool, long at)
@@ -154,14 +181,47 @@ internal static partial class AccountOutlookRules
         ? WithoutEnd(a) with { State = AccountOutlookStates.Old } : a;
 
     /// <summary>
-    /// Whether <paramref name="provider"/>'s account would run out before it refills: one of them does even at the slower pace
-    /// measured, or none has anything left. Not known counts as no: most hosts cannot tell.
+    /// Whether <paramref name="provider"/>'s accounts on this host are used up before one of them refills, all of them together: what
+    /// is left of each, up to the user's cap, is spent at the slower pace measured on those in use. One that lasts by itself is enough
+    /// for no. Accounts of other hosts and those that could not be read now do not count, and not known is no: most hosts cannot tell.
     /// </summary>
-    internal static bool WouldRunOut(IReadOnlyList<Account> accounts, string provider)
+    /// <param name="shown">The accounts as <see cref="Shown"/> gives them.</param>
+    internal static AccountShortage? ShortageOf(IReadOnlyList<Account> shown, IReadOnlyDictionary<string, AccountUse> uses, string provider, long now)
     {
-        var its = accounts.Where(a => a.Provider == provider).ToList();
-        return its.Exists(a => a is { EmptyFrom: not null, EmptyUntil: { } until } && !(a.Limits.FirstOrDefault(l => l.Name == a.EmptyLimit)?.RefillsAt <= until)) || (its.Count > 0 && its.TrueForAll(a => a.LeftPct < 1));
+        var names = new List<string>();
+        double left = 0, perMs = 0;
+        long readAt = 0;
+        long? weekRefills = null, opens = null;
+        bool anyOpen = false, lasts = false;
+        foreach (var a in shown)
+        {
+            if (a.Provider != provider || a is not { State: AccountOutlookStates.Ok, LeftPct: { } leftNow, AsOf: { } asOf }) continue;
+            if (!uses.TryGetValue(a.Id, out var use) || !use.Here) continue;
+            var week = a.Limits.FirstOrDefault(l => l.Name == Week && l.OneModel != true);
+            // It started anew since it was read.
+            if (week?.RefillsAt <= now) return null;
+            var its = week is null ? leftNow : week.LeftPct - (100 - (use.CapPct ?? 100));
+            var usedUp = its < 1;
+            names.Add(a.Name);
+            readAt = Math.Max(readAt, asOf);
+            weekRefills = Earlier(weekRefills, week is null ? a.RefillsAt : week.RefillsAt);
+            opens = Earlier(opens, usedUp && week is not null ? week.RefillsAt : a.RefillsAt);
+            anyOpen |= !usedUp && leftNow >= 1;
+            if (usedUp) continue;
+            left += its;
+            if (a.EmptyUntil is { } until) perMs += its / Math.Max(1, until - asOf);
+            else lasts |= use.Now;
+        }
+        if (names.Count == 0) return null;
+        if (!anyOpen) return new(names, null, At(opens));
+        if (lasts || perMs <= 0) return null;
+        var end = readAt + (long)Math.Round(left / perMs);
+        return weekRefills <= end ? null : new(names, At(end), At(weekRefills));
     }
+
+    private static long? Earlier(long? a, long? b) => a is null || b < a ? b : a;
+
+    private static DateTimeOffset? At(long? ms) => ms is { } m ? DateTimeOffset.FromUnixTimeMilliseconds(m) : null;
 
     private static Account WithoutEnd(Account a) => a with { EmptyFrom = null, EmptyUntil = null, EmptyLimit = null };
 
@@ -172,9 +232,11 @@ internal static partial class AccountOutlookRules
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == kind ? v : null;
 
     /// <summary>Null too for a string that is no text: half of a character pair is valid JSON, and one such row must not lose the others.</summary>
-    private static string? Text(JsonElement e, string name)
+    private static string? Text(JsonElement e, string name) => Get(e, name, JsonValueKind.String) is { } v ? Text(v) : null;
+
+    private static string? Text(JsonElement e)
     {
-        try { return Get(e, name, JsonValueKind.String)?.GetString() is { } s ? s.Length > MaxTextChars ? s[..MaxTextChars] : s : null; }
+        try { return e.ValueKind == JsonValueKind.String && e.GetString() is { } s ? s.Length > MaxTextChars ? s[..MaxTextChars] : s : null; }
         catch (InvalidOperationException) { return null; }
     }
 

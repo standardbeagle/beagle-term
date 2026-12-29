@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.Tests.Helpers;
@@ -66,6 +67,8 @@ public sealed class BacklogPlannerTests : IDisposable
         return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, prompt, null, null, priority, null, null, null)).Item!.Id;
     }
 
+    private static readonly AccountShortage Short = new(["alice"], null, null);
+
     private static async Task Until(Func<bool> done)
     {
         using var hang = TestTimeouts.HangToken();
@@ -78,7 +81,7 @@ public sealed class BacklogPlannerTests : IDisposable
         var writer = new Writer(r => new(Plan("src/" + r.Item.Id)));
         var s = NewService(writer);
         var (isShort, asked, said) = (true, 0, 0);
-        s.AskAccountShort = _ => { asked++; return isShort ? Task.FromResult(true) : throw new IOException("away"); };
+        s.AskAccountShort = _ => { asked++; return isShort ? Task.FromResult<AccountShortage?>(Short) : throw new IOException("away"); };
         s.StateChanged += () => said++;
         await s.PlanNextAsync(CancellationToken.None);
         Assert.Equal(0, asked); // nothing to plan, so nobody is asked
@@ -97,7 +100,7 @@ public sealed class BacklogPlannerTests : IDisposable
         // One that cannot be asked leaves what it said last; one that has enough again lets planning go on.
         isShort = false;
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
-        s.AskAccountShort = _ => Task.FromResult(false);
+        s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(null);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal([two, one], writer.Asked);
     }
@@ -109,8 +112,8 @@ public sealed class BacklogPlannerTests : IDisposable
         var s = NewService(usual);
         s.SparePlanWriter = spare;
         var (isShort, spareShort) = (true, true);
-        s.AskAccountShort = _ => Task.FromResult(isShort);
-        s.AskSpareShort = _ => Task.FromResult(spareShort);
+        s.AskAccountShort = _ => Task.FromResult(isShort ? Short : null);
+        s.AskSpareShort = _ => Task.FromResult(spareShort ? Short : null);
         var ids = Enumerable.Range(0, 4).Select(_ => Add(s)).ToList();
 
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
@@ -137,8 +140,8 @@ public sealed class BacklogPlannerTests : IDisposable
         var (usual, spare) = (new Writer(r => new(Plan("src/" + r.Item.Id))), new Writer(_ => new(null, "too old", Begun: false)));
         var s = NewService(usual);
         s.SparePlanWriter = spare;
-        s.AskAccountShort = _ => Task.FromResult(true);
-        s.AskSpareShort = _ => Task.FromResult(false);
+        s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(Short);
+        s.AskSpareShort = _ => Task.FromResult<AccountShortage?>(null);
         var (asked, other) = (Add(s), Add(s));
         s.AskForPlan(asked);
 
@@ -498,7 +501,7 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
         s.SetPlanSettings(onItsOwn: true);
         Assert.Equal((BacklogStates.Entered, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
-        s.AskAccountShort = _ => Task.FromResult(true);
+        s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(Short);
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (s.Store.Get(first)!.State, s.Store.Get(second)!.State));
         // Whoever asks for the look does not give the files away with it.
@@ -515,10 +518,10 @@ public sealed class BacklogPlannerTests : IDisposable
         await s.PlanNextAsync(CancellationToken.None);
         _time.Advance(s.PlanChecks.Apart);
         s.MainMoved("a", new string('b', 40), _ => ["src/a/x.cs"]);
-        s.AskAccountShort = _ => Task.FromResult(true);
+        s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(Short);
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
-        s.AskAccountShort = _ => Task.FromResult(false);
+        s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(null);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal([id, id], writer.Asked);
     }
