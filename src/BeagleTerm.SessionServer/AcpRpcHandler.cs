@@ -114,6 +114,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
 
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
+        _clients = clients;
         _journal = new AgentSessionJournal("acp", transcripts);
         _surface = new AgentSurface("acp", _journal, clients);
         // Recovery is a courtesy; starting is not. A store that cannot be read must cost the
@@ -417,6 +418,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // What is sent into a conversation is the holding window's to decide, as acp.input is.
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
             return;
+        ForgetRestartsOf(sessionId);
 
         try
         {
@@ -771,7 +773,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
             // identity minted here and revoked when the chat ends — and the user's, from Settings.
             var mcp = OfferMcp(sessionId, command, cwd, request.GetParam("mcp"));
 
-            var replaced = await TakeBackAsync(sessionId, adoptFrom, conversation, client.Id, ct);
+            var replaced = await TakeBackAsync(sessionId, adoptFrom, conversation, client, request, ct);
 
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
             // GUI binds its sessionId before any prompt output streams back.
@@ -864,13 +866,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
 
             // A restart of a recovered chat takes over that chat's prompt queue. After the initial prompt, so a
             // queue that drains at once cannot take the turn a continuation was about to begin.
-            if (restart?.OldChat is { } old)
-            {
-                if (AgentIsGone(old)) await _queue.AdoptAsync(sessionId, old, contextRestored == true);
-                // What could not go back to the old chat is still with the agent that was stopped for this one.
+            if (restart?.OldChat is { } old && AgentIsGone(old)) await _queue.AdoptAsync(sessionId, old, contextRestored == true);
+            // What did not go back to the old chat is still with the agent that was stopped for this one.
+            if (restart is not null)
                 foreach (var chatId in replaced) await _queue.AdoptAsync(sessionId, chatId, contextRestored == true);
-            }
-            if (contextRestored == true) await ForgetReplacedAsync(replaced);
+            if (contextRestored == true) await ForgetReplacedAsync(replaced, client.Id);
         }
         catch (Exception ex)
         {
@@ -988,6 +988,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         // window's transcript, not a read.
         if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
+        ForgetRestartsOf(sessionId);
 
         try
         {
@@ -1257,6 +1258,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
         var resume = await ProgramResumeStore.WireForAsync(_journal.Store, sessionId, ct);
         if (Ledger is { } ledger) await ledger.WhenGoneAsync([Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId)], ct);
         await _surface.AttachAsync(client, request, sessionId, AttachResponse, v => AttachedStatement(v, resume), ct);
+        if (_journal.OwnerOf(sessionId) == client.Id) ForgetRestartsOf(sessionId);
         RefreshPlaceInBackground(sessionId);
     }
 
