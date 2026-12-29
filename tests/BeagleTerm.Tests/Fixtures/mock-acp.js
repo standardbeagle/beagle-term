@@ -24,6 +24,8 @@
 //                               session/new refused" case.
 //   `authenticate` is refused while signed out (-32000).
 //
+//   --hold-turns                no prompt is ever answered: every turn stays open until the agent is stopped.
+//
 // Exits on stdin end. No network, no real agent, no API key required.
 // Used by both AcpServiceLifecycleTests (C#) and the /acp E2E test
 // (point BEAGLE_ACP_COMMAND at "node <this file>").
@@ -362,6 +364,7 @@ function handle(msg) {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
       const trimmed = text.trim();
+      if (process.argv.includes('--hold-turns')) break;
       if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
         const say = (body) => {
           notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
