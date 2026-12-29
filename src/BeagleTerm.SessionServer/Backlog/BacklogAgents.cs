@@ -34,9 +34,10 @@ internal static class BacklogAgents
         "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
     ];
 
-    /// <summary>Why this agent can't be started like this, in the user's words; null when it can.</summary>
+    /// <summary>Why this agent can't be started like this, in the user's words; null when it can. No agent: the backlog picks one, so a model or effort can't be named.</summary>
     public static string? Problem(string? agent, string? model, string? effort)
     {
+        if (agent is null) return model is null && effort is null ? null : "Choose the agent first: a model or an effort is one agent's own";
         if (!IsValid(agent)) return "The agent must be claude or agy";
         if (model is not null && !ModelsOf(agent!).Contains(model))
             return $"{agent} has no such model here. It takes: {string.Join(", ", ModelsOf(agent!))}";

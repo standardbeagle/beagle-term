@@ -1,7 +1,7 @@
 <script lang="ts">
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
   import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
-  import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
+  import { BACKLOG_PRIORITIES, canRetry, type BacklogStart, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
   import { needsWords, partOf, placeBeside, rowNote, rowWhen, runsWith, usageWords, type WorkRow } from '$lib/utils/work-list';
@@ -12,6 +12,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
+  import StartsOn from './StartsOn.svelte';
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import type { BacklogMove } from '$lib/types/project-plan';
@@ -36,7 +37,7 @@
   const asked = $derived(planning?.why?.code === 'question' && !planning.waits ? (plan?.questions ?? []) : []);
   /** Its host has an answer to all that is asked: only the plan made from it is missing. */
   const isKept = $derived(asked.length > 0 && !!planning?.answered);
-  const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
+  const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !item.unassignedHost && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
   const places = $derived(row.planned?.place != null && (part === 'ready' || part === 'queued')
     ? moveChoices(projectPlanStore.lines.find((l) => l.hostKey === row.hostKey)?.plan.items ?? [], row.planned) : []);
 
@@ -68,15 +69,25 @@
     if (!await workActs.setPriority(row, select.value as BacklogPriority)) select.value = item.priority;
   }
   // An item names a folder of its host, or was imported there: then it can only run there.
-  const canLeave = $derived(may.manage && manyHosts && !!planning && (part === 'entered' || part === 'ready') && !item.cwd && !item.source?.sourceId);
+  const isWaiting = $derived(part === 'entered' || part === 'ready' || part === 'queued');
+  const canLeave = $derived(may.manage && item.unassignedHost && isWaiting || may.manage && manyHosts && !!planning && (part === 'entered' || part === 'ready') && !item.cwd && !item.source?.sourceId);
   const fit = createHostFit();
   let choosing = $state(false);
   function chooseHost() {
     choosing = !choosing;
-    if (choosing) void fit.ask({ project: item.project, agent: item.agent, hostKey: row.hostKey });
+    if (choosing) void fit.ask({ project: item.project, agent: item.agent ?? undefined, hostKey: item.unassignedHost ? undefined : row.hostKey });
   }
   const isSuggested = (h: { hostKey: string }) => h.hostKey === fit.suggested;
-  const others = $derived(fit.hosts.filter((h) => h.hostKey !== row.hostKey));
+  const others = $derived(fit.hosts.filter((h) => item.unassignedHost || h.hostKey !== row.hostKey));
+  /** Here it stays listed under the same id, so there is something left to look at. */
+  const giveTo = (hostKey: string) => (hostKey === row.hostKey ? workActs.rehost(row, hostKey) : thenClose(workActs.rehost(row, hostKey)));
+
+  const host = $derived(backlogStore.host(row.hostKey));
+  let refusals = $state(0);
+  async function setStart(to: BacklogStart) {
+    // Refused: the lists show again what is so.
+    if (!await workActs.setStart(row, to)) refusals++;
+  }
 </script>
 
 {#snippet files(list: string[], total: number)}
@@ -107,28 +118,28 @@
       {#if hasTerminal(item)}<button type="button" class="plan-btn" onclick={() => workActs.terminal(row)}>Terminal</button>{/if}
       {#if canPlan}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.plan(row)}>{plan ? 'Plan again' : 'Plan now'}</button>{/if}
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
-      {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
+      {#if may.start && (planning ? planning.why?.code === 'held' : part === 'entered' && item.waitingFor === 'held')}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
-      {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>Run on another host</button>{/if}
+      {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>{item.unassignedHost ? 'Choose a host' : 'Run on another host'}</button>{/if}
       {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={() => thenClose(workActs.remove(row))}>Remove</button>{/if}
     </div>
     {#if canLeave && choosing}
       <div class="hosts" id="work-other-hosts" aria-live="polite" data-testid="work-other-hosts">
         {#if fit.loading}<p class="quiet">Asking the hosts how busy they are.</p>
         {:else if fit.error}<p>{fit.error}</p>
-        {:else if others.length === 0}<p>No other connected host can say whether it could run this.</p>
+        {:else if others.length === 0}<p>No {item.unassignedHost ? '' : 'other '}connected host can say whether it could run this.</p>
         {:else}
-          {#if fit.suggested === row.hostKey}<p class="quiet">{hostLabelOf(row.hostKey)}, where it is now, has the most room.</p>{/if}
+          {#if !item.unassignedHost && fit.suggested === row.hostKey}<p class="quiet">{hostLabelOf(row.hostKey)}, where it is now, has the most room.</p>{/if}
           <ul>
             {#each others as h (h.hostKey)}
               <li>
-                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={isSuggested(h)} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
+                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={isSuggested(h)} disabled={busy} data-testid="work-go-to-host" onclick={() => giveTo(h.hostKey)}>{hostLabelOf(h.hostKey)}</button>
                 {:else}<b>{hostLabelOf(h.hostKey)}</b>{/if}
                 <span>{h.text}{isSuggested(h) ? '. Suggested' : ''}</span>
               </li>
             {/each}
           </ul>
-          <p class="quiet">It is planned again there.</p>
+          {#if !item.unassignedHost}<p class="quiet">It is planned again there.</p>{/if}
         {/if}
       </div>
     {/if}
@@ -166,11 +177,17 @@
       {/if}
       {#each planning?.answers ?? [] as a (a.question)}<dt>You answered</dt><dd>{a.question}<br /><b>{a.answer}</b></dd>{/each}
       <dt>Runs with</dt>
-      <dd>{runsWith(item)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
+      <dd>
+        {#if may.manage && isWaiting && host?.takesUnassigned}
+          {#key refusals}<div class="starts"><StartsOn value={{ agent: item.agent, model: item.model, effort: item.effort }} takes={host.agents ?? []} canBeOpen disabled={busy} onchange={setStart} testId="work" /></div>{/key}
+        {:else}{runsWith(item)}{/if}
+        {#if !item.unassignedHost}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}{/if}
+      </dd>
+      {#if item.unassignedHost}<dt>Host</dt><dd data-testid="work-host">Unassigned</dd>{/if}
       {#if item.permissionsText}<dt>Permissions</dt><dd data-testid="work-permissions">{capitalized(item.permissionsText)}</dd>{/if}
       <dt>Priority</dt>
       <dd>
-        {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}
+        {#if may.manage && isWaiting}
           <select class="plan-btn" aria-label="Priority" data-testid="work-priority" value={item.priority} disabled={busy} onchange={(e) => setPriority(e.currentTarget)}>
             {#each BACKLOG_PRIORITIES as p (p)}<option value={p}>{capitalized(p)}</option>{/each}
           </select>
@@ -204,6 +221,7 @@
   dl { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 6px 12px; margin: 16px 0 0; }
   dt { color: var(--text-muted); }
   dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+  .starts { display: grid; gap: 6px; }
   .files { margin: 0; padding: 0; list-style: none; }
   code { font-family: var(--font-mono); font-size: 0.9em; }
 </style>

@@ -95,7 +95,7 @@ internal static class HandoverPolicy
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.limit", "backlog.retry",
-        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
+        "backlog.clear", "backlog.choseHost", "backlog.takeHere", "backlog.addSource", "backlog.updateSource", "backlog.removeSource",
         "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings", "backlog.mergeBranch", "backlog.settleBranches", "backlog.dropBranch",
         "project.pin", "project.forget", "check.report", "turn.report", "events.emit",
         // A terminal's status-bar items (in memory; in the manifest).
@@ -187,7 +187,7 @@ internal static class HandoverPolicy
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.sources", "backlog.branches",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.fit", "backlog.unassigned", "backlog.sources", "backlog.branches",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
         "project.goals", "goal.records", "goal.history", "project.talk.options", "project.talk.launch",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",

@@ -1822,7 +1822,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _follow.RunsConversation = service.Runs;
         // An answer whose asker is gone goes on to its item.
         _noticeHandler.HandOn(_follow, _messageHandler, service.CarriersOf, given => service.Carry(given,
-            project => _backlogHandler.Choices.Projects.FirstOrDefault(c => c.Project == project)?.Agent ?? Backlog.BacklogAgents.Claude));
+            project => _backlogHandler.Choices.Projects.FirstOrDefault(c => c.Project == project)?.Agent));
         // The threads a /claude chat starts share the backlog's count of agents.
         _processHandler.ThreadSlots = service;
         service.RecountThreads = _processHandler.HoldThreadsAtWork;

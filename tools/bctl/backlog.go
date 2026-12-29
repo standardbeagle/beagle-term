@@ -30,7 +30,10 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     Queue an agent session; prints its id. The prompt is everything
                                     after --, the file --prompt-file names (- is stdin), or stdin when
                                     neither is given (up to 16000 characters). Without --project the
-                                    project is the one your working directory is in. Without --model
+                                    project is the one your working directory is in. Without --agent
+                                    this host picks one when it starts: claude, or agy while claude is
+                                    missing or its account is short. A model or an effort is one
+                                    agent's own, so give them with --agent. Without --model
                                     and --effort the agent runs as its CLI is set; source list prints
                                     the models and efforts this host takes. --settles-branches: this
                                     item merges or drops every branch left over in the project, so it
@@ -49,6 +52,11 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     top or bottom of its priority, or of the one given; prints the
                                     move that undoes it, refused once somebody else has moved the
                                     item. --order: only if the queue is still the one a plan showed
+  bctl backlog assign ID [--agent claude|agy|any] [--model M] [--effort E] [--here]
+                                    Change who does an item that has not started: any leaves the agent
+                                    to this host, and default leaves the model or the effort to the
+                                    agent's CLI. --here: this host takes an item that has no host yet;
+                                    without it, a connected host with room does
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
   bctl backlog limit N         At most N agents at once (1 to 64), from now on and after a restart; when
@@ -215,16 +223,49 @@ type backlogStart struct {
 // String is "agy gemini-4-neon-high", "claude opus, high effort".
 func (s backlogStart) String() string {
 	text := s.Agent
+	if text == "" {
+		return "any agent"
+	}
 	if m := deref(s.Model); m != "" {
 		text += " " + m
 	}
 	if e := deref(s.Effort); e != "" {
 		text += ", " + e + " effort"
 	}
-	if text == "" {
-		return "-"
-	}
 	return text
+}
+
+// takeAssignment takes --agent, --model and --effort of an item: "any" and "default" are null, which leaves it open.
+func takeAssignment(args []string) (map[string]any, []string, error) {
+	params := map[string]any{}
+	for _, f := range []struct{ name, open string }{{"agent", "any"}, {"model", "default"}, {"effort", "default"}} {
+		var v string
+		if v, args = takeStringFlag(args, "--"+f.name); v == f.open {
+			params[f.name] = nil
+		} else if v != "" {
+			params[f.name] = v
+		}
+	}
+	if a, ok := params["agent"].(string); ok && !oneOf(a, backlogAgents) {
+		return nil, args, fmt.Errorf("--agent %q: want one of %s, any", a, strings.Join(backlogAgents, ", "))
+	}
+	return params, args, nil
+}
+
+// checkAssigned refuses an answer whose item does not start on what was asked: a session server from before "assign" changes nothing and says so to nobody.
+func checkAssigned(raw json.RawMessage, asked map[string]any) error {
+	var r struct {
+		Item map[string]any `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("the session server's answer can't be read: %v", err)
+	}
+	for _, name := range []string{"agent", "model", "effort"} {
+		if want, ok := asked[name]; ok && r.Item[name] != want {
+			return fmt.Errorf("its %s was not changed: this host's session server is too old for that", name)
+		}
+	}
+	return nil
 }
 
 // backlogTagRule sends a source's items with Tag to an agent, model and effort of their own.
@@ -740,6 +781,36 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 			return code
 		}
 		return item(raw, "queued")
+
+	case "assign":
+		a, rest, err := takeAssignment(flags)
+		if err != nil {
+			return fail("backlog assign: %v", err)
+		}
+		here, rest := takeFlag(rest, "--here")
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") || (len(a) == 0 && !here) {
+			return fail("usage: bctl backlog assign ID [--agent claude|agy|any] [--model M] [--effort E] [--here]")
+		}
+		var raw json.RawMessage
+		code := 0
+		if len(a) > 0 {
+			a["id"] = rest[0]
+			if raw, code = call("backlog.update", a); code != 0 {
+				return code
+			}
+			if err := checkAssigned(raw, a); err != nil {
+				return fail("backlog assign: %v", err)
+			}
+		}
+		if here {
+			if raw, code = call("backlog.takeHere", map[string]any{"id": rest[0]}); code != 0 {
+				if len(a) > 0 {
+					fmt.Fprintln(errOut, "bctl: its agent was changed; it still has no host")
+				}
+				return code
+			}
+		}
+		return item(raw, "assigned")
 
 	case "list", "ls":
 		project, rest := takeStringFlag(flags, "--project")

@@ -3,6 +3,7 @@
    * Choose a project on a host: type to filter, last used first. It holds no store and sends nothing; the caller gives
    * hosts, projects and the choice, and hears each new choice through `onselect`. `project` is empty in a choice when the
    * chosen host does not have the project that was chosen before: the picker says so, and the caller waits for another.
+   * A host with the key `ANY_HOST` stands for none chosen: then the projects of all hosts are listed, each once.
    *
    * Two shapes. `button` opens the list under its button, in the flow of the page, so no scrolling parent cuts it off.
    * `inline` is the list alone and fills its parent (the phone puts it in a sheet).
@@ -10,10 +11,11 @@
    * Keys: arrows, Home/End (with nothing typed) and Enter in the list; Esc closes it, and in the inline shape clears what is
    * typed. An Esc it has no use for is left to the parent.
    */
+  import { ANY_HOST } from '$lib/utils/backlog';
   import { tick } from 'svelte';
   import { on } from 'svelte/events';
   import {
-    MAX_PICKER_ROWS, choiceOnHost, pickerRows,
+    MAX_PICKER_ROWS, choiceOnHost, onAnyHost, pickerRows,
     type PickerChoice, type PickerHost, type PickerProject, type PickerRow
   } from '$lib/utils/project-picker';
 
@@ -27,7 +29,10 @@
     showHost?: boolean;
   }
 
-  let { hosts, projects, selected, onselect, shape = 'button', showHost }: Props = $props();
+  let { hosts, projects: given, selected, onselect, shape = 'button', showHost }: Props = $props();
+  const projectsFor = (hostKey: string) => (hostKey === ANY_HOST ? onAnyHost(given) : given);
+  const projects = $derived(projectsFor(selected.hostKey));
+  const where = $derived(selected.hostKey === ANY_HOST ? '' : ' on this host');
 
   const uid = $props.id();
   let open = $state(false);
@@ -79,7 +84,7 @@
   }
 
   function chooseHost(key: string): void {
-    const next = choiceOnHost(projects, key, selected.project);
+    const next = choiceOnHost(projectsFor(key), key, selected.project);
     missing = selected.project && !next.project ? (chosen?.name ?? null) : null;
     at = 0;
     onselect(next);
@@ -165,7 +170,7 @@
         <p class="note" role="status" data-testid="project-picker-empty">
           {query.trim()
             ? `No project matches "${query.trim()}". One you open a terminal in is listed here.`
-            : leftOut ? 'No projects to offer on this host.' : 'No projects on this host yet. Open a terminal in one first.'}
+            : leftOut ? `No projects to offer${where}.` : `No projects${where} yet. Open a terminal in one first.`}
         </p>
       {:else if found.length > rows.length}
         <p class="note">{found.length - rows.length} more. Type to narrow the list.</p>

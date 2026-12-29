@@ -203,7 +203,7 @@ internal sealed partial class ProcessRpcHandler
             if (none is not null) return BacklogStartResult.Waiting(BacklogWaits.RunningCap, none);
         }
         var env = ClaudeConversationAccount.EnvironmentFor(account);
-        var (command, args) = BacklogAgents.Argv(item.Agent, item.Prompt, item.Model, item.Effort,
+        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort,
             ownFolder: item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null,
             skipPermissions: item.PermissionsSkipped == true);
         ManagedProcess managed;

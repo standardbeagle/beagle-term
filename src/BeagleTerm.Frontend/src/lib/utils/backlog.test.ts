@@ -50,10 +50,10 @@ describe('parseBacklogItem', () => {
 });
 
 describe('what an agent is started on', () => {
-  it('reads the model, the effort and the word on permissions of an item, and none of an older daemon', () => {
+  it('reads the model, the effort and the word on permissions of an item, and leaves open what is not said', () => {
     expect(parseBacklogItem({ id: 'a', project: 'p', agent: 'agy', model: 'gemini-helium-high', effort: null, permissions: { skipped: true, text: 'not asked' } }))
       .toMatchObject({ agent: 'agy', model: 'gemini-helium-high', effort: null, permissionsText: 'not asked' });
-    expect(parseBacklogItem({ id: 'a', project: 'p' })).toMatchObject({ agent: 'claude', model: null, effort: null, permissionsText: null });
+    expect(parseBacklogItem({ id: 'a', project: 'p' })).toMatchObject({ agent: null, unassignedHost: false, model: null, effort: null, permissionsText: null });
   });
 
   it('reads a source\'s rules in their order, and passes over one without a tag', () => {

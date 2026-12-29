@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { choiceOnHost, matchRank, pickerRows, type PickerHost, type PickerProject } from './project-picker';
+import { ANY_HOST } from './backlog';
+import { choiceOnHost, matchRank, onAnyHost, pickerRows, type PickerHost, type PickerProject } from './project-picker';
 
 const hosts: PickerHost[] = [
   { key: 'local', label: 'This PC', reachable: true },
@@ -38,6 +39,14 @@ describe('project picker rows', () => {
   it('ranks a name\'s start, a word\'s start, its middle and the path', () => {
     const at = (q: string) => matchRank({ name: 'beagle-term', path: '/w/bt' }, q);
     expect([at('bea'), at('term'), at('eagle'), at('/w/'), at('nope')]).toEqual([0, 1, 2, 3, null]);
+  });
+
+  it('lists a project of several hosts once while no host is chosen', () => {
+    const all = onAnyHost([p('a', { project: 'origin:x/a', usedAt: 1 }), p('a', { project: 'origin:x/a', hostKey: 'dev@build:22', usedAt: 5, pinned: true }),
+      p('b', { hostKey: 'dev@build:22' })]);
+    const rows = pickerRows(all, [{ key: ANY_HOST, label: 'Unassigned', reachable: true }, ...hosts], ANY_HOST, '');
+    expect(rows.map((r) => [r.item.name, r.item.usedAt, r.item.path, r.elsewhere])).toEqual([['a', 5, null, null], ['b', 0, '/w/b', null]]);
+    expect(choiceOnHost(all, ANY_HOST, 'origin:x/a')).toEqual({ hostKey: ANY_HOST, project: 'origin:x/a' });
   });
 
   it('keeps the project across a change of host only when that host has it', () => {

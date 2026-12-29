@@ -496,6 +496,37 @@ describe('the backlog on Next days', () => {
     expect(one('work-detail')!.dataset.item).toBe('r2');
   });
 
+  it('says that an item has no host and no agent, and gives it one of each', async () => {
+    const item = entered('e1', 'no-host', 'Waits for a host', {}, { agent: null, unassignedHost: true });
+    await seed([item], { takesUnassigned: true, agents: [{ agent: 'claude', models: ['opus'], efforts: [], effortInModel: false }] });
+    await render();
+    await click(titleOf('e1'));
+    expect(words(one('work-host'))).toBe('Unassigned');
+    expect(one<HTMLSelectElement>('work-agent')!.value).toBe('');
+    await choose(one<HTMLSelectElement>('work-agent')!, 'claude');
+    expect(sent('backlog:update').at(-1)).toMatchObject({ id: 'e1', agent: 'claude', model: null, effort: null });
+    await answer('backlog:update', { item: { ...item, agent: 'claude' } });
+    expect(one('work-model')).not.toBeNull();
+    // With one host too: this one can take it.
+    await click(one('work-other-host'));
+    await answer('plan:fit', { hosts: [fitOf('local', '0 of 2 agents running')], suggested: 'local' });
+    await click(one('work-go-to-host'));
+    expect(sent('plan:rehost').at(-1)).toMatchObject({ hostKey: 'local', id: 'e1', to: 'local' });
+    await answer('plan:rehost', { hostKey: 'local', id: 'e1' });
+    expect(one('work-detail')).not.toBeNull();
+  });
+
+  it('shows the agent again that is so when a change of it is refused', async () => {
+    await seed([entered('e1', 'no-plan', 'No plan yet')], { takesUnassigned: true });
+    await render();
+    await click(titleOf('e1'));
+    await choose(one<HTMLSelectElement>('work-agent')!, 'agy');
+    emit('backlog:update:error', { correlationId: sent('backlog:update').at(-1)!.correlationId, error: 'It has started' });
+    await settle();
+    expect(one<HTMLSelectElement>('work-agent')!.value).toBe('claude');
+    expect(words(one('work-refused'))).toContain('It has started');
+  });
+
   it('sends an item to another host, the one with most room first in line, and says why it could not', async () => {
     await seed([entered('e1', 'no-plan', 'No plan yet'), entered('e2', 'no-plan', 'No plan yet', {}, { cwd: '/w/here' })]);
     await secondHost();
@@ -782,7 +813,7 @@ describe('adding work', () => {
     expect(addWork.start).toMatchObject({ model: null, effort: null });
   });
 
-  it('starts as the user last chose, and another project brings its own until one is chosen by hand', async () => {
+  it('on a host that must be told an agent starts as the user last chose, and another project brings its own until one is chosen by hand', async () => {
     await seed([]);
     backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
       projects: [
@@ -799,7 +830,59 @@ describe('adding work', () => {
     expect(chosen()).toEqual(['claude', 'low']);
     await choose(field<HTMLSelectElement>('priority'), 'urgent');
     await pickProject(WEB);
-    expect(chosen()).toEqual(['claude', 'urgent']);
+    expect(chosen()).toEqual(['agy', 'urgent']);
+  });
+
+  it('opens with no host and no agent, and with the project and priority last chosen on any host', async () => {
+    await seed([], { takesUnassigned: true, agents: AGENTS });
+    await secondHost();
+    backlogStore.stateChanged({ sessionManagerId: 'sm2', choices: { projects: [{ project: APP, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }], host: null } });
+    await open({ hostKey: 'me@box:22', project: APP });
+    expect(addWork.place).toEqual({ hostKey: '', project: APP });
+    expect([field<HTMLSelectElement>('agent').value, field<HTMLSelectElement>('priority').value]).toEqual(['', 'high']);
+    expect(words(field<HTMLSelectElement>('agent').selectedOptions[0])).toBe('Unassigned');
+    expect([one('add-work-model'), one('add-work-effort')]).toEqual([null, null]);
+    expect(words(field('note'))).toContain('waits until a connected host that has the project has room');
+    // Nothing to compare while no host is chosen.
+    expect(sent('plan:fit')).toEqual([]);
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    const add = sent('backlog:add').at(-1)!;
+    expect(add).toMatchObject({ sessionManagerId: 'sm1', project: APP, projectName: 'Acme App', unassignedHost: true, priority: 'high', prompt: 'Fix it' });
+    expect(add).not.toHaveProperty('agent');
+    await answer('backlog:add', { item: wire('new', { agent: null, unassignedHost: true }) });
+    // It was added to no host, so there is none to remember.
+    expect(sent('backlog:choseHost')).toEqual([]);
+  });
+
+  it('shows the models once an agent is chosen, below the priority, and opens unassigned again after the add', async () => {
+    await seed([], { takesUnassigned: true, agents: AGENTS });
+    await open({ project: APP });
+    const row = () => field('priority').closest('.pair');
+    expect(row()!.contains(field('agent'))).toBe(false);
+    await choose(field<HTMLSelectElement>('agent'), 'claude');
+    expect(field('model')).not.toBeNull();
+    expect(row()!.contains(field('model'))).toBe(false);
+    await choose(field<HTMLSelectElement>('model'), 'opus');
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ agent: 'claude', model: 'opus', unassignedHost: true });
+    await answer('backlog:add', { item: wire('new') });
+    addWork.open();
+    expect(addWork.start).toEqual({ agent: null, model: null, effort: null });
+  });
+
+  it('on a chosen host leaves the agent open only where the host can pick one', async () => {
+    await seed([], { takesUnassigned: true });
+    await secondHost();
+    await open({ project: APP });
+    addWork.choose({ hostKey: 'local', project: APP });
+    await settle();
+    expect(addWork.agent).toBeNull();
+    addWork.choose({ hostKey: 'me@box:22', project: APP });
+    await settle();
+    expect(addWork.agent).toBe('claude');
+    expect([...field<HTMLSelectElement>('agent').options].map((o) => o.value)).toEqual(['claude', 'agy']);
   });
 
   it('forgets a priority chosen by hand when it was closed empty, and keeps it with a text', async () => {
