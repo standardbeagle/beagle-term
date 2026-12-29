@@ -382,23 +382,6 @@ public static class DesktopAttachmentKinds
 }
 
 /// <summary>
-/// A persisted PTY session record for restore-on-restart.
-/// </summary>
-public sealed record PtySessionRecord
-{
-    public required string Id { get; init; }
-    public required string Name { get; init; }
-    public required string Command { get; init; }
-    public required string Cwd { get; init; }
-    public string Host { get; init; } = "local";
-    public string TransportKind { get; init; } = "local";
-    public int Pid { get; init; } = -1;
-    public string State { get; init; } = "detached";
-    public DateTime CreatedAt { get; init; }
-    public DateTime LastAttachedAt { get; init; }
-}
-
-/// <summary>
 /// A connection history entry for reconnect suggestions.
 /// </summary>
 public sealed record ConnectionHistoryEntry

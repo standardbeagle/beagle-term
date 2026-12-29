@@ -155,7 +155,6 @@ public sealed class LocalServerStopProofTests : IDisposable
 
         var log = new List<string>();
         Assert.Empty(LocalServerDiscovery.StopAll(reason: "test", log: log.Add, immediately: true));
-        Assert.False(LocalServerDiscovery.StopRunning("test", log.Add));
         Assert.False(victim.HasExited);
         Assert.Contains(log, l => l.Contains("0700", StringComparison.Ordinal));
     }

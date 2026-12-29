@@ -31,8 +31,6 @@ internal static partial class SshLoginKey
             ? Path.GetFullPath(test)
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "id_ed25519");
 
-    public static string PublicKeyPath => PrivateKeyPath + ".pub";
-
     /// <summary>The path as a person reads it: <c>~/.ssh/id_ed25519</c> under the home directory.</summary>
     public static string Display(string path)
     {

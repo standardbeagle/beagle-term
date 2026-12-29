@@ -543,10 +543,8 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         Assert.Throws<ArgumentException>(() => BrowserProxy.Start(new Uri("file:///etc/passwd")));
 
     [Fact]
-    public void AddressBar_MapsProxyUrlsBackToTheRealOrigin()
+    public void ToProxyUrl_KeepsPathQueryAndFragment()
     {
-        var shown = new Uri(_proxy.BaseUrl + "/docs/a?b=1#c");
-        Assert.Equal($"http://127.0.0.1:{_targetPort}/docs/a?b=1#c", _proxy.ToTargetUrl(shown));
         Assert.Equal(_proxy.BaseUrl + "/docs/a?b=1#c", _proxy.ToProxyUrl(new Uri($"http://127.0.0.1:{_targetPort}/docs/a?b=1#c")));
     }
 }

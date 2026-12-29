@@ -104,14 +104,10 @@ public static class WslCli
     }
 
     /// <summary>
-    /// Parses <c>wsl --list --quiet</c> output into distribution names. Names are returned exactly
-    /// as WSL reports them, including spaces and non-ASCII characters, because that is the string
+    /// Splits already-decoded list output (<see cref="DecodeOutput"/>). Blank lines dropped, each name trimmed and
+    /// otherwise exactly as WSL reports it, spaces and non-ASCII characters included: that is the string
     /// <c>wsl -d</c> must be given back.
     /// </summary>
-    public static List<string> ParseDistroList(ReadOnlySpan<byte> rawOutput)
-        => SplitNames(DecodeOutput(rawOutput));
-
-    /// <summary>Splits already-decoded list output. Blank lines dropped, each name trimmed.</summary>
     public static List<string> SplitNames(string decoded)
         => decoded
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -222,15 +218,6 @@ public static class WslCli
             return null;
         }
     }
-
-    /// <summary>
-    /// The installed distribution names, or an empty list when WSL is unavailable. Answered by
-    /// <see cref="WslHealth"/>, whose probe IS this listing: one bounded, shared, briefly cached run, so a picker,
-    /// the doctor and a connect asking at once start one <c>wsl.exe</c>, and a hung WSL costs them its probe
-    /// budget rather than each its own.
-    /// </summary>
-    public static async Task<List<string>> ListDistrosAsync(CancellationToken ct = default)
-        => [.. (await WslHealth.GetAsync(ct: ct).ConfigureAwait(false)).Distros];
 
     /// <summary>
     /// The distributions running now, or an empty list when none is (wsl.exe then exits non-zero) or WSL is

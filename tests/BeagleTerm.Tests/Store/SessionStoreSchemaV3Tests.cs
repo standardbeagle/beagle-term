@@ -38,7 +38,7 @@ public class SessionStoreSchemaV3Tests
         // v2 data survived.
         Assert.NotNull(store.GetConnectionProfile("p-v2"));
         Assert.NotNull(store.GetDesktop("d-v2"));
-        Assert.Single(store.GetAllPtySessions());
+        Assert.Equal("bash", fixture.GetRawRow("pty_sessions", "id", "pty-v2")?["command"]);
 
         // ui_preferences works on the upgraded DB.
         store.SetUiPreference("after.upgrade", "ok");

@@ -33,7 +33,7 @@ public enum ShellFamily
 /// directory: cmd.exe does not expand it at all, and two sessions sitting in their own homes both
 /// render as <c>~</c> while naming different directories on different machines. Comparing or
 /// storing the aliased form is how a working directory ends up meaning the wrong place — build
-/// with <see cref="Expand"/>, compare with <see cref="PathEquals"/>, and alias only at the point
+/// with <see cref="Expand"/>, compare with <see cref="IsUnder"/>, and alias only at the point
 /// of display with <see cref="Collapse"/>.
 /// </para>
 ///
@@ -193,19 +193,6 @@ public sealed class PathDialect
         while (start < r.Length && IsSeparator(r[start])) start++;
 
         return l + Separator + r[start..];
-    }
-
-    /// <summary>
-    /// Compares two paths under THIS session's case rules, after normalizing separators and
-    /// trailing separators. Aliases are expanded first, so <c>~</c> and the home directory
-    /// compare equal.
-    /// </summary>
-    public bool PathEquals(string? a, string? b)
-    {
-        var na = NormalizeForCompare(a);
-        var nb = NormalizeForCompare(b);
-        if (na is null || nb is null) return na is null && nb is null;
-        return na.Equals(nb, Comparison);
     }
 
     /// <summary>

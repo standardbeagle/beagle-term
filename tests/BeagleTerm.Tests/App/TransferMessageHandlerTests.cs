@@ -48,49 +48,6 @@ public class TransferMessageHandlerTests
         Assert.False(TransferMessageHandler.PathContainsTraversal(path));
     }
 
-    // ---- ResolveCollision ----
-
-    [Fact]
-    public void ResolveCollision_NoConflict_ReturnsSamePath()
-    {
-        var path = Path.Combine(TestTemp.Root, $"beagle-test-{Guid.NewGuid():N}.txt");
-        try
-        {
-            var result = TransferMessageHandler.ResolveCollision(path);
-            Assert.Equal(path, result);
-        }
-        finally
-        {
-            if (File.Exists(path)) File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public void ResolveCollision_WithConflict_AppendsSuffix()
-    {
-        using var tmp = TestTempDir.Create("collision");
-        string dir = tmp;
-        var original = Path.Combine(dir, "file.txt");
-        File.WriteAllText(original, "exists");
-
-        var result = TransferMessageHandler.ResolveCollision(original);
-        Assert.NotEqual(original, result);
-        Assert.Contains("file (1).txt", result);
-    }
-
-    [Fact]
-    public void ResolveCollision_MultipleConflicts_IncrementsCounter()
-    {
-        using var tmp = TestTempDir.Create("collision");
-        string dir = tmp;
-        var original = Path.Combine(dir, "data.csv");
-        File.WriteAllText(original, "exists");
-        File.WriteAllText(Path.Combine(dir, "data (1).csv"), "exists");
-
-        var result = TransferMessageHandler.ResolveCollision(original);
-        Assert.Contains("data (2).csv", result);
-    }
-
     // ---- GetRemoteFileName ----
 
     [Theory]

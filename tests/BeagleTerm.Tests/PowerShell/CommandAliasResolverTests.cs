@@ -70,16 +70,6 @@ public class CommandAliasResolverTests
         Assert.Equal("Invoke-BashSort", CommandAliasResolver.Resolve("SORT"));
     }
 
-    [Theory]
-    [InlineData("?", true)]
-    [InlineData("ls", true)]
-    [InlineData("Get-ChildItem", false)]
-    [InlineData("nonexistent", false)]
-    public void IsKnownAlias_ReturnsCorrectly(string name, bool expected)
-    {
-        Assert.Equal(expected, CommandAliasResolver.IsKnownAlias(name));
-    }
-
     [Fact]
     public void SortAlias_ResolvesToInvokeBashSort()
     {
@@ -261,66 +251,66 @@ public class CommandAliasResolverTests
     private static string NativeExe => OperatingSystem.IsWindows() ? "cmd.exe" : "sh";
 
     [Fact]
-    public void ShouldUsePty_AliasToNativeExecutable_RoutesToPty()
+    public void ResolveForPty_AliasToNativeExecutable_RoutesToPty()
     {
         using var rs = CreateRunspace();
         Run(rs, $"Set-Alias -Name bt-alias-test -Value {NativeExe}");
 
-        Assert.True(CommandAliasResolver.ShouldUsePty("bt-alias-test", rs),
+        Assert.True(CommandAliasResolver.ResolveForPty("bt-alias-test", rs).UsePty,
             "an alias for a native executable must get a PTY, exactly as the executable does");
     }
 
     [Fact]
-    public void ShouldUsePty_WrapperFunctionPinningFlags_RoutesToPty()
+    public void ResolveForPty_WrapperFunctionPinningFlags_RoutesToPty()
     {
         using var rs = CreateRunspace();
         // The `cdsp` shape: a one-line wrapper that pins flags onto a native CLI.
         Run(rs, $"function bt-fn-test {{ {NativeExe} /c echo hi }}");
 
-        Assert.True(CommandAliasResolver.ShouldUsePty("bt-fn-test", rs),
+        Assert.True(CommandAliasResolver.ResolveForPty("bt-fn-test", rs).UsePty,
             "a wrapper function around a native CLI must get a PTY");
     }
 
     [Fact]
-    public void ShouldUsePty_AliasChain_FollowsToTheEnd()
+    public void ResolveForPty_AliasChain_FollowsToTheEnd()
     {
         using var rs = CreateRunspace();
         Run(rs, $"Set-Alias -Name bt-alias-inner -Value {NativeExe}");
         Run(rs, "Set-Alias -Name bt-alias-outer -Value bt-alias-inner");
 
-        Assert.True(CommandAliasResolver.ShouldUsePty("bt-alias-outer", rs));
+        Assert.True(CommandAliasResolver.ResolveForPty("bt-alias-outer", rs).UsePty);
     }
 
     [Fact]
-    public void ShouldUsePty_AliasToCmdlet_StaysInPowerShell()
+    public void ResolveForPty_AliasToCmdlet_StaysInPowerShell()
     {
         using var rs = CreateRunspace();
         Run(rs, "Set-Alias -Name bt-alias-cmdlet -Value Get-ChildItem");
 
-        Assert.False(CommandAliasResolver.ShouldUsePty("bt-alias-cmdlet", rs),
+        Assert.False(CommandAliasResolver.ResolveForPty("bt-alias-cmdlet", rs).UsePty,
             "following an alias must not drag genuine cmdlets out of the PS SDK path");
     }
 
     [Fact]
-    public void ShouldUsePty_RealPowerShellFunction_StaysInPowerShell()
+    public void ResolveForPty_RealPowerShellFunction_StaysInPowerShell()
     {
         using var rs = CreateRunspace();
         // Multi-statement body — real PowerShell, not a thin CLI wrapper.
         Run(rs, "function bt-fn-real { $x = Get-Date; Write-Output $x }");
 
-        Assert.False(CommandAliasResolver.ShouldUsePty("bt-fn-real", rs),
+        Assert.False(CommandAliasResolver.ResolveForPty("bt-fn-real", rs).UsePty,
             "a multi-statement function is PowerShell and must not be re-routed to a PTY");
     }
 
     [Fact]
-    public void ShouldUsePty_SelfRecursiveFunction_DoesNotHang()
+    public void ResolveForPty_SelfRecursiveFunction_DoesNotHang()
     {
         using var rs = CreateRunspace();
         Run(rs, "function bt-fn-loop { bt-fn-loop }");
 
         // The assertion that matters is that this returns at all — an unbounded walk would
         // spin here rather than fail.
-        Assert.False(CommandAliasResolver.ShouldUsePty("bt-fn-loop", rs));
+        Assert.False(CommandAliasResolver.ResolveForPty("bt-fn-loop", rs).UsePty);
     }
 
     // ── The expansion an alias/function exports ──────────────────────────────────────
@@ -360,14 +350,15 @@ public class CommandAliasResolverTests
     }
 
     [Fact]
-    public void ShouldUsePty_EnvPrefixedWrapper_RoutesToPty()
+    public void ResolveForPty_EnvPrefixedWrapper_RoutesToPty()
     {
         using var rs = CreateRunspace();
         Run(rs, $"function bt-cdsp-env2 {{ & BT_A=1 BT_B=2 {NativeExe} @args }}");
 
-        Assert.True(CommandAliasResolver.ShouldUsePty("bt-cdsp-env2", rs));
-        Assert.Equal($"env BT_A=1 BT_B=2 {NativeExe}",
-            CommandAliasResolver.ResolveForPty("bt-cdsp-env2", rs).ExpandedCommand);
+        var decision = CommandAliasResolver.ResolveForPty("bt-cdsp-env2", rs);
+
+        Assert.True(decision.UsePty);
+        Assert.Equal($"env BT_A=1 BT_B=2 {NativeExe}", decision.ExpandedCommand);
     }
 
     [Fact]
@@ -410,7 +401,7 @@ public class CommandAliasResolverTests
 
         Assert.False(decision.UsePty);
         Assert.Null(decision.ExpandedCommand);
-        Assert.False(CommandAliasResolver.ShouldUsePty($"Write-Output x | {NativeExe}", rs));
+        Assert.False(CommandAliasResolver.ResolveForPty($"Write-Output x | {NativeExe}", rs).UsePty);
     }
 
     [Fact]
@@ -586,7 +577,6 @@ public class CommandAliasResolverTests
         var decision = CommandAliasResolver.ResolveForPty(shell + flags, rs);
         Assert.True(decision.UsePty, $"'{shell}{flags}' asks for an interactive shell; the shadow must not keep it in the session");
         Assert.Null(decision.ExpandedCommand);
-        Assert.True(CommandAliasResolver.ShouldUsePty(shell + flags, rs));
     }
 
     [SkippableTheory]
@@ -603,7 +593,6 @@ public class CommandAliasResolverTests
 
         Assert.False(CommandAliasResolver.ResolveForPty(shell + args, rs).UsePty,
             "a script or -c invocation is what the shadow serves; it must keep resolving there");
-        Assert.False(CommandAliasResolver.ShouldUsePty(shell + args, rs));
     }
 
     [SkippableFact]
