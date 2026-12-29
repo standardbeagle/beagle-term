@@ -71,9 +71,14 @@
     color: var(--text-primary);
     font-weight: 600;
   }
+  /* A narrow panel: closer together, so that an interview's six buttons need no third row at 390 px (question-panel-room.spec.ts). */
   @container (max-width: 420px) {
     .acts {
+      gap: 6px;
       padding-block: 4px;
+    }
+    .acts :global(button) {
+      padding-inline: 9px;
     }
   }
   @media (pointer: coarse) {
