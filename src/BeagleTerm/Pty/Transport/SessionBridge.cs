@@ -84,6 +84,7 @@ internal sealed class SessionBridge : ISessionBridge
 
     // Null for a link that gains nothing by compression. The streams are the read loop's alone.
     private readonly CompressedOutputWish? _compressedOutput;
+    private readonly bool _asksForCompressedOutput;
     private readonly OutputDecompressor _outputStreams = new();
 
     /// <summary>
@@ -114,6 +115,7 @@ internal sealed class SessionBridge : ISessionBridge
         int maxFrameChars = BoundedLineReader.MaxFrameChars, bool? fastPath = null, CompressedOutputWish? compressedOutput = null)
     {
         _compressedOutput = compressedOutput;
+        _asksForCompressedOutput = compressedOutput is { Asked: true };
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         // Bounded: a peer that never sends a newline must end this bridge, not exhaust the GUI.
@@ -140,6 +142,7 @@ internal sealed class SessionBridge : ISessionBridge
         CompressedOutputWish? compressedOutput = null)
     {
         _compressedOutput = compressedOutput;
+        _asksForCompressedOutput = compressedOutput is { Asked: true };
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         _readLine = readLine;
@@ -234,7 +237,7 @@ internal sealed class SessionBridge : ISessionBridge
             // Every bridge is a window's. It says so in the requests a connection starts with, so that the daemon gives
             // it one of the places kept for windows (ClientPlaces): agents can fill all the others.
             if (@params is null && method is ("health" or "server.capabilities"))
-                @params = method == "health" && _compressedOutput is { Asked: true } ? WindowPlaceAndCodec : WindowPlace;
+                @params = method == "health" && _asksForCompressedOutput ? WindowPlaceAndCodec : WindowPlace;
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
             if (line.Length > _maxSendChars)
@@ -510,9 +513,9 @@ internal sealed class SessionBridge : ISessionBridge
     /// </summary>
     private void ProcessLineSlow(string line)
     {
-        if (line.StartsWith((char)CompressedOutput.LineMark))
+        if (line.StartsWith((char)CompressedOutput.LineMark) && Encoding.UTF8.GetBytes(line) is var utf8 && _outputStreams.IsLine(utf8))
         {
-            ProcessCompressedOutput(Encoding.UTF8.GetBytes(line));
+            ProcessCompressedOutput(utf8);
             return;
         }
         var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
@@ -561,7 +564,7 @@ internal sealed class SessionBridge : ISessionBridge
 
     private void ProcessLine(ReadOnlySpan<byte> utf8)
     {
-        if (OutputDecompressor.IsLine(utf8))
+        if (_outputStreams.IsLine(utf8))
         {
             ProcessCompressedOutput(utf8);
             return;

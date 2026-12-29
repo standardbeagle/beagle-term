@@ -179,7 +179,13 @@ internal sealed class OutputDecompressor : IDisposable
 
     private readonly Entry?[] _streams = new Entry?[CompressedOutput.MaxStreams];
 
-    internal static bool IsLine(ReadOnlySpan<byte> line) => !line.IsEmpty && line[0] == CompressedOutput.LineMark;
+    private bool _begun;
+
+    /// <summary>
+    /// Whether this is compressed output. Before the first stream it is not, whatever it looks like: a host's login shell may
+    /// print a line of its own.
+    /// </summary>
+    internal bool IsLine(ReadOnlySpan<byte> line) => _begun && !line.IsEmpty && line[0] == CompressedOutput.LineMark;
 
     /// <summary>A stream begins (<see cref="CompressedOutput.StreamMethod"/>).</summary>
     internal void Begin(JsonElement? @params)
@@ -191,6 +197,7 @@ internal sealed class OutputDecompressor : IDisposable
             throw new InvalidDataException("an output stream begins without saying whose it is");
         _streams[stream]?.Dispose();
         _streams[stream] = new Entry(method, idName, id);
+        _begun = true;
     }
 
     private static string? Text(JsonElement p, string name) =>

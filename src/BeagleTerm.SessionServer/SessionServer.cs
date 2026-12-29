@@ -3963,9 +3963,14 @@ internal sealed class ServerClient : IAsyncDisposable
     private volatile bool _wantsCompressedOutput;
     private OutputCompressor? _compressor; // under _writeLock
 
-    /// <summary>What this client's <c>health</c> request says about compressed output; one that says nothing gets plain output.</summary>
-    internal void TakeOutputCodec(JsonRpcRequest request) =>
-        _wantsCompressedOutput = request.GetStringParam(CompressedOutput.Param) == CompressedOutput.Brotli;
+    /// <summary>
+    /// What this client's <c>health</c> request says about compressed output. A client that never says anything gets plain output;
+    /// a later request that says nothing changes nothing.
+    /// </summary>
+    internal void TakeOutputCodec(JsonRpcRequest request)
+    {
+        if (request.GetStringParam(CompressedOutput.Param) is { } codec) _wantsCompressedOutput = codec == CompressedOutput.Brotli;
+    }
 
     /// <summary>
     /// Sends a terminal's output: compressed when the client asked for it and this host's user did not switch it off, else as

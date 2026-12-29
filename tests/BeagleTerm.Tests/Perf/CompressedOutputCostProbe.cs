@@ -76,7 +76,7 @@ public class CompressedOutputCostProbe(ITestOutputHelper output)
             foreach (var range in made.Span[..^1].Split((byte)'\n'))
             {
                 var line = made.Span[range];
-                if (OutputDecompressor.IsLine(line)) decompressor.Decode(line);
+                if (decompressor.IsLine(line)) decompressor.Decode(line);
                 else decompressor.Begin(JsonDocument.Parse(line.ToArray()).RootElement.GetProperty("params"));
             }
         }
