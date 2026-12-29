@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, desktopSidebar, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
 import { testTempDir } from '../fixtures/temp';
-import { clearQuestions, showQuestion } from '../fixtures/questions';
+import { clearQuestions, putAllAway, showQuestion } from '../fixtures/questions';
 
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
@@ -77,6 +77,8 @@ test.beforeAll(async ({ browser, baseURL }) => {
 });
 
 test.afterAll(async () => {
+  // The other question is still open, and the panel with it: the next spec's window would open narrowed by it.
+  if (page) await putAllAway(page).catch((e) => console.log(`[snooze] not put away: ${e}`));
   for (const c of contexts) await c.close();
   await closeAllSessions().catch(() => {});
   dir.dispose();
