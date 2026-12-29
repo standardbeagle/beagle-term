@@ -11,6 +11,6 @@ describe('consoleBadge: what the console\'s icon adds to its sign', () => {
   it('says connecting over work and rest, never over what needs the user or is gone', () => {
     expect(consoleBadge('shell', true)).toBe('pending');
     expect(consoleBadge('working', true)).toBe('pending');
-    for (const state of ['needs', 'off', 'exit', 'fail', 'quiet', 'unv'] as const) expect(consoleBadge(state, true)).toBe(state);
+    for (const state of ['needs', 'off', 'exit', 'fail', 'stalled', 'unv'] as const) expect(consoleBadge(state, true)).toBe(state);
   });
 });
