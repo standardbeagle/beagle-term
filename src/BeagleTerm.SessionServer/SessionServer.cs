@@ -1721,8 +1721,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         // This host's own choice (backlog.kdl); without one no plans, two agents at once.
         var settings = _backlogSettings = Backlog.BacklogSettings.In(dir, Environment.GetEnvironmentVariable, m => ServerLog.Log(m, "backlog"));
-        async Task<bool> IsShort(string provider, CancellationToken ct) =>
-            Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, provider);
         // A test's server does not ask the ai-usage of the computer it runs on.
         var accounts = _processHandler.AgentAccounts = _isolatedStateRoot is null ? new(new()) : null;
         var main = new Backlog.BacklogMain();
@@ -1748,10 +1746,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             BranchesOf = item => item.ProcessId is { } pid
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
-            AskAccountShort = ct => IsShort("claude", ct),
-            IsAgentShort = IsShort,
+            AskAccountShort = ct => _accountOutlookHandler.ShortageAsync(Backlog.BacklogAgents.Claude, ct),
+            AskShortage = _accountOutlookHandler.ShortageAsync,
             Accounts = accounts,
-            AskSpareShort = ct => IsShort("agy", ct),
+            AskSpareShort = ct => _accountOutlookHandler.ShortageAsync(Backlog.BacklogAgents.Agy, ct),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,

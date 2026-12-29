@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -139,11 +140,13 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal([busy, wanted], _started);
     }
 
+    private static readonly AccountShortage Short = new(["alice"], null, null);
+
     private BacklogService WithoutALimit(IBacklogCapacity? room, Func<string, bool>? isShort = null)
     {
         var s = NewService(maxRunning: null);
         s.Capacity = room;
-        if (isShort is not null) s.IsAgentShort = (agent, _) => Task.FromResult(isShort(agent));
+        if (isShort is not null) s.AskShortage = (agent, _) => Task.FromResult(isShort(agent) ? Short : null);
         return s;
     }
 
@@ -187,7 +190,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         }).ToList();
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(2, _started.Count);
-        Assert.Contains("claude would run out", s.CapacityNow().Text);
+        Assert.Contains("claude (alice) has nothing left", s.CapacityNow().Text);
 
         var wanted = ids.Except(_started).Last();
         s.StartNext(wanted, 1, byUser: true);
@@ -198,6 +201,30 @@ public sealed class BacklogReadyServiceTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(2));
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(5, _started.Count);
+    }
+
+    [Fact]
+    public async Task What_holds_agents_back_names_the_accounts_their_end_and_what_the_user_can_do()
+    {
+        var now = _time.GetUtcNow();
+        var until = new DateTimeOffset(now.Date.AddDays(1).AddHours(7).AddMinutes(29), TimeSpan.Zero);
+        var refill = new DateTimeOffset(now.Date.AddDays(3).AddHours(6), TimeSpan.Zero);
+        var shortage = new AccountShortage(["alice"], until, refill);
+        var s = WithoutALimit(new NoRoomAtFirst { HasRoom = true });
+        s.AskShortage = (agent, _) => Task.FromResult(agent == BacklogAgents.Claude ? shortage : null);
+        for (var n = 0; n < 3; n++) Give(s, Add(s), Plan($"src/f{n}"));
+        await s.TickAsync(CancellationToken.None);
+        string Clock(DateTimeOffset at) => s.Formats().DayClock(at, _time.GetUtcNow());
+        var text = s.CapacityNow().Text;
+        Assert.Contains($"claude (alice) lasts until about {Clock(until.AddMinutes(-29))}, and the refill is {Clock(refill)}", text);
+        Assert.Contains("Start now", text);
+        Assert.Contains("bctl backlog limit", text);
+        Assert.Contains("another claude account", text);
+
+        shortage = new(["alice", "bob"], until, refill);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Contains("(alice, bob) together last until", s.CapacityNow().Text);
     }
 
     /// <summary>
@@ -264,7 +291,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         // Also with a limit the user set: the accounts still say which agent.
         var s = NewService(maxRunning: 5);
         s.HasAgent = installed.Split(',').Contains;
-        s.IsAgentShort = (agent, _) => Task.FromResult(isShort.Split(',').Contains(agent));
+        s.AskShortage = (agent, _) => Task.FromResult(isShort.Split(',').Contains(agent) ? Short : null);
         var id = AddOpen(s);
         Give(s, id, Plan("src/a"));
         Assert.Null(s.Store.Get(id)!.Agent);
