@@ -1706,6 +1706,17 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
   });
 
+  it('offers a console the dock only: it stays on its desktop, and no empty desktop is made for it', async () => {
+    const { peel, desktopId } = await setup();
+    desktopStore.createPowerShellProcess(desktopId, 'sm-1');
+    const cli = desktopStore.desktops.find((d) => d.id === desktopId)!.processes.find((p) => p.type === 'powershell')!.id;
+    const before = desktopStore.desktops.length;
+    expect(peel.moveTargets(cli).map((t) => t.id)).toEqual(['dock']);
+    peel.moveTo(cli, 'new-desktop');
+    expect(desktopStore.desktops).toHaveLength(before);
+    expect(desktopStore.desktops.find((d) => d.id === desktopId)!.processes.map((p) => p.id)).toContain(cli);
+  });
+
   it('two windows that peel the same panel make one tile: its id is the panel\'s, not the window\'s', async () => {
     const { desktopId, host } = await setup();
     const peelIt = () => desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
