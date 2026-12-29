@@ -16,13 +16,15 @@ const dir = path.resolve(__dirname, '..', '.fake-claude', instance);
 const fixtures = path.resolve(__dirname, '..', 'fixtures', 'fake-claude-accounts');
 /** With forward slashes: the command line takes a backslash as an escape. */
 const fakeClaude = path.join(fixtures, process.platform === 'win32' ? 'claude.cmd' : 'claude').replace(/\\/g, '/');
+/** The config folder the session in the test runs with, as claude.mjs names it: the run may have one of its own (run-e2e-linux.ps1). */
+const folder = process.env.CLAUDE_CONFIG_DIR ?? 'default';
 const SHOTS = process.env.BEAGLE_E2E_SHOTS;
 const OLD = 'work@example.com', NEXT = 'ai@example.com', THIRD = 'side@example.com';
 const HOUR = 3_600_000;
 
 const write = (name: string, value: unknown) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
 const opened = () => { try { return fs.readFileSync(path.join(dir, 'opened.log'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
-const signedIn = () => (JSON.parse(fs.readFileSync(path.join(dir, 'signed-in.json'), 'utf8')) as Record<string, string>).default;
+const signedIn = () => (JSON.parse(fs.readFileSync(path.join(dir, 'signed-in.json'), 'utf8')) as Record<string, string>)[folder];
 
 function usage(percent: number) {
   const at = Date.now();
@@ -48,8 +50,11 @@ test.describe('Claude accounts', () => {
   test.use({ viewport: { width: 1360, height: 860 } });
   test.beforeEach(() => {
     fs.mkdirSync(path.join(dir, 'chrome-data'), { recursive: true });
+    // What claude.cmd runs there: the daemon knows an agent by its program's name, and there it is all it has.
+    const exe = path.join(dir, 'claude.exe');
+    if (process.platform === 'win32' && !fs.existsSync(exe)) fs.copyFileSync(process.execPath, exe);
     for (const f of ['opened.log', 'profiles.json', 'usage.json']) fs.rmSync(path.join(dir, f), { force: true });
-    write('signed-in.json', { default: OLD });
+    write('signed-in.json', { [folder]: OLD });
     write('chrome-data/Local State', { profile: { info_cache: { Default: { name: 'Main', user_name: 'secret@example.com' }, 'Profile 1': { name: 'ai' }, 'Profile 2': { name: 'side' } } } });
     usage(99.4);
   });

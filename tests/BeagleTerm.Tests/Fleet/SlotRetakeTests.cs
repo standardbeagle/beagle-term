@@ -229,6 +229,27 @@ public sealed class SlotRetakeTests
     }
 
     [Fact]
+    public async Task SlotsAddedRightAfterTheWaitBegan_AreStillTheReason()
+    {
+        using var rig = await NewRig();
+        // What the daemon knows as the wait begins: one slot. The budget is raised before the gate has read a report of its own.
+        rig.Queue = Report(1, 1, "someone-else");
+        await rig.PollAsync();
+        var gate = rig.Alloc.AdmitAgentAsync("claude", null, null, null, (_, _) => Task.CompletedTask, CancellationToken.None);
+        var hold = await Until(() => rig.Alloc.Holds.List().FirstOrDefault());
+        rig.Queue = Report(2, 1, hold.Label);
+        await rig.PollAsync();
+
+        await rig.AdvanceAsync(SlotRetakePolicy.Grace + TimeSpan.FromSeconds(8));
+        await UntilTrue(() => rig.Launcher.Started.Count == 2);
+
+        Assert.Equal("slots-added", hold.RetakenWhy);
+        Assert.False(gate.IsCompleted);
+        rig.Alloc.Holds.Release(hold.Id, "cancelled");
+        await gate;
+    }
+
+    [Fact]
     public async Task ATmanThatAdmitsByItself_IsNeverReTaken()
     {
         using var rig = await NewRig();

@@ -37,15 +37,17 @@ test('a docked program\'s status, progress and last lines show on its card', asy
     "Write-Output 'e2e-preview-marker';" +
     'Start-Sleep -Seconds 300';
   await runCommand(page, 'git --version'); // something in the transcript beside the terminal
+  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
+  // Typed while its terminal still starts or runs, the next line would be git's to read.
+  await expect(blocks.locator('.inline-pty.exited')).toHaveCount(1, { timeout: 30_000 });
   await textarea(page).fill(`/x pwsh -NoProfile -NoLogo -EncodedCommand ${encodedPwsh(script)}`);
   await textarea(page).press('Enter');
 
-  const blocks = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
   // By name, never `.last()`: until the /x block renders, the last block is `git --version`, itself
   // an inline terminal that stays live (and dockable) for the ~2s ConPTY drain after it exits —
   // and the git block was what got docked.
-  // Its header shows the place it runs in; the command line is in its accessible name.
-  const ptyBlock = blocks.filter({ has: page.locator('[aria-label*="/x pwsh"]') });
+  // Its header says the command line only until the daemon names the program ("PowerShell").
+  const ptyBlock = blocks.and(page.locator('[data-command^="/x pwsh"]'));
   await expect(ptyBlock.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
   await ptyBlock.locator('[data-testid="pane-dock"]').click();
 

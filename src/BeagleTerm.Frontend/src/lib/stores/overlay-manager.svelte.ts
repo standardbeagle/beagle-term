@@ -374,6 +374,9 @@ export function recheckTakenOver(overlays: Iterable<DesktopOverlayState>, proces
   }
 }
 
+/** The one App made: component context can only be read while a component is being created. */
+let windowManager: OverlayManager | undefined;
+
 export function createOverlayManager(onBackground: () => void): OverlayManager {
   const overlayStates = new Map<string, DesktopOverlayState>();
 
@@ -1261,6 +1264,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   };
 
   setContext(OVERLAY_MANAGER_KEY, manager);
+  windowManager = manager;
   return manager;
 }
 
@@ -1281,6 +1285,11 @@ export function databaseSessionResolver(target: DatabaseOverlayTarget): () => st
     }
     return target.sessionManagerId;
   };
+}
+
+/** The window's overlay manager for code outside a component, such as a store answering a click. */
+export function windowOverlayManager(): OverlayManager | undefined {
+  return windowManager;
 }
 
 /**

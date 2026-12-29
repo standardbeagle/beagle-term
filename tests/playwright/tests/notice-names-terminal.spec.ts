@@ -17,10 +17,9 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { activeTab, addDesktop, closeAllSessions, desktopSidebar, selectSessionsLens, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
-import { clearQuestions } from '../fixtures/questions';
+import { clearQuestions, dismissQuestions } from '../fixtures/questions';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
-const active = '.desktop-content:not(.hidden)';
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processRows = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 
@@ -70,7 +69,9 @@ async function pressAndSeeTheMark(page: Page, button: Locator, processId: string
 test.describe('a notice that names a terminal', () => {
   test.setTimeout(240_000);
   let tmp: TestTempDir | undefined;
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // The notice outlives its terminal, and a later spec's window would open the panel for it and have less room.
+    await dismissQuestions(page).catch(() => {});
     await closeAllSessions().catch(() => {});
     try { tmp?.dispose(); } catch { /* a tile still exiting holds it; the run's root goes with the run */ }
     tmp = undefined;
@@ -107,7 +108,7 @@ test.describe('a notice that names a terminal', () => {
 
     // ---- 2. from the agent's desktop ---------------------------------------------------------------------------------
     expect(await post(neonName)).toContain('exit=0');
-    const card = page.locator(`${active} [data-testid="notice-column"] [data-testid="post-card"]`);
+    const card = page.getByTestId('notice-column').getByTestId('post-card');
     const go = card.getByTestId('post-owner-link');
     const open = async () => {
       await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();

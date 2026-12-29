@@ -104,7 +104,7 @@ export function composeBlockCopy(range: Range, root: Element): string | null {
   const parts: string[] = [];
   for (const block of blocks) {
     const header = block.querySelector('[data-block-header]');
-    const command = header?.querySelector('.command')?.textContent ?? '';
+    const command = header?.querySelector('.command-text')?.textContent ?? '';
     if (header && range.intersectsNode(header) && command) parts.push(`$ ${command}`);
     const content = block.querySelector(':scope > .content');
     if (!content || content.classList.contains('collapsed')) continue;
