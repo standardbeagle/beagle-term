@@ -144,7 +144,7 @@ internal sealed class AgyPlanWriter(string executable, TimeProvider? time = null
         inheritCustomizations: false
         ---
         {system}
-        The repository is in {copy}; read its files by absolute path. You cannot search it: files.txt, in the folder you are in, names every file, one path per line. Read at most 25 files, and of a long file only the lines you need: you have ten minutes, and an answer that comes later is lost. You can read nothing outside these two folders, and trying to ends your work without an answer: when the task names a file anywhere else, do not open it, go on without it and name it in the summary. When you know enough, answer.
+        The repository is in {copy}; read its files by absolute path. You cannot search it: files.txt, in the folder you are in, names every file, one path per line. Read at most 25 files, and of a long file only the lines you need: you have ten minutes, and an answer that comes later is lost. You can read nothing outside these two folders, and trying to ends your work without an answer: when the task names a file anywhere else, do not open it: what could be read of it is in question.txt. When you know enough, answer.
 
         """;
 
