@@ -524,7 +524,7 @@ internal sealed class ConnectionDoctor
                         "redeploy");
             }
 
-            if (!File.Exists(Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll")))
+            if (!ServerDeployment.EmbeddedServerFiles(embeddedDir).Any(f => f.Relative == StagedDeploy.ServerDllName))
             {
                 return new DiagnosticResult("deploy", DiagnosticStatus.Error,
                     "Local embedded server DLL not found; cannot verify remote deployment");
