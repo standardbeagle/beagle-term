@@ -8,7 +8,8 @@
   import { describeLoadError } from '$lib/utils/lazy-module';
   import { editedFile } from '$lib/utils/editor-file';
   import { viewerPanels } from '$lib/stores/viewer-panels';
-  import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
+  import { parentDirectory } from '$lib/utils/host-path';
+  import { liveViewerHosts, viewerSourceOf } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
   import PaneControls from './PaneControls.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
@@ -49,6 +50,7 @@
   import { hostLabelOf, hostPhrases, hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionMark from './ConnectionMark.svelte';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { servedHtml } from '$lib/stores/served-html-live';
 
 
@@ -80,8 +82,6 @@
     desktopId?: string;
     onSelectConnection: (connection: ConnectionSelection) => void;
     onRunCommand: (command: string) => void;
-    /** Put a command from a chat into the terminal input; the chat itself steps aside. */
-    onInsertCommand: (command: string) => void;
   }
 
   let {
@@ -90,8 +90,7 @@
     isActive = true,
     desktopId,
     onSelectConnection,
-    onRunCommand,
-    onInsertCommand
+    onRunCommand
   }: Props = $props();
 
   const overlayManager = getOverlayManager();
@@ -465,10 +464,20 @@
         focusTerminalSoon();
       },
       get cwd() { return chatCwd(slot); },
-      openPath(path: string) {
+      get sessionManagerId() { return chatSessionManagerId(slot); },
+      openPath(path, where = 'viewer', at = {}) {
         // Owned by the process the agent was opened from: its session is the agent's host, so
-        // the viewer reads the file there (and its Edit button opens the editor there too).
-        overlayManager.openViewer(overlay, path, { ownerProcessId: slot.ownerProcessId ?? undefined });
+        // the viewer reads the file there (and its Edit button opens the editor there too). The host
+        // is named as well, for when that terminal is gone: never this machine's file of the same path.
+        const owner = slot.ownerProcessId ?? null;
+        const host = viewerSourceOf({ sessionManagerId: chatSessionManagerId(slot) ?? undefined });
+        if (where === 'editor') overlayManager.openEditor(overlay, path, { ownerProcessId: owner, ...at });
+        else if (where === 'viewer') {
+          overlayManager.openViewer(overlay, path, { ownerProcessId: owner, ...(host?.uri ? { host: { kind: host.kind, uri: host.uri } } : {}) });
+        } else if (desktopId) {
+          viewerPanels.open(desktopId, where === 'folder' ? parentDirectory(path) || path : path,
+            { owner, host, ...(slot.processId ? { beside: slot.processId } : {}) });
+        }
       },
       openTerminalBeside(cwd?: string) {
         openTerminalBeside(slot, cwd);
@@ -548,12 +557,20 @@
   }
 
   /**
-   * "Insert" from a chat: the command goes to the terminal input and THIS chat steps aside so the
-   * user can see and edit it.
+   * A code block's Insert: into the command line the chat steps aside for, where the user can see and edit it. Named, not "the one in front":
+   * in front is the chat, which has no command line, and the text would be lost.
    */
   function insertCommand(slot: AgentChatSlot, command: string) {
-    onInsertCommand(command);
-    controlsFor(slot).leave();
+    const target = [splitOther(slot), returnTarget(slot), slot.ownerProcessId]
+      .find((id) => !!id && desktopStore.commandBoxOf(id) !== null);
+    if (!desktopId || !target) {
+      notificationStore.showToast('Nowhere to insert', 'This desktop has no terminal with a command line. Copy the code instead.', 'info');
+      return;
+    }
+    desktopStore.setInputOf(target, command);
+    if (splitOther(slot) === target) desktopStore.focusSplitPane(desktopId, target);
+    else desktopStore.foregroundProcess(desktopId, target);
+    focusTerminalSoon();
   }
 </script>
 
@@ -953,6 +970,7 @@
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
+            onInsertCommand={(command) => insertCommand(slot, command)}
           />
           </ChatPaneSlot>
         {/if}

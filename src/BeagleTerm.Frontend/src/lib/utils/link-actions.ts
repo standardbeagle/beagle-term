@@ -10,8 +10,7 @@
  * surface cannot perform are left out rather than shown disabled, except Save on a phone without the Transfer files
  * scope, which stays so its sheet can say how to turn the scope on.
  */
-import { findPaths } from './agent-path-links';
-import { urlsIn } from './link-scan';
+import { findLinks } from './agent-path-links';
 import { loopbackPort } from '$lib/stores/browser-open';
 
 export type MenuLink =
@@ -131,32 +130,15 @@ export function linksOnRows(rows: readonly string[], max = 16): MenuLink[] {
   const out: MenuLink[] = [];
   for (let i = rows.length - 1; i >= 0 && out.length < max; i--) {
     const row = rows[i];
-    const found: { at: number; link: MenuLink }[] = [];
-    const taken: [number, number][] = [];
-    let from = 0;
-    for (const url of urlsIn(row)) {
-      const at = row.indexOf(url, from);
-      if (at < 0) continue;
-      from = at + url.length;
-      taken.push([at, at + url.length]);
-      found.push({ at, link: { kind: 'url', url } });
-    }
-    if (/[/\\.]/.test(row)) {
-      for (const m of findPaths(row)) {
-        if (taken.some(([a, b]) => m.start < b && m.end > a)) continue;
-        const link: MenuLink = { kind: 'path', path: m.path };
-        if (m.line !== undefined) link.line = m.line;
-        if (m.column !== undefined) link.column = m.column;
-        found.push({ at: m.start, link });
-      }
-    }
-    found.sort((a, b) => b.at - a.at);
-    for (const f of found) {
+    const found = findLinks(row).reverse().map((l): MenuLink => (l.path
+      ? { kind: 'path', path: l.path.path, ...(l.path.line !== undefined ? { line: l.path.line } : {}), ...(l.path.column !== undefined ? { column: l.path.column } : {}) }
+      : { kind: 'url', url: l.url }));
+    for (const link of found) {
       if (out.length >= max) break;
-      const key = `${f.link.kind}:${linkText(f.link)}`;
+      const key = `${link.kind}:${linkText(link)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(f.link);
+      out.push(link);
     }
   }
   return out;

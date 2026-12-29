@@ -26,9 +26,10 @@
     onStartAcp?: () => void;
     onClose?: () => void;
     onBackground?: () => void;
+    onInsertCommand?: (command: string) => void;
   }
 
-  let { session, sessionId, sessionManagerId, desktopId, onStartAcp, onClose, onBackground }: Props = $props();
+  let { session, sessionId, sessionManagerId, desktopId, onStartAcp, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot (legacy)',
@@ -91,4 +92,5 @@
   onSendMessage={() => {}}
   {onClose}
   {onBackground}
+  {onInsertCommand}
 />

@@ -22,6 +22,7 @@ const rpc = vi.hoisted(() => ({ tryRequest: vi.fn() }));
 vi.mock('$lib/stores/rpc', () => rpc);
 
 import { mount, unmount, flushSync, tick } from 'svelte';
+import { originOf } from '$lib/stores/link-open.svelte';
 import AcpTerminalBlock from './AcpTerminalBlock.svelte';
 import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
 
@@ -75,6 +76,16 @@ describe('AcpTerminalBlock', () => {
     expect(target.querySelector('[data-testid="acp-terminal-screen"]')!.textContent).toBe('ls: nope');
     expect(target.querySelector('[data-testid="acp-terminal-stop"]')).toBeNull();
     expect(target.querySelector('[data-testid="acp-terminal-status"]')!.textContent!.trim()).toBe('exit 2');
+  });
+
+  it("links the addresses and files on a recorded screen, as the terminal's host's", () => {
+    const target = render({ terminalId: 'proc-3', state: 'exited', cwd: '/w', sessionManagerId: 'sm-term', screen: 'http://localhost:5173/ from src/a.ts:3' });
+    const screen = target.querySelector<HTMLElement>('[data-testid="acp-terminal-screen"]')!;
+    const [web, file] = screen.querySelectorAll('a');
+    expect(web.getAttribute('href')).toBe('http://localhost:5173/');
+    expect(originOf(web)).toEqual({ sessionManagerId: 'sm-term' });
+    expect(file.dataset).toMatchObject({ path: 'src/a.ts', line: '3' });
+    expect(screen.dataset.cwd).toBe('/w');
   });
 
   it('cannot Stop without a chat to address', () => {

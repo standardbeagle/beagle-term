@@ -10,8 +10,7 @@
  * test may import `@xterm/xterm`).
  */
 
-import { urlsIn } from '$lib/utils/link-scan';
-import { findPaths, type PathMatch } from '$lib/utils/agent-path-links';
+import { findLinks, type PathMatch } from '$lib/utils/agent-path-links';
 
 export interface CellLike {
   getWidth(): number;
@@ -124,36 +123,12 @@ export function cellStyle(cell: CellLike, theme: ScreenTheme): string {
   return parts.join(';');
 }
 
-type LinkSpan = { start: number; end: number; href?: string; path?: PathMatch };
-
-/**
- * Where each web address sits in `text`, found the way the keyboard's link picker finds them
- * (link-scan.ts), then each file path the live terminal links (path-links.ts) that is not inside one.
- */
-function linkSpans(text: string): LinkSpan[] {
-  const spans: LinkSpan[] = [];
-  let from = 0;
-  for (const href of urlsIn(text)) {
-    const start = text.indexOf(href, from);
-    if (start < 0) continue;
-    spans.push({ start, end: start + href.length, href });
-    from = start + href.length;
-  }
-  if (!/[/\\.]/.test(text)) return spans;
-  const urls = spans.slice();
-  for (const path of findPaths(text)) {
-    if (urls.some((u) => path.start < u.end && path.end > u.start)) continue;
-    spans.push({ start: path.start, end: path.end, path });
-  }
-  return spans.sort((a, b) => a.start - b.start);
-}
-
 /**
  * Splits runs so each web address is runs of its own, carrying the address. Returns the pieces of each input
  * run, so runs from several rows can be scanned as one line and handed back to their rows.
  */
 function linkPieces(runs: TextRun[]): TextRun[][] {
-  const links = linkSpans(runs.map((r) => r.text).join(''));
+  const links = findLinks(runs.map((r) => r.text).join(''));
   if (links.length === 0) return runs.map((r) => [r]);
   const out: TextRun[][] = [];
   let at = 0;
@@ -167,7 +142,7 @@ function linkPieces(runs: TextRun[]): TextRun[][] {
       const end = Math.min(link ? link.end : nextStart, runEnd);
       pieces.push({
         text: run.text.slice(pos - at, end - at), style: run.style,
-        ...(link?.href ? { href: link.href } : {}), ...(link?.path ? { path: link.path } : {})
+        ...(link?.url ? { href: link.url } : {}), ...(link?.path ? { path: link.path } : {})
       });
       pos = end;
     }

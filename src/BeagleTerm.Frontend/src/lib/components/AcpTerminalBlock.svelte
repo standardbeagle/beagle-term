@@ -14,6 +14,7 @@
    */
   import { untrack } from 'svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
+  import { linkedText } from '$lib/utils/agent-path-links';
   import { tryRequest } from '$lib/stores/rpc';
   import { describeExit, type AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
 
@@ -77,7 +78,9 @@
       {/key}
     </div>
   {:else if terminal.screen}
-    <pre class="acp-terminal-screen" data-testid="acp-terminal-screen">{terminal.screen}</pre>
+    <!-- Its links are the host's it ran on, and its relative paths the folder's it ran in. -->
+    <pre class="acp-terminal-screen" data-testid="acp-terminal-screen" data-session-manager-id={route} data-cwd={terminal.cwd}
+      {@attach linkedText(terminal.screen)}></pre>
   {:else if !running}
     <div class="acp-terminal-empty">No output was recorded.</div>
   {/if}
@@ -131,7 +134,9 @@
     overflow: auto;
     font-family: var(--font-mono, monospace);
     font-size: 0.72rem;
-    white-space: pre;
+    /* The daemon sends each line whole, not as the terminal's width broke it. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .acp-terminal-empty { padding: 0.3rem 0.45rem; font-size: 0.72rem; opacity: 0.6; }
 </style>

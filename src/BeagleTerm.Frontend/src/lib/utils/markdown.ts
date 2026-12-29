@@ -2,7 +2,7 @@
 // Chats reach it through `markdown-renderer.svelte.ts`, which loads it on first use.
 import { count, full, moment } from '$lib/utils/formats.svelte';
 import { linkedInstant } from '$lib/utils/time-link';
-import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
+import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension, type Tokens } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 // Pinned exactly (see package.json). Its tests run under jsdom, never happy-dom (the default
@@ -13,6 +13,7 @@ import 'katex/dist/katex.min.css';
 // fixes. Any test file whose assertions go through DOMPurify must say `@vitest-environment jsdom`;
 // `markdown.test.ts`'s "sanitizes what follows a nested element" fails if the walk stops early.
 import DOMPurify from 'dompurify';
+import { linkifyOutput } from './agent-path-links';
 import { fenceBareTrees, looksLikeTreeOutput, renderTree } from './md-tree';
 
 // --- KaTeX extensions for marked ---
@@ -99,6 +100,14 @@ const marked = new Marked(
   },
   { extensions: [mathDisplayExtension, mathInlineExtension] },
   taskListExtension,
+  {
+    walkTokens(token) {
+      // Markdown reads the `\.` in `C:\repo\.claude\x.md` as an escaped dot and drops the separator.
+      if (token.type !== 'link') return;
+      const drivePath = token.raw.match(/\]\(<?([A-Za-z]:\\[^<>()]*)>?\)$/)?.[1];
+      if (drivePath) (token as Tokens.Link).href = drivePath;
+    },
+  },
 );
 
 function escapeHtml(text: string): string {
@@ -134,10 +143,16 @@ function sanitizeHtml(html: string): string {
   });
 }
 
-/** Render markdown to HTML with KaTeX math and task lists, sanitized for `{@html}`. */
+/**
+ * Render an agent's markdown to HTML with KaTeX math, task lists and links to its files, sanitized for `{@html}`.
+ * Links are made in an inert `<template>` before sanitizing: the sanitizer would drop a destination like `C:\x` or
+ * `file.ts:12` as an unknown scheme, and it stays the last step, so nothing is parsed again after it was judged.
+ */
 export function renderMarkdown(content: string): string {
-  const html = marked.parse(content, { async: false }) as string;
-  return sanitizeHtml(html);
+  const template = document.createElement('template');
+  template.innerHTML = marked.parse(content, { async: false }) as string;
+  linkifyOutput(template.content);
+  return sanitizeHtml(template.innerHTML);
 }
 
 // --- Documents (the /view Markdown viewer) ---

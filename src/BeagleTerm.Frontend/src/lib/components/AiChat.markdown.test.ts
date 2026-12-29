@@ -35,6 +35,9 @@ vi.mock('../utils/markdown', async () => {
 });
 
 import AiChat from './AiChat.svelte';
+import ChatPaneSlot from './ChatPaneSlot.svelte';
+import { createRawSnippet } from 'svelte';
+import { linkMenu, originOf } from '$lib/stores/link-open.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
 
@@ -128,5 +131,66 @@ describe('AiChat markdown, loaded lazily', () => {
     session.messages = [{ id: 'a2', role: 'assistant', content: 'done', timestamp: new Date(), isStreaming: false }];
     flushSync();
     expect(text()).toContain('done');
+  });
+});
+
+describe('AiChat links', () => {
+  function mountInPane(session: AiChatSession) {
+    const openPath = vi.fn();
+    const pane = { split: false, docked: false, cwd: '/work/app', sessionManagerId: 'sm-remote', openPath };
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const props = {
+      session, provider: { title: 'Test', agent: 'acp', assistantLabel: 'Agent', emptyStateText: '' },
+      onSetup: () => () => {}, onSendMessage: () => {}
+    };
+    // The chat inside the slot that gives it its pane, as OverlayStack mounts it.
+    const children = createRawSnippet(() => ({
+      render: () => '<div></div>',
+      setup: (el) => { const chat = mount(AiChat as never, { target: el, props } as never); return () => void unmount(chat as never); }
+    }));
+    mounted = mount(ChatPaneSlot as never, { target: host, props: { controls: pane, children } } as never) as Record<string, unknown>;
+    return { el: host, openPath };
+  }
+
+  async function replyLinks(content: string) {
+    gate.open();
+    await markdownRenderer.ensure();
+    const session = createAiChatSession();
+    session.open({});
+    session.messages = [{ id: 'l1', role: 'assistant', content, timestamp: new Date() }];
+    const { el, openPath } = mountInPane(session);
+    await settle();
+    return { openPath, links: [...el.querySelectorAll<HTMLAnchorElement>('.message.assistant .message-content a')] };
+  }
+
+  it("opens a file on a click, from the agent's folder, and beside the chat on Shift or the middle button", async () => {
+    const { openPath, links: [file] } = await replyLinks('[the code](src/a.ts:12)');
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    file.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(openPath).toHaveBeenLastCalledWith('/work/app/src/a.ts', 'viewer');
+    file.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+    expect(openPath).toHaveBeenLastCalledWith('/work/app/src/a.ts', 'panel');
+    file.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+    expect(openPath).toHaveBeenCalledTimes(3);
+    file.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 2 }));
+    expect(openPath).toHaveBeenCalledTimes(3);
+  });
+
+  it("offers a file's menu on a right click, its editor at the line", async () => {
+    const { openPath, links: [file] } = await replyLinks('see `src/a.ts:12`');
+    file.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    const menu = linkMenu.current;
+    expect(menu).toMatchObject({ kind: 'path', link: { path: 'src/a.ts', line: 12 } });
+    if (menu?.kind === 'path') await menu.context.perform('open-editor', menu.link);
+    expect(openPath).toHaveBeenLastCalledWith('/work/app/src/a.ts', 'editor', { line: 12 });
+    linkMenu.close(false);
+  });
+
+  it("says which host a localhost address is on, so its port is forwarded", async () => {
+    const { links: [web] } = await replyLinks('up at `http://localhost:5173`');
+    expect(web.getAttribute('href')).toBe('http://localhost:5173');
+    expect(originOf(web)).toEqual({ sessionManagerId: 'sm-remote' });
   });
 });

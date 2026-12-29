@@ -191,3 +191,35 @@ describe('renderSurfaceMarkdown (a program\'s surface)', () => {
     expect(html).toContain('&lt;table&gt;');
   });
 });
+
+describe('renderMarkdown links', () => {
+  const links = (markdown: string) => {
+    const root = document.createElement('div');
+    root.innerHTML = renderMarkdown(markdown);
+    return [...root.querySelectorAll('a')].map((a) => a.dataset.path
+      ? [a.textContent, a.dataset.path, a.dataset.line].filter(Boolean).join(' | ') : `${a.textContent} -> ${a.getAttribute('href')}`);
+  };
+
+  it('keeps a file destination through the sanitizer, Windows and line-suffixed ones too', () => {
+    expect(links('[x](src/a.ts) [y](file.ts:12) [z](C:\\repo\\.claude\\x.md) [w](/srv/a.go#L3)'))
+      .toEqual(['x | src/a.ts', 'y | file.ts | 12', 'z | C:\\repo\\.claude\\x.md', 'w | /srv/a.go | 3']);
+  });
+
+  it('links addresses and paths in text and inline code', () => {
+    expect(links('https://example.com/a `http://localhost:5173` src/b.ts:4 `package.json`')).toEqual([
+      'https://example.com/a -> https://example.com/a', 'http://localhost:5173 -> http://localhost:5173', 'src/b.ts:4 | src/b.ts | 4', 'package.json | package.json']);
+  });
+
+  it('leaves a fenced block unlinked, with its text and buttons whole', () => {
+    const html = renderMarkdown('```sh\ncat src/a.ts https://example.com\n```');
+    expect(html).not.toContain('<a');
+    expect(html).toContain('cat src/a.ts https://example.com</code>');
+    expect(html).toContain('data-action="insert"');
+  });
+
+  it('still drops a script destination and what a raw link carries', () => {
+    const html = renderMarkdown('[a](javascript:alert(1)) <a href="src/a.ts" onclick="alert(2)">b</a>');
+    expect(html).not.toMatch(/javascript:|onclick|alert\(2\)/);
+    expect(html).toContain('data-path="src/a.ts"');
+  });
+});
