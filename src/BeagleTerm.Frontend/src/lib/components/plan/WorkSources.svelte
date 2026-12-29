@@ -133,7 +133,7 @@
           <div><button type="button" class="plan-link" data-testid="source-rule-add" onclick={addRule}>Other agent for a tag</button></div>
           {#if startsAgy}
             <label class="check"><input type="checkbox" checked={form.start.skipPermissions} data-testid="source-skip" onchange={(e) => { if (form) form.start.skipPermissions = e.currentTarget.checked; }} /><span>Let Antigravity ask only before risky commands</span>
-              <small>It then runs commands and scripts as you and edits its worktree unasked. It asks before administrator rights, pushes that rewrite history, publishing, deletes outside the worktree and secrets. What a script does is not checked. Only in a worktree of its own; where none can be made, it asks each time.</small></label>
+              <small>It then runs commands and scripts as you and edits its worktree unasked. It asks before administrator rights, pushes that rewrite history, publishing, recursive deletes outside the worktree and showing secrets. What a script does is not checked. On Windows Antigravity’s own Auto mode decides what it asks. Only in a worktree of its own; where none can be made, it asks each time.</small></label>
           {/if}
         {/if}
         <div><button type="submit" class="plan-btn primary" disabled={busy}>{form.changes ? (busy ? 'Saving' : 'Save') : busy ? 'Adding' : 'Import'}</button> <button type="button" class="plan-btn" onclick={() => { form = null; error = null; }}>Cancel</button></div>

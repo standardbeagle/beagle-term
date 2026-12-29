@@ -245,8 +245,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 
     private static string PermissionsText(bool? skipped) => skipped switch
     {
+        true when OperatingSystem.IsWindows() => "Antigravity works in its own Auto mode, which decides what it asks, in a worktree of its own",
         true => "Antigravity asks only before risky commands, in a worktree of its own",
-        false => "Antigravity asks for permission each time: it has no worktree of its own",
+        false => "Antigravity asks for permission each time: it has no worktree of its own, or its rules could not be set there",
         null => "Antigravity will ask only before risky commands if it can have a worktree of its own",
     };
 

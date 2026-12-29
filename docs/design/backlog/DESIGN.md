@@ -402,17 +402,21 @@ Every item of agy, from a source or not, starts in a worktree of its own with pe
 `--dangerously-skip-permissions`, which left no check at all.
 
 - **Unasked:** any command or script, and reading and editing in the worktree.
-- **Asked:** administrator rights; a push that forces, deletes or prunes; publishing and deploying; a recursive delete of a path that
-  starts at `/`, `~` or a variable, or goes up with `..`; files and commands that hold secrets; git's hooks and the settings of agents.
-  A file outside the worktree is asked about by agy itself.
+- **Asked:** administrator rights; a push that forces, deletes or prunes; publishing and deploying; a recursive delete of a path
+  outside the worktree, or that starts with `~` or a variable or has `..`; the user's keys and showing an `.env`; git's hooks and the settings of agents.
+  A write of its file tool outside the worktree is asked about by agy itself, but not one in `/tmp` (measured with 1.6.5).
 - **A guard, not a sandbox.** agy compares the words of a command. It does not see what a script does, nor where `>`, `cp` or `mv`
-  write, and of what `bash -c` is given only the plainest cases are known. Whoever needs a limit needs a container or another account.
+  write, and of what `bash -c` is given only the plainest cases are known.
+  Its read tool is asked about an `.env` at the top of the worktree only. `docker buildx build --push` passes, although a rule fits it. Whoever needs a limit needs a container or another account.
 - **The user's own rules stay.** agy takes the rules it is started with instead of those in the user's `settings.json`, so the user's ask
-  and deny rules are read there and passed along. When they can't be read, agy starts without ours and asks.
+  and deny rules are read there and passed along, on the command line. When they can't be read, or the folder's name can't stand in a
+  rule, agy starts without ours and asks, and `permissions` says so.
 - **Not agy's own Auto mode** on Linux and macOS: it needs user namespaces, which Ubuntu restricts, and asks before every command without them.
   **On Windows** it is used, because agy's documents say a rule there takes a whole command line only; where it is not to be had, agy asks.
 - Measured with agy 1.6.5 on Linux: ask wins over allow, also over `command(*)`; a `regex:` rule is one pattern for each word, from the
-  first; every part of a pipe or `&&` is compared, behind `timeout` and `env` too.
+  first; every part of a pipe or `&&` is compared, behind `timeout` and `env` too. **A command with `$(…)`, braces or a redirect to a file
+  passes every rule of several words**, and `command(*)` allows it; a rule of one pattern is compared with its whole line. So each risk is
+  said twice, and the user's own ask and deny rules get such a second rule too.
 - **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
   a failure), it starts in the checkout **without** the rules and asks each time, and `permissions` says so to every client. So does one
   that settles a branch in that branch's own folder, which the daemon did not make for it.

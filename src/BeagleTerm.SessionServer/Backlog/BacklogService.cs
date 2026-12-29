@@ -268,6 +268,9 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     public Func<IEnumerable<string>> AgentFolders { get; set; } = () => [];
 
+    /// <summary>Whether an agy in this folder can be given its rules (<see cref="AgyAutoRules.CanBeKept"/>); otherwise it asks each time.</summary>
+    internal Func<string, bool> CanKeepAgyRules { get; set; } = _ => true;
+
     /// <summary>Makes and cleans up the worktrees concurrent items of one project get; null: every item runs in its checkout.</summary>
     public IBacklogWorktrees? Worktrees { get; set; }
 
@@ -901,7 +904,7 @@ internal sealed partial class BacklogService : IDisposable
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
                             ToSettle = next.SettlesBranches && Branches?.Last(next.Project) is { } old ? WithLeftovers(next.ToSettle, old) : next.ToSettle,
-                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null : null,
+                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null && CanKeepAgyRules(worktree.Path) : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
