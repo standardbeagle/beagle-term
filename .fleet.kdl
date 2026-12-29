@@ -1,0 +1,4 @@
+// What this repository's runs need from a machine; read by our runner for builds and tests on other machines.
+// A browser run on Linux has the machine's one browser-test place to itself. It waits for that place before it books cores
+// and memory; without this line it held both while it waited for scripts/run-e2e-linux.ps1's lock, and gave up after 30 minutes.
+also-queue "beagle-e2e" "run-e2e-linux|tman e2e( |$)"
