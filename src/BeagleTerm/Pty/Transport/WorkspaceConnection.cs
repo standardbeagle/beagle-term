@@ -247,12 +247,6 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     private static string RemoteServerPath => $"~/{RemoteServerDir}/{RemoteServerBinary}";
 
     /// <summary>
-    /// The prefix uploads had when they went INTO the install directory; the staged deploy sweeps
-    /// any a build before it left there (<see cref="StagedDeploy.LegacyUploadPrefix"/>).
-    /// </summary>
-    internal const string UploadNamePrefix = StagedDeploy.LegacyUploadPrefix;
-
-    /// <summary>
     /// The payload upload's file name, unique to one lock owner, BESIDE the install directory
     /// (<see cref="RemoteHostLayout.UploadFileName"/>). It was one fixed name for every deployer: a
     /// contender that judged a slow upload's lock stale wrote its own payload into the very file

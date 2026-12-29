@@ -293,12 +293,12 @@ public sealed class WslHealthTests : IDisposable
     }
 
     [Fact]
-    public async Task ListDistros_AnswersFromTheProbe_AndAHungWslListsNothing()
+    public async Task AHungWsl_ListsNothing_AndIsNotAskedAgain()
     {
         WslHealth.ProbeTimeout = TimeSpan.FromMilliseconds(50);
         WslHealth.Runner = (_, timeout, ct) => Hang(timeout, ct);
 
-        Assert.Empty(await WslCli.ListDistrosAsync().WaitAsync(TestTimeouts.Hang));
+        Assert.Empty((await WslHealth.GetAsync().WaitAsync(TestTimeouts.Hang)).Distros);
         // A known-broken WSL is not asked again for the running list.
         var probes = WslHealth.ProbeCount;
         Assert.Empty(await WslCli.ListRunningDistrosAsync().WaitAsync(TestTimeouts.Hang));

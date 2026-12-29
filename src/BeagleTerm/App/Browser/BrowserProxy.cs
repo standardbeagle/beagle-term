@@ -132,9 +132,6 @@ internal sealed class BrowserProxy : IDisposable
     /// <summary>The URL in the proxy that shows <paramref name="url"/> (which must be on this origin).</summary>
     public string ToProxyUrl(Uri url) => BaseUrl + url.PathAndQuery + url.Fragment;
 
-    /// <summary>The real URL behind a proxied one, for the panel's address bar.</summary>
-    public string ToTargetUrl(Uri proxied) => _targetOrigin + proxied.PathAndQuery + proxied.Fragment;
-
     private static HttpMessageHandler CreateHandler(Uri target)
     {
         var handler = new HttpClientHandler
