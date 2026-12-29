@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { classifyPath, findPaths, linkifyPaths, pathLinkFromEvent, resolveAgentPath } from './agent-path-links';
+import { classifyPath, fileLinkTarget, findLinks, findPaths, linkedText, linkifyOutput, pathLinkFromEvent, resolveAgentPath } from './agent-path-links';
 
 const paths = (text: string, inCode = false) => findPaths(text, inCode).map((m) => m.path);
 
@@ -75,7 +75,7 @@ describe('resolveAgentPath', () => {
   });
 });
 
-describe('linkifyPaths', () => {
+describe('linkifyOutput', () => {
   function render(html: string): HTMLElement {
     const root = document.createElement('div');
     root.innerHTML = html;
@@ -88,7 +88,7 @@ describe('linkifyPaths', () => {
       '<div class="code-block"><pre><code>src/b.ts</code></pre></div>' +
       '<a href="https://x">src/c.ts</a>'
     );
-    expect(linkifyPaths(root)).toBe(2);
+    linkifyOutput(root);
     const links = [...root.querySelectorAll('a.path-link')] as HTMLElement[];
     expect(links.map((a) => a.dataset.path)).toEqual(['src/a.ts', 'package.json']);
     expect(links[0].dataset.line).toBe('3');
@@ -98,18 +98,86 @@ describe('linkifyPaths', () => {
 
   it('is idempotent', () => {
     const root = render('<p>see /etc/hosts</p>');
-    linkifyPaths(root);
-    expect(linkifyPaths(root)).toBe(0);
+    linkifyOutput(root);
+    linkifyOutput(root);
     expect(root.querySelectorAll('a.path-link')).toHaveLength(1);
   });
 
   it('reads the link back from a click', () => {
     const root = render('<p>at lib/x.ts:7:2</p>');
-    linkifyPaths(root);
+    linkifyOutput(root);
     const a = root.querySelector('a.path-link')!;
     const event = new MouseEvent('click', { bubbles: true });
     Object.defineProperty(event, 'target', { value: a });
-    expect(pathLinkFromEvent(event)).toEqual({ path: 'lib/x.ts', line: 7, column: 2 });
+    expect(pathLinkFromEvent(event)).toEqual({ path: 'lib/x.ts', line: 7, column: 2, el: a });
+  });
+
+  it('links web addresses in inline code, and a path inside an address is part of it', () => {
+    const root = render('<p>at <code>http://localhost:5173/src/a.ts</code> and (https://example.com/x).</p>');
+    linkifyOutput(root);
+    expect([...root.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['http://localhost:5173/src/a.ts', 'https://example.com/x']);
+    expect(root.querySelector('.path-link')).toBeNull();
+  });
+
+  it('turns a link whose destination is a file into a path link, and leaves other links', () => {
+    const root = render('<a href="src/a.ts:4">x</a><a href="https://example.com/a.ts">y</a><a href="#part">z</a>');
+    linkifyOutput(root);
+    const [file, web, part] = root.querySelectorAll('a');
+    expect(file.dataset).toMatchObject({ path: 'src/a.ts', line: '4' });
+    expect(file.getAttribute('href')).toBe('#');
+    expect(web.className + part.className).toBe('');
+  });
+});
+
+describe('linkedText', () => {
+  it('shows a recorded screen with its links, in the folder it was printed in', () => {
+    const pre = document.createElement('pre');
+    pre.dataset.cwd = '/work/app';
+    const screen = '  Local: http://localhost:5173/\n<b>src/a.ts:3</b> failed';
+    linkedText(screen)(pre);
+    linkedText(screen)(pre); // the screen changed: replaced, not appended
+    expect(pre.textContent).toBe(screen);
+    expect(pre.querySelector('b')).toBeNull();
+    expect(pre.querySelector('a')!.getAttribute('href')).toBe('http://localhost:5173/');
+  });
+
+  it('gives a click the folder', () => {
+    const pre = document.createElement('pre');
+    pre.dataset.cwd = '/work/app';
+    linkedText('at src/a.ts:3')(pre);
+    const event = new MouseEvent('click');
+    Object.defineProperty(event, 'target', { value: pre.querySelector('a') });
+    expect(pathLinkFromEvent(event)).toMatchObject({ path: 'src/a.ts', line: 3, cwd: '/work/app' });
+  });
+});
+
+describe('fileLinkTarget', () => {
+  it.each([
+    ['src/a.ts', { path: 'src/a.ts' }],
+    ['README.md#usage', { path: 'README.md' }],
+    ['/etc/hosts', { path: '/etc/hosts' }],
+    ['file.ts:12', { path: 'file.ts', line: 12 }],
+    ['src/a.ts:12:5', { path: 'src/a.ts', line: 12, column: 5 }],
+    ['src/a.ts:12-20', { path: 'src/a.ts', line: 12 }],
+    ['src/a.ts#L12-L20', { path: 'src/a.ts', line: 12 }],
+    ['C:%5CUsers%5Cme%5Cx.txt:3', { path: 'C:\\Users\\me\\x.txt', line: 3 }],
+    ['C:/a/b.ts', { path: 'C:/a/b.ts' }],
+    ['file:///home/me/a%20b.md', { path: '/home/me/a b.md' }],
+    ['file:///C:/a/b.md', { path: 'C:/a/b.md' }],
+  ])('%s is a file', (href, target) => expect(fileLinkTarget(href)).toEqual(target));
+
+  it.each(['https://example.com/a.ts', 'mailto:me@example.com', 'tel:5551234', '//example.com/a.ts', 'www.example.com/a',
+    'localhost:3000', '127.0.0.1:80/x', '#part', '', 'javascript:alert(1)', 'vscode://file/a.ts:3'])(
+    '%s is not', (href) => expect(fileLinkTarget(href)).toBeNull());
+});
+
+describe('findLinks', () => {
+  it('gives addresses and paths in the order they stand', () => {
+    expect(findLinks('src/a.ts then https://example.com/b.ts then /etc/hosts').map((l) => l.url ?? l.path.path))
+      .toEqual(['src/a.ts', 'https://example.com/b.ts', '/etc/hosts']);
+  });
+  it('takes a range of lines as its first', () => {
+    expect(findLinks('src/a.ts:12-20')[0]).toMatchObject({ start: 0, end: 14, path: { path: 'src/a.ts', line: 12 } });
   });
 });
 

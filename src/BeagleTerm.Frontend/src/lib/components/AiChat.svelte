@@ -5,8 +5,11 @@
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { onMount, tick, untrack, flushSync } from 'svelte';
   import { copyClickedCode, handleMarkdownClick } from '$lib/utils/markdown-actions';
-  import { linkifyPaths, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
-  import type { Attachment } from 'svelte/attachments';
+  import { linkedText, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
+  import { linkMenu, menuPoint } from '$lib/stores/link-open.svelte';
+  import { saveToComputer } from '$lib/utils/save-local';
+  import { copyText } from '$lib/utils/terminal-copy';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { attachStickToBottom, type StickToBottom } from '$lib/utils/stick-to-bottom';
@@ -677,24 +680,47 @@
     }
   }
 
-  /**
-   * File paths in a reply become links (agent-path-links.ts). Re-run whenever the rendered HTML
-   * can have changed — the text grew while streaming, or the renderer finished loading — so the
-   * links are derived from what is on screen, never kept anywhere.
-   */
-  function pathLinks(_content: string, _renderer: unknown): Attachment<HTMLElement> {
-    // After the flush that painted the HTML: the attachment and the {@html} beneath it re-run on
-    // the same change, in an order that is not ours to rely on.
-    return (el) => { if (pane) queueMicrotask(() => { if (el.isConnected) linkifyPaths(el); }); };
+  /** The host the agent runs on: a localhost address or a file in its output is that host's. */
+  const hostId = $derived(sessionManagerId ?? pane?.sessionManagerId ?? undefined);
+
+  /** The file a path link names on the agent's host: relative to the folder the host says the agent works in. */
+  function fileOf(link: { path: string; cwd?: string }): string {
+    return resolveAgentPath(link.path, link.cwd ?? place?.cwd ?? pane?.cwd);
+  }
+
+  /** A click (Shift or the middle button: in a panel beside the chat) on a path link anywhere in the transcript, as in a terminal. */
+  function onPathClick(event: MouseEvent) {
+    const link = pathLinkFromEvent(event);
+    if (!link || event.button > 1) return;
+    event.preventDefault();
+    pane?.openPath(fileOf(link), event.shiftKey || event.button === 1 ? 'panel' : 'viewer');
+  }
+
+  function onPathMenu(event: MouseEvent) {
+    const link = pathLinkFromEvent(event);
+    if (!link || !pane) return;
+    event.preventDefault();
+    const at = { ...(link.line !== undefined ? { line: link.line } : {}), ...(link.column !== undefined ? { column: link.column } : {}) };
+    const path = fileOf(link);
+    linkMenu.showPath({ kind: 'path', path: link.path, ...at }, {
+      surface: { surface: 'desktop', canType: false, hasOverlays: true, hasPanels: true, canSave: !!hostId },
+      perform: async (action) => {
+        switch (action) {
+          case 'open-viewer': return pane.openPath(path);
+          case 'open-viewer-panel': return pane.openPath(path, 'panel');
+          case 'open-folder-panel': return pane.openPath(path, 'folder');
+          case 'open-editor': return pane.openPath(path, 'editor', at);
+          case 'copy-path': await copyText(link.path); return;
+          case 'save-local': {
+            const saved = await saveToComputer({ path }, hostId);
+            if (saved) notificationStore.showToast('Saved to this computer', saved, 'success');
+          }
+        }
+      }
+    }, menuPoint(event, link.el), link.el);
   }
 
   function onContentClick(event: MouseEvent) {
-    const link = pathLinkFromEvent(event);
-    if (link && pane) {
-      event.preventDefault();
-      pane.openPath(resolveAgentPath(link.path, pane.cwd));
-      return;
-    }
     const result = handleMarkdownClick(event);
     if (!result) return;
     if (result.action === 'copy') {
@@ -932,7 +958,9 @@
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   {#if brief}<ProjectBriefLine {brief} />{/if}
-  <div class="messages" bind:this={messagesRef}>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="messages" bind:this={messagesRef} data-session-manager-id={hostId}
+    onclick={onPathClick} onauxclick={onPathClick} oncontextmenu={onPathMenu}>
     <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
          The daemon reduced the turns; layoutTranscript only places what it sent. -->
     {#each transcript as item (item.kind === 'fold' ? 'fold:' + item.key : item.message.id)}
@@ -967,13 +995,12 @@
         <div
           class="message-content"
           onclick={message.role === 'assistant' ? onContentClick : undefined}
-          {@attach message.role === 'assistant' ? pathLinks(message.content, markdownRenderer.render) : undefined}
         >
           {#if message.role === 'assistant'}
             {#if markdownRenderer.render}
               {@html markdownRenderer.render(message.content)}
             {:else}
-              <span class="markdown-pending">{message.content}</span>
+              <span class="markdown-pending" {@attach linkedText(message.content)}></span>
             {/if}
           {:else}
             {@const told = message.role === 'user' ? splitBrief(message.content) : null}
@@ -1489,13 +1516,13 @@
     color: var(--fg-muted);
   }
 
-  .message-content :global(a) {
+  .messages :global(a) {
     color: var(--accent-blue);
     text-decoration: underline;
   }
 
   /* A file path the agent named: opens in the viewer. Dotted, so it reads as "a file" not "a URL". */
-  .message-content :global(a.path-link) {
+  .messages :global(a.path-link) {
     text-decoration-style: dotted;
     text-underline-offset: 2px;
     cursor: pointer;

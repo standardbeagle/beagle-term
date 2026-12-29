@@ -1,8 +1,9 @@
 /**
- * File paths in an agent's reply, made clickable: a click opens the file in the viewer (whose Edit
- * button switches to the editor) on the host the agent runs on.
+ * Links in an agent's output: the file paths in it, made clickable (a click opens the file in the viewer, whose Edit
+ * button switches to the editor, on the host the agent runs on), beside its web addresses. Every agent chat links
+ * through {@link linkifyOutput}; terminals draw theirs on a canvas from the same detectors.
  *
- * Detection is deliberately conservative — a link on something that is not a file is worse than no
+ * Detection of a path is deliberately conservative — a link on something that is not a file is worse than no
  * link — so it takes a token only when its SHAPE says "path":
  *
  *   absolute   `/etc/hosts`, `/srv/app/main.go` (two segments, or one with an extension),
@@ -11,11 +12,12 @@
  *   bare name  `foo.ts:12` (with a line), or `package.json` when it is inline code
  *
  * and never URLs (`https://…`, `www.…`), version numbers (`1.2.3`), dates (`2026/11/25`), ratios,
- * slash commands (`/claude`) or prose like `and/or`, `Node.js`. A trailing `:line[:col]` or
+ * slash commands (`/claude`) or prose like `and/or`, `Node.js`. A trailing `:line[:col]`, `:from-to` or
  * `(line,col)` is recognised and split off.
  *
- * Pure apart from {@link linkifyPaths}, which only needs a DOM.
+ * Pure apart from {@link linkifyOutput} and {@link linkedText}, which only need a DOM.
  */
+import { urlsIn } from './link-scan';
 
 export interface PathMatch {
   /** Offset of the link's first character in the text. */
@@ -34,7 +36,7 @@ const EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,9}$/;
 const LEADING = /^[("'`<[{]+/;
 const TRAILING = /[)"'`>\]},;!?.:]+$/;
 const TRAILING_NO_PAREN = /["'`>\]},;!?.:]+$/;
-const LINE_COLON = /:(\d{1,7})(?::(\d{1,7}))?$/;
+const LINE_COLON = /:(\d{1,7})(?::(\d{1,7})|-\d{1,7})?$/;
 const LINE_PAREN = /\((\d{1,7})(?:,\s?(\d{1,7}))?\)$/;
 
 /** Whether `path` is absolute on some host: POSIX root, a Windows drive, or the home directory. */
@@ -130,61 +132,126 @@ export function resolveAgentPath(path: string, cwd: string | null | undefined): 
   return joined === '' ? '/' : joined;
 }
 
+/** A web address or a file path in plain text, and where it sits. */
+export type TextLink = { start: number; end: number; url: string; path?: undefined } | { start: number; end: number; path: PathMatch; url?: undefined };
+
+/**
+ * Every web address (link-scan.ts) and file path in `text`, in order; a path inside an address is part of the
+ * address. The one scan behind chat replies, recorded screens and the terminal's list of links.
+ */
+export function findLinks(text: string, inCode = false): TextLink[] {
+  const urls: TextLink[] = [];
+  let from = 0;
+  for (const url of urlsIn(text)) {
+    const start = text.indexOf(url, from);
+    if (start < 0) continue;
+    from = start + url.length;
+    urls.push({ start, end: from, url });
+  }
+  if (!/[/\\.]/.test(text)) return urls;
+  const paths = findPaths(text, inCode)
+    .filter((p) => !urls.some((u) => p.start < u.end && p.end > u.start))
+    .map((path): TextLink => ({ start: path.start, end: path.end, path }));
+  return [...urls, ...paths].sort((a, b) => a.start - b.start);
+}
+
+export type PathTarget = Pick<PathMatch, 'path' | 'line' | 'column'>;
+
+/**
+ * The file a markdown link's destination names, or null when it is an address (`https:`, `mailto:`, `//host`, `www.`,
+ * `localhost:3000`) or a place in the text (`#part`). The author said it is a link, so unlike {@link findPaths} the
+ * shape is not questioned. `:12`, `:12:5`, `:12-20`, `(12,5)` and `#L12` become the line; any other `#part` is dropped.
+ */
+export function fileLinkTarget(href: string): PathTarget | null {
+  let written = href.trim();
+  const fragment = written.match(/#(?:L(\d{1,7}))?[^#]*$/);
+  if (fragment) written = written.slice(0, fragment.index);
+  try { written = decodeURIComponent(written); } catch { /* a bare % in a name: as written */ }
+  written = written.replace(/^file:\/\/(?:localhost)?(?=\/)/i, '').replace(/^\/(?=[A-Za-z]:[\\/])/, '');
+
+  const suffix = written.match(LINE_PAREN) ?? written.match(LINE_COLON);
+  const path = suffix ? written.slice(0, suffix.index) : written;
+  if (!path || /^(?:\/\/|www\.|(?:localhost|\d+(?:\.\d+){3})(?:[:/]|$))/i.test(written)) return null;
+  if (!/^[A-Za-z]:[\\/]/.test(path) && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null;
+  if (suffix && !/[./\\]/.test(path)) return null; // `tel:5551234` is a scheme with a number, not a file and its line
+  const line = suffix?.[1] ?? fragment?.[1];
+  return { path, ...(line ? { line: Number(line) } : {}), ...(suffix?.[2] ? { column: Number(suffix[2]) } : {}) };
+}
+
 /** Elements whose text is never linked: links already, code blocks (they have Copy/Insert), math, buttons. */
 const SKIP = 'a, pre, button, .katex, .math-display, .code-block, textarea, input';
 
+function asPathLink(a: Element, { path, line, column }: PathTarget): void {
+  a.setAttribute('class', 'path-link');
+  a.setAttribute('href', '#');
+  a.setAttribute('data-path', path);
+  if (line !== undefined) a.setAttribute('data-line', String(line));
+  if (column !== undefined) a.setAttribute('data-column', String(column));
+  a.setAttribute('title', `Open ${path}`);
+}
+
 /**
- * Wraps every path in `root`'s text in `<a class="path-link" data-path data-line data-column>`.
- * Idempotent — existing links are skipped — so it can run after every render of a streaming reply.
- * Returns how many links it added.
+ * Makes the links in an agent's output work, whichever way it wrote them: a link whose destination is a file, and
+ * every web address and path in the text, inline code included. A file becomes `<a class="path-link" data-path
+ * data-line data-column>`; an address an ordinary `<a href>`, which the window's own handler opens (link-open.svelte.ts).
+ * `root` may itself be a `<pre>`: only what is inside it is skipped. Running it again adds nothing.
  */
-export function linkifyPaths(root: HTMLElement): number {
+export function linkifyOutput(root: HTMLElement | DocumentFragment): void {
   const doc = root.ownerDocument;
-  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
-  const work: { node: Text; matches: PathMatch[] }[] = [];
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const node = n as Text;
-    const parent = node.parentElement;
-    if (!parent || parent.closest(SKIP)) continue;
-    const text = node.data;
-    if (!/[/\\.]/.test(text)) continue;
-    const inCode = parent.closest('code') !== null;
-    const matches = findPaths(text, inCode);
-    if (matches.length > 0) work.push({ node, matches });
+  for (const a of root.querySelectorAll('a[href]:not(.path-link)')) {
+    const file = fileLinkTarget(a.getAttribute('href')!);
+    if (file) asPathLink(a, file);
   }
 
-  let added = 0;
-  for (const { node, matches } of work) {
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const work: { node: Text; links: TextLink[] }[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const node = n as Text;
+    const skipped = node.parentElement?.closest(SKIP);
+    if (skipped && skipped !== root && root.contains(skipped)) continue;
+    const links = findLinks(node.data, !!node.parentElement?.closest('code'));
+    if (links.length > 0) work.push({ node, links });
+  }
+
+  for (const { node, links } of work) {
     const text = node.data;
     const frag = doc.createDocumentFragment();
     let at = 0;
-    for (const match of matches) {
-      if (match.start > at) frag.appendChild(doc.createTextNode(text.slice(at, match.start)));
+    for (const link of links) {
+      if (link.start > at) frag.appendChild(doc.createTextNode(text.slice(at, link.start)));
       const a = doc.createElement('a');
-      a.className = 'path-link';
-      a.href = '#';
-      a.dataset.path = match.path;
-      if (match.line !== undefined) a.dataset.line = String(match.line);
-      if (match.column !== undefined) a.dataset.column = String(match.column);
-      a.title = `Open ${match.path}`;
-      a.textContent = text.slice(match.start, match.end);
+      if (link.path) asPathLink(a, link.path);
+      else a.setAttribute('href', link.url);
+      a.textContent = text.slice(link.start, link.end);
       frag.appendChild(a);
-      at = match.end;
-      added++;
+      at = link.end;
     }
     if (at < text.length) frag.appendChild(doc.createTextNode(text.slice(at)));
     node.replaceWith(frag);
   }
-  return added;
 }
 
-/** The path a click landed on, if it landed on a {@link linkifyPaths} link. */
-export function pathLinkFromEvent(event: Event): { path: string; line?: number; column?: number } | null {
+/**
+ * `{@attach linkedText(text)}` on an element with no children: shows plain text with its links. The attachment owns
+ * the content; linking a text node Svelte renders would leave Svelte updating a node that is no longer on the page.
+ */
+export function linkedText(text: string): (el: HTMLElement) => void {
+  return (el) => {
+    el.textContent = text;
+    linkifyOutput(el);
+  };
+}
+
+/**
+ * The path link an event is on, if it is on one. `cwd` is the folder its text was printed in, where the element
+ * around it says so (`data-cwd`, a terminal's recorded screen); otherwise it is the agent's.
+ */
+export function pathLinkFromEvent(event: Event): (PathTarget & { cwd?: string; el: HTMLElement }) | null {
   const target = event.target as Element | null;
-  const link = target?.closest?.('a.path-link') as HTMLElement | null;
-  const path = link?.dataset.path;
-  if (!path) return null;
-  const line = link!.dataset.line ? Number(link!.dataset.line) : undefined;
-  const column = link!.dataset.column ? Number(link!.dataset.column) : undefined;
-  return { path, ...(line !== undefined ? { line } : {}), ...(column !== undefined ? { column } : {}) };
+  const el = target?.closest?.('a.path-link') as HTMLElement | null;
+  const path = el?.dataset.path;
+  if (!el || !path) return null;
+  const cwd = el.closest<HTMLElement>('[data-cwd]')?.dataset.cwd;
+  const { line, column } = el.dataset;
+  return { path, el, ...(line ? { line: Number(line) } : {}), ...(column ? { column: Number(column) } : {}), ...(cwd ? { cwd } : {}) };
 }
