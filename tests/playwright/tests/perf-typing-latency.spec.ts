@@ -9,7 +9,7 @@
  *
  * Each letter counts from its key until it is in its place on the screen, drawn ahead of the echo or by it. `product` is the window's own
  * measure of the same (input-latency.ts). `blinks`: frames in which a letter was gone
- * again. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
+ * again. `linkUsed`: the share of the link the busy terminals filled meanwhile. They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,6 +31,13 @@ const measured = (page: Page): Promise<Summary> => page.evaluate(async () =>
 
 const TERMINALS = '.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)';
 const MARK = 'typed-here';
+
+/** The process in front, after bringing `processId` there. */
+const inFront = (page: Page, processId?: string): Promise<string> => page.evaluate(async (id) => {
+  const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string));
+  if (id) desktopStore.foregroundProcess(desktopStore.activeDesktop.id, id);
+  return desktopStore.activeDesktop.foregroundProcessId;
+}, processId);
 
 /** The terminal typed in, told by what it printed. A split moves it, and then its screen is painted anew. */
 async function typedIn(page: Page): Promise<Locator> {
@@ -144,12 +151,16 @@ test.describe('typing on a slow link', () => {
         await page.keyboard.press('Enter');
         await expect.poll(async () => (await readXtermContent(page)).split(MARK).length, { timeout: 60_000 }).toBeGreaterThan(2);
 
+        const quiet = await inFront(page);
         await busyBeside(page, `${HOST}:${link.port}`);
+        // To the front first: a quiet pane beside busy ones is a narrow strip, and its terminal shows nothing.
+        await inFront(page, quiet);
         const terminal = await typedIn(page);
         await terminal.click({ position: { x: 20, y: 6 } });
         await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();
 
         await watchLetters(page);
+        const [startedAt, before] = [performance.now(), link.brought()];
         // Words, a line of them deleted at its end. The first line, before the link is known, does not count.
         for (let line = 0; line < 4; line++) {
           const text = `the quick brown fox jumps over the lazy dog ${line}`;
@@ -160,12 +171,15 @@ test.describe('typing on a slow link', () => {
           await page.keyboard.press('Control+u');
           await expect.poll(shows, { timeout: 30_000 }).toBe(false);
         }
+        // How full the busy terminals kept the link: typing beside an idle one says nothing.
+        const linkUsed = Math.round(((link.brought() - before) * 8) / (performance.now() - startedAt) / 10_000 * 100) / 100;
+        expect(linkUsed, 'the share of the link that was used').toBeGreaterThan(0.5);
         const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number; blinks: number } }).__letters);
         expect(seen.lost, 'letters that were never seen').toBe(0);
         const took = seen.took.sort((a, b) => a - b);
         expect(took.length).toBeGreaterThan(90);
         const of = (share: number) => Math.round(took[Math.ceil(took.length * share) - 1]);
-        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), blinks: seen.blinks, product: await measured(page) };
+        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), blinks: seen.blinks, linkUsed, product: await measured(page) };
         const line = JSON.stringify({ label: process.env.BEAGLE_PERF_LABEL ?? '', roundTrip, lossPercent: percent, ...typing });
         console.log(`[typing-latency] ${line}`);
         fs.mkdirSync(path.dirname(REPORT), { recursive: true });

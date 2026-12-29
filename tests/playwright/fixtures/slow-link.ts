@@ -18,7 +18,7 @@ export interface LinkIs {
 const PACKET = 1448;
 
 /** One direction of one connection. */
-function carry(from: net.Socket, to: net.Socket, link: LinkIs, random: () => number): void {
+function carry(from: net.Socket, to: net.Socket, link: LinkIs, random: () => number, carried: (bytes: number) => void): void {
   const bytesPerMs = (link.mbit * 1e6) / 8 / 1000;
   const most = bytesPerMs * (link.roundTrip / 2 + 100);
   const queue: { at: number; data: Buffer }[] = [];
@@ -33,6 +33,7 @@ function carry(from: net.Socket, to: net.Socket, link: LinkIs, random: () => num
     while (queue.length > 0 && queue[0].at <= now) {
       const { data } = queue.shift()!;
       queued -= data.length;
+      carried(data.length);
       if (!to.destroyed) to.write(data);
     }
     if (queued < most && from.isPaused()) from.resume();
@@ -57,6 +58,8 @@ function carry(from: net.Socket, to: net.Socket, link: LinkIs, random: () => num
 
 export interface SlowLink {
   readonly port: number;
+  /** Bytes brought from the host so far. */
+  brought(): number;
   close(): Promise<void>;
 }
 
@@ -71,6 +74,7 @@ export async function slowLink(target: number, link: LinkIs, seed = 1): Promise<
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const open = new Set<net.Socket>();
+  let brought = 0;
   const server = net.createServer((near) => {
     const far = net.connect(target, '127.0.0.1');
     for (const socket of [near, far]) {
@@ -78,12 +82,13 @@ export async function slowLink(target: number, link: LinkIs, seed = 1): Promise<
       open.add(socket);
       socket.on('close', () => open.delete(socket));
     }
-    carry(near, far, link, random);
-    carry(far, near, link, random);
+    carry(near, far, link, random, () => {});
+    carry(far, near, link, random, (bytes) => { brought += bytes; });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     port: (server.address() as AddressInfo).port,
+    brought: () => brought,
     async close() {
       for (const socket of open) socket.destroy();
       await new Promise((resolve) => server.close(resolve));
