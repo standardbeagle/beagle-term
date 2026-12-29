@@ -109,6 +109,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.choseHost", HandleChoseHost);
         On("backlog.branches", HandleBranches);
         On("backlog.mergeBranch", HandleMergeBranch);
+        On("backlog.settleBranches", HandleSettleBranches);
         On("backlog.dropBranch", HandleDropBranch);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
@@ -179,6 +180,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             estimate = i.Estimate is { } e ? new { cores = e.Cores, memMb = e.MemMb } : null,
             desktop = i.Desktop,
             source = i.Source is { } s ? new { kind = s.Kind, @ref = s.Ref, url = s.Url, sourceId = s.SourceId } : null,
+            // It settles all that is left over in its project, and is not held by it.
+            settlesBranches = i.SettlesBranches,
             // The lease in its source; the grant is the agent's, never the wire's.
             lease = i.Lease is { } l ? new { state = l.State, holder = l.Holder, expiresAt = l.ExpiresAt, renewedAt = l.RenewedAt, note = l.Note } : null,
             state = i.State,
@@ -380,10 +383,21 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             }
             answers = [.. pairs.Select(p => new PlanReply(p.First, p.Second))];
         }
+        var settles = request.GetParam("settlesBranches") is { ValueKind: JsonValueKind.True };
+        if (settles)
+        {
+            if (!await HasLeftoversAsync(client, request, entry.Key, ct)) return;
+            if (prompt.Length == 0) (prompt, title) = (BacklogService.SettleAllPrompt, title ?? BacklogService.SettleAllTitle);
+        }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, skip,
-            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram));
+            client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles));
+        if (outcome == BacklogService.Outcome.Duplicate)
+        {
+            await RefuseSecondSettlerAsync(client, request, item!, ct);
+            return;
+        }
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);
@@ -913,6 +927,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         var (outcome, item) = Service.Retry(id);
+        if (outcome == BacklogService.Outcome.Duplicate)
+        {
+            await RefuseSecondSettlerAsync(client, request, item!, ct);
+            return;
+        }
         if (outcome == BacklogService.Outcome.NotQueued)
             await RefuseAsync(client, request, item is { IsWaiting: true } ? "It has not run yet, so there is nothing to try again: it starts by itself, and first with Start now" : "Its agent is at work. End its terminal first, then it can be tried again", "not-ended", ct);
         else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);

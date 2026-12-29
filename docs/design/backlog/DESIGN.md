@@ -777,6 +777,13 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
 - **Only for branches BeagleTerm made** (`bl/…`, `thread/…`) does an item come by itself, and only those go by themselves once
   they are merged: worktree, branch, and the copy on the remote it was pushed to. A branch made by hand is listed and
   holds new work, and waits for "Merge it" or "Drop it". A first look at an old repository would otherwise start an agent for each.
+- **One item for all of them** (`settlesBranches`): "Settle them all" in the project's page (`backlog.settleBranches`),
+  `bctl backlog add --settles-branches`, or `backlog_add` with `settles_branches`. No leftover holds it, it needs no plan, and it works in a new worktree of
+  its own. A project has one at a time. It takes the place of the waiting items for one branch each, and while it waits or its agent is there none is queued by
+  itself. Its agent is asked to go on when it rests with branches left over. If nothing is left over any more before it starts, it goes. A branch still ends in one of
+  the two ways only: there is no third "keep it".
+- **The first look at a project** queues such an item by itself when something is left over, whoever made the branches; the other items wait until they are settled. It happens
+  once for a project (`branches/told.json`), so also once after the update that brought this.
 - **Dropping** (`Branches/BranchDrops.cs`) takes a reason and the commit the caller saw. Files nobody committed are committed first.
   Then a bundle of the commits is written and verified, then the record, and only then does the branch go. While somebody has its folder open or
   its remote does not answer, that waits for a later look, which checks the bundle again first. A dropped branch that somebody brings back is

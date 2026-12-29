@@ -129,8 +129,18 @@ internal sealed record BacklogItem
 
     /// <summary>The branch it brings to an end, where it was made for that; null for every other item.</summary>
     public BacklogSettles? Settles { get; init; }
+    /// <summary>It settles all that is left over in its project, one agent for however many branches. There is one such item in a project at a time.</summary>
+    public bool SettlesBranches { get; init; }
+    /// <summary>It is what ends leftovers, one or all of them, so it waits for none, and for no plan.</summary>
+    [JsonIgnore]
+    public bool IsBranchSettler => Settles is not null || SettlesBranches;
     /// <summary>The commit its own agent was last asked to bring to main, so that it is asked once for each.</summary>
     public string? AskedToLand { get; init; }
+    /// <summary>
+    /// The branches its agent was asked to go on with, where it settles all of a project's: each once for each commit it got to. With its
+    /// name, for those that hold only files nobody committed are all at main's commit.
+    /// </summary>
+    public IReadOnlyList<string>? AskedToSettle { get; init; }
 
     /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
     public WorkPlan? Plan { get; init; }

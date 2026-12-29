@@ -91,6 +91,9 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:branches", """{"project":"p"}""", """{"project":"p"}""")]
     [InlineData("backlog:branches", """{}""", null)]
     [InlineData("backlog:mergeBranch", """{"project":"p","branch":"bl/a"}""", """{"project":"p","branch":"bl/a"}""")]
+    [InlineData("backlog:settleBranches", """{"project":"p","prompt":"x"}""", """{"project":"p"}""")]
+    [InlineData("backlog:settleBranches", """{}""", null)]
+    [InlineData("backlog:add", """{"project":"p","prompt":"x","settlesBranches":true}""", null)]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it"}""",
         """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it","window":true}""")]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc"}""", null)]

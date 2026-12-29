@@ -124,7 +124,7 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// Observe: a host's backlog (what is queued, starting, running), the pushes that keep it current, and the branches of a project whose
-    /// work is not on main. No scope lists <c>backlog:mergeBranch</c> or <c>backlog:dropBranch</c>: what becomes of them is said at the computer.
+    /// work is not on main. No scope lists <c>backlog:mergeBranch</c>, <c>backlog:settleBranches</c> or <c>backlog:dropBranch</c>: what becomes of them is said at the computer.
     /// </summary>
     private static readonly string[] BacklogReads = ["backlog:list", "backlog:branches"];
 
@@ -156,8 +156,8 @@ internal static partial class DeviceGate
     /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
     private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];
 
-    /// <summary>What a device's <c>backlog:add</c> may not carry: it names a project key, never a place or a desktop.</summary>
-    private static readonly string[] AgentStartRefused = ["cwd", "desktop", "estimate", "source"];
+    /// <summary>What a device's <c>backlog:add</c> may not carry: it names a project key, never a place or a desktop, and settles no branches.</summary>
+    private static readonly string[] AgentStartRefused = ["cwd", "desktop", "estimate", "source", "settlesBranches"];
 
     /// <summary>
     /// All a device's <c>plan:move</c> may carry: the host, the item, its new place or priority and the order it was looked at

@@ -46,7 +46,7 @@ public sealed class BacklogBranchesTests : IDisposable
         return r.Stdout.Trim();
     }
 
-    private async Task<BacklogService> NewService(string? db = null)
+    private async Task<BacklogService> NewService(string? db = null, bool plansFirst = false, BranchesTold? told = null)
     {
         if (!Directory.Exists(Checkout))
         {
@@ -65,11 +65,11 @@ public sealed class BacklogBranchesTests : IDisposable
             WorkersOf = (_, b) => service.List().FirstOrDefault(i => i.IsActive && i.RanIn == b.Worktree && _live.Contains(i.ProcessId ?? "")) is { } i
                 ? new([i.ProcessId!], true, i.Title) : BranchWorkers.None with { LastAt = service.LastWorkOn(b.Name) },
         };
-        service = new BacklogService(new BacklogStore(db), _time, maxRunning: 6)
+        service = new BacklogService(new BacklogStore(db), _time, maxRunning: 6, plansFirst: plansFirst)
         {
             NudgeOnChange = false, InstanceId = "d1", ProjectRoot = _ => Checkout, IsLive = _live.Contains,
             AgentFolders = () => [Checkout], // so that each item gets a branch of its own
-            Worktrees = new GitBacklogWorktrees(), Main = main, Branches = ledger, FollowedProjects = () => [(Project, "app")],
+            Worktrees = new GitBacklogWorktrees(), Main = main, Branches = ledger, Told = told, FollowedProjects = () => [(Project, "app")],
             FactsOf = pid => _live.Contains(pid) ? new BacklogAgentFacts(_finished ? "ready" : "working", OwnWord: true, TurnEnded: _finished, WakeUps: 0, Asked: false) : null,
             AskAgent = (_, text, _) => { _asked.Add(text); return Task.FromResult(true); },
             BranchesSeen = (now, _) => _seen.Add(now),
@@ -296,6 +296,24 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.Equal((BacklogService.Outcome.Duplicate, settler.Id), (s.SettleBranch(Project, "app", left, byUser: false) is var r ? r.Outcome : default, r.Item?.Id));
     }
 
+    /// <summary>The item is all that has the user's answer: the item that settles all branches does not take its place.</summary>
+    [Fact]
+    public async Task An_item_that_carries_an_answer_is_not_cleared_away()
+    {
+        using var s = await NewService();
+        var item = await Worked(s);
+        await End(s, item);
+        await Look(s);
+        await Look(s, ADay);
+        var settler = Settler(s)!;
+        Assert.NotNull(s.Carry(new("p-gone", settler.Id, Project, "app", "Drop it?", "go on",
+            [new BeagleTerm.SessionServer.Posts.CarriedAnswer("e-1", "n-1", "p-gone", "QUESTION\nANSWER: no")]), _ => BacklogAgents.Claude));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.Add(new(Project, "app", BacklogAgents.Claude, "settle", "All", null, BacklogPriority.Normal, null, null, null, SettlesBranches: true)).Outcome);
+
+        Assert.Single(s.Store.Get(settler.Id)!.UserAnswers!);
+    }
+
     [Fact]
     public async Task A_branch_that_only_keeps_pictures_is_not_left_over_and_holds_no_new_work()
     {
@@ -465,6 +483,185 @@ public sealed class BacklogBranchesTests : IDisposable
         Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), after.GetProperty("at").GetInt64());
         Assert.Equal(BranchDrops.Kept.TotalMilliseconds, dropped.GetProperty("until").GetInt64() - dropped.GetProperty("at").GetInt64());
         Assert.Null(Reason(await Call("backlog.remove", new { id = item.Id })));
+
+        Assert.Equal("no-leftovers", Reason(await Call("backlog.settleBranches", new { project })));
+        Assert.Equal("no-leftovers", Reason(await Call("backlog.add", new { project, prompt = "Settle them", settlesBranches = true })));
+        await LeaveByHand("mine");
+        await Call("backlog.branches", new { project });
+        _time.Advance(ADay);
+        var all = (await Call("backlog.add", new { project, settlesBranches = true })).GetProperty("result").GetProperty("item");
+        Assert.Equal((true, BacklogService.SettleAllTitle, BacklogService.SettleAllPrompt),
+            (all.GetProperty("settlesBranches").GetBoolean(), all.GetProperty("title").GetString(), all.GetProperty("prompt").GetString()));
+        Assert.Equal("duplicate", Reason(await Call("backlog.add", new { project, prompt = "Settle them", settlesBranches = true })));
+        var again = (await Call("backlog.settleBranches", new { project })).GetProperty("result");
+        Assert.Equal((all.GetProperty("id").GetString(), true), (again.GetProperty("item").GetProperty("id").GetString(), again.GetProperty("already").GetBoolean()));
+    }
+
+    /// <summary>A branch somebody made by hand, with a file nobody committed.</summary>
+    private async Task<string> LeaveByHand(string name)
+    {
+        var tree = Path.Combine(_temp.Path, name);
+        await Git(Checkout, "worktree", "add", "-q", "-b", name, tree);
+        await File.WriteAllTextAsync(Path.Combine(tree, name + ".txt"), "work\n");
+        return tree;
+    }
+
+    private static BacklogItem? SettlerOfAll(BacklogService s) => s.List().SingleOrDefault(i => i.SettlesBranches);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task One_item_settles_all_that_is_left_and_is_held_by_none_of_it(bool plansFirst)
+    {
+        using var s = await NewService(plansFirst: plansFirst);
+        await LeaveByHand("one");
+        await LeaveByHand("two");
+        await Look(s);
+        Assert.Equal(2, (await Look(s, ADay)).Leftovers.Count());
+        var next = Queue(s, "next");
+
+        var (outcome, all) = s.SettleBranches(Project, "app");
+        Assert.Equal((BacklogService.Outcome.Done, plansFirst ? BacklogStates.Ready : BacklogStates.Queued), (outcome, all!.State));
+        Assert.Equal((BacklogService.Outcome.Duplicate, all.Id), (s.SettleBranches(Project, "app") is var r ? r.Outcome : default, r.Item?.Id));
+        await s.TickAsync(CancellationToken.None);
+        all = s.Store.Get(all.Id)!;
+        Assert.Equal(BacklogStates.Running, all.State);
+        Assert.Equal((all.Worktree!.Path, "bl/"), (all.RanIn, all.Worktree.Branch[..3]));
+        Assert.True(s.IsSettler(all.ProcessId!));
+        Assert.True(s.Store.Get(next)!.IsWaiting);
+        Assert.Equal(2, (await Look(s)).Leftovers.Count());
+        Assert.Null(Settler(s));
+    }
+
+    [Fact]
+    public async Task While_one_item_settles_all_no_branch_gets_an_agent_of_its_own()
+    {
+        using var s = await NewService();
+        await End(s, await Worked(s, "one"));
+        await End(s, await Worked(s, "two"));
+        await Look(s, ADay);
+        Assert.Equal(2, s.List().Count(i => i.Settles is not null));
+
+        var all = s.SettleBranches(Project, "app").Item!;
+        Assert.DoesNotContain(s.List(), i => i.Settles is not null);
+        await Look(s);
+        await s.TickAsync(CancellationToken.None);
+        await Look(s);
+        Assert.DoesNotContain(s.List(), i => i.Settles is not null);
+
+        // It ended and left them as they were.
+        await End(s, s.Store.Get(all.Id)!);
+        await Look(s);
+        Assert.Equal(2, s.List().Count(i => i.Settles is not null));
+
+        // Tried again, it takes their place again; but not beside another one like it.
+        Assert.Equal(BacklogService.Outcome.Done, s.Retry(all.Id).Outcome);
+        Assert.DoesNotContain(s.List(), i => i.Settles is not null);
+        await s.TickAsync(CancellationToken.None);
+        await End(s, s.Store.Get(all.Id)!);
+        var second = s.SettleBranches(Project, "app").Item!;
+        Assert.Equal((BacklogService.Outcome.Duplicate, second.Id), (s.Retry(all.Id) is var r ? r.Outcome : default, r.Item?.Id));
+    }
+
+    [Fact]
+    public async Task The_item_for_all_goes_when_nothing_is_left_over_before_it_starts()
+    {
+        using var s = await NewService();
+        await LeaveByHand("mine");
+        await Look(s);
+        var left = Assert.Single((await Look(s, ADay)).Leftovers).Facts;
+        s.SettleBranches(Project, "app");
+        await Look(s);
+        Assert.NotNull(SettlerOfAll(s));
+        await s.Branches!.DropAsync(Project, left.Name, left.Tip, "not needed", "the user", null, CancellationToken.None);
+        await Look(s);
+        Assert.Null(SettlerOfAll(s));
+    }
+
+    [Fact]
+    public async Task What_was_left_before_the_first_look_gets_one_item_and_only_once()
+    {
+        var file = Path.Combine(_temp.Path, "told.json");
+        using (var before = await NewService())
+        {
+            await LeaveByHand("one");
+            await LeaveByHand("two");
+            await Look(before);
+        }
+        using var s = await NewService(told: new BranchesTold(file));
+        await Look(s, ADay);
+        var all = SettlerOfAll(s)!;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(all.Id)!.State);
+
+        // The next daemon, whose queue has none, does not start over; nor does the project under another key.
+        var told = new BranchesTold(file);
+        using var after = await NewService(told: told);
+        Assert.Equal(2, (await Look(after)).Leftovers.Count());
+        Assert.Null(SettlerOfAll(after));
+        told.MoveProject(Project, "origin:app");
+        Assert.Equal((false, true), (told.WasLookedAt(Project), new BranchesTold(file).WasLookedAt("origin:app")));
+    }
+
+    [Fact]
+    public async Task A_project_with_nothing_left_at_the_first_look_gets_no_such_item_later()
+    {
+        using var s = await NewService(told: new BranchesTold(null));
+        await Look(s);
+        await LeaveByHand("mine");
+        await Look(s);
+        Assert.Single((await Look(s, ADay)).Leftovers);
+        Assert.Null(SettlerOfAll(s));
+    }
+
+    [Fact]
+    public async Task The_agent_that_settles_all_is_asked_to_go_on_while_some_are_left()
+    {
+        using var s = await NewService();
+        await LeaveByHand("one");
+        await LeaveByHand("two");
+        await Look(s);
+        await Look(s, ADay);
+        var all = s.SettleBranches(Project, "app").Item!;
+        await s.TickAsync(CancellationToken.None);
+        _finished = true;
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogSlot.AnswerGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.SlotOf(s.Store.Get(all.Id)!)!.Finished);
+        await Look(s);
+        var first = (await Look(s)).Leftovers.First().Facts;
+        Assert.All(["one", "two"], name => Assert.Contains(name, Assert.Single(_asked)));
+
+        // The other stays the oldest and waits for the user: that is not asked again, but one that comes after it is.
+        await s.Branches!.DropAsync(Project, first.Name, first.Tip, "not needed", "an agent", null, CancellationToken.None);
+        await Look(s);
+        Assert.Single(_asked);
+        await LeaveByHand("three");
+        await Look(s);
+        await Look(s, ADay);
+        await Look(s);
+        Assert.Equal(2, _asked.Count);
+        Assert.Contains("three", _asked[1]);
+    }
+
+    [Fact]
+    public async Task Two_keys_that_become_one_project_keep_one_item_that_settles_all()
+    {
+        using var s = await NewService();
+        await End(s, await Worked(s));
+        await Look(s, ADay);
+        var single = Settler(s)!;
+        var here = s.SettleBranches("origin:app", "app").Item!;
+        var moved = s.SettleBranches(Project, "app").Item!;
+        Assert.Null(s.Store.Get(single.Id));
+        List<string> removed = [];
+        s.Removed += removed.Add;
+
+        s.MoveProject(Project, "origin:app", "app");
+
+        Assert.Equal(here.Id, SettlerOfAll(s)!.Id);
+        Assert.Equal([moved.Id], removed);
     }
 
     [Fact]

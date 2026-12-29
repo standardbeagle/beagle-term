@@ -55,7 +55,8 @@ internal sealed partial class BacklogService
     /// Where an item goes whose start came to nothing. It held its files all along, so it is ready as before, unless its task turned out
     /// to be another one, which has no plan.
     /// </summary>
-    private string BackInLine(BacklogItem item) => !PlansFirst ? BacklogStates.Queued : item.Plan is null ? BacklogStates.Entered : BacklogStates.Ready;
+    private string BackInLine(BacklogItem item) => !PlansFirst ? BacklogStates.Queued
+        : item.Plan is null && !item.IsBranchSettler ? BacklogStates.Entered : BacklogStates.Ready;
 
     /// <summary>
     /// Items an older build had in line: each needs a plan first, and none is dropped or started. And back, without plans, but
@@ -73,7 +74,7 @@ internal sealed partial class BacklogService
         : item.LandingSaid is not null ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing ?? item.LandingSaid
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
-    private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles && i.Settles is null, i.ChangedPaths ?? [],
+    private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles && !i.IsBranchSettler, i.ChangedPaths ?? [],
         WorkIsOnMain(i), MayNotLook(i), i.HeldAt is not null,
         // Without anybody to write it, the plan it has is the one that counts.
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
@@ -110,9 +111,9 @@ internal sealed partial class BacklogService
 
     private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) => Weigh(item, AsPlanned(item), all);
 
-    /// <summary>One that settles a branch waits for nobody: what it changes is what the branch holds already.</summary>
+    /// <summary>One that settles branches waits for nobody: what it changes is what they hold already.</summary>
     private ReadyVerdict Weigh(BacklogItem item, PlannedItem seen, IEnumerable<PlannedItem> all) =>
-        item is { Settles: not null, HeldAt: null } ? ReadyVerdict.Ready : BacklogReadiness.Weigh(seen, all, SharedIn(RepositoryOf(item)));
+        item is { IsBranchSettler: true, HeldAt: null } ? ReadyVerdict.Ready : BacklogReadiness.Weigh(seen, all, SharedIn(RepositoryOf(item)));
 
     /// <summary>Why an entered item is not ready, for every client alike; null for an item that is not Entered.</summary>
     public ReadyVerdict? NotReadyBecause(BacklogItem item, IReadOnlyList<BacklogItem>? all = null) =>

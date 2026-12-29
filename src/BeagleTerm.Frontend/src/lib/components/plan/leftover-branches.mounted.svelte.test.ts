@@ -47,8 +47,8 @@ const all = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
 const words = (e?: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 const button = (name: string) => all('button').find((b) => (b.getAttribute('aria-label') ?? words(b)) === name) as HTMLButtonElement | undefined;
 async function settle() { for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
-async function show(counts: unknown = [{ project: 'p', name: 'app', notOnMain: 2, leftovers: 1 }]) {
-  world.hosts = { local: { branches: counts } };
+async function show(counts: unknown = [{ project: 'p', name: 'app', notOnMain: 2, leftovers: 1 }], items: Record<string, unknown> = {}) {
+  world.hosts = { local: { branches: counts, items } };
   page = mount(LeftoverBranches, { target: host, props: { queues: [{ hostKey: 'local', project: 'p' }], now: NOW } });
   await settle();
 }
@@ -105,6 +105,26 @@ describe('the branches that are not on main', () => {
     await settle();
     expect(world.asked.filter((a) => a.type === 'backlog:dropBranch').at(-1)!.payload).toEqual({ sessionManagerId: 'local', project: 'p', branch: 'bl/one', tip: 'abc', reason: 'main has it' });
     expect(host.querySelector('input')).toBeNull();
+  });
+
+  it('are given to one agent all together, and that is not offered twice', async () => {
+    await show();
+    world.refuse = 'No old branch is left over in this project';
+    button('Settle them all')!.click();
+    await settle();
+    expect(words(host.querySelector('[role="alert"]'))).toBe(world.refuse);
+    expect(world.asked.filter((a) => a.type === 'backlog:settleBranches').map((a) => a.payload)).toEqual([{ sessionManagerId: 'local', project: 'p' }]);
+    const again = async (item: Record<string, unknown>) => { await unmount(page!); await show(undefined, { a: { settlesBranches: true, project: 'p', state: 'queued', ...item } }); };
+    await again({});
+    expect(button('Settle them all')).toBeUndefined();
+    expect(host.querySelector('[data-testid="branches-being-settled"]')).not.toBeNull();
+    await again({ state: 'finished' });
+    expect(button('Settle them all')).toBeDefined();
+    await again({ project: 'other' });
+    expect(button('Settle them all')).toBeDefined();
+    await unmount(page!);
+    await show([{ project: 'p', name: 'app', notOnMain: 2, leftovers: 0 }]);
+    expect(button('Settle them all')).toBeUndefined();
   });
 
   it('can be looked at from a paired device, and not merged or dropped', async () => {

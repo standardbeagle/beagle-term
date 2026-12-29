@@ -729,7 +729,7 @@ internal sealed partial class BacklogService : IDisposable
                 return false;
             }
             // It could start. Main is read for it outside the lock, and all of this is asked again with what that said.
-            if (plansFirst && candidate.Settles is null && !StillReady(candidate, look, items))
+            if (plansFirst && !candidate.IsBranchSettler && !StillReady(candidate, look, items))
             {
                 _toLookAt = candidate;
                 return true;
@@ -819,7 +819,7 @@ internal sealed partial class BacklogService : IDisposable
                 // be had it may still work in the checkout, and is asked.
                 // One that settles a branch works in that branch's own folder, once nobody else is there; without one, always in a new one.
                 var inPlace = next is { Settles: not null, Cwd: not null };
-                bool MustBeApart() => !inPlace && (plansFirst || next.Settles is not null) && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
+                bool MustBeApart() => !inPlace && (plansFirst || next.IsBranchSettler) && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
                 var apart = MustBeApart();
                 if (inPlace && apart) throw new BacklogFolderTakenException();
                 if (Worktrees is { } worktrees && !inPlace && (apart || MaySkipPermissions(next)))
@@ -859,7 +859,7 @@ internal sealed partial class BacklogService : IDisposable
                         if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
                         // Nor beside an agent that went on in the same files while this one got ready. Its files are free no more.
                         // Whether its plan may be looked at again is settled: it has the commit it was taken with, and is told what changed.
-                        if (plansFirst && next.Settles is null && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
+                        if (plansFirst && !next.IsBranchSettler && !BacklogReadiness.Weigh(AsPlanned(_store.Get(next.Id) ?? next) with { ChecksSpent = true },
                                 _store.List().Select(AsPlanned), SharedIn(RepositoryOf(next))).IsReady)
                             throw new BacklogHeldException((BacklogWaits.Behind, "An agent went on in the same files"));
                         next = (_store.Get(next.Id) ?? next) with
@@ -1358,9 +1358,12 @@ internal sealed partial class BacklogService : IDisposable
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
         string? Model = null, string? Effort = null, bool SkipPermissions = false, string? AddedBy = null,
-        IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null);
+        bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null);
 
-    /// <summary>Queues an item at the end of its project's priority band.</summary>
+    /// <summary>
+    /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
+    /// one that settles them (<see cref="BacklogItem.SettlesBranches"/>).
+    /// </summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
 
     /// <param name="refuse">Asked under the lock the item is added in: what it answers is why the item is not added.</param>
@@ -1368,11 +1371,18 @@ internal sealed partial class BacklogService : IDisposable
     {
         BacklogItem item;
         bool unseen;
+        List<string> covered = [];
         lock (_gate)
         {
             var items = _store.List();
             if (refuse?.Invoke(items) is { } why) return (why, null);
-            if (items.Count(i => i.IsWaiting) >= MaxQueued) return (Outcome.Full, null);
+            if (r.SettlesBranches)
+            {
+                if (SettlerOfAll(items, r.Project) is { } under) return (Outcome.Duplicate, under);
+                covered = CoveredBySettlerOfAll(items, r.Project);
+            }
+            // A full queue that waits for leftovers must still take what ends them.
+            else if (items.Count(i => i.IsWaiting) >= MaxQueued) return (Outcome.Full, null);
             var now = Now;
             item = new BacklogItem
             {
@@ -1393,7 +1403,8 @@ internal sealed partial class BacklogService : IDisposable
                 Source = r.Source,
                 CreatedAt = now,
                 AddedBy = r.AddedBy,
-                State = NewState,
+                State = PlansFirst && r is { SettlesBranches: true, Held: false } ? BacklogStates.Ready : NewState,
+                SettlesBranches = r.SettlesBranches,
                 HeldAt = r.Held ? now : null,
                 HeldByUser = r.Held && r.HeldByUser,
                 Arrival = r.MovedBy is { } move ? new BacklogArrival(move, now) : null,
@@ -1401,9 +1412,10 @@ internal sealed partial class BacklogService : IDisposable
                 UserAnswers = r.UserAnswers,
             };
             if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
-            if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
+            if (!_store.Commit(put: [item], remove: covered)) return (Outcome.NotSaved, null);
             unseen = HoldUntilSeen(r.Project);
         }
+        foreach (var id in covered) Removed?.Invoke(id);
         Changed?.Invoke(item);
         if (unseen) FollowSoon();
         Nudge();
@@ -1727,7 +1739,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -1737,18 +1749,27 @@ internal sealed partial class BacklogService : IDisposable
     /// A failed or finished item back in the queue, as if new (attempts cleared, its place kept). Its worktree stays on record
     /// until its next start, which keeps it among <see cref="BacklogItem.KeptWorktrees"/> unless it is removed. What an earlier
     /// attempt left off main is given up by it: its files are free. Should it be merged after all, main has moved like any other time.
+    /// <c>Duplicate</c>, with the item there is: another one settles the project's old branches by now.
     /// </summary>
     public (Outcome Outcome, BacklogItem? Item) Retry(string id)
     {
         BacklogItem again;
+        List<string> covered = [];
         lock (_gate)
         {
             var item = _store.Get(id);
             if (item is null) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
+            if (item.SettlesBranches)
+            {
+                var items = _store.List();
+                if (SettlerOfAll(items, item.Project) is { } under) return (Outcome.Duplicate, under);
+                covered = CoveredBySettlerOfAll(items, item.Project);
+            }
             again = BackAsNew(item);
-            if (!_store.Commit(put: [again])) return (Outcome.NotSaved, null);
+            if (!_store.Commit(put: [again], remove: covered)) return (Outcome.NotSaved, null);
         }
+        foreach (var gone in covered) Removed?.Invoke(gone);
         Changed?.Invoke(again);
         Nudge();
         return (Outcome.Done, again);
@@ -1787,10 +1808,12 @@ internal sealed partial class BacklogService : IDisposable
         List<BacklogSourceConfig> sources;
         BacklogPause? pause = null;
         var look = false;
+        List<string> doubled;
         lock (_gate)
         {
             var all = _store.List();
             items = [.. all.Where(i => i.Project == from).Select(i => i with { Project = to, ProjectName = toName })];
+            doubled = DoubledByMove(items, [.. all.Where(i => i.Project == to)], to);
             sources = [.. _store.Sources().Where(s => s.Project == from).Select(s => s with { Project = to, ProjectName = toName })];
             if (_store.Pause is var was && was.Projects.Contains(from))
             {
@@ -1802,7 +1825,7 @@ internal sealed partial class BacklogService : IDisposable
             // Before the items: should those not be saved, the next try finds both.
             if (!_store.MoveRuns(from, to)) throw new IOException("the backlog's measured runs could not be saved");
             if (items.Count + sources.Count > 0 || pause is not null)
-                if (!_store.Commit(put: items, sources: sources, pause: pause)) throw new IOException("the backlog could not be saved");
+                if (!_store.Commit(put: [.. items.Where(i => !doubled.Contains(i.Id))], sources: sources, pause: pause, remove: doubled)) throw new IOException("the backlog could not be saved");
             if (_lastStart.Remove(from, out var last) && (!_lastStart.TryGetValue(to, out var other) || other < last)) _lastStart[to] = last;
             // What held them back is still there under the new key: nothing starts beside unfinished work until that is looked at.
             if (items.Count > 0)
@@ -1813,7 +1836,8 @@ internal sealed partial class BacklogService : IDisposable
         }
         if (items.Count + sources.Count == 0 && pause is null) return;
         ServerLog.Log($"backlog: {items.Count} items and {sources.Count} sources of {from} moved to {to}");
-        foreach (var item in items) Changed?.Invoke(item);
+        foreach (var id in doubled) Removed?.Invoke(id);
+        foreach (var item in items.Where(i => !doubled.Contains(i.Id))) Changed?.Invoke(item);
         if (look) FollowSoon();
         StateChanged?.Invoke();
         Nudge();

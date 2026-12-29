@@ -440,6 +440,15 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Null(Assert.Single(_here.Items).HeldAt);
     }
 
+    [Fact]
+    public async Task AnItemThatSettlesTheBranchesOfItsHost_StaysThere()
+    {
+        var (_, item) = _here.Backlog.Service.SettleBranches(Project, "web");
+        var (_, said) = await RehostAsync(item!.Id);
+        Assert.Equal("only-here", said.GetProperty("code").GetString());
+        Assert.Empty(_there.Items);
+    }
+
     /// <summary>Its host was slow. By then the user may have acted on what they saw, so the move ends and the item goes on where it was.</summary>
     [Fact]
     public async Task AMoveThatTookTooLong_LeavesItGoingOnWhereItWas()

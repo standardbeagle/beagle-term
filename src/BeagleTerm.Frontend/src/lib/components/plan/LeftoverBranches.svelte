@@ -4,6 +4,7 @@
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import { ageText } from '$lib/utils/project-plan';
   import { capitalized, plural } from '$lib/utils/plan-words';
+  import { isEnded } from '$lib/utils/backlog';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { branchesStore, type ProjectBranch } from '$lib/stores/branches.svelte';
   import { planAccess } from '$lib/stores/plan-access.svelte';
@@ -32,6 +33,10 @@
   let error = $state<string | null>(null);
   let dropping = $state<{ key: string; reason: string } | null>(null);
   const keyOf = (p: { hostKey: string; project: string }, b: ProjectBranch) => `${p.hostKey} ${p.project} ${b.name}`;
+
+  /** One item settles them all, and waits or is at work. */
+  const beingSettled = (p: { hostKey: string; project: string }) =>
+    Object.values(backlogStore.host(p.hostKey)?.items ?? {}).some((i) => i.settlesBranches && i.project === p.project && !isEnded(i));
 
   const STANDING: Record<ProjectBranch['standing'], string> = {
     leftover: 'Left over', proposed: 'Pull request open', 'at-work': 'Being worked on', untold: 'Could not be read'
@@ -66,6 +71,12 @@
       {@const failed = branchesStore.error(p.hostKey, p.project)}
       {#if manyHosts}<h4>{capitalized(`on ${hostInText(hostLabelOf(p.hostKey))}`)}</h4>{/if}
       {#if failed}<p class="why" role="status">They could not be read: {failed}</p>{:else if !list}<p class="why" role="status">Reading the branches</p>{/if}
+      {#if p.leftovers > 0 && beingSettled(p)}
+        <p class="why" data-testid="branches-being-settled">One item in the backlog settles all that is left over.</p>
+      {:else if p.leftovers > 0 && planAccess.mayManage}
+        <p class="all"><button type="button" class="plan-btn" disabled={busy !== null} onclick={() => run(`${p.hostKey} ${p.project}`, () => branchesStore.settleAll(p.hostKey, p.project))}>Settle them all</button>
+          <small>One agent merges or drops each branch that is left over.</small></p>
+      {/if}
       {#if list?.problem}<p class="why">Not everything could be read: {list.problem}</p>{/if}
       <ul>
         {#each list?.branches ?? [] as b (b.name)}
@@ -100,6 +111,7 @@
   h4 { margin: 8px 0 2px; font-size: 0.94em; font-weight: 650; }
   p { margin: 6px 0 0; overflow-wrap: anywhere; }
   .why { margin: 0 0 8px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); }
+  .all { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--border); }
   li > span { flex: 1 1 18em; min-width: 0; overflow-wrap: anywhere; }

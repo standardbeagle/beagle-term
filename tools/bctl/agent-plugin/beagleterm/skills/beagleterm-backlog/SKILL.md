@@ -105,7 +105,10 @@ the project starts until it is merged or dropped. `remove`, `clear` and closing 
     bctl branches                                    # what is not on main, and who is on it
     bctl branches merge bl/3f9a0c1d2e                # queue an agent that brings it there
     bctl branches drop bl/3f9a0c1d2e --reason "main has it by another way"   # keeps the commits for 90 days
+    bctl backlog add --settles-branches --project web                        # one agent for all that is left over
 
+The last one is not held by the leftovers it is there to end. There is one in a project at a time, and while it waits or runs no other
+agent is sent to a branch by itself. Give a prompt after `--` to say more than "merge or drop each" (MCP: `backlog_add` with `settles_branches`).
 Never delete a branch or its worktree by hand. After the merge both go by themselves.
 MCP: `branch_list`, `branch_merge`, `branch_drop` (`branch`, `reason`).
 

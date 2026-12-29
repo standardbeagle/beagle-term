@@ -59,6 +59,7 @@ internal sealed partial class BacklogService
     public AnswerCarrier? Carry(AnswersToCarry given, Func<string, string> agentFor)
     {
         BacklogItem? updated = null;
+        List<string> covered = [];
         lock (_gate)
         {
             if (_queueIsOld || _unread || IsFrozen || !_store.IsPersistent) return null;
@@ -66,6 +67,8 @@ internal sealed partial class BacklogService
             var id = given.ItemId ?? _store.List().LastOrDefault(i => i.ProcessId == given.Asker)?.Id;
             var item = id is not null && _store.Get(id) is { } own && !IsClosedThere(own) ? own
                 : _store.List().LastOrDefault(i => i.Project == given.Project && !IsClosedThere(i) && i.UserAnswers?.Any(a => a.Asker == given.Asker) == true);
+            // Only one item settles all of a project's old branches: an ended one's answers go to the one there is by now.
+            if (item is { SettlesBranches: true, State: BacklogStates.Failed or BacklogStates.Finished }) item = SettlerOfAll(_store.List(), item.Project) ?? item;
             if (item is not null)
             {
                 // Its task is being closed in its tracker just now, or its last agent may still be at work, which the user settles.
@@ -74,11 +77,13 @@ internal sealed partial class BacklogService
                 if (item.State == BacklogStates.Starting || (item.State == BacklogStates.Running && (item.ProcessId is null || item.ProcessId == given.Asker))) return null;
                 var again = item.State is BacklogStates.Failed or BacklogStates.Finished ? BackAsNew(item) : item with { Move = EditedIn(item) };
                 updated = again with { UserAnswers = WithAnswers(item.UserAnswers, given.Answers) };
-                if (!_store.Commit(put: [updated])) return null;
+                if (updated is { SettlesBranches: true, IsWaiting: true }) covered = CoveredBySettlerOfAll(_store.List(), updated.Project);
+                if (!_store.Commit(put: [updated], remove: covered)) return null;
             }
         }
         if (updated is not null)
         {
+            foreach (var gone in covered) Removed?.Invoke(gone);
             Changed?.Invoke(updated);
             if (updated.IsWaiting)
             {
@@ -92,6 +97,9 @@ internal sealed partial class BacklogService
         if (made is null) ServerLog.Log($"backlog: no item could be made for what {given.Asker} was answered ({outcome}); tried again");
         return made is null ? null : new(new(made.Id, made.Title, Now), null);
     }
+
+    /// <summary>It is all that has what the user answered: it is not dropped for something else.</summary>
+    private static bool HasAnswers(BacklogItem item) => item.UserAnswers is { Count: > 0 };
 
     /// <summary>Its task is closed in the tracker it came from: no agent could take it again.</summary>
     private static bool IsClosedThere(BacklogItem item) => item.Lease?.State == BacklogLease.Completed;
