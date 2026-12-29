@@ -38,6 +38,7 @@ test.describe('typing on a slow link', () => {
   test.skip(process.env.BEAGLE_E2E_PERF !== '1', 'a measurement: BEAGLE_E2E_PERF=1 runs it');
   test.use({ viewport: { width: 1920, height: 1080 } });
 
+  let serverIsThere = false;
   test.afterEach(async () => { await closeAllSessions(); });
 
   for (const [roundTrip, percent] of LINKS) {
@@ -45,9 +46,12 @@ test.describe('typing on a slow link', () => {
       test.skip(!(await checkSshFixture()) || !(await checkWorkspaceServer()), sshFixtureSkipReason());
       test.setTimeout(420_000);
       await closeAllSessions();
-      // Over the fast link first: a session server that is not there yet is sent over it.
-      await waitForSession(page, `/?auto-session=${encodeURIComponent(HOST)}`);
-      await closeAllSessions();
+      // Over the fast link once: a session server that is not there yet is sent over it.
+      if (!serverIsThere) {
+        await waitForSession(page, `/?auto-session=${encodeURIComponent(HOST)}`);
+        await closeAllSessions();
+        serverIsThere = true;
+      }
 
       const link = await slowLink(FIXTURE_PORT, { roundTrip, mbit: 10, loss: percent / 100 });
       try {
