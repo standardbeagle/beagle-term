@@ -54,7 +54,6 @@ Set-Location $repo
 function Get-PayloadHash {
     param([Parameter(Mandatory)][string]$Directory)
 
-    $serverDll = Join-Path $repo "src\BeagleTerm.SessionServer\bin\$Configuration\net10.0\BeagleTerm.SessionServer.dll"
     if (-not (Test-Path $serverDll)) {
         throw "Cannot compute payload hash: $serverDll not built. Stale-server detection would ship a wrong value."
     }
@@ -123,6 +122,8 @@ function Copy-Notice {
 $rid        = 'win-x64'
 $publishDir = Join-Path $repo "publish\$rid"
 $project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
+# The session server built without a RID, for its own build-time commands (--hash-dir, --list-dir).
+$serverDll  = Join-Path $repo "src\BeagleTerm.SessionServer\bin\$Configuration\net10.0\BeagleTerm.SessionServer.dll"
 $buildOut   = Join-Path $repo "src\BeagleTerm\bin\$Configuration\net10.0\$rid"
 
 if (-not $NoClean -and (Test-Path $publishDir)) {
@@ -249,17 +250,22 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     Copy-AgentPlugin -Destination $dst
     Copy-Notice -Destination $dst
 
-    # tar.gz + .hash alongside the directory
+    # The package carries the tar.gz, its .hash and the .list of its files; the directory they are made from goes.
     $tar  = "$dst.tar.gz"
     $hash = "$dst.hash"
-    Remove-Item $tar, $hash -Force -ErrorAction SilentlyContinue
+    $list = "$dst.list"
+    Remove-Item $tar, $hash, $list -Force -ErrorAction SilentlyContinue
     # Windows' bundled bsdtar by absolute path. A bare `tar` can resolve to the MSYS/Git
     # GNU tar earlier on PATH, which reads "C:\..." as a remote host spec and dies with
     # "Cannot connect to C: resolve failed".
     & "$env:SystemRoot\System32\tar.exe" -czf $tar -C $dst .
     if ($LASTEXITCODE -ne 0) { throw "tar failed for $variant" }
     Get-PayloadHash $dst | Set-Content -Path $hash -NoNewline -Encoding ASCII
-    Write-Host "    $([IO.Path]::GetFileName($tar)) + .hash" -ForegroundColor Gray
+    $files = & dotnet $serverDll --list-dir $dst
+    if ($LASTEXITCODE -ne 0 -or -not $files) { throw "--list-dir failed for $dst (exit $LASTEXITCODE)" }
+    [System.IO.File]::WriteAllText($list, ($files -join "`n") + "`n")
+    Remove-Item -Recurse -Force $dst
+    Write-Host "    $([IO.Path]::GetFileName($tar)) + .hash + .list" -ForegroundColor Gray
 }
 
 # --- local (win-x64) session server, alongside the app binary ---------------------

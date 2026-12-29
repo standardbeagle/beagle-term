@@ -32,6 +32,7 @@ return mode switch
     Mode.RemoteHost => await RunRemoteHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.ListDir => RunListDir(args),
     Mode.WritePsBash => RunWritePsBash(args),
     Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
@@ -56,6 +57,7 @@ static Mode ParseMode(string[] args)
         BeagleTerm.SessionServer.RemoteTerminals.RemoteHolderMain.Mode => Mode.RemoteHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--list-dir" => Mode.ListDir,
         "--write-psbash" => Mode.WritePsBash,
         "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
@@ -117,6 +119,18 @@ static int RunHashDir(string[] args)
     return 0;
 }
 
+/// <summary>Prints the files of a payload directory with their sizes: the .list a package carries beside the archive.</summary>
+static int RunListDir(string[] args)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        Console.Error.WriteLine("usage: --list-dir <payload folder>");
+        return 1;
+    }
+    Console.Out.Write(BeagleTerm.Utilities.ServerDeployment.ListDirectory(args[1]));
+    return 0;
+}
+
 /// <summary>
 /// Prints every location this instance uses and the source of each (a variable, a
 /// <c>paths.conf</c> line, or the default), plus any settings line that was ignored and why.
@@ -157,6 +171,7 @@ static int RunHelp()
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
     Console.Error.WriteLine("  --hash-dir <dir>      Print the deploy content hash of a payload directory");
+    Console.Error.WriteLine("  --list-dir <dir>      Print the files of a payload directory with their sizes");
     Console.Error.WriteLine("  --paths               Print every location this instance uses, and where each came from");
     Console.Error.WriteLine("  --help                Show this help");
     return 1;
@@ -165,7 +180,7 @@ static int RunHelp()
 /// <summary>
 /// Prepares this process to host the PowerShell SDK. Every mode that can reach an SDK call —
 /// <c>--daemon</c>, <c>--local</c>, <c>--run</c> — calls it FIRST; the others (<c>--attach</c>,
-/// <c>--stop-local</c>, <c>--version</c>, <c>--hash-dir</c>, help) never do, so they pay none of
+/// <c>--stop-local</c>, <c>--version</c>, <c>--hash-dir</c>, <c>--list-dir</c>, help) never do, so they pay none of
 /// its static initialisation.
 /// <para>
 /// A method of its own, not inlined into each mode, so a mode's own body never names
@@ -1099,5 +1114,6 @@ enum Mode
     Run,
     Version,
     HashDir,
+    ListDir,
     Help
 }

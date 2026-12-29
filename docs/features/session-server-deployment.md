@@ -6,10 +6,10 @@ has a compatible .NET runtime.
 
 ## Two Deployment Paths
 
-| Variant | Local directory | Remote requirement | Binary invoked |
+| Variant | Local payload | Remote requirement | Binary invoked |
 |---|---|---|---|
-| Framework-dependent (FD) | `session-server/linux-x64-fd/` | .NET 10 runtime (10.x) discoverable on the remote host's `PATH` or in a standard installation directory | `dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll` |
-| Self-contained (SC) | `session-server/linux-x64/` | None | `~/.beagle-term/workspace-server` |
+| Framework-dependent (FD) | `session-server/linux-x64-fd` | .NET 10 runtime (10.x) discoverable on the remote host's `PATH` or in a standard installation directory | `dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll` |
+| Self-contained (SC) | `session-server/linux-x64` | None | `~/.beagle-term/workspace-server` |
 
 **FD** is a smaller build that requires a .NET 10 runtime (10.x) on the remote host; a host with
 only .NET 11+ gets the self-contained build. It ships only managed assemblies
@@ -215,26 +215,27 @@ The attach process's stdin/stdout become the JSON-RPC transport channel.
 
 ```
 session-server/
-  linux-x64/           # SC build
-    BeagleTerm.SessionServer    (native apphost)
-    *.dll, *.json, ...
-  linux-x64.tar.gz     # pre-built tar for SC
+  linux-x64.tar.gz     # the SC build
   linux-x64.hash       # SHA-256 of the SC payload
+  linux-x64.list       # its files: size, tab, path
 
-  linux-x64-fd/        # FD build
-    BeagleTerm.SessionServer.dll
-    *.dll, *.json, ...
-  linux-x64-fd.tar.gz  # pre-built tar for FD
+  linux-x64-fd.tar.gz  # the FD build
   linux-x64-fd.hash    # SHA-256 of the FD payload
+  linux-x64-fd.list
 ```
+
+Each server is there once, packed. The list stands in for the unpacked folder: the room check adds up its sizes and an SSH
+update asks the host for its paths. `scripts/verify-package.ps1` refuses a package that has the folder as well, that lacks
+one of the three files, or whose list differs from the archive. A developer build has the folders
+(`session-server/linux-x64/`, `session-server/linux-x64-fd/`) and no archive; the app packs one when it deploys.
 
 The payloads are precompiled: BeagleTerm's own files, PowerShell and ps-bash ship as machine code (`Precompile.targets`), so
 the first connect to a host doesn't wait for them to be compiled. That adds about 15 MB to either upload,
 which is 12 seconds more at 10 Mbit/s, once per version and host. To build payloads without it, set
 `BEAGLE_PRECOMPILE_PAYLOAD=off` for `scripts/build.sh` or `scripts/publish-windows.ps1`.
 
-The `FindEmbeddedServerDir` helper checks for `BeagleTerm.SessionServer` (the apphost binary)
-in the SC directory and returns `null` if absent, causing a graceful fallback or an informative
+The `FindEmbeddedServerDir` helper looks for the three files, or for `BeagleTerm.SessionServer` (the apphost binary)
+in the folder, and returns `null` if neither is there, causing a graceful fallback or an informative
 error when no local binaries exist at all.
 
 ## Docker Fixture Topology

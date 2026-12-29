@@ -1352,7 +1352,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         try
         {
             var inventory = ChangedFilesUpload.InventoryScript(RemoteHostLayout.Current,
-                Utilities.ServerVersionHash.EnumerateManifestFiles(server.EmbeddedDir!).Select(f => f.Relative));
+                Utilities.ServerDeployment.EmbeddedServerFiles(server.EmbeddedDir!).Select(f => f.Relative));
             if (inventory is not null)
             {
                 var have = ChangedFilesUpload.ParseInventory(await RunWithStageTimeoutAsync(ct, PreflightTimeoutMs, "bootstrap:deploy",
