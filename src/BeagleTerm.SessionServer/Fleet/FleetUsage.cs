@@ -13,10 +13,11 @@ internal readonly record struct FleetUsageSample(
 {
     /// <summary>
     /// The physical machine's use by Windows' own counters, which hold the WSL VM, as the WSL surface read them
-    /// (<c>physical.peer.measured</c>); null when it read none that is fresh.
+    /// (<c>physical.peer.measured</c>); null when it read none that is fresh. A tman that
+    /// could not measure publishes zeros beside its bookings, and no machine uses no memory.
     /// </summary>
     public static TmanCost? WholeOf(TmanQueueReport report) =>
-        report.Physical?.Peer is { Reading: "fresh", Measured: { Os: "windows", HostCores: { } c, HostMemMb: { } m } } ? new TmanCost(c, m) : null;
+        report.Physical?.Peer is { Reading: "fresh", Measured: { Os: "windows", HostCores: { } c, HostMemMb: { } m and > 0 } } ? new TmanCost(c, m) : null;
 
     /// <summary>
     /// The sample a queue report gives, or null when it says nothing usable. tman reports <c>unattributed</c>

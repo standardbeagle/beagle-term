@@ -415,7 +415,7 @@ relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifie
 bookedOverUsedCores, bookedOverPeakMem,
 unmeasuredCoreHours, unmeasuredRuns, otherMayBeHolds}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
-`unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
+`unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = the CPU tman's runs used in that day over its hours so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work without a clearly longer p90 wait, or the
@@ -427,6 +427,22 @@ read; `behind` when that was over 30 minutes ago or never, so its latest work ma
 machines above the figures.
 `bctl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
 Efficiency section (`fleet:stats`) render it.
+
+**How busy the machines are** is `busy {state, cores, capacityCores, share, at, reason}` on each host and on the fleet: the whole
+machine's processors now, by the reading the panel's host total uses (`FleetPairs.WholeMachine`): Windows' own counters, which hold
+the WSL VM, or a Linux machine's own. Older than five minutes, or of one side alone, it is `unknown` with the reason.
+The days know only tman's runs, so the two are shown side by side and are not the same measure.
+
+- **Whose cores.** The fleet's `busy`, `usedCores`, `utilisation` and `capacityCores` are over the machines that may take work (some
+  side has a role other than `hub` or `dev`) and answer. The others carry `leftOut`, the reason: a role on every day, no answer on
+  today only, since who answered earlier is not kept. Their runs are still counted. A machine that is `unknown` now is named in the
+  fleet's `busy.reason` and its cores are not in that share.
+- **When the CPU was used.** A run across midnight is shared between the days as if it used its CPU evenly (`cpuBefore` in the hour
+  it ended in, up to 7 days back); runs, `cpuHours` and the booked ratios stay with the hour it ended in. Hours saved before
+  2026-12-29 have no `cpuBefore` and count whole.
+- **Runs under way** (`underWayRuns`) are in today's `usedCores` and `utilisation` from each machine's last poll, by the rule finished runs
+  are counted by. One that just ended is out of both until the next reading of the records, at most ten minutes. `underWayUnmeasured` are
+  those whose CPU tman cannot see, such as a Windows job booked from WSL.
 
 ## Enforcement
 

@@ -5,8 +5,11 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// One day of a host's (or the whole fleet's) work. Hours are summed into the day they started in, in the
 /// daemon's time zone. <c>waitP50/P90Seconds</c> are merged from the hours' histograms (exact to a bucket,
 /// interpolated inside it, never above <c>waitMaxSeconds</c>); null when no run queued that day.
-/// <c>usedCores</c> is cpu-hours over the hours of the day so far, <c>utilisation</c> that over
-/// <c>capacityCores</c> (0.25 = a quarter of the cores were busy with tman's runs, on average). <c>cancelled</c>
+/// <c>usedCores</c> is the CPU tman's runs used in that day over its hours so far, <c>utilisation</c> that over
+/// <c>capacityCores</c> (0.25 = a quarter of the cores were busy with tman's runs, on average). It counts by when the CPU was used:
+/// a run across midnight is shared between the days, and today holds the <c>underWayRuns</c>, which <c>runs</c> and <c>cpuHours</c>
+/// count only once they end (<c>underWayUnmeasured</c> more are under way whose CPU tman cannot see). The fleet's are over the machines
+/// that count that day (<see cref="FleetRunHostStatsWire"/>). <c>cancelled</c>
 /// is runs that ended while still queued (moved, withdrawn, their caller gone): not in <c>runs</c>.
 /// <para>
 /// <b>Outcomes</b> (<see cref="RunOutcome"/>): a failing test is a <c>verdicts</c> count — the work's result and a
@@ -31,9 +34,16 @@ internal sealed record FleetRunDayWire(
     int CancelledByOwner = 0, int CancelledBySystem = 0, int Relocated = 0, int Unknown = 0,
     int FleetFaults = 0, double? InfraFailureRate = null, int UnclassifiedRuns = 0, int UnclassifiedFailures = 0,
     double? BookedOverUsedCores = null, double? BookedOverPeakMem = null,
-    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0, int OtherMayBeHolds = 0);
+    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0, int OtherMayBeHolds = 0,
+    int UnderWayRuns = 0, int UnderWayUnmeasured = 0);
 
-internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total);
+/// <summary>
+/// One physical machine, or the fleet. <c>busy</c> is the whole machine now, beside the days, which know only tman's runs.
+/// <c>leftOut</c> is why its cores and its use are not in the fleet's share: it may take no work (on any day), or does not answer or
+/// has left the inventory (today). Its runs are counted all the same.
+/// </summary>
+internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total,
+    FleetBusyWire? Busy = null, string? LeftOut = null);
 
 /// <summary>
 /// "Are we getting more efficient at taking on work?" — the recent complete days against the ones before:
@@ -70,7 +80,7 @@ internal static class FleetRunStats
     public static int ClampDays(int? days) => Math.Clamp(days ?? DefaultDays, 1, MaxDays);
 
     public static FleetRunStatsWire Build(IReadOnlyList<FleetRunHour> rows, int days, DateTimeOffset now, TimeZoneInfo zone,
-        IReadOnlyList<FleetRunCollectionWire>? collection = null)
+        IReadOnlyList<FleetRunCollectionWire>? collection = null, IReadOnlyList<FleetHostNow>? hostsNow = null)
     {
         days = ClampDays(days);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
@@ -79,41 +89,54 @@ internal static class FleetRunStats
         var dates = Enumerable.Range(0, days).Select(i => first.AddDays(i)).ToList();
 
         // Each host's cores: the largest any of its machines reported (a Windows box and its WSL distro share them),
-        // on that day, else the latest known — an idle day still had the cores available.
-        var byHost = rows.GroupBy(r => r.Host, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        // on that day, else the latest known — an idle day still had the cores available. A machine that ran nothing had them too.
+        var rowsOf = rows.ToLookup(r => r.Host, StringComparer.OrdinalIgnoreCase);
+        var nowOf = (hostsNow ?? []).ToDictionary(h => h.Host, StringComparer.OrdinalIgnoreCase);
+        var names = rowsOf.Select(g => g.Key).Concat(nowOf.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase);
         var hosts = new List<FleetRunHostStatsWire>();
         var fleetDays = dates.ToDictionary(d => d, _ => new Acc());
-        foreach (var g in byHost)
+        foreach (var name in names)
         {
-            var latestCap = g.Where(r => r.CapacityCores is not null).OrderBy(r => r.Hour).Select(r => r.CapacityCores).LastOrDefault();
+            var g = rowsOf[name].ToList();
+            var host = nowOf.GetValueOrDefault(name);
+            // The machine's own cores: a WSL distro may be given fewer than its machine has.
+            var latestCap = host?.Cores ?? g.Where(r => r.CapacityCores is not null).OrderBy(r => r.Hour).Select(r => r.CapacityCores).LastOrDefault();
+            var leftOutToday = host is not null ? host.TakesNoWork ?? host.NoAnswer : hostsNow is null ? null : "no longer in the machine inventory";
             var perDay = dates.ToDictionary(d => d, _ => new Acc());
             foreach (var r in g)
             {
                 var d = DayOf(r.Hour);
                 if (perDay.TryGetValue(d, out var acc)) acc.Add(r);
+                foreach (var (hour, cpu) in r.CpuBefore ?? [])
+                    if (perDay.TryGetValue(DayOf(hour), out var earlier)) earlier.Used += cpu;
             }
+            if (host is not null) perDay[today].AddUnderWay(host.UnderWay, g, MidnightOf(today, zone));
             var dayWires = new List<FleetRunDayWire>();
             var total = new Acc();
             foreach (var d in dates)
             {
                 var acc = perDay[d];
-                acc.Capacity ??= latestCap;
+                acc.Capacity = acc.Capacity is { } seen && latestCap is { } cap ? Math.Max(seen, cap) : acc.Capacity ?? latestCap;
                 var hours = HoursOf(d, today, now, zone);
+                acc.CoreHours = (acc.Capacity ?? 0) * hours;
                 dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));
                 total.Merge(acc);
+                total.MergeUse(acc);
                 total.AvailableHours = total.AvailableHours + hours;
                 fleetDays[d].Merge(acc);
+                if ((d == today ? leftOutToday : host?.TakesNoWork) is not null) continue;
+                fleetDays[d].MergeUse(acc);
                 fleetDays[d].SumCapacity(acc.Capacity);
             }
             total.Capacity = latestCap;
-            hosts.Add(new FleetRunHostStatsWire(g.Key,
-                g.Select(r => r.Machine).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList(),
-                latestCap, dayWires, total.Wire("total", total.AvailableHours)));
+            hosts.Add(new FleetRunHostStatsWire(name,
+                g.Select(r => r.Machine).Concat(host?.Machines ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList(),
+                latestCap, dayWires, total.Wire("total", total.AvailableHours), host?.Busy, leftOutToday));
         }
 
         var fleetDayWires = new List<FleetRunDayWire>();
         var fleetTotal = new Acc();
-        double? fleetCap = hosts.Any(h => h.CapacityCores is not null) ? hosts.Sum(h => h.CapacityCores ?? 0) : null;
+        var fleetCap = fleetDays[today].CapacitySum;
         foreach (var d in dates)
         {
             var acc = fleetDays[d];
@@ -121,15 +144,35 @@ internal static class FleetRunStats
             var hours = HoursOf(d, today, now, zone);
             fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));
             fleetTotal.Merge(acc);
+            fleetTotal.MergeUse(acc);
             fleetTotal.AvailableHours = fleetTotal.AvailableHours + hours;
         }
         fleetTotal.Capacity = fleetCap;
         var fleet = new FleetRunHostStatsWire("fleet", hosts.SelectMany(h => h.Machines).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            fleetCap, fleetDayWires, fleetTotal.Wire("total", fleetTotal.AvailableHours));
+            fleetCap, fleetDayWires, fleetTotal.Wire("total", fleetTotal.AvailableHours), hostsNow is null ? null : BusyNow(hosts));
 
         var trend = Trend(dates.Where(d => d < today).Select(d => fleetDays[d]).ToList());
         return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), zone.Id, now.ToUnixTimeMilliseconds(),
             hosts, fleet, trend, collection?.ToList() ?? [], rows.Count, (int)FleetRunHistory.Retention.TotalDays);
+    }
+
+    /// <summary>The machines that count, together: those measured, with the others named.</summary>
+    private static FleetBusyWire BusyNow(IReadOnlyList<FleetRunHostStatsWire> hosts)
+    {
+        var counted = hosts.Where(h => h.LeftOut is null && h.Busy is not null).ToList();
+        if (counted.Count == 0) return FleetBusyWire.Unknown("no machine that may take work answers");
+        var measured = counted.Select(h => h.Busy!).Where(b => b.State == "measured").ToList();
+        var missing = counted.Where(h => h.Busy!.State != "measured").Select(h => $"{h.Host} ({h.Busy!.Reason})").ToList();
+        var reason = missing.Count > 0 ? string.Join("; ", missing) : null;
+        return measured.Count == 0 ? FleetBusyWire.Unknown(reason!)
+            : FleetBusyWire.Measured(measured.Sum(b => b.Cores!.Value), measured.Sum(b => b.CapacityCores!.Value), measured.Min(b => b.At), reason);
+    }
+
+    private static DateTimeOffset MidnightOf(DateOnly day, TimeZoneInfo zone)
+    {
+        var local = day.ToDateTime(TimeOnly.MinValue);
+        if (zone.IsInvalidTime(local)) local = local.AddHours(1); // the hour the clocks skip
+        return new DateTimeOffset(local, zone.GetUtcOffset(local));
     }
 
     // The hours of a day that have passed: all of a past day, today's so far (at least a minute).
@@ -208,6 +251,9 @@ internal static class FleetRunStats
         public double? Capacity;
         public double? CapacitySum;
         public double AvailableHours;
+        // CPU seconds by when they were used (Cpu is by when the run ended), of the core-hours there were.
+        public double Used, CoreHours;
+        public int UnderWay, UnderWayUnmeasured;
 
         public void Add(FleetRunHour r)
         {
@@ -216,6 +262,7 @@ internal static class FleetRunStats
             Cancelled += r.Cancelled;
             Waited += r.Waited;
             Cpu += r.CpuSeconds;
+            Used += r.CpuSeconds - (r.CpuBefore?.Values.Sum() ?? 0);
             Wall += r.WallSeconds;
             Booked += r.BookedCoreSeconds;
             Unmeasured += r.UnmeasuredCoreSeconds;
@@ -276,6 +323,29 @@ internal static class FleetRunStats
             foreach (var (k, n) in a.Kinds) Kinds[k] = Kinds.GetValueOrDefault(k) + n;
         }
 
+        /// <summary>Today's runs that have not ended. One that ended after the poll and is in the history already is not counted again.</summary>
+        public void AddUnderWay(IReadOnlyList<FleetRunUnderWay> runs, IReadOnlyList<FleetRunHour> rows, DateTimeOffset midnight)
+        {
+            if (runs.Count == 0) return;
+            var ended = rows.SelectMany(r => (r.Open ?? []).Select(o => (r.Machine.ToLowerInvariant(), o.Id))).ToHashSet();
+            foreach (var run in runs)
+            {
+                if (ended.Contains((run.Machine.ToLowerInvariant(), run.Id))) continue;
+                if (run.CpuSeconds is null) { UnderWayUnmeasured++; continue; }
+                UnderWay++;
+                Used += run.UsedSince(midnight);
+            }
+        }
+
+        /// <summary>The use and the core-hours it is a share of: apart from <see cref="Merge"/>, since the fleet leaves out machines that take no work.</summary>
+        public void MergeUse(Acc a)
+        {
+            Used += a.Used;
+            CoreHours += a.CoreHours;
+            UnderWay += a.UnderWay;
+            UnderWayUnmeasured += a.UnderWayUnmeasured;
+        }
+
         public void SumCapacity(double? c)
         {
             if (c is { } v) CapacitySum = (CapacitySum ?? 0) + v;
@@ -283,8 +353,8 @@ internal static class FleetRunStats
 
         public FleetRunDayWire Wire(string date, double hours)
         {
-            double? used = hours > 0 ? R(Cpu / 3600 / hours) : null;
-            double? util = used is { } u && Capacity is { } cap && cap > 0 ? Math.Round(u / cap, 4) : null;
+            double? used = hours > 0 ? R(Used / 3600 / hours) : null;
+            double? util = CoreHours > 0 ? Math.Round(Used / 3600 / CoreHours, 4) : null;
             return new FleetRunDayWire(date, Runs, new Dictionary<string, int>(Kinds, StringComparer.Ordinal), Failures, Cancelled,
                 R(Cpu / 3600), R(Wall / 3600), R(Booked / 3600), Waited,
                 Waited > 0 ? R(FleetRunWaits.Percentile(Hist, 50, WaitMax)) : null,
@@ -297,7 +367,7 @@ internal static class FleetRunStats
                 UnclassifiedRuns, UnclassifiedFailures,
                 Cpu > 0 ? R(Math.Max(0, Booked - Unmeasured) / Cpu) : null,
                 PeakMem > 0 ? R(BookedMem / PeakMem) : null,
-                R(Unmeasured / 3600), UnmeasuredRuns, OtherMayBeHolds);
+                R(Unmeasured / 3600), UnmeasuredRuns, OtherMayBeHolds, UnderWay, UnderWayUnmeasured);
         }
     }
 }

@@ -36,7 +36,8 @@ internal sealed record TmanEntry(
                                    // incident's fleet-caps scan), never on the wire
     double? PredictedWallSeconds = null, // tman's prediction from this work's history (`predicted.wallSeconds`, p90 × factor)
     int? PredictedRuns = null,     // how many past runs that prediction is made from
-    TmanQueueing? Queueing = null) // a waiter's place and its controls, a running job's remaining need (tman 0.24+)
+    TmanQueueing? Queueing = null, // a waiter's place and its controls, a running job's remaining need (tman 0.24+)
+    string? WrapperId = null)      // the run that wraps this one un-nested (TmanRunRecords.WrapperOf)
 {
     public TmanEntry Shifted(TimeSpan by) => this with
     {
@@ -357,7 +358,8 @@ internal static class TmanJson
             (Str(e, "projectRoot") ?? Str(e, "cwd")) is { Length: > 0 and <= 1024 } root ? root : null,
             Predicted(e) is { } pr ? pr.Wall : Num(e, "predictedWallSeconds") is { } pw and > 0 and <= 7 * 86400 ? pw : null,
             Predicted(e) is { } pr2 ? pr2.Runs : null,
-            QueueingOf(e));
+            QueueingOf(e),
+            TmanRunRecords.WrapperOf(e));
     }
 
     /// <summary>tman 0.24's per-run queueing fields, or null when it reports none (an older tman).</summary>
