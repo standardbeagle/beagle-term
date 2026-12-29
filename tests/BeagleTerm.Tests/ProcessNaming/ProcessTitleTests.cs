@@ -129,21 +129,33 @@ public sealed class ProcessTitleTests
         try
         {
             using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-            while (!File.Exists(socketPath))
+            // The socket comes earlier: a signal between the two still ends the process at once.
+            while (!Logged().Contains(StopSignals.ReadyLine))
             {
-                Assert.False(server.HasExited, "the server exited before binding its socket");
+                Assert.False(server.HasExited, "the server exited before it handled signals");
                 await Task.Delay(100, cts.Token);
             }
+            Assert.True(File.Exists(socketPath), "a serving server has its socket");
 
             using (var kill = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("kill"), [signal, server.Id.ToString()]) { WorkingDirectory = AppContext.BaseDirectory })!) await kill.WaitForExitAsync(cts.Token);
             await server.WaitForExitAsync(cts.Token);
 
             Assert.Equal(0, server.ExitCode);
-            Assert.False(File.Exists(socketPath), "the socket was left behind");
+            Assert.False(File.Exists(socketPath), $"the socket was left behind:\n{Logged()}");
         }
         finally
         {
             await Stop(server);
+        }
+
+        string Logged()
+        {
+            try
+            {
+                using var reader = new StreamReader(new FileStream(dirs.ServerLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                return reader.ReadToEnd();
+            }
+            catch (IOException) { return ""; } // not there yet
         }
     }
 

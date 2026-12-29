@@ -443,37 +443,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     });
     _ = KeepEndpointAsync(server, publishDiscovery: false, shutdownCts.Token);
 
-    PosixSignalRegistration? sigterm = null;
-    PosixSignalRegistration? sigint = null;
-
-    try
-    {
-        sigterm = OnStopSignal(PosixSignal.SIGTERM, () =>
-        {
-            Console.Error.WriteLine("Received SIGTERM, saving state...");
-            // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
-            // the next boot line otherwise follows the last request with nothing to say why.
-            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            // The ledger first: the sender may not wait for dispose (RecordAndSaveOnSignal).
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-        sigint = OnStopSignal(PosixSignal.SIGINT, () =>
-        {
-            Console.Error.WriteLine("Received SIGINT, saving state...");
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-    }
-    catch (PlatformNotSupportedException)
-    {
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            server.SaveState();
-            shutdownCts.Cancel();
-        };
-    }
+    using var stopSignals = StopSignals.Handle(server, shutdownCts);
 
     try
     {
@@ -488,9 +458,6 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     await DisposeDaemonAsync(server);
     handover?.Dispose();
-
-    sigterm?.Dispose();
-    sigint?.Dispose();
 
     Console.Error.WriteLine("Session server stopped.");
     return 0;
@@ -537,12 +504,6 @@ static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer serve
     }
     catch (OperationCanceledException) { }
 }
-
-// A signal that asks the daemon to stop. Marked as handled, or .NET ends the process as soon as the handler returns, while
-// the teardown has only begun: its terminals then lost their PTY under them instead of being hung up first (PowerShell
-// aborts when that meets its key reader), and its socket stayed behind. A teardown that hangs is the sender's to kill.
-static PosixSignalRegistration OnStopSignal(PosixSignal signal, Action stop) =>
-    PosixSignalRegistration.Create(signal, context => { context.Cancel = true; stop(); });
 
 // A daemon that handed its terminals to a successor must end: still running, it is parent of every shell, holds
 // every master and its fleet holds, and a host showed four of five such donors still alive hours later. Its
@@ -764,31 +725,7 @@ static async Task<int> RunLocalAsync(string[] args)
         shutdownCts.Cancel();
     });
 
-    PosixSignalRegistration? sigterm = null;
-    PosixSignalRegistration? sigint = null;
-
-    try
-    {
-        sigterm = OnStopSignal(PosixSignal.SIGTERM, () =>
-        {
-            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-        sigint = OnStopSignal(PosixSignal.SIGINT, () =>
-        {
-            server.RecordAndSaveOnSignal();
-            shutdownCts.Cancel();
-        });
-    }
-    catch (PlatformNotSupportedException)
-    {
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            shutdownCts.Cancel();
-        };
-    }
+    using var stopSignals = StopSignals.Handle(server, shutdownCts);
 
     if (idleSeconds > 0)
         server.EnableIdleShutdown(TimeSpan.FromSeconds(idleSeconds), () => shutdownCts.Cancel());
@@ -812,9 +749,6 @@ static async Task<int> RunLocalAsync(string[] args)
     if (!server.HandedOver && !server.Displaced && !server.SomeoneElseClaimsEndpoint()) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
-
-    sigterm?.Dispose();
-    sigint?.Dispose();
 
     Console.Error.WriteLine("Session server stopped.");
     return 0;
