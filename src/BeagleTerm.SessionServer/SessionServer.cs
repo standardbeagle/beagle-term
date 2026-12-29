@@ -1239,6 +1239,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAddons();
         WireServices();
         WireHistoryTests();
+        _capabilities.Git.Terminals = _processHandler;
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
