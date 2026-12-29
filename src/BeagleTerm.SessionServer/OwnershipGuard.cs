@@ -177,7 +177,7 @@ internal static class OwnershipGuard
 
     private static string VerbOf(string method) => method switch
     {
-        "process.kill" or "pane.kill" => "end",
+        "process.kill" or "pane.kill" or BeagleTerm.Capabilities.GitCapabilityMethods.WorktreeRemove => "end",
         "process.input" => "type into",
         "msg.send" => "type a message into",
         "process.resize" => "resize",

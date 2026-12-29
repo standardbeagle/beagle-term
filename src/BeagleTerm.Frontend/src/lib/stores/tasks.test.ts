@@ -40,7 +40,7 @@ beforeEach(() => {
   taskStore.reset();
   taskStore.setGitCall(fake);
   taskStore.setHostOf((id) => hosts[id]);
-  taskStore.setWorkerLocator(null);
+  taskStore.setWorkerStarting(null);
 });
 
 describe('naming', () => {
@@ -275,28 +275,14 @@ describe('worker key', () => {
     expect(t).toMatchObject({ workerKey: 'pty:proc-8', workerGen: 2 });
   });
 
-  it('after a reload the worker is found by its key, not by a block id from the previous page', async () => {
-    vi.useFakeTimers();
-    try {
-      taskStore.restore(D, [{
-        id: 't', kind: 'task', ownerProcessId: 'p1',
-        payload: { repoPath: '/r', worktreePath: '/r.t', branch: 'task/t', baseRef: 'main', hostKey: 'local', hostLabel: 'local', workerKey: 'pty:proc-7', workerGen: 3, workerId: 'stale-exec' } as TaskAttachment['payload']
-      }], [{ id: 'p1', sessionManagerId: 'sm-1' }]);
-      const t = taskStore.tasksFor(D)[0];
-      expect(t).toMatchObject({ workerId: null, workerKey: 'pty:proc-7', workerGen: 3 });
-
-      const stopped: string[] = [];
-      taskStore.setWorkerStopper((id) => stopped.push(id));
-      taskStore.setWorkerLocator((key) => (key === 'pty:proc-7' ? 'exec-reattached' : null));
-      replies['git:worktree:status'] = { missing: false, clean: true };
-      await taskStore.refresh(t.id);
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(stopped[0]).toBe('exec-reattached');
-    } finally {
-      vi.useRealTimers();
-    }
+  it('after a reload the worker is named by its key, not by a block id from the previous page', async () => {
+    taskStore.restore(D, [{
+      id: 't', kind: 'task', ownerProcessId: 'p1',
+      payload: { repoPath: '/r', worktreePath: '/r.t', branch: 'task/t', baseRef: 'main', hostKey: 'local', hostLabel: 'local', workerKey: 'pty:proc-7', workerGen: 3, workerId: 'stale-exec' } as TaskAttachment['payload']
+    }], [{ id: 'p1', sessionManagerId: 'sm-1' }]);
+    expect(taskStore.tasksFor(D)[0]).toMatchObject({ workerId: null, workerKey: 'pty:proc-7', workerGen: 3 });
+    expect(await taskStore.finish('t')).toEqual({ done: true });
+    expect(calls.find((c) => c.method === 'git:worktree:remove')!.params.workerProcessId).toBe('proc-7');
   });
 });
 
@@ -340,179 +326,98 @@ describe('changes and patch', () => {
 });
 
 describe('finish and the worker', () => {
-  const seed = async () => {
-    replies['git:worktree:create'] = { success: true };
-    const t = await taskStore.start(D, target, 'Fix', 'main', 'p1');
-    taskStore.setWorker(t!.id, 'exec-9');
-    return t!;
+  const seed = async (daemonProcessId?: string) => {
+    const t = (await taskStore.start(D, target, 'Fix', 'main', 'p1'))!;
+    taskStore.setWorker(t.id, 'exec-9', daemonProcessId);
+    calls = [];
+    return t;
   };
+  const removals = () => calls.filter((c) => c.method === 'git:worktree:remove');
 
-  it('stops the worker BEFORE the first removal when nothing would be lost', async () => {
+  it('names the worker in the one removal it asks for: the host ends it', async () => {
+    const t = await seed('proc-1');
+    expect(await taskStore.finish(t.id, { acknowledgeLoss: ['dirty'] })).toEqual({ done: true });
+    expect(removals().map((c) => c.params)).toEqual([
+      { path: t.worktreePath, acknowledge: ['dirty'], workerProcessId: 'proc-1' }
+    ]);
+  });
+
+  it('pressed while the worker starts, waits until it has a process to name', async () => {
     vi.useFakeTimers();
     try {
-      const order: string[] = [];
-      taskStore.setWorkerStopper((id) => order.push(`stop:${id}`));
       const t = await seed();
-      taskStore.setGitCall(async (_t, method) => {
-        if (method === 'git:worktree:remove') order.push('remove');
-        return ok(method);
+      let starting = true;
+      taskStore.setWorkerStarting((id) => id === 'exec-9' && starting);
+      const pending = taskStore.finish(t.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toEqual([]);
+
+      starting = false;
+      taskStore.workerBound('exec-9', 'proc-late');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await pending).toEqual({ done: true });
+      expect(removals().map((c) => c.params.workerProcessId)).toEqual(['proc-late']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pressed before the worker has a block, waits for it too', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = (await taskStore.start(D, target, 'Fix', 'main', 'p1'))!;
+      calls = [];
+      let checked!: () => void;
+      const launch = taskStore.launchWorker(t.id, async () => {
+        await new Promise<void>((r) => (checked = r));
+        taskStore.setWorker(t.id, 'exec-9', 'proc-new');
       });
       const pending = taskStore.finish(t.id);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(order.slice(0, 2)).toEqual(['stop:exec-9', 'remove']);
+      expect(calls).toEqual([]);
+
+      checked();
+      await launch;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await pending).toEqual({ done: true });
+      expect(removals()[0].params.workerProcessId).toBe('proc-new');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('stops the worker and retries when removal fails with one running', async () => {
-    vi.useFakeTimers();
-    try {
-      const stopped: string[] = [];
-      taskStore.setWorkerStopper((id) => stopped.push(id));
-      const t = await seed();
-      let n = 0;
-      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n === 1 ? { success: false } : { success: true }) : ok(method)));
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(n).toBe(2);
-      expect(stopped.length).toBeGreaterThanOrEqual(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps retrying while a stopped worker is still releasing the directory', async () => {
-    vi.useFakeTimers();
-    try {
-      taskStore.setWorkerStopper(() => {});
-      const t = await seed();
-      let n = 0;
-      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 3 ? { success: false } : { success: true }) : ok(method)));
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(n).toBe(4);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('retries even when no worker is known, because a short worker may still be exiting', async () => {
-    vi.useFakeTimers();
-    try {
-      const t = await seed();
-      taskStore.setWorker(t.id, null);
-      let n = 0;
-      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 1 ? { success: false } : { success: true }) : ok(method)));
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(n).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('treats an error reply (a null result) as a failed attempt and retries it', async () => {
-    vi.useFakeTimers();
-    try {
-      const t = await seed();
-      taskStore.setWorker(t.id, null);
-      let n = 0;
-      // A failed `git worktree remove` answers with an `error` string, which the client reports as null.
-      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n <= 2 ? null : { success: true }) : ok(method)));
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(await pending).toMatchObject({ done: true });
-      expect(n).toBe(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('gives up when the directory is never released', async () => {
-    vi.useFakeTimers();
-    try {
-      taskStore.setWorkerStopper(() => {});
-      const t = await seed();
-      let n = 0;
-      taskStore.setGitCall(async (_t, method) => (method === 'git:worktree:remove' ? (++n, { success: false }) : ok(method)));
-      const pending = taskStore.finish(t.id);
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(await pending).toEqual({ done: false });
-      expect(n).toBe(10); // the first attempt, then the retry after stopping, then 8 more
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('looks again before it stops the worker: one that has written since is left running, and the card says so', async () => {
-    const stopped: string[] = [];
-    taskStore.setWorkerStopper((id) => stopped.push(id));
+  it('a worker that never got a process does not hold Finish up', async () => {
     const t = await seed();
+    taskStore.setWorkerStarting(() => false);
+    expect(await taskStore.finish(t.id)).toEqual({ done: true });
+    expect(removals()[0].params.workerProcessId).toBeUndefined();
+  });
+
+  it('a refusal shows on the card what the worker has written since the last read', async () => {
+    const t = await seed('proc-1');
     expect(taskStore.tasksFor(D)[0].status.state).toBe('clean'); // as it was made; the worker writes from here on
     replies['git:worktree:status'] = { missing: false, clean: false, dirty: 2, untracked: 1, unpushed: 0 };
     replies['git:worktree:remove'] = { refused: true, reason: 'unsaved', wouldLose: ['dirty', 'untracked'] };
     expect(await taskStore.finish(t.id)).toMatchObject({ refused: true, wouldLose: ['dirty', 'untracked'] });
-    expect(stopped).toEqual([]);
     expect(taskStore.tasksFor(D)[0].status).toMatchObject({ state: 'dirty', dirty: 2, untracked: 1 });
   });
 
-  it('a removal that fails, not refused, does not stop a worker whose new work nobody agreed to lose', async () => {
-    const stopped: string[] = [];
-    taskStore.setWorkerStopper((id) => stopped.push(id));
-    const t = await seed();
-    replies['git:worktree:status'] = { missing: false, clean: false, dirty: 2, untracked: 0, unpushed: 0 };
-    replies['git:worktree:remove'] = { success: false };
+  it('a folder still in use keeps the task, and the next Finish asks again', async () => {
+    const t = await seed('proc-1');
+    replies['git:worktree:remove'] = { success: false, reason: 'in-use' };
+    expect(await taskStore.finish(t.id)).toEqual({ done: false, inUse: true });
+    expect(taskStore.tasksFor(D)).toHaveLength(1);
+    expect(calls.some((c) => c.method === 'git:branch:delete')).toBe(false);
+
+    delete replies['git:worktree:remove'];
+    expect(await taskStore.finish(t.id)).toEqual({ done: true });
+    expect(taskStore.tasksFor(D)).toHaveLength(0);
+  });
+
+  it('a host that does not answer keeps the task', async () => {
+    const t = await seed('proc-1');
+    taskStore.setGitCall(async () => null);
     expect(await taskStore.finish(t.id)).toEqual({ done: false });
-    expect(stopped).toEqual([]);
-  });
-
-  it('an acknowledgement the worker has outrun does not stop it; the exact one does', async () => {
-    vi.useFakeTimers();
-    try {
-      const stopped: string[] = [];
-      taskStore.setWorkerStopper((id) => stopped.push(id));
-      const t = await seed();
-      // The user agreed to lose the changes; the worker has made a new file since.
-      replies['git:worktree:status'] = { missing: false, clean: false, dirty: 2, untracked: 1, unpushed: 0 };
-      replies['git:worktree:remove'] = { refused: true, reason: 'unsaved', wouldLose: ['dirty', 'untracked'] };
-      expect(await taskStore.finish(t.id, { acknowledgeLoss: ['dirty'] })).toMatchObject({ refused: true });
-      expect(stopped).toEqual([]);
-
-      replies['git:worktree:remove'] = { success: true };
-      const pending = taskStore.finish(t.id, { acknowledgeLoss: ['untracked', 'dirty'] });
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(await pending).toEqual({ done: true });
-      expect(stopped[0]).toBe('exec-9');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a host that does not answer gets nothing removed and no worker stopped', async () => {
-    const stopped: string[] = [];
-    taskStore.setWorkerStopper((id) => stopped.push(id));
-    const t = await seed();
-    const asked: string[] = [];
-    taskStore.setGitCall(async (_t, method) => (asked.push(method), null));
-    expect(await taskStore.finish(t.id)).toEqual({ done: false });
-    expect(asked).toEqual(['git:worktree:status']);
-    expect(stopped).toEqual([]);
-  });
-
-  it('leaves the worker alone when the daemon refuses', async () => {
-    const stopped: string[] = [];
-    taskStore.setWorkerStopper((id) => stopped.push(id));
-    const t = await seed();
-    replies['git:worktree:status'] = { missing: false, clean: false, dirty: 1, untracked: 0, unpushed: 0 };
-    await taskStore.refresh(t.id);
-    replies['git:worktree:remove'] = { refused: true, reason: 'unsaved', wouldLose: ['a.txt'] };
-    const r = await taskStore.finish(t.id);
-    expect(r).toMatchObject({ refused: true });
-    expect(stopped).toEqual([]);
+    expect(taskStore.tasksFor(D)).toHaveLength(1);
   });
 });
