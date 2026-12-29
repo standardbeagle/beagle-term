@@ -357,7 +357,7 @@ describe('the backlog on Next days', () => {
     expect(text()).toContain('Not solved');
     expect(text()).not.toContain('on main');
     await click(titleOf('wrote'));
-    expect(text()).toContain('nothing that changes the same files can start');
+    expect(text()).toContain('nothing that changes many of the same files can start');
     expect(text()).toContain('It is on main');
     await click(titleOf('said'));
     expect(words(one('work-unsolved'))).toBe('It ends without solving its task, as was said.');

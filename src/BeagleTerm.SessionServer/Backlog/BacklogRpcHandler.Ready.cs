@@ -91,7 +91,7 @@ internal sealed partial class BacklogRpcHandler
             NotReady.WaitsFor => $"Waits until the work of {other} is on main{rests}",
             NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
             NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files{rests}",
-            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}{rests}" : $"{other} may change any file of this project{rests}",
+            NotReady.Overlaps => why.CommonFiles > 0 ? $"{other} changes {why.CommonFiles} of the same files{rests}" : $"{other} may change any file of this project{rests}",
             _ => "Not ready",
         };
     }

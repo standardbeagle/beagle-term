@@ -473,7 +473,7 @@ func backlogReadyMCPTools() []mcpTool {
 		{
 			Name: "backlog_set_plan",
 			Description: "Give an entered backlog item its plan. An item is ready to run only with a plan that fits the current main and " +
-				"overlaps no other ready or running item; the reply's planning.why says what is still in the way. Without one, " +
+				"changes at most three files that another ready or running item changes too; the reply's planning.why says what is still in the way. Without one, " +
 				"an agent on the host writes it when there is room.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":       id,

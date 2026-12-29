@@ -18,14 +18,15 @@ internal static class NotReady
     public const string WaitsFor = "waits-for";
     /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed; or its work was given up.</summary>
     public const string NeedsMissing = "needs-missing";
-    /// <summary>Another item that is ready, at work, or not yet on main changes or relies on the same files.</summary>
+    /// <summary>Another item that is ready, at work, or not yet on main changes too many of the same files (<see cref="BacklogReadiness.MaxCommonFiles"/>), or one of the two may change any.</summary>
     public const string Overlaps = "overlaps";
     /// <summary>Another item is at work in this repository without a plan, so what it changes is not known.</summary>
     public const string UnplannedWork = "unplanned-work";
 }
 
 /// <summary>Whether an item may be ready, and if not why: the item it waits for, and the path or question it is about.</summary>
-internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? About = null)
+/// <param name="CommonFiles">For <see cref="NotReady.Overlaps"/>: how many files both change. Zero when the other one may change any file.</param>
+internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? About = null, int CommonFiles = 0)
 {
     public static readonly ReadyVerdict Ready = new((string?)null);
     public bool IsReady => Why is null;
@@ -78,6 +79,12 @@ internal sealed record PlanChecks(int AtMost, TimeSpan Within, TimeSpan Apart)
 /// </summary>
 internal static class BacklogReadiness
 {
+    /// <summary>
+    /// Two items that change this many of the same files, or fewer, go side by side: each works in its own copy, so a common file costs a
+    /// merge at worst, and waiting costs far more. The agent of the later one is told of them.
+    /// </summary>
+    internal const int MaxCommonFiles = 3;
+
     public static ReadyVerdict Weigh(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
     {
         if (item.Held) return new(NotReady.Held);
@@ -96,7 +103,9 @@ internal static class BacklogReadiness
         foreach (var other in others.Where(i => !changesNothing && (i.Holds || i.Claims) && i.Repository == item.Repository))
         {
             if (other.Plan is null) return new(NotReady.UnplannedWork, other.Id);
-            if (Overlap(item, other, shared) is { } path) return new(NotReady.Overlaps, other.Id, path);
+            var common = CommonFiles(item, other, shared).Count;
+            if (common > 0 && MayChangeAny(other)) return new(NotReady.Overlaps, other.Id);
+            if (common > MaxCommonFiles || common > 0 && MayChangeAny(item)) return new(NotReady.Overlaps, other.Id, CommonFiles: common);
         }
         // Last: a look at a plan that could not start anyway would be out of date by the time it can.
         if (!item.ChecksSpent && ChangedSince(plan, shared) is [var changed, ..]) return new(NotReady.CodeChanged, About: changed);
@@ -134,14 +143,18 @@ internal static class BacklogReadiness
         }
     }
 
-    /// <summary>A path one of them changes and the other changes or relies on; null when they can go side by side.</summary>
-    public static string? Overlap(PlannedItem a, PlannedItem b, SharedFiles shared)
+    /// <summary>
+    /// The files both change, but for the shared ones. What one of them only relies on is not among them: when that changes on main, the
+    /// plan is marked (<see cref="Against"/>).
+    /// </summary>
+    public static IReadOnlyList<string> CommonFiles(PlannedItem a, PlannedItem b, SharedFiles shared)
     {
         string[] Changes(PlannedItem i) => [.. shared.Without([.. i.Plan?.Touches ?? [], .. i.Changed])];
-        var (changesA, changesB) = (Changes(a), Changes(b));
-        return WorkArea.FirstMeeting(changesA, [.. changesB, .. shared.Without(b.Plan?.ReliesOn ?? [])])
-            ?? WorkArea.FirstMeeting(shared.Without(a.Plan?.ReliesOn ?? []), changesB);
+        return WorkArea.Common(Changes(a), Changes(b));
     }
+
+    /// <summary>Its plan names the whole repository, or git could not say what it changed: nothing that changes a file there goes beside it.</summary>
+    private static bool MayChangeAny(PlannedItem item) => item.Plan?.Touches.Contains("") == true || item.Changed.Contains("");
 
     /// <summary>
     /// The plan against a newer main: <paramref name="changed"/> are the paths that differ between the commit it was

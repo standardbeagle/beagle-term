@@ -69,6 +69,9 @@ public sealed class BacklogReadyServiceTests : IDisposable
 
     private WorkPlan Plan(params string[] touches) => new() { Summary = "change it", Touches = touches, CheckedCommit = Commit('a'), CheckedAt = _time.GetUtcNow().UtcDateTime, Revision = 0, WrittenBy = "agent", WrittenAt = _time.GetUtcNow().UtcDateTime };
 
+    /// <summary>More of a folder's files than two items may both change.</summary>
+    private static string[] Files(string folder) => [.. Enumerable.Range(0, BacklogReadiness.MaxCommonFiles + 1).Select(i => $"{folder}/{i}.cs")];
+
     private static void Give(BacklogService s, string id, WorkPlan plan, int revision = 0)
     {
         var (outcome, _, problem) = s.SetPlan(id, plan, revision);
@@ -119,7 +122,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, busy, Plan("src/busy"));
         await s.TickAsync(CancellationToken.None);
         Give(s, wanted, Plan("src/wanted"));
-        Give(s, clash, Plan("src/busy"));
+        Give(s, clash, Plan(Files("src/busy")));
         Give(s, next, Plan("src/next"));
 
         Assert.Equal(BacklogService.Outcome.Done, s.StartNext(wanted, 1).Outcome);
@@ -450,18 +453,18 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, two, Plan("src/two"));
         Give(s, other, Plan("src/three"));
         var urgent = Add(s, priority: BacklogPriority.Urgent);
-        Give(s, urgent, Plan("src/one", "src/two"));
+        Give(s, urgent, Plan([.. Files("src/one"), .. Files("src/two")]));
         Assert.Equal((BacklogStates.Ready, BacklogStates.Entered, BacklogStates.Entered, BacklogStates.Ready), (State(s, urgent), State(s, one), State(s, two), State(s, other)));
         Assert.Equal(NotReady.Overlaps, Why(s, one));
 
         var second = Add(s, priority: BacklogPriority.Urgent);
-        Give(s, second, Plan("src/two", "src/three"));
+        Give(s, second, Plan([.. Files("src/two"), .. Files("src/three")]));
         // It would have to displace an urgent one, so nobody gives way.
         Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (State(s, second), State(s, other)));
 
         Assert.Equal(BacklogService.Outcome.Done, s.StartNext(other, 1).Outcome);
         var third = Add(s, priority: BacklogPriority.Urgent);
-        Give(s, third, Plan("src/three"));
+        Give(s, third, Plan(Files("src/three")));
         Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (State(s, third), State(s, other)));
     }
 
@@ -486,7 +489,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         var s = NewService();
         var (one, two) = (Add(s), Add(s));
         Give(s, one, Plan("src"));
-        Give(s, two, Plan("src/two"));
+        Give(s, two, Plan(Files("src/two")));
         Assert.Equal((BacklogStates.Ready, NotReady.Overlaps), (State(s, one), Why(s, two)));
         s.StartNext(one, 1);
         Assert.Equal(BacklogService.Outcome.Done, s.SetHeld(one, true).Outcome);
@@ -671,10 +674,10 @@ public sealed class BacklogReadyServiceTests : IDisposable
     {
         var s = NewService();
         var (one, two) = (Add(s), Add(s));
-        Give(s, one, Plan("src/one", "docs/states.md"));
-        Give(s, two, Plan("src/two", "docs/states.md"));
+        Give(s, one, Plan(["src/one", .. Files("docs/states")]));
+        Give(s, two, Plan(["src/two", .. Files("docs/states")]));
         Assert.Equal(NotReady.Overlaps, Why(s, two));
-        Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "a", [new SharedPath("docs/states.md", "Write it again")]));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "a", [new SharedPath("docs/states", "Write it again")]));
         Assert.Equal(BacklogStates.Ready, State(s, two));
 
         s.Update(two, null, null, "do something else");
@@ -700,7 +703,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
     {
         var s = NewService();
         var (first, second) = (Add(s), Add(s));
-        Give(s, second, Plan("src/one/two.cs"));
+        Give(s, second, Plan(Files("src/one")));
         Give(s, first, Plan("src/one"));
         // Whoever is ready keeps its place.
         Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (State(s, first), State(s, second)));
@@ -734,7 +737,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, open, Plan("src/one"));
         await s.TickAsync(CancellationToken.None);
         var next = Add(s);
-        Give(s, next, Plan("src/one"));
+        Give(s, next, Plan(Files("src/one")));
         facts["p-" + open] = Works;
         Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed));
         facts["p-" + open] = AtAPrompt;
@@ -771,7 +774,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, open, Plan("src/one"));
         await s.TickAsync(CancellationToken.None);
         var next = Add(s);
-        Give(s, next, Plan("src/one"));
+        Give(s, next, Plan(Files("src/one")));
         facts["p-" + open] = Works;
         Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.GivenUp));
         _time.Advance(BacklogService.IdleGrace);
@@ -806,7 +809,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, open, Plan("src/one"));
         await s.TickAsync(CancellationToken.None);
         var next = Add(s);
-        Give(s, next, Plan("src/one"));
+        Give(s, next, Plan(Files("src/one")));
         facts["p-" + open] = Works;
         Assert.Equal(BacklogService.Outcome.NotQueued, s.SetLanding(open, BacklogLanding.Landed, "p-other"));
         Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
@@ -896,6 +899,31 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Contains("src/one/x.cs, src/one/y.cs, any file (git could not say which).", told);
         Assert.Contains($"This folder is at commit {Commit('c')}; this work was planned against an earlier one.", told);
         Assert.DoesNotContain("docs/z.md", told);
+    }
+
+    [Fact]
+    public async Task One_that_starts_beside_work_in_a_few_of_its_files_is_told_which_whose_and_how_to_merge()
+    {
+        var s = NewService();
+        var told = new Dictionary<string, string>();
+        var start = s.Start!;
+        s.Start = (item, name, folder, ct) => { told[item.Id] = item.Prompt; return start(item, name, folder, ct); };
+        var first = Add(s);
+        Give(s, first, Plan("src/one.cs", "src/both.cs"));
+        await s.TickAsync(CancellationToken.None);
+        var (second, third) = (Add(s), Add(s));
+        Give(s, second, Plan("src/two.cs", "src/both.cs"));
+        Give(s, third, Plan("src/three.cs") with { ReliesOn = ["src/both.cs"] });
+        s.Update(first, null, "Sign-in", null);
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first, second, third], _started);
+        Assert.Contains($"\n- “{s.Store.Get(first)!.Title}” ({first}): src/both.cs\n", told[second]);
+        Assert.Contains("merge main often, keep both sides' changes, and run the file's tests after a merge", told[second]);
+        Assert.DoesNotContain("in other files", told[second]);
+        // The first had nobody beside it, and the third only reads what the others change.
+        Assert.All([first, third], id => Assert.Contains("at the same time, in other files.", told[id]));
+        Assert.All([first, third], id => Assert.DoesNotContain("not on main yet changes", told[id]));
     }
 
     [Fact]
