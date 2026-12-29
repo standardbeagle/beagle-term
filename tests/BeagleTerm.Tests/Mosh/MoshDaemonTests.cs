@@ -50,7 +50,7 @@ public sealed class MoshDaemonTests
                 await again.RequestAsync("process.kill", new { processId = process });
                 await UntilAsync(() => host.Ended);
             }
-            AssertKeyIsNowhere(host.Key, server.IsolatedStateRootForTests!);
+            await AssertKeyIsNowhereAsync(host.Key, server.IsolatedStateRootForTests!);
         }
         finally { await server.DisposeAsync(); }
     }
@@ -122,8 +122,29 @@ public sealed class MoshDaemonTests
         while (!done()) await Task.Delay(20, hang.Token);
     }
 
-    /// <summary>Neither as mosh-server prints it, nor as JSON has it, nor as it is.</summary>
-    private static void AssertKeyIsNowhere(byte[] key, string folder)
+    /// <summary>
+    /// Neither as mosh-server prints it, nor as JSON has it, nor as it is. The server is still running: SQLite removes its
+    /// -wal and -shm files when the last connection closes, and what the -wal held is then in the database, which may have
+    /// been read before. So a file that went or shrank under the scan starts the whole scan again; it is never skipped.
+    /// </summary>
+    private static async Task AssertKeyIsNowhereAsync(byte[] key, string folder)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (true)
+        {
+            try
+            {
+                AssertNoFileHolds(key, folder);
+                return;
+            }
+            catch (Exception e) when (e is FileNotFoundException or EndOfStreamException)
+            {
+                await Task.Delay(20, hang.Token);
+            }
+        }
+    }
+
+    private static void AssertNoFileHolds(byte[] key, string folder)
     {
         var text = Convert.ToBase64String(key).TrimEnd('=');
         foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
