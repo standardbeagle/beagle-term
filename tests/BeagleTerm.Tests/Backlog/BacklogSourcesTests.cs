@@ -221,7 +221,7 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal($"beagleterm@box/{item.Id}", _fake.Leases["T-1"]);
         Assert.Equal(BacklogLease.Held, item.Lease!.State);
         Assert.Equal($"beagleterm@box/{item.Id}", item.Lease.Holder);
-        Assert.EndsWith("[fake T-1 held as grant-T-1]", _startedWith[item.Id]);
+        Assert.Contains("[fake T-1 held as grant-T-1]", _startedWith[item.Id]);
         // The note goes to the terminal only; the stored prompt is the user's.
         Assert.DoesNotContain("grant-", item.Prompt);
     }
@@ -359,6 +359,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
         var item = Only(service, "T-1");
+        Assert.Contains($"bctl backlog done {item.Id} --given-up", _startedWith[item.Id]);
         if (when == "while it runs") Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.GivenUp));
         Assert.Equal(BacklogStates.Running, Only(service, "T-1").State);
         _fake.Reachable = when == "while it runs";

@@ -517,7 +517,12 @@ internal sealed class BacklogSources : IDisposable
     {
         if (item.Lease is not { IsHeld: true } lease || item.SourceId is not { } id || item.Source?.Ref is not { } reference) return null;
         if (_service.Store.Source(id) is not { } source || !_adapters.TryGetValue(source.Kind, out var adapter)) return null;
-        try { return adapter.StartNote(source, reference, lease); }
+        try
+        {
+            return adapter.StartNote(source, reference, lease) is { } note
+                ? $"{note} If you end without solving it, say so first with `bctl backlog done {item.Id} --given-up`: it is then given back, however you exit."
+                : null;
+        }
         catch (Exception ex)
         {
             ServerLog.Log($"backlog: {source.Kind} start note failed ({ex.GetType().Name})");
