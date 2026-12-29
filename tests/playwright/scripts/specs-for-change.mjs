@@ -1,6 +1,6 @@
 // Which Linux browser specs a change touches, the ones it says most about first.
 //
-//   node tests/playwright/scripts/specs-for-change.mjs --base <commit> [--max 12] [--json <file>]
+//   node tests/playwright/scripts/specs-for-change.mjs --base <commit> [--max 12] [--max-minutes <n>] [--json <file>]
 //
 // Prints the smoke specs and up to --max others, comma separated: what BEAGLE_E2E_SPECS takes. The reasons, and what did
 // not fit, go to stderr (and --json), so a run never looks more complete than it was.
@@ -9,6 +9,9 @@
 // that a spec can mention: its data-testids, its wire messages ('sm:connect', 'post.answer') and its own name. A name on
 // a changed line says more than one elsewhere in the file, and a name few specs use says more than one many use; a name
 // that more than MANY specs use says nothing (every spec opens a page), and the smoke specs are for that.
+//
+// --max-minutes is the time the job has for its tests. A spec whose own test.setTimeout allows more is not chosen, even
+// when the change edits it: cut off, it says nothing, and the specs after it do not run either.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -36,11 +39,16 @@ export function nameOfFile(path) {
   return n.length >= 8 && /[a-z][A-Z]|-|_/.test(n) ? n : null;
 }
 
+/** The longest a test of this spec may take, by its own test.setTimeout(<number>). */
+function minutesAllowed(text) {
+  return Math.max(0, ...[...text.matchAll(/\btest\.setTimeout\(([\d_]+)\)/g)].map((m) => Number(m[1].replaceAll('_', '')) / 60_000));
+}
+
 /**
  * changes: [{ path, text, lines }] with the file as it is now and the changed lines' text.
- * specs: { name: text } of the Linux tier. Returns { chosen, leftOut }, each [{ spec, score, why }], best first.
+ * specs: { name: text } of the Linux tier. Returns { chosen, leftOut, tooLong }, each [{ spec, score, why }], best first.
  */
-export function choose(changes, specs, max) {
+export function choose(changes, specs, max, maxMinutes = Infinity) {
   const score = new Map();
   const add = (spec, points, why) => {
     const s = score.get(spec) ?? { spec, score: 0, why: [] };
@@ -75,14 +83,28 @@ export function choose(changes, specs, max) {
   }
   const ranked = [...score.values()].filter((s) => !SMOKE.includes(s.spec) && s.score >= LEAST)
     .sort((a, b) => b.score - a.score || a.spec.localeCompare(b.spec));
-  return { chosen: ranked.slice(0, max), leftOut: ranked.slice(max) };
+  const tooLong = ranked.filter((s) => minutesAllowed(specs[s.spec]) > maxMinutes);
+  const fits = ranked.filter((s) => !tooLong.includes(s));
+  return { chosen: fits.slice(0, max), leftOut: fits.slice(max), tooLong };
+}
+
+/** What a reader of the run is told: why each spec was chosen, and what was not run. */
+export function reasons({ chosen, leftOut, tooLong }, max) {
+  const lines = chosen.map((c) => `  ${c.spec}  ${c.score.toFixed(1)}  ${c.why.slice(0, 5).join(', ')}`);
+  if (leftOut.length) lines.push(`not run, over the limit of ${max}: ${leftOut.map((c) => c.spec).join(' ')}`);
+  if (tooLong.length) lines.push(`not run, too long for this job: ${tooLong.map((c) => c.spec).join(' ')}`);
+  return lines;
 }
 
 function main(argv) {
   const arg = (name, fallback) => { const i = argv.indexOf(name); return i < 0 ? fallback : argv[i + 1]; };
   const base = arg('--base');
   const max = Number(arg('--max', '12'));
-  if (!base || !Number.isInteger(max) || max < 0) { console.error('usage: specs-for-change.mjs --base <commit> [--max n] [--json file]'); return 2; }
+  const maxMinutes = Number(arg('--max-minutes', 'Infinity'));
+  if (!base || !Number.isInteger(max) || max < 0 || !(maxMinutes > 0)) {
+    console.error('usage: specs-for-change.mjs --base <commit> [--max n] [--max-minutes n] [--json file]');
+    return 2;
+  }
   const tests = join(dirname(fileURLToPath(import.meta.url)), '../tests');
   const git = (...a) => execFileSync('git', ['-c', 'core.quotePath=false', ...a], { encoding: 'utf8', maxBuffer: 256 << 20, cwd: join(tests, '../../..') });
   const specs = {};
@@ -100,13 +122,13 @@ function main(argv) {
       text: textOf(path),
       lines: git('diff', '-U0', '--no-renames', base, 'HEAD', '--', path).split('\n').filter((l) => /^[+-](?![+-]{2} )/.test(l)).join('\n')
     }));
-  const { chosen, leftOut } = choose(changes, specs, max);
+  const choice = choose(changes, specs, max, maxMinutes);
+  const { chosen } = choice;
   const smoke = SMOKE.filter((s) => specs[s] !== undefined);
   console.error(`${changes.length} changed source or spec file(s); ${smoke.length} smoke spec(s) and ${chosen.length} that the change touches`);
-  for (const c of chosen) console.error(`  ${c.spec}  ${c.score.toFixed(1)}  ${c.why.slice(0, 5).join(', ')}`);
-  if (leftOut.length) console.error(`not run, over the limit of ${max}: ${leftOut.map((c) => c.spec).join(' ')}`);
+  for (const line of reasons(choice, max)) console.error(line);
   const out = arg('--json');
-  if (out) writeFileSync(out, JSON.stringify({ base, smoke, chosen, leftOut }, null, 2));
+  if (out) writeFileSync(out, JSON.stringify({ base, smoke, ...choice }, null, 2));
   console.log([...smoke, ...chosen.map((c) => c.spec)].join(','));
   return 0;
 }

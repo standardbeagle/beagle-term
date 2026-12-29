@@ -37,6 +37,17 @@ new sessions started with `CLAUDE_CONFIG_DIR` set to it use that account with no
 
 A sign-in ends 30 days after it was made, whether it is used or not.
 
+## Which account agents start on
+
+Agents BeagleTerm starts itself (the backlog's, a chat's threads, and the one that writes plans) each ask `ai-usage pace --agent` for the
+account to start on. That is one account at a time, and one with a cap in `claudeCaps` counts as empty at its cap, so the rest of it stays
+yours. The sessions you start yourself are not capped.
+
+A conversation keeps its account for life: the daemon remembers its config folder and uses it again whenever that conversation is resumed.
+A daemon that runs as root or elevated keeps no resume records, so it remembers no account either (`BEAGLE_RESUME_ALLOW_ELEVATED=1` allows both).
+When no account has room, claude's agents wait and the backlog says why, account by account; work for `agy` goes on. An agent that is
+already running is never moved or stopped. On a host without `ai-usage`, or with a version that does not know `--agent`, agents start as they always did.
+
 ## From a phone
 
 The card is also a notice, in the Inbox and on a paired phone. Its button opens the sign-in page **on your computer**. Authorize has

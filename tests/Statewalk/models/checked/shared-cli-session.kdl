@@ -1,0 +1,78 @@
+// The one session every `bctl op start` and MCP `run_command` starts in (SmRpcHandler, sm.connect under the key `bctl-cli`).
+// A command connects it, starts its operation, and may stay connected until that operation has ended.
+//
+// Safety: no start is refused for another start (`no-start-keeps-another-out`): a command that connects the session does not
+// become its holder. A window that takes the session holds it as any other, and starts are refused until it lets go.
+// Without the protection (variant `unprotected`) statewalk check finds: one start, then the other.
+//
+// Checked only: SharedCliSessionTests waits for an operation while another client starts one, connects two clients at once,
+// and connects while a window holds the session.
+// Not in the model: a command that names the holder to take over from, and the session kept for a window after a live upgrade.
+model "shared-cli-session"
+fixture "two-commands-and-a-window"
+
+actor "command" role="command"
+actor "window" role="window"
+
+machine "Session" {
+    state "Free" initial=#true terminal=#true observe="nobody holds the session"
+    state "Used" terminal=#true observe="a command has started in it, and nobody holds it"
+    state "Window" terminal=#true observe="the user's window holds it"
+    instance "session"
+
+    action "take" description="the window adopts the session" {
+        move from="Free" to="Window"
+        roles "window"
+    }
+    action "takeUsed" description="the window adopts it while a command may still wait in it" {
+        move from="Used" to="Window"
+        roles "window"
+    }
+    action "leave" description="the window goes, or closes the tab" {
+        move from="Window" to="Free"
+        roles "window"
+    }
+}
+
+machine "Start" {
+    state "Unsent" initial=#true terminal=#true observe="the command has not asked"
+    state "Waiting" observe="its operation runs, and it waits for the end"
+    state "Done" terminal=#true observe="its operation has ended"
+    state "RefusedForWindow" terminal=#true observe="refused: the user's window holds the session"
+    state "RefusedForStart" terminal=#true observe="refused: another command holds the session"
+    instance "first"
+    instance "second"
+
+    action "start" description="connects the session and starts its operation in it" {
+        move from="Unsent" to="Waiting"
+        roles "command"
+        requires "session is Free" bound=#true
+        effect machine="Session" from="Free" to="Used"
+    }
+    action "startBesideAnother" description="the same, whether or not the command before it still waits" {
+        move from="Unsent" to="Waiting"
+        roles "command"
+        requires "session is Used" bound=#true
+    }
+    action "startUnderAWindow" description="refused: the window's session is its own" {
+        move from="Unsent" to="RefusedForWindow"
+        roles "command"
+        requires "session is Window" bound=#true
+    }
+    action "end" description="the operation ends, and the command with it" {
+        move from="Waiting" to="Done"
+        roles "command"
+    }
+}
+
+invariant "no-start-keeps-another-out" "not (first is RefusedForStart) and not (second is RefusedForStart)"
+
+variant "unprotected" expect="no-start-keeps-another-out" description="the command that connects the session holds it until it goes" {
+    change "Start.startBesideAnother" {
+        description "refused for the command that holds the session"
+    }
+    change "Start.startBesideAnother" "move" from="Unsent" to="RefusedForStart"
+    add "Start.end" kind="action" {
+        effect machine="Session" from="Used" to="Free"
+    }
+}

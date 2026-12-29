@@ -58,6 +58,17 @@ public sealed class ClaudeSessionDirectoryTests : IDisposable
         Assert.Equal("found", answer.Reason);
     }
 
+    [SkippableFact]
+    public void Finds_it_from_the_folder_of_another_account_whose_projects_is_a_link()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "links need a privilege there");
+        WriteConversation(ClaudeSessionDirectory.Encode(_work), Line(Id, _work));
+        var account = Directory.CreateDirectory(Path.Combine(_temp, "home", ".claude-accounts", "ai")).FullName;
+        Directory.CreateSymbolicLink(ClaudeSessionDirectory.ProjectsRootIn(account), _projects);
+
+        Assert.Equal(_work, ClaudeSessionDirectory.Locate(ClaudeSessionDirectory.ProjectsRootIn(account), Id).Cwd);
+    }
+
     [Fact]
     public void Prefers_the_cwd_whose_encoding_names_its_project_directory()
     {

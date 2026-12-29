@@ -1,0 +1,573 @@
+<script lang="ts">
+  /**
+   * Where the user writes to an agent: the message box with its attached files and "/" suggestions, and the chat's keys
+   * (Enter, Escape, Ctrl+C), which the whole chat hands here because the box is disabled while a turn runs.
+   */
+  import { flushSync, onMount, tick, untrack } from 'svelte';
+  import { getChatPaneControls } from '../chat-pane-context';
+  import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
+  import { resolveChatEscapeAction, resolveChatCtrlC, CTRL_C_EXIT_WINDOW_MS } from '$lib/utils/chat-escape';
+  import { focusIsIdle } from '$lib/utils/center-focus';
+  import { composerSendAction } from '$lib/stores/chat-queue';
+  import ChatAttachmentList from './ChatAttachmentList.svelte';
+  import { attachToChat, messageWithFiles } from '$lib/stores/chat-attachments.svelte';
+  import AgentCacheNote from '../AgentCacheNote.svelte';
+  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+
+  interface Props {
+    session: AiChatSession;
+    /** The agent's name, for the box's label. */
+    title: string;
+    /** The whole chat's element: it takes the keyboard while the box is disabled. */
+    chatRoot: HTMLElement | undefined;
+    /** Ends the running turn (the shell's Stop). */
+    onStop: () => void;
+    /** The user put the keyboard in the box. */
+    onUserHere: () => void;
+    /** The agent has a `/compact` of its own. */
+    canCompact: boolean;
+    /** The chat's id in its host's list of paused agents. */
+    promptCacheId: string | null;
+    // The rest is the provider's, as AiChat documents it.
+    onSendMessage: (session: AiChatSession, content: string) => void;
+    onAbortRequest?: (session: AiChatSession) => string | null | void;
+    inputEnabledDuringProcessing: boolean;
+    onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
+    onNewThread?: (session: AiChatSession, content: string) => void;
+    processingPlaceholder?: string;
+    onClose?: () => void;
+    onEnd?: () => void;
+    onBackground?: () => void;
+    onLocalCommand?: (content: string) => boolean;
+    slashCommands: { name: string; description?: string; input?: { hint?: string } | null }[];
+  }
+
+  let {
+    session, title, chatRoot, onStop, onUserHere, canCompact, promptCacheId,
+    onSendMessage, onAbortRequest, inputEnabledDuringProcessing, onQueueMessage, onNewThread, processingPlaceholder,
+    onClose, onEnd, onBackground, onLocalCommand, slashCommands
+  }: Props = $props();
+
+  // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
+  const pane = getChatPaneControls();
+
+  let inputRef: HTMLTextAreaElement;
+
+  /** Puts the keyboard in the box. False when it cannot take it: mid-turn it is disabled. */
+  export function focusInput(): boolean {
+    if (!inputRef || inputRef.disabled) return false;
+    inputRef.focus();
+    return true;
+  }
+
+  /**
+   * Commands the SHELL answers, never sent to the agent. Exact matches only, so an agent's own
+   * slash command that merely starts the same way still reaches it.
+   */
+  function runLocalCommand(content: string): boolean {
+    if (onLocalCommand?.(content)) {
+      session.inputValue = '';
+      return true;
+    }
+    if (!pane) return false;
+    if (/^\/term(inal)?-?here$|^\/term$/i.test(content)) {
+      session.inputValue = '';
+      pane.openTerminalBeside();
+      return true;
+    }
+    return false;
+  }
+
+  /** The agent's own compaction, asked for as the user would. */
+  export function compact() {
+    if (session.isProcessing || !session.isConnected) return;
+    const draft = session.inputValue;
+    session.inputValue = '/compact';
+    void sendMessage(false, false, false);
+    // The button borrowed the composer: what was being typed there is still the user's.
+    session.inputValue = draft;
+  }
+
+  const attachments = $derived(session.attachments);
+  let filePicker: HTMLInputElement;
+
+  /**
+   * @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue.
+   * @param newThread Alt held: its own thread.
+   * @param withFiles False for a command the shell sends itself: the attached files are the user's next message's.
+   */
+  async function sendMessage(modifier = false, newThread = false, withFiles = true) {
+    const typed = session.inputValue.trim();
+    if (typed && runLocalCommand(typed)) return;
+    const hasFiles = withFiles && attachments.items.length > 0;
+    if ((!typed && !hasFiles) || !session.sessionId) return;
+    if (session.isProcessing && !openDuringTurn) return;
+    if (hasFiles && attachments.blocked) {
+      attachments.note = attachments.blocked;
+      return;
+    }
+    const content = hasFiles ? messageWithFiles(typed, attachments.take() ?? []) : typed;
+    if (onQueueMessage) {
+      const action = composerSendAction(session.isProcessing, modifier, newThread && onNewThread != null);
+      if (action === 'thread') {
+        session.inputValue = '';
+        onNewThread!(session, content);
+        return;
+      }
+      if (action !== 'send') {
+        session.inputValue = '';
+        onQueueMessage(session, content, action === 'interrupt');
+        return;
+      }
+    }
+    if (session.isProcessing && !inputEnabledDuringProcessing) return;
+    const oneShot = expandOneShot(content, slashCommands);
+    if (oneShot?.kind === 'empty') {
+      // Nothing to work on: say so where the user is typing, and keep what they typed.
+      session.updateStatus(oneShot.message, session.lastResponse);
+      return;
+    }
+
+    // A new turn: from here the agent's output is about THIS prompt, not a stopped one.
+    session.beginTurn();
+
+    session.messages = [...session.messages, {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: content,
+      timestamp: new Date()
+    }];
+
+    session.inputValue = '';
+    session.isProcessing = true;
+    session.updateStatus('Thinking...', session.lastResponse);
+    // A one-shot template (/summarize, /explain, ...) is shown as typed and sent expanded.
+    onSendMessage(session, oneShot?.kind === 'prompt' ? oneShot.prompt : content);
+  }
+
+  function handleKeyDownInner(event: KeyboardEvent) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      sendMessage(event.ctrlKey || event.metaKey, event.altKey);
+    }
+    if (event.key === 'Escape') {
+      // resolveChatEscapeAction: abort > background > close. A processing turn with no
+      // interrupt behind it (a provider that passes no onAbortRequest) must background, never
+      // close: closing kills the agent and forgets its transcript, so one "get me out"
+      // keystroke would destroy running work.
+      switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null)) {
+        case 'abort':
+          // Through the shell's stop, so Escape gets the same confirmation deadline as the button.
+          onStop();
+          break;
+        case 'background':
+          if (pane) pane.leave();
+          else onBackground?.();
+          break;
+        default:
+          // A chat on a pane never ends its agent on Escape: it leaves for the terminal (the other
+          // pane, or the process it came from). Closing stays the ✕'s deliberate act.
+          if (pane) pane.leave();
+          else onClose?.();
+      }
+    }
+  }
+
+  /** Set by a first Ctrl+C on an idle, empty chat; a second within the window exits. */
+  let ctrlCArmed = $state(false);
+  let ctrlCTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function disarmCtrlC() {
+    if (ctrlCTimer) clearTimeout(ctrlCTimer);
+    ctrlCTimer = null;
+    ctrlCArmed = false;
+  }
+
+  $effect(() => () => { if (ctrlCTimer) clearTimeout(ctrlCTimer); });
+
+  function hasSelectedText(): boolean {
+    if (inputRef && document.activeElement === inputRef && inputRef.selectionStart !== inputRef.selectionEnd) return true;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    return !!sel && !sel.isCollapsed && sel.toString() !== '';
+  }
+
+  /**
+   * Keys for the whole chat, not only its input: the input is disabled while a turn runs, so a
+   * handler on it alone could never stop one. Ctrl+C (resolveChatCtrlC) everywhere; Escape here
+   * only when the input did not already answer it.
+   */
+  export function handleChatKeydown(event: KeyboardEvent) {
+    const ctrlC = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'c';
+    if (ctrlC) {
+      const action = resolveChatCtrlC({
+        hasSelection: hasSelectedText(),
+        isProcessing: session.isProcessing,
+        hasInput: session.inputValue !== '',
+        armed: ctrlCArmed
+      });
+      if (action === 'copy') return;
+      event.preventDefault();
+      event.stopPropagation();
+      switch (action) {
+        case 'abort': disarmCtrlC(); onStop(); break;
+        case 'clear': disarmCtrlC(); session.inputValue = ''; handleInput(); break;
+        case 'arm':
+          ctrlCArmed = true;
+          if (ctrlCTimer) clearTimeout(ctrlCTimer);
+          ctrlCTimer = setTimeout(() => { ctrlCTimer = null; ctrlCArmed = false; flushSync(); }, CTRL_C_EXIT_WINDOW_MS);
+          break;
+        case 'exit': disarmCtrlC(); (onEnd ?? onClose)?.(); break;
+      }
+      return;
+    }
+    // Ctrl pressed anew for the second Ctrl+C is a keydown of its own: a lone modifier keeps the first press.
+    const loneModifier = ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key);
+    if (ctrlCArmed && !loneModifier) disarmCtrlC();
+    if (event.key === 'Escape' && event.target !== inputRef) handleKeyDownInner(event);
+  }
+
+  // A turn disables the input, and a disabled element drops focus to the page: keep it in the
+  // chat so Ctrl+C and Escape still reach this panel mid-turn.
+  /** The composer had the keyboard and lost it only to being disabled (a turn starting). */
+  let composerHadFocus = false;
+  $effect(() => {
+    if (!inputDisabled || !chatRoot || !inputRef) return;
+    // Only when the composer HAD the keyboard. From the body it took focus for any turn that
+    // started — an agent's own turn, or a restore replaying a conversation — which made the
+    // startup focus land on whichever chat replayed last.
+    const active = document.activeElement;
+    if (active === inputRef || (focusIsIdle(active) && composerHadFocus)) {
+      untrack(() => chatRoot?.focus({ preventScroll: true }));
+    }
+  });
+
+  function handleInput() {
+    if (inputRef) {
+      inputRef.style.height = 'auto';
+      inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
+    }
+  }
+
+  onMount(() => {
+    tick().then(() => {
+      if (inputRef && session.inputValue) {
+        inputRef.style.height = 'auto';
+        inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
+      }
+      // No focus here: every mount used to take the keyboard — each chat a restore brought back,
+      // and a chat an agent opened while the user typed in a terminal. Focus comes only from a
+      // request (the effect above), which only the user's own actions make.
+    });
+  });
+
+  /** The composer stays open during a turn: the provider takes input then (Copilot's requests, a queue). */
+  const openDuringTurn = $derived(inputEnabledDuringProcessing || onQueueMessage != null);
+
+  const inputDisabled = $derived(
+    !session.isConnected || (session.isProcessing && !openDuringTurn)
+  );
+
+  const placeholder = $derived(
+    session.isProcessing && !openDuringTurn
+      ? (processingPlaceholder ?? 'Waiting for response...')
+      : session.isProcessing && onQueueMessage
+        ? 'Enter queues · Ctrl+Enter interrupts and sends'
+        : `Type a message...`
+  );
+
+  const sendDisabled = $derived(
+    (!session.inputValue.trim() && !attachments.items.length) || inputDisabled || attachments.blocked !== null
+  );
+
+  // --- slash command autocomplete -------------------------------------------------------------
+  // Active only while the input is a leading "/word" with no space yet: once the user types an
+  // argument the command is chosen, and a popover that keeps interrupting is worse than none.
+  const slashQuery = $derived.by(() => {
+    const v = session.inputValue ?? '';
+    const m = /^\/([\w:-]*)$/.exec(v);
+    return m ? m[1].toLowerCase() : null;
+  });
+
+  // The agent's own commands, then BeagleTerm's one-shot templates it does not answer itself.
+  const allSlashCommands = $derived([...slashCommands, ...oneShotCommands(slashCommands)]);
+
+  const slashMatches = $derived.by(() => {
+    if (slashQuery === null || allSlashCommands.length === 0) return [];
+    return allSlashCommands
+      .filter((c) => c.name.toLowerCase().includes(slashQuery))
+      .sort((a, b) => {
+        const ap = a.name.toLowerCase().startsWith(slashQuery) ? 0 : 1;
+        const bp = b.name.toLowerCase().startsWith(slashQuery) ? 0 : 1;
+        return ap - bp || a.name.localeCompare(b.name);
+      })
+      .slice(0, 8);
+  });
+
+  let slashIndex = $state(0);
+  $effect(() => { void slashQuery; slashIndex = 0; });
+
+  function applySlash(command: { name: string; input?: { hint?: string } | null }) {
+    // Trailing space when the command takes an argument, so the user keeps typing rather than
+    // having to clear a selection first.
+    session.inputValue = '/' + command.name + (command.input ? ' ' : '');
+    inputRef?.focus();
+  }
+
+  /** Returns true when the key was consumed by the popover. */
+  function handleSlashKey(e: KeyboardEvent): boolean {
+    if (slashMatches.length === 0) return false;
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault(); slashIndex = (slashIndex + 1) % slashMatches.length; return true;
+      case 'ArrowUp':
+        e.preventDefault();
+        slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
+      case 'Tab':
+      case 'Enter': {
+        const command = slashMatches[slashIndex];
+        // Typed in full, with nothing left to add: Enter sends it, as it sends any message.
+        if (e.key === 'Enter' && !command.input && session.inputValue === '/' + command.name) return false;
+        e.preventDefault(); applySlash(command); return true;
+      }
+      case 'Escape':
+        e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
+      default:
+        return false;
+    }
+  }
+</script>
+
+{#if slashMatches.length > 0}
+  <div class="slash-popover" role="listbox" aria-label="Agent commands">
+    {#each slashMatches as cmd, i (cmd.name)}
+      <button
+        type="button"
+        class="slash-item"
+        role="option"
+        aria-selected={i === slashIndex}
+        data-highlighted={i === slashIndex}
+        onmouseenter={() => (slashIndex = i)}
+        onmousedown={(e) => { e.preventDefault(); applySlash(cmd); }}
+      >
+        <span class="slash-name">/{cmd.name}</span>
+        {#if cmd.input?.hint}<span class="slash-hint">{cmd.input.hint}</span>{/if}
+        {#if cmd.description}<span class="slash-desc">{cmd.description}</span>{/if}
+      </button>
+    {/each}
+  </div>
+{/if}
+
+{#if ctrlCArmed}
+  <div class="ctrl-c-hint" data-testid="chat-ctrl-c-hint" role="status">Press Ctrl+C again to exit (ends the agent)</div>
+{/if}
+{#if session.isConnected && !session.isProcessing}
+  <AgentCacheNote agentId={promptCacheId} forMessage inset onCompact={canCompact ? compact : undefined} />
+{/if}
+<ChatAttachmentList {attachments} />
+<div class="input-area">
+  <input bind:this={filePicker} type="file" multiple hidden data-testid="chat-attach-input"
+    onchange={() => { attachToChat(session, [...(filePicker.files ?? [])], 0); filePicker.value = ''; inputRef?.focus(); }} />
+  <button
+    type="button"
+    class="attach-btn"
+    data-testid="chat-attach"
+    aria-label="Attach files"
+    title="Attach files (or paste or drop them here)"
+    disabled={!session.isConnected}
+    onclick={() => filePicker.click()}
+  >
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 11.5l-8.8 8.8a5.6 5.6 0 0 1-8-8l9-9a3.8 3.8 0 0 1 5.4 5.4l-9 9a1.9 1.9 0 0 1-2.7-2.7l8.2-8.2" />
+    </svg>
+  </button>
+  <textarea
+    bind:this={inputRef}
+    bind:value={session.inputValue}
+    oninput={handleInput}
+    onfocus={() => { composerHadFocus = true; onUserHere(); }}
+    onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
+    onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
+    placeholder={placeholder}
+    aria-label="Message {title}"
+    disabled={inputDisabled}
+    rows="1"
+  ></textarea>
+  <button
+    type="button"
+    class="send-btn"
+    aria-label={session.isProcessing && onQueueMessage ? 'Queue the message' : 'Send the message'}
+    onclick={() => sendMessage()}
+    disabled={sendDisabled}
+    title={attachments.blocked ?? (session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
+      + (onNewThread ? ' · New thread (Alt+Enter)' : '')}
+  >
+    {#if session.isProcessing && !openDuringTurn}
+      <span class="spinner"></span>
+    {:else}
+      &#10148;
+    {/if}
+  </button>
+</div>
+
+<style>
+  .slash-popover {
+    margin: 0 0.5rem;
+    max-height: 14rem;
+    overflow-y: auto;
+    background: var(--surface-base, #181818);
+    border: 1px solid var(--border, #3a3a3a);
+    border-radius: 6px;
+    padding: 0.2rem;
+  }
+  .slash-item {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: 0.5rem;
+    align-items: baseline;
+    width: 100%;
+    font: inherit;
+    font-size: 0.78rem;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: var(--text-primary, #ddd);
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .slash-item[data-highlighted='true'] { background: var(--surface-selected, #2a3f5f); }
+  .slash-name { font-weight: 600; }
+  .slash-hint { opacity: 0.7; font-style: italic; }
+  .slash-desc {
+    opacity: 0.6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ctrl-c-hint {
+    padding: 2px 12px;
+    font-size: calc(11 * var(--px));
+    color: var(--text-muted);
+  }
+
+  .input-area {
+    display: flex;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-md);
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--border-color);
+    flex-shrink: 0;
+  }
+
+  .input-area textarea {
+    flex: 1;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    padding: var(--spacing-sm) var(--spacing-md);
+    resize: none;
+    min-height: 40px;
+    max-height: 200px;
+    line-height: 1.4;
+  }
+
+  .input-area textarea:focus {
+    outline: none;
+    border-color: var(--provider-accent);
+  }
+
+  /* The keyboard's focus is drawn, not only tinted: a border colour alone is easy to miss. */
+  .input-area textarea:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--provider-accent));
+    outline-offset: 1px;
+  }
+
+  .input-area textarea:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .input-area textarea::placeholder {
+    color: var(--fg-muted);
+  }
+
+  .attach-btn {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    align-self: flex-end;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--fg-secondary);
+    cursor: pointer;
+  }
+
+  .attach-btn:hover:not(:disabled) {
+    color: var(--fg-primary);
+    border-color: var(--provider-accent);
+  }
+
+  .attach-btn:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--provider-accent));
+    outline-offset: 1px;
+  }
+
+  .attach-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  /* Over the whole chat, and never in the way of the drag it announces. */
+  .send-btn {
+    width: 40px;
+    height: 40px;
+    background: var(--provider-fill);
+    border: none;
+    border-radius: 8px;
+    color: var(--provider-on-fill);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.2em;
+    transition: all 0.15s;
+    flex-shrink: 0;
+    align-self: flex-end;
+  }
+
+  .send-btn:hover:not(:disabled) {
+    background: var(--provider-fill-hover);
+  }
+
+  .send-btn .spinner {
+    border-color: color-mix(in srgb, var(--provider-on-fill) 30%, transparent);
+    border-top-color: var(--provider-on-fill);
+  }
+
+  .send-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+</style>

@@ -697,7 +697,7 @@ internal sealed partial class BacklogService : IDisposable
             HashSet<string> cleaning;
             lock (_cleanups) cleaning = [.. _cleaning];
             var rested = items.Where(i => !cleaning.Contains(i.Id)).ToList();
-            var candidate = BacklogOrder.Next(rested.Where(i => i.MayPassLimit || noPlace.GetValueOrDefault(i.Agent) is null), HeldNow, _lastStart, now);
+            var candidate = BacklogOrder.Next(rested.Where(i => noPlace.GetValueOrDefault(i.Agent) is null || i.MayPassLimit && NoAccountFor(i.Agent) is null), HeldNow, _lastStart, now);
             // At the limit it is said also when nothing waits: an item added next reads why it does.
             var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;
             if (candidate is null && noPlace.GetValueOrDefault(heldBack?.Agent ?? ThreadRequest.Agent) is { } text && (heldBack is not null || taken >= MaxRunning))

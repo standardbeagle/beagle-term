@@ -44,6 +44,9 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         _credentials = new CredentialPromptService(sender);
     }
 
+    /// <summary>What this backend is to a session server, said with every connect: the daemon knows a returning window's session by it.</summary>
+    internal WindowDeclaration Window { get; set; } = WindowDeclaration.Local;
+
     /// <summary>Starts a mosh-server on a host. A test names its own.</summary>
     internal Func<MoshTransportConfig, string?, IProgress<ConnectionProgress>?, CancellationToken, Task<MoshStart>> StartMosh { get; set; } = MoshStarter.StartAsync;
 
@@ -242,7 +245,7 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         var bridge = await AcquireBridgeAsync();
         if (bridge is null) return;
 
-        var rpcParams = new Dictionary<string, object?>();
+        var rpcParams = Window.Params();
         // When routing through a remote bridge (workspace/WSL), the bridge itself
         // is the remote connection. Ask the remote session server for a local session.
         if (_transportResolver.IsRemoteDaemon(transportConfig))

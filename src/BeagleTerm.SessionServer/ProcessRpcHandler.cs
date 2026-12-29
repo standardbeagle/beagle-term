@@ -552,13 +552,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
             start => StartForThreadAsync(client, asked,
-                (ask, begun) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, cancellationToken, begun),
+                (ask, begun, account) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, cancellationToken, begun, account),
                 cancellationToken), cancellationToken);
     }
 
     private async Task StartProcessAsync(ServerClient client, JsonRpcRequest request, JsonRpcRequest autoContinueAsk,
         string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken,
-        Action<ManagedProcess>? begun = null)
+        Action<ManagedProcess>? begun = null, string? account = null)
     {
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
         // default, as a missing value does; only an oversized geometry is refused.
@@ -742,6 +742,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
         if (admission.NoResume) (extraEnv ??= new Dictionary<string, string>())["TMAN_NO_RESUME"] = "1";
+        if (account is not null) (extraEnv ??= new Dictionary<string, string>())[ClaudeConversationAccount.Variable] = account;
         var processId = SessionManagerInstance.NewProcessId();
         if (start is not null)
         {
