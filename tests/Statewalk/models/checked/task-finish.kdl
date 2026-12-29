@@ -1,39 +1,91 @@
-// Finish on a task whose agent is still working in its worktree. The card shows the state of the last read, which for a
-// new task is "clean", and the agent has been writing since. Finish stopped the agent on that word, and only then did the
-// host refuse, because the worktree had unsaved changes: the task stayed and its agent was gone.
+// Finish on a task whose agent may still be working in its worktree. The host does all of it in one request
+// (GitWorktreeOps.RemoveAsync): it reads the worktree, ends the agent only when nothing unsaved stands against the removal,
+// waits until the agent is gone, reads again, deletes the folder, and only then lets git forget the worktree.
 //
-// Finish reads the worktree's state itself, and stops the agent only when that says the removal will go ahead
-// (tasks.svelte.ts `finish`). The model takes the read and the stop as one step: what the agent writes in the moment
-// between them is refused too, with the agent stopped. Only the host could close that gap, by stopping the agent itself.
+// Three faults made that order. The window stopped the agent on what its card showed, and the host then refused: the task
+// stayed and its agent was gone. An agent that is told to end still runs for some seconds, and on Windows nobody can delete
+// the folder it runs in. And `git worktree remove` forgets a worktree also when it could not delete the folder, after which
+// no further Finish could remove it, because only a folder that git lists may be removed.
 //
-// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven
-// against the store by tasks.test.ts ("finish and the worker").
+// The first read and the stop are one step here. What the agent writes after that (`ChangedLate`) is found by the second
+// read: nothing is deleted and the card says what would be lost, but the agent has ended.
+//
+// Not covered: a loss the user has agreed to, which the host compares with what each read finds, and an agent that ended
+// by itself before Finish was pressed.
+// Check and TLC only: the driver's daemon has no git repository. GitWorktreeRpcTests drives the cases against real git and,
+// on Windows, a program that holds the folder; tasks.test.ts drives what the window asks.
 model "task-finish"
 
 actor "user" role="user"
+actor "host" role="host"
 
 machine "Tree" {
     state "Clean" initial=#true terminal=#true observe="nothing unsaved in the worktree"
-    state "Changed" terminal=#true observe="changes that are nowhere else"
+    state "Changed" terminal=#true observe="changes that are nowhere else, made before anybody told the agent to end"
+    state "ChangedLate" terminal=#true observe="changes that are nowhere else, made while the agent was ending"
     instance "t"
 
     action "agentWrites" environment=#true description="the agent changes a file; the card still shows the last read" {
         move from="Clean" to="Changed"
-        roles "user"
+        roles "host"
         requires "a is Working" bound=#true
+    }
+    action "agentWritesWhileEnding" environment=#true description="the agent changes a file after it was told to end" {
+        move from="Clean" to="ChangedLate"
+        roles "host"
+        requires "a is Ending" bound=#true
     }
 }
 
 machine "Agent" {
     state "Working" initial=#true terminal=#true observe="its terminal runs in the worktree"
-    state "Stopped" terminal=#true observe="its terminal was ended"
+    state "Ending" terminal=#true observe="told to end, and still running in the worktree"
+    state "Stopped" terminal=#true observe="its terminal has ended"
     instance "a"
 
-    action "stop" description="Finish ends the agent, so that the folder can go" {
-        move from="Working" to="Stopped"
-        roles "user"
+    action "stop" description="the host ends the agent, so that the folder can go" {
+        move from="Working" to="Ending"
+        roles "host"
         requires "f is Pressed" bound=#true
         requires "t is Clean" bound=#true
+    }
+    action "exit" environment=#true description="the agent is gone and lets go of the folder" {
+        move from="Ending" to="Stopped"
+        roles "host"
+    }
+}
+
+machine "Folder" {
+    state "Whole" initial=#true terminal=#true observe="the worktree's folder with its files"
+    state "Half" terminal=#true observe="some files are gone; git's entry says that a removal has begun"
+    state "Gone" terminal=#true observe="no folder"
+    instance "d"
+
+    action "beginDelete" description="the host begins to delete the folder" {
+        move from="Whole" to="Half"
+        roles "host"
+        requires "f is Pressed" bound=#true
+        requires "a is Stopped" bound=#true
+        requires "t is Clean" bound=#true
+    }
+    action "endDelete" description="the last of the folder is deleted" {
+        move from="Half" to="Gone"
+        roles "host"
+        requires "f is Pressed" bound=#true
+    }
+}
+
+machine "Git" {
+    state "Listed" initial=#true terminal=#true observe="git worktree list names it, so it may be removed"
+    state "Forgotten" terminal=#true observe="git does not know it any more"
+    instance "g"
+
+    action "forget" description="git worktree remove, for a folder that is gone" {
+        move from="Listed" to="Forgotten"
+        roles "host"
+        requires "f is Pressed" bound=#true
+        requires "a is Stopped" bound=#true
+        requires "d is Gone" bound=#true
     }
 }
 
@@ -42,27 +94,61 @@ machine "Finish" {
     state "Pressed" observe="Finish is at work"
     state "Removed" terminal=#true observe="worktree, branch and task are gone"
     state "Refused" terminal=#true observe="the card says what would be lost, and the task stays"
+    state "InUse" terminal=#true observe="the card says that a program still uses the folder, and offers Finish"
     instance "f"
 
     action "press" description="the user presses Finish" {
         move from="Idle" to="Pressed"
         roles "user"
     }
-    action "remove" description="the host removes the worktree" {
-        move from="Pressed" to="Removed"
+    action "pressAgain" description="the user presses Finish again" {
+        move from="InUse" to="Pressed"
         roles "user"
-        requires "t is Clean" bound=#true
-        requires "a is Stopped" bound=#true
+    }
+    action "remove" description="the host answers that it is done" {
+        move from="Pressed" to="Removed"
+        roles "host"
+        requires "g is Forgotten" bound=#true
     }
     action "refuse" description="the host refuses: there is unsaved work" {
         move from="Pressed" to="Refused"
-        roles "user"
+        roles "host"
         requires "t is Changed" bound=#true
+    }
+    action "refuseLate" description="the host refuses: the agent wrote until it ended" {
+        move from="Pressed" to="Refused"
+        roles "host"
+        requires "t is ChangedLate" bound=#true
+        requires "a is Stopped" bound=#true
+    }
+    action "giveUpOnAgent" description="the agent takes longer to end than the host waits" {
+        move from="Pressed" to="InUse"
+        roles "host"
+        requires "a is Ending" bound=#true
+    }
+    action "giveUpOnFolder" description="another program holds a file or the folder" {
+        move from="Pressed" to="InUse"
+        roles "host"
+        requires "d is Half" bound=#true
     }
 }
 
-invariant "a-refused-finish-leaves-the-agent-working" "not (f is Refused and a is Stopped)"
+invariant "an-agent-with-unsaved-work-is-left-working" "not (t is Changed and not (a is Working))"
+invariant "no-unsaved-work-is-deleted" "not ((t is Changed or t is ChangedLate) and not (d is Whole))"
+invariant "git-lists-what-is-left" "not (g is Forgotten and not (d is Gone))"
 
-variant "unprotected" expect="a-refused-finish-leaves-the-agent-working" description="the agent is stopped on the card's last read" {
+variant "unprotected" expect="an-agent-with-unsaved-work-is-left-working" description="the agent is stopped on the card's last read" {
     remove "Agent.stop" "requires" from="t is Clean"
+}
+
+variant "one-read" expect="no-unsaved-work-is-deleted" description="the folder goes on the word of the read before the agent ended" {
+    remove "Folder.beginDelete" "requires" from="t is Clean"
+}
+
+variant "agent-not-gone" expect="no-unsaved-work-is-deleted" description="the folder goes while the agent is still ending" {
+    remove "Folder.beginDelete" "requires" from="a is Stopped"
+}
+
+variant "git-forgets-first" expect="git-lists-what-is-left" description="git worktree remove forgets the worktree although its folder could not be deleted" {
+    remove "Git.forget" "requires" from="d is Gone"
 }
