@@ -418,20 +418,23 @@
             aria-label="Desktop name"
           />
         {:else}
-          <!-- The name goes to a line of its own where both do not fit: neither cuts the other. -->
+          <!-- The name goes to a line of its own where both do not fit: neither cuts the other.
+               `?.` inside a block that already asked is on purpose: when a store calls `flushSync` during an update (a
+               docked program that closes), Svelte can redraw what is in a block before the block's own check, and a read
+               that throws takes the whole rail down. -->
           <span class="lead" title={narrow ? hover : undefined}>
             {#if names && twoNames}
-              <span class="p" data-testid="desktop-project"><RailName name={names[0]} more={inProject?.more} wrap /></span>
-              <span class="t tab-name beside"><RailName name={names[1]} wrap={ownWraps} /></span>
+              <span class="p" data-testid="desktop-project"><RailName name={names?.[0] ?? ''} more={inProject?.more} wrap /></span>
+              <span class="t tab-name beside"><RailName name={names?.[1] ?? ''} wrap={ownWraps} /></span>
             {:else if narrow}
               <span class="t tab-name"><RailName name={desktop.name} more={inProject?.more} wrap /></span>
             {:else}
               {#if beside && inProject}
-                <span class="p" title={inProject.title} data-testid="desktop-project">{inProject.text}</span>
+                <span class="p" title={inProject?.title} data-testid="desktop-project">{inProject?.text}</span>
               {/if}
               <span class="t tab-name" class:beside title={`${desktop.name} — Double-click to rename`}>{desktop.name}</span>
               {#if inProject && nameSaysIt && inProject.more > 0}
-                <span class="more" title={inProject.title}>+{inProject.more}</span>
+                <span class="more" title={inProject?.title}>+{inProject?.more}</span>
               {/if}
             {/if}
           </span>
