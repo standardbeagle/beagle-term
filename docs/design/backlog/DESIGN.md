@@ -117,7 +117,10 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does, and the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `max-running "3"` in the host's `backlog.kdl` (READY.md, "Items of an older build") sets the cap, and counts at once when it is changed (`docs/design/live-settings.md`; `bctl backlog limit 3`): fewer than run now ends none, and none starts until there is room. Without it `BEAGLE_BACKLOG_MAX_RUNNING` does. With neither, two may always run, and more
+   while the capacity provider can tell the machine's room and the item's own AI account lasts until it refills, never more than 16
+   (`BacklogService.Limit.cs`, open decision 2). Where nothing can tell the room it stays at two: without tman, with the
+   fleet gate off (no start is booked then), and on an agents queue without slots. Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
    "Start now" in a window lets that one ready item start although the cap is reached (`BacklogItem.MayPassLimit`; statewalk model
    `backlog-places`). It still needs the provider's room, its files free and no pause, and nothing else starts until the count is under the cap
    again. An agent's `bctl backlog start` only puts the item first.
@@ -703,7 +706,8 @@ A plan answers with `order`, a short text that names the queued items' places. A
    nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
    waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
-2. **Default running cap with no capacity provider:** 2 per host (`max-running` in `backlog.kdl`).
+2. **Default running cap with no capacity provider:** 2 per host (`max-running` in `backlog.kdl`). With one, its room and the AI accounts decide
+   (changed 2026-12-28: a fixed number held back work the machine had room for).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
    seam.
 4. **Who may pause, remove and reorder:** any client, agents included.

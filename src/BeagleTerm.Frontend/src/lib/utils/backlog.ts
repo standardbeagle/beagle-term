@@ -201,6 +201,8 @@ export interface BacklogHostState {
   choices?: BacklogChoices;
   paused: BacklogPaused;
   maxRunning: number;
+  /** Nobody set a number: `maxRunning` is only the most there may ever be, and the machine's room and the accounts decide. Absent: it is set, or an older daemon. */
+  limitOpen?: boolean;
   /** Why the host's settings file does not count. Absent: it does. */
   settingsProblem?: string;
   running: number;
@@ -487,6 +489,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   const agents = parseAgents(r.agents) ?? prior?.agents;
   const settingsProblem = r.settingsProblem === undefined ? prior?.settingsProblem : str(r.settingsProblem);
+  const limitOpen = typeof r.limitSet === 'boolean' ? !r.limitSet : prior?.limitOpen;
   const branches = parseBranchCounts(r.branches) ?? prior?.branches;
   const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
@@ -494,6 +497,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
       : (prior?.paused ?? { global: false, projects: [] }),
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
+    ...(limitOpen ? { limitOpen } : {}),
     ...(settingsProblem ? { settingsProblem } : {}),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),

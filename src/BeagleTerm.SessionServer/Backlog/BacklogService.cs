@@ -71,6 +71,7 @@ internal sealed partial class BacklogService : IDisposable
     internal const int MaxQueued = 1000;
     /// <summary>Ended items kept for the user to read or retry; past this the oldest ended one goes (logged).</summary>
     internal const int MaxEnded = 200;
+    /// <summary>The most without a set number where nothing can tell the machine's room (<see cref="MaxRunning"/>).</summary>
     internal const int DefaultMaxRunning = 2;
     /// <summary>How long an agent is done before its slot goes to the next item: a follow-up typed at once keeps it.</summary>
     internal static readonly TimeSpan IdleGrace = TimeSpan.FromMinutes(2);
@@ -110,7 +111,7 @@ internal sealed partial class BacklogService : IDisposable
         PlansFirst = plansFirst;
         _time = time ?? TimeProvider.System;
         _bornAt = Now;
-        MaxRunning = Math.Max(1, maxRunning ?? DefaultMaxRunning);
+        if (maxRunning is { } most) MaxRunning = most;
         RequeueInterrupted();
     }
 
@@ -226,16 +227,13 @@ internal sealed partial class BacklogService : IDisposable
         return living;
     }
 
-    /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says (<see cref="BacklogSettings"/>).</summary>
-    public int MaxRunning { get; set; }
-
     /// <summary>
     /// The host's settings were changed (<see cref="SettingsFile"/>). What runs goes on to its end, also when there are more of them than
     /// may be now, and a start under way ends as it began. With plans switched on what waits is planned first; off, it is in line.
     /// </summary>
     internal void Configure(BacklogSettings settings)
     {
-        lock (_gate) (PlansFirst, MaxRunning) = (settings.PlansFirst, settings.MaxRunning);
+        lock (_gate) (PlansFirst, _limitSet) = (settings.PlansFirst, settings.MaxRunning);
         if (Branches is { } ledger) ledger.Quiet = settings.LeftoverAfter;
         // While another daemon takes over, that one weighs what it finds in the file.
         if (!IsFrozen && !_unread) Settle();
@@ -408,6 +406,7 @@ internal sealed partial class BacklogService : IDisposable
             else
             {
                 Settle();
+                await LookAtAccountsAsync(ct).ConfigureAwait(false);
                 // Read again before every start: an agent that went back to work meanwhile holds its slot again.
                 do RefreshSlots();
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
@@ -692,14 +691,18 @@ internal sealed partial class BacklogService : IDisposable
             var items = _store.List();
             var running = SlotsHeld(items);
             // A thread that waits asked before this start: the user is waiting for it.
-            var full = running + ThreadsWaiting(now) >= MaxRunning;
+            var taken = running + ThreadsWaiting(now);
+            var noPlace = BacklogAgents.All.ToDictionary(a => a, a => NoPlaceFor(a, taken, running, items));
             // Not one whose last worktree is still being removed: the new one would go where that one is.
             HashSet<string> cleaning;
             lock (_cleanups) cleaning = [.. _cleaning];
-            var candidate = BacklogOrder.Next(items.Where(i => !cleaning.Contains(i.Id) && (!full || i.MayPassLimit)), HeldNow, _lastStart, now);
-            if (full && candidate is null)
+            var rested = items.Where(i => !cleaning.Contains(i.Id)).ToList();
+            var candidate = BacklogOrder.Next(rested.Where(i => i.MayPassLimit || noPlace.GetValueOrDefault(i.Agent) is null), HeldNow, _lastStart, now);
+            // At the limit it is said also when nothing waits: an item added next reads why it does.
+            var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;
+            if (candidate is null && noPlace.GetValueOrDefault(heldBack?.Agent ?? ThreadRequest.Agent) is { } text && (heldBack is not null || taken >= MaxRunning))
             {
-                SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
+                SetBlocked(BacklogWaits.RunningCap, text);
                 return false;
             }
             if (candidate is null || start is null)
@@ -841,7 +844,7 @@ internal sealed partial class BacklogService : IDisposable
                     // Recorded already (Record), before it was made.
                     if (worktree is null && (apart || MustBeApart())) throw new BacklogFolderTakenException();
                 }
-                if (SlotLostWhileStarting(next.Id, mayPassLimit) is { } full)
+                if (SlotLostWhileStarting(next, mayPassLimit) is { } full)
                     result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
                 else
                 {
@@ -1977,19 +1980,19 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// The cap's text when the slot <paramref name="id"/> is starting into has gone: booking room, taking the source's lease
+    /// The cap's text when the slot <paramref name="item"/> is starting into has gone: booking room, taking the source's lease
     /// and making a worktree take a while, and a finished agent the user prompted meanwhile holds its slot again.
     /// </summary>
     /// <param name="mayPassLimit">The user started it over the limit: who went on is still seen, as its files may be taken.</param>
-    private string? SlotLostWhileStarting(string id, bool mayPassLimit)
+    private string? SlotLostWhileStarting(BacklogItem item, bool mayPassLimit)
     {
         RefreshSlots();
         if (mayPassLimit) return null;
         lock (_gate)
         {
             var items = _store.List();
-            var others = items.Count(i => i.Id != id && HoldsSlot(i)) + _threads.Count;
-            return others >= MaxRunning ? RunningCapText(others, items) : null;
+            var others = items.Count(i => i.Id != item.Id && HoldsSlot(i)) + _threads.Count;
+            return NoPlaceFor(item.Agent, others, others, items);
         }
     }
 

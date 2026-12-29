@@ -10,8 +10,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// connect after a crash has none of it. A changed file counts at once (<see cref="SettingsFile{T}"/>).
 /// </summary>
 /// <param name="PlansFirst">Whether an item needs a plan before it starts.</param>
-/// <param name="MaxRunning">The most agents at once, items and chat threads together.</param>
-internal sealed record BacklogSettings(bool PlansFirst, int MaxRunning)
+/// <param name="MaxRunning">The most agents at once, items and chat threads together. Null: room and accounts decide (<see cref="BacklogService.MaxRunning"/>).</param>
+internal sealed record BacklogSettings(bool PlansFirst, int? MaxRunning)
 {
     /// <summary>How long nobody has touched a branch before its work counts as left behind (<c>leftover-after "24"</c>, in hours).</summary>
     public TimeSpan LeftoverAfter { get; init; } = Branches.BranchRule.DefaultQuiet;
@@ -25,13 +25,13 @@ internal sealed record BacklogSettings(bool PlansFirst, int MaxRunning)
 
     /// <summary>
     /// What the file says; for what it leaves out the variable, then the default. A file that can't be understood at the start counts as
-    /// plans on: an item that waits is put right by mending the file, an agent that began is not.
+    /// plans on, and as the fewest agents: an item that waits is put right by mending the file, an agent that began is not.
     /// </summary>
     internal static SettingsFile<BacklogSettings> In(string directory, Func<string, string?> variable, Action<string> log)
     {
-        var max = int.TryParse(variable(MaxRunningVariable), out var n) && n > 0 ? Math.Min(n, MostRunning) : BacklogService.DefaultMaxRunning;
+        int? max = int.TryParse(variable(MaxRunningVariable), out var n) && n > 0 ? Math.Min(n, MostRunning) : null;
         var without = new BacklogSettings(variable(PlansVariable) == "on", max);
-        return new(Path.Combine(directory, FileName), () => without, Set, log, s => s with { PlansFirst = true });
+        return new(Path.Combine(directory, FileName), () => without, Set, log, s => s with { PlansFirst = true, MaxRunning = s.MaxRunning ?? BacklogService.DefaultMaxRunning });
     }
 
     private static BacklogSettings Set(BacklogSettings settings, string name, string? value) => name switch

@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 ///
 /// <list type="bullet">
 /// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?}</c> (<c>held</c>: entered, and held back) → <c>{item}</c>.</item>
-/// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
+/// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
@@ -229,6 +229,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         {
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            limitSet = Service.IsLimitSet,
             settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running = Service.RunningCount,
             threads = Service.ThreadCount,
@@ -482,6 +483,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             items = list.Select(Wire).ToArray(),
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
+            limitSet = Service.IsLimitSet,
             settingsProblem = Service.SettingsFile?.Problem ?? "", // "" too: a client takes what is left out as unchanged
             running,
             threads = Service.ThreadCount,

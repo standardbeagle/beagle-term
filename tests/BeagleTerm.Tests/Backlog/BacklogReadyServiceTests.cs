@@ -40,7 +40,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("removed");
     }
 
-    private BacklogService NewService(BacklogStore? store = null, bool plansFirst = true, int maxRunning = 5) => new(store ?? new BacklogStore(null), _time, maxRunning, plansFirst)
+    private BacklogService NewService(BacklogStore? store = null, bool plansFirst = true, int? maxRunning = 5) => new(store ?? new BacklogStore(null), _time, maxRunning, plansFirst)
     {
         NudgeOnChange = false,
         InstanceId = "daemon-1",
@@ -137,6 +137,67 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.OnExited("p-" + busy, 0);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([busy, wanted], _started);
+    }
+
+    private BacklogService WithoutALimit(IBacklogCapacity? room, Func<string, bool>? isShort = null)
+    {
+        var s = NewService(maxRunning: null);
+        s.Capacity = room;
+        if (isShort is not null) s.IsAgentShort = (agent, _) => Task.FromResult(isShort(agent));
+        return s;
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_the_machine_decides_up_to_a_ceiling()
+    {
+        var room = new NoRoomAtFirst { HasRoom = true };
+        var s = WithoutALimit(room);
+        Assert.Equal((false, BacklogService.SafetyCeiling), (s.IsLimitSet, s.MaxRunning));
+        for (var n = 0; n < BacklogService.SafetyCeiling + 2; n++) Give(s, Add(s), Plan($"src/f{n}"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.SafetyCeiling, _started.Count);
+
+        // A number set while they run counts at once, and ends none.
+        s.Configure(new BacklogSettings(true, 3));
+        Assert.Equal((true, 3, BacklogService.SafetyCeiling), (s.IsLimitSet, s.MaxRunning, s.RunningCount));
+        s.OnExited("p-" + _started[0], 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.SafetyCeiling, _started.Count);
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_two_run_where_nothing_tells_the_machines_room()
+    {
+        var s = WithoutALimit(null);
+        for (var n = 0; n < 4; n++) Give(s, Add(s), Plan($"src/f{n}"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task Without_a_set_limit_an_agent_whose_account_runs_out_gets_two_places_and_the_users_word_one_more()
+    {
+        var isShort = true;
+        var s = WithoutALimit(new NoRoomAtFirst { HasRoom = true }, agent => isShort && agent == BacklogAgents.Claude);
+        var ids = Enumerable.Range(0, 5).Select(n =>
+        {
+            var id = Add(s);
+            Give(s, id, Plan($"src/f{n}"));
+            return id;
+        }).ToList();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+        Assert.Contains("claude would run out", s.CapacityNow().Text);
+
+        var wanted = ids.Except(_started).Last();
+        s.StartNext(wanted, 1, byUser: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((3, wanted), (_started.Count, _started[^1]));
+
+        isShort = false;
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(5, _started.Count);
     }
 
     private sealed class NoRoomAtFirst : IBacklogCapacity
