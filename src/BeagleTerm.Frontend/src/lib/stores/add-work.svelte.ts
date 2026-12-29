@@ -29,12 +29,14 @@ interface Draft {
   model: string | null;
   effort: string | null;
   priority: BacklogPriority;
+  /** Have it planned next, and tell the user when that ended. */
+  planNow: boolean;
   /** The priority was chosen in this form: another project no longer changes it. */
   byHand: boolean;
 }
 
 const emptyDraft = (): Draft => ({
-  prompt: '', title: '', place: { hostKey: 'local', project: '' }, agent: null, model: null, effort: null, priority: 'normal', byHand: false
+  prompt: '', title: '', place: { hostKey: 'local', project: '' }, agent: null, model: null, effort: null, priority: 'normal', planNow: false, byHand: false
 });
 
 /** What the uploads are for, which only `backlog:add` takes, and the way to `hostKey` whenever one is sent. Away, it is never another host. */
@@ -77,6 +79,9 @@ function createAddWork() {
   const canBeAnywhere = $derived(!!backlogStore.host('local')?.takesUnassigned);
   const host = $derived(backlogStore.host(keeperOf(draft.place.hostKey)));
   const canPick = $derived(!!host?.takesUnassigned);
+  /** The host plans work and says when it did. Without a host: one that could take it does. */
+  const canPlanNow = $derived((draft.place.hostKey === ANY_HOST ? backlogStore.hosts : backlogStore.hosts.filter((h) => h.hostKey === draft.place.hostKey))
+    .some((h) => h.plans?.writer && h.plans.tellsWhenPlanned));
   /** On a host that must be told one, the agent last chosen there. */
   const agent = $derived(draft.agent ?? (canPick ? null : lastChosen(backlogStore.hosts, draft.place).agent));
 
@@ -91,6 +96,7 @@ function createAddWork() {
   /** The draft as its host gets it. */
   const request = (): BacklogAddRequest => ({
     ...place(), prompt: draft.prompt, ...start, agent, priority: draft.priority, title: draft.title.trim() || undefined,
+    ...(draft.planNow && canPlanNow ? { planNow: true, notifyOnPlan: true } : {}),
     files: files.items.length ? files.uploads().map((uploadId) => ({ uploadId })) : undefined
   });
   function place(): Pick<BacklogAddRequest, 'hostKey' | 'project' | 'unassignedHost' | 'projectName'> {
@@ -122,6 +128,11 @@ function createAddWork() {
     get title() { return draft.title; },
     set title(v: string) { draft.title = v; },
 
+    /** Whether "Plan immediately and notify" can be chosen, and is. */
+    get canPlanNow() { return canPlanNow; },
+    get planNow() { return draft.planNow; },
+    set planNow(v: boolean) { draft.planNow = v; },
+
     /** What goes with the work. A list that stays the same one while the page is open. */
     get files() { return files; },
     /** The chosen host can keep files with an item. */
@@ -133,7 +144,7 @@ function createAddWork() {
       isOpen = true;
       const isNew = !draft.prompt.trim() && !files.items.length;
       // Nothing was typed or attached the last time: an agent or a priority chosen then was for work that never came.
-      if (isNew) Object.assign(draft, { agent: null, model: null, effort: null, byHand: false });
+      if (isNew) Object.assign(draft, { agent: null, model: null, effort: null, planNow: false, byHand: false });
       if (isNew || at.project) put(canBeAnywhere ? { ...at, hostKey: ANY_HOST } : at);
     },
     /** What it said was seen. A refusal that comes after this shows when it is opened again. */
