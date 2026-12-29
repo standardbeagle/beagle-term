@@ -825,6 +825,47 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_project_with_another_key_takes_its_items_sources_runs_and_pause_along()
+    {
+        var service = NewService(Db);
+        var waits = Add(service, "old");
+        var there = Add(service, "new");
+        var source = service.AddSource(_ => new BacklogSourceConfig { Id = "s", Kind = "worktrack", Project = "old", ProjectName = "OLD", CreatedAt = _time.GetUtcNow().UtcDateTime })!;
+        service.Store.AddRun(new BacklogRun(waits.Id, "old", "claude", _time.GetUtcNow().UtcDateTime.AddHours(-1), _time.GetUtcNow().UtcDateTime));
+        service.SetPaused("old", true);
+        List<string> changed = [];
+        service.Changed = i => changed.Add(i.Id);
+
+        service.MoveProject("old", "new", "New");
+        service.MoveProject("old", "new", "New");
+
+        Assert.Equal([waits.Id], changed);
+        foreach (var store in new[] { service.Store, new BacklogStore(Db) })
+        {
+            Assert.All(store.List(), i => Assert.Equal("new", i.Project));
+            Assert.Equal(("New", there.ProjectName), (store.Get(waits.Id)!.ProjectName, store.Get(there.Id)!.ProjectName));
+            Assert.Equal(("new", "New"), (store.Source(source.Id)!.Project, store.Source(source.Id)!.ProjectName));
+            Assert.Equal("new", Assert.Single(store.Runs()).Project);
+            // It waited because its project was paused: moving starts nothing.
+            Assert.Equal(["new"], store.Pause.Projects);
+        }
+    }
+
+    [Fact]
+    public void The_pause_of_an_old_key_nothing_waits_under_does_not_stop_the_project_in_use()
+    {
+        var service = NewService();
+        Add(service, "new");
+        service.SetPaused("old", true);
+        service.MoveProject("old", "new", "New");
+        Assert.Empty(service.Pause.Projects);
+
+        service.SetPaused("older", true);
+        service.MoveProject("older", "unused", "Unused");
+        Assert.Equal(["unused"], service.Pause.Projects);
+    }
+
+    [Fact]
     public async Task The_queue_and_the_pause_switches_survive_a_restart_and_what_a_restart_cut_off_is_settled()
     {
         var first = NewService(Db, maxRunning: 1, instance: "daemon-1");

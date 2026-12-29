@@ -35,6 +35,30 @@ public sealed class WorkSightingsTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatWasSeen_GoesAlong_WhenItsProjectGetsAnotherKey()
+    {
+        var sightings = new WorkSightings(Db, _time);
+        var start = Now;
+        sightings.Record(Agent("%1"), "old", "topic");
+        _time.Advance(TimeSpan.FromMinutes(5));
+        sightings.Record(Agent("%1"), "new", "topic");
+        sightings.Record(Agent("%2"), "old", "other");
+        sightings.Merges("old", new Dictionary<string, long> { ["topic"] = 7, ["other"] = 3 });
+        sightings.Merges("new", new Dictionary<string, long> { ["topic"] = 5 });
+
+        sightings.MoveProject("old", "new");
+        await sightings.Saved.WaitAsync(TestTimeouts.Hang);
+
+        foreach (var s in new[] { sightings, new WorkSightings(Db, _time) })
+        {
+            Assert.Empty(s.Of("old"));
+            Assert.Equal([("%1", start, Now), ("%2", Now, Now)], s.Of("new").Select(x => (x.ProcessId, x.FirstSeen, x.LastSeen)));
+            Assert.Empty(s.Merges("old", new Dictionary<string, long>()));
+            Assert.Equal([("other", 3L), ("topic", 7L)], s.Merges("new", new Dictionary<string, long>()).OrderBy(m => m.Key).Select(m => (m.Key, m.Value)));
+        }
+    }
+
+    [Fact]
     public void AShellAndADetachedHead_AreNoSighting()
     {
         var sightings = new WorkSightings(null, _time);

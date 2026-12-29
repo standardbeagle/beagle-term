@@ -375,6 +375,46 @@ internal sealed class GoalStore
 
     // ---- steps, each inside a transaction ------------------------------------------------------------------------
 
+    /// <summary>
+    /// A project has another key now: what is under its goals, what agents suggested, what the user corrected and the history go along.
+    /// A choice the user already made under the new key stands. Under the old key each link stays as one that is taken off, as a change
+    /// like any other: a host that has not moved yet would else bring it back.
+    /// </summary>
+    public void MoveProject(string from, string to)
+    {
+        if (_path is null || !Reading(db => Holds(db, from))) return;
+        Writing(db =>
+        {
+            foreach (var old in Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", from)).Where(l => l.GoalId is not null))
+            {
+                var there = FindLink(db, to, old.Piece);
+                if (there?.GoalId is null)
+                {
+                    if (there is null) RoomForLink(db);
+                    Put(db, Later(old with { Project = to }, there));
+                }
+                KeepVersion(db, old);
+                Put(db, Later(old with { GoalId = null }, null));
+            }
+            Exec(db, "UPDATE link_versions SET project = $to, json = json_set(json, '$.project', $to) WHERE project = $from", ("$from", from), ("$to", to));
+            Exec(db, "UPDATE suggestions SET project = $to, json = json_set(json, '$.Suggestion.project', $to) WHERE project = $from", ("$from", from), ("$to", to));
+            Exec(db, "INSERT OR IGNORE INTO corrections(project, part, piece, json) SELECT $to, part, piece, json_set(json, '$.project', $to) FROM corrections WHERE project = $from",
+                ("$from", from), ("$to", to));
+            Exec(db, "DELETE FROM corrections WHERE project = $from", ("$from", from));
+            return true;
+        });
+
+        // Of the copies there are of it, the one that holds on every host.
+        GoalLink Later(GoalLink link, GoalLink? than) => link with
+        {
+            Revision = Math.Max(link.Revision, than?.Revision ?? 0) + 1,
+            ChangedAt = GoalRules.IsAhead(link.ChangedAt, Now) ? Now : Math.Max(Now, Math.Max(link.ChangedAt, than?.ChangedAt ?? 0)),
+            Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(link.Version, link.Past),
+        };
+        static bool Holds(SqliteConnection db, string project) => Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", project)).Exists(l => l.GoalId is not null)
+            || new[] { "link_versions", "suggestions", "corrections" }.Any(t => Rows<object>(db, $"SELECT json FROM {t} WHERE project = $p LIMIT 1", ("$p", project)).Count > 0);
+    }
+
     private static Refusal Full(string text) => new(GoalRefusals.Full, text);
 
     private Goal Add(SqliteConnection db, string title, string? dueOn)

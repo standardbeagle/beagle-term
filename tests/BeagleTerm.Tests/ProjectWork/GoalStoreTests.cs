@@ -322,6 +322,41 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void AProjectWithAnotherKey_TakesItsGoalsAlong_AndHostsThatMoveItEachForThemselvesAgree()
+    {
+        var (here, there, goal) = Apart();
+        var other = here.Create("Other", null).Goals[0];
+        here.Link(goal.Id, "p", "branch:x");
+        here.Link(goal.Id, "p", "branch:y");
+        // Chosen under the new key already: that stands.
+        here.Link(other.Id, "q", "branch:y");
+        var suggestion = Suggest(here, "branch:z", title: "New goal");
+        here.Correct("p", "task:t", "branch:x", true, null);
+        Meet(here, there);
+        Assert.Contains("p", here.LinkedProjects()!);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        here.MoveProject("p", "q");
+        var moved = here.Records(null).Links;
+        here.MoveProject("p", "q");
+        Assert.Equal(moved, here.Records(null).Links);
+        // The other host moves it later, after it heard of this one or before.
+        there.MoveProject("p", "q");
+        Meet(here, there);
+
+        foreach (var store in new[] { here, there })
+        {
+            Assert.Equal(["q"], store.LinkedProjects());
+            Assert.Equal([("branch:x", goal.Id), ("branch:y", other.Id)],
+                store.Read().Links.Where(l => l.GoalId is not null).Select(l => (l.Piece, l.GoalId!)));
+        }
+        var held = here.Read();
+        Assert.Equal((suggestion.Id, "q"), (Assert.Single(held.Suggestions).Suggestion.Id, held.Suggestions[0].Suggestion.Project));
+        Assert.Equal(("q", "task:t"), (Assert.Single(held.Corrections).Project, held.Corrections[0].Part));
+        Assert.Contains(here.History("q", "branch:x").Links, l => l.GoalId == goal.Id && l.Project == "q");
+    }
+
+    [Fact]
     public void OfTwoChangesOfOneVersion_TheLaterHolds_AndTheOtherIsInOneHistoryOnce()
     {
         var (here, there, goal) = Apart();

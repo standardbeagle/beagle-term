@@ -1766,6 +1766,41 @@ internal sealed partial class BacklogService : IDisposable
         return Outcome.Done;
     }
 
+    /// <summary>
+    /// A project has another key now: its items, the running ones too, its sources and its measured runs go along. A pause goes
+    /// along with items that wait, so that none starts by moving, and to a project that has none of its own; otherwise it ends, so
+    /// that an old one does not stop a project in use. Throws when the file does not take it: nothing is changed then.
+    /// </summary>
+    public void MoveProject(string from, string to, string toName)
+    {
+        List<BacklogItem> items;
+        List<BacklogSourceConfig> sources;
+        BacklogPause? pause = null;
+        lock (_gate)
+        {
+            var all = _store.List();
+            items = [.. all.Where(i => i.Project == from).Select(i => i with { Project = to, ProjectName = toName })];
+            sources = [.. _store.Sources().Where(s => s.Project == from).Select(s => s with { Project = to, ProjectName = toName })];
+            if (_store.Pause is var was && was.Projects.Contains(from))
+            {
+                var set = new HashSet<string>(was.Projects, StringComparer.Ordinal);
+                set.Remove(from);
+                if (items.Exists(i => i.IsWaiting) || all.All(i => i.Project != to)) set.Add(to);
+                pause = was with { Projects = set };
+            }
+            // Before the items: should those not be saved, the next try finds both.
+            if (!_store.MoveRuns(from, to)) throw new IOException("the backlog's measured runs could not be saved");
+            if (items.Count + sources.Count > 0 || pause is not null)
+                if (!_store.Commit(put: items, sources: sources, pause: pause)) throw new IOException("the backlog could not be saved");
+            if (_lastStart.Remove(from, out var last) && (!_lastStart.TryGetValue(to, out var other) || other < last)) _lastStart[to] = last;
+        }
+        if (items.Count + sources.Count == 0 && pause is null) return;
+        ServerLog.Log($"backlog: {items.Count} items and {sources.Count} sources of {from} moved to {to}");
+        foreach (var item in items) Changed?.Invoke(item);
+        StateChanged?.Invoke();
+        Nudge();
+    }
+
     // ---- reads ------------------------------------------------------------------------------------------------
 
     public IReadOnlyList<BacklogItem> List() => _store.List();
