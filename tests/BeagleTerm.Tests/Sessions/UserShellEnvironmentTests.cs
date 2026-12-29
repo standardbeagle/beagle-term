@@ -167,6 +167,23 @@ public sealed class UserShellEnvironmentTests
         Assert.Empty(UserShellEnvironment.ApplyTo(snapshot, n => env.GetValueOrDefault(n), (n, v) => env[n] = v));
     }
 
+    /// <summary>A daemon that replaces itself hands its PATH on, and rc files prepend to it without looking.</summary>
+    [Fact]
+    public void The_path_does_not_grow_with_every_replacement_of_the_daemon()
+    {
+        var sep = System.IO.Path.PathSeparator;
+        var path = $"/usr/bin{sep}/bin";
+        for (var update = 1; update <= 5; update++)
+        {
+            var shell = $"/home/u/shims{sep}/run/user/1000/fnm_multishells/{update}/bin{sep}/home/u/fnm{sep}{path}";
+            path = UserShellEnvironment.MergePath(shell, path);
+        }
+
+        Assert.Equal(
+            $"/home/u/shims{sep}/run/user/1000/fnm_multishells/5/bin{sep}/home/u/fnm{sep}/usr/bin{sep}/bin", path);
+        Assert.Equal(path, UserShellEnvironment.MergePath($"/home/u/shims{sep}{path}", path));
+    }
+
     [Fact]
     public void ParseReport_ReadsPastRcNoise_NulSeparated()
     {
