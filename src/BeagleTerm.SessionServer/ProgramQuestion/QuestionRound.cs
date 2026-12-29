@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer.Posts;
 
 namespace BeagleTerm.SessionServer.ProgramQuestion;
 
@@ -327,6 +328,56 @@ internal static partial class QuestionRound
     }
 
     // ---- the window's answer -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The user's answer to a round as the window sends it (<c>answers</c>: <c>{questionId: {choices, text}}</c>), checked whole
+    /// (<see cref="CheckAnswer"/>), whoever asked the round. Null: it is not one, and <paramref name="error"/> says why.
+    /// </summary>
+    /// <param name="files">What the user attached: lines of the text of the question each is on, since a round knows choices and text only.</param>
+    internal static IReadOnlyDictionary<string, QuestionAnswer>? ReadAnswer(IReadOnlyList<RoundQuestion> round, JsonElement? answers,
+        IReadOnlyList<AnswerFile> files, out string? error)
+    {
+        error = null;
+        if (answers is not { ValueKind: JsonValueKind.Object } raw) { error = "answers is {questionId: {choices, text}}"; return null; }
+        var given = new Dictionary<string, QuestionAnswer>(StringComparer.Ordinal);
+        foreach (var q in raw.EnumerateObject())
+        {
+            if (q.Value.ValueKind != JsonValueKind.Object) { error = "Each answer is {choices, text}"; return null; }
+            var choices = new List<string>();
+            if (q.Value.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
+            {
+                if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > MaxOptions) { error = "choices is a list of option ids"; return null; }
+                foreach (var el in c.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.String) { error = "choices is a list of option ids"; return null; }
+                    choices.Add(el.GetString()!);
+                }
+            }
+            string? text = null;
+            if (q.Value.TryGetProperty("text", out var t) && t.ValueKind != JsonValueKind.Null)
+            {
+                if (t.ValueKind != JsonValueKind.String) { error = "text is a string"; return null; }
+                text = t.GetString();
+            }
+            given[q.Name] = new QuestionAnswer(choices, text);
+        }
+        foreach (var on in files.GroupBy(f => f.Question ?? round.FirstOrDefault()?.Id ?? ""))
+        {
+            var before = given.GetValueOrDefault(on.Key) ?? new QuestionAnswer([], null);
+            var lines = AnswerFiles.Lines([.. on.Select(f => f with { Question = null })]);
+            given[on.Key] = before with { Text = string.IsNullOrWhiteSpace(before.Text) ? lines : $"{before.Text.TrimEnd()}\n\n{lines}" };
+        }
+        if (files.Count > 0 && given.Values.Any(g => g.Text?.Length > MaxAnswerTextChars))
+        {
+            error = $"Your words and the paths of the files are at most {MaxAnswerTextChars} characters together. Shorten the words or take a file off";
+            return null;
+        }
+        return CheckAnswer(round, given, out error);
+    }
+
+    /// <summary>A checked answer as its post keeps it (<see cref="PostAnswer.Values"/>) and as who asked hears it.</summary>
+    internal static JsonElement AnswerWire(IReadOnlyDictionary<string, QuestionAnswer> answer) => JsonSerializer.SerializeToElement(
+        answer.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text }));
 
     /// <summary>
     /// Checks the user's answer to a round: <c>{questionId: {choices, text}}</c>. Every required question answered,

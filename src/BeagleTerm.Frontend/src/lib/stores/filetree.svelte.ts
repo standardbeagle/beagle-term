@@ -1,4 +1,5 @@
 import { flushSync } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { on, send } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { silenceDeadline } from './rpc';
@@ -138,20 +139,22 @@ function dirAliases(dir: string): string[] {
  * accurate without the frontend guessing entry metadata.
  */
 function createFileTreeStore() {
+  // Every map is changed by its key, never replaced by a changed copy: a row's cleanup reads the map as it was before the
+  // change that removes the row, and a copy of that put the old listing of its parent back.
   // Cached listings: keyOf(smId, path) -> entries (immediate children of that dir).
-  let entriesByKey = $state<Map<string, FileTreeEntry[]>>(new Map());
+  const entriesByKey = new SvelteMap<string, FileTreeEntry[]>();
   // Whether a cached listing was truncated by the server entry cap.
-  let truncatedByKey = $state<Map<string, boolean>>(new Map());
+  const truncatedByKey = new SvelteMap<string, boolean>();
   // Refcount of live watchers per directory. Multiple FileTree instances can watch the same
   // (session, path) key — e.g. two desktops on the same connection with the same cwd — so the
   // server watch and the cached listing must only be torn down when the LAST watcher unwatches;
   // otherwise one tree's teardown blanks a sibling tree that is still displaying the directory.
-  let watchedByKey = $state<Map<string, number>>(new Map());
+  const watchedByKey = new SvelteMap<string, number>();
   // Last listing error per directory (access denied, bridge dropped, server exception). Non-null
   // means the query failed — distinct from a genuinely empty directory (entry cached as []). The
   // store never fabricates an empty listing for a failure: on error nothing is written to the
   // entries cache, only here.
-  let errorsByKey = $state<Map<string, string>>(new Map());
+  const errorsByKey = new SvelteMap<string, string>();
 
   // Pending request promises, matched by correlationId (correlation-ids rule — no null===null).
   // Each carries its sessionManagerId so a disconnect can settle exactly that session's in-flight
@@ -210,22 +213,16 @@ function createFileTreeStore() {
         flushSync(() => {
           if (wanted && smId && path) {
             const k = keyOf(smId, path);
-            const nextErrors = new Map(errorsByKey);
             if (error) {
               // A failed query must NOT be cached as a valid (empty) directory — record the error
               // and leave any previously-cached entries untouched so the UI can show "query failed"
               // rather than silently replacing a real listing with a fabricated empty one.
-              nextErrors.set(k, error);
-              errorsByKey = nextErrors;
+              errorsByKey.set(k, error);
             } else {
-              const nextEntries = new Map(entriesByKey);
-              nextEntries.set(k, entries);
-              entriesByKey = nextEntries;
-              const nextTrunc = new Map(truncatedByKey);
-              nextTrunc.set(k, payload.truncated ?? false);
-              truncatedByKey = nextTrunc;
+              entriesByKey.set(k, entries);
+              truncatedByKey.set(k, payload.truncated ?? false);
               // Success clears any prior error for this directory.
-              if (nextErrors.delete(k)) errorsByKey = nextErrors;
+              errorsByKey.delete(k);
             }
           }
         });
@@ -396,9 +393,7 @@ function createFileTreeStore() {
    * walking away (collapse, unmount), which prunes the key instead.
    */
   function recordListError(sessionManagerId: string, path: string, error: string): void {
-    const next = new Map(errorsByKey);
-    next.set(keyOf(sessionManagerId, path), error);
-    errorsByKey = next;
+    errorsByKey.set(keyOf(sessionManagerId, path), error);
     // Called from on() / timer callbacks, outside Svelte's event loop. Mutate first, then a bare
     // flushSync(): under vitest flushSync(fn) is a no-op (flush-sync rule).
     flushSync();
@@ -422,14 +417,18 @@ function createFileTreeStore() {
   function watch(sessionManagerId: string, path: string): void {
     const key = keyOf(sessionManagerId, path);
     const count = watchedByKey.get(key) ?? 0;
-    flushSync(() => {
-      const next = new Map(watchedByKey);
-      next.set(key, count + 1);
-      watchedByKey = next;
-    });
+    watchedByKey.set(key, count + 1);
+    flushSync();
     if (count === 0) {
       send('filetree:watch', { correlationId: crypto.randomUUID(), sessionManagerId, path });
     }
+  }
+
+  /** Drops what is cached of a directory. */
+  function pruneCaches(key: string): void {
+    entriesByKey.delete(key);
+    truncatedByKey.delete(key);
+    errorsByKey.delete(key);
   }
 
   /**
@@ -441,6 +440,9 @@ function createFileTreeStore() {
    *    must re-list. Dropping the cache turns the re-expand into a cache miss, forcing a fresh list.
    * A pending coalesced re-list for the dir is cancelled too — no point re-listing a dir we just
    * stopped watching and displaying.
+   *
+   * It never forces an update (`flushSync`), nor does abandon: rows call both from their cleanup, and an update forced
+   * there draws the rest of the page inside the teardown. A row built there throws, and took the whole window down.
    */
   function unwatch(sessionManagerId: string, path: string): void {
     const key = keyOf(sessionManagerId, path);
@@ -449,39 +451,13 @@ function createFileTreeStore() {
     if (count > 1) {
       // Other watchers remain: just drop this one's reference. The server watch, cached listing,
       // and any in-flight list stay live for the surviving instances.
-      flushSync(() => {
-        const next = new Map(watchedByKey);
-        next.set(key, count - 1);
-        watchedByKey = next;
-      });
+      watchedByKey.set(key, count - 1);
       return;
     }
-    // Before the flush below, not after it: the flush may mount the next tree on this same folder (the console gave way
-    // to a terminal in it), whose listing is then in flight, and cancelling after it left that tree blank for good.
     pendingRelists.delete(key);
     cancelPending(sessionManagerId, path);
-    flushSync(() => {
-      {
-        const nextWatched = new Map(watchedByKey);
-        nextWatched.delete(key);
-        watchedByKey = nextWatched;
-      }
-      if (entriesByKey.has(key)) {
-        const nextEntries = new Map(entriesByKey);
-        nextEntries.delete(key);
-        entriesByKey = nextEntries;
-      }
-      if (truncatedByKey.has(key)) {
-        const nextTrunc = new Map(truncatedByKey);
-        nextTrunc.delete(key);
-        truncatedByKey = nextTrunc;
-      }
-      if (errorsByKey.has(key)) {
-        const nextErrors = new Map(errorsByKey);
-        nextErrors.delete(key);
-        errorsByKey = nextErrors;
-      }
-    });
+    watchedByKey.delete(key);
+    pruneCaches(key);
     send('filetree:unwatch', { correlationId: crypto.randomUUID(), sessionManagerId, path });
   }
 
@@ -496,26 +472,9 @@ function createFileTreeStore() {
   function abandon(sessionManagerId: string, path: string): void {
     const key = keyOf(sessionManagerId, path);
     if ((watchedByKey.get(key) ?? 0) > 0) return;
-    // Before the flush, as in unwatch.
     pendingRelists.delete(key);
     cancelPending(sessionManagerId, path);
-    flushSync(() => {
-      if (entriesByKey.has(key)) {
-        const nextEntries = new Map(entriesByKey);
-        nextEntries.delete(key);
-        entriesByKey = nextEntries;
-      }
-      if (truncatedByKey.has(key)) {
-        const nextTrunc = new Map(truncatedByKey);
-        nextTrunc.delete(key);
-        truncatedByKey = nextTrunc;
-      }
-      if (errorsByKey.has(key)) {
-        const nextErrors = new Map(errorsByKey);
-        nextErrors.delete(key);
-        errorsByKey = nextErrors;
-      }
-    });
+    pruneCaches(key);
   }
 
   /** Cached immediate children of a directory, or undefined if not yet listed. */
@@ -553,10 +512,10 @@ function createFileTreeStore() {
     pendingStats.clear();
     pendingRelists.clear();
     relistScheduled = false;
-    entriesByKey = new Map();
-    truncatedByKey = new Map();
-    watchedByKey = new Map();
-    errorsByKey = new Map();
+    entriesByKey.clear();
+    truncatedByKey.clear();
+    watchedByKey.clear();
+    errorsByKey.clear();
   }
 
   return {
