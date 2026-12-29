@@ -357,11 +357,11 @@ internal sealed partial class BacklogService : IDisposable
     internal BacklogFiles? Files { get; init; }
 
     /// <summary>This daemon took an item out (outside the lock): its files go with it, and whoever listens is told.</summary>
-    /// <param name="goesOn">Its agent runs on without it.</param>
-    private void Gone(string id, bool goesOn = false)
+    /// <param name="hadAgent">One was started for it, or may have been: that may run on without it, or be resumed later, and was told where the files are.</param>
+    private void Gone(string id, bool hadAgent = false)
     {
         // Not while the file may still have the item: it would come back without them.
-        if (_store.SaveError is null) Files?.Drop(id, inUse: goesOn);
+        if (_store.SaveError is null) Files?.Drop(id, inUse: hadAgent);
         Removed?.Invoke(id);
     }
 
@@ -1381,7 +1381,7 @@ internal sealed partial class BacklogService : IDisposable
         foreach (var id in drop)
         {
             ServerLog.Log($"backlog: ended item {id} dropped, over the {MaxEnded} kept");
-            Gone(id);
+            Gone(id, hadAgent: true);
         }
     }
 
@@ -1461,7 +1461,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, HasAnswers, NoHost }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, HasAnswers, HasFiles, NoHost }
 
     /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
     /// <param name="move">
@@ -1500,7 +1500,7 @@ internal sealed partial class BacklogService : IDisposable
             if (OwesItsSource(item)) LeaseLeaves?.Invoke(item, "it was removed from the backlog");
         }
         foreach (var i in freed) Changed?.Invoke(i);
-        Gone(id, goesOn: item.State == BacklogStates.Running);
+        Gone(id, hadAgent: !item.IsWaiting || item.MayBeRunning);
         Nudge();
         return Outcome.Done;
     }
@@ -1658,7 +1658,7 @@ internal sealed partial class BacklogService : IDisposable
             if (gone.Count > 0 && !_store.Commit(put: freed = NoLongerWaitingFor(leaving), remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
         }
         foreach (var i in freed) Changed?.Invoke(i);
-        foreach (var id in gone) Gone(id);
+        foreach (var id in gone) Gone(id, hadAgent: true);
         if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");
         return (Outcome.Done, gone.Count);
     }

@@ -119,7 +119,12 @@ internal sealed partial class PasteRpcHandler : IAnswerFileSource
             {
                 DeleteRecord(Path.Combine(saved.Directory, TakenName));
                 // An item of the backlog has moved its file to a place of its own (BacklogFiles).
-                if (!File.Exists(saved.File.Path)) TryDelete(saved.Directory);
+                // Only an empty folder: an agent that was given the file may have put others beside it.
+                if (!File.Exists(saved.File.Path))
+                {
+                    try { Directory.Delete(saved.Directory); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* cleared by age */ }
+                }
             }
             else RenameRecord(saved.Directory, TakenName, RecordName);
         }

@@ -748,6 +748,17 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AnItemThatCanOnlyRunHere_HasNoFilesCopied()
+    {
+        var id = await AddWithFilesAsync();
+        var store = _here.Backlog.Service.Store;
+        store.Put(store.Get(id)! with { Cwd = "/w/app" });
+        Assert.Equal("only-here", (await RehostAsync(id)).Payload.GetProperty("code").GetString());
+        Assert.DoesNotContain("paste.fileBegin", _there.Asked);
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+    }
+
+    [Fact]
     public async Task ARefusedMove_LeavesNoUploads()
     {
         var id = await AddWithFilesAsync();

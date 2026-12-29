@@ -20,7 +20,7 @@ internal sealed class BacklogFiles(string root, TimeProvider? time = null)
     /// <summary>What an upload for a new item is for.</summary>
     internal const string UploadKey = "backlog:add";
 
-    /// <summary>How long a folder without an item stays: the agent of one that was removed while it ran may still read in it.</summary>
+    /// <summary>How long a folder without an item stays: the agent of one that was removed may still run, or be resumed, and read in it.</summary>
     internal static readonly TimeSpan OrphanKept = PasteRpcHandler.FileRetention;
 
     private readonly string _root = Path.GetFullPath(root);
@@ -70,7 +70,7 @@ internal sealed class BacklogFiles(string root, TimeProvider? time = null)
     }
 
     /// <summary>The item is gone, and its files with it.</summary>
-    /// <param name="inUse">Its agent goes on without it: they stay for <see cref="OrphanKept"/> from now.</param>
+    /// <param name="inUse">An agent was told of them: they stay for <see cref="OrphanKept"/> from now.</param>
     public void Drop(string itemId, bool inUse)
     {
         if (FolderOf(itemId) is not { } folder || !Directory.Exists(folder)) return;

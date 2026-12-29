@@ -95,7 +95,7 @@ public sealed class BacklogRpcTests : IDisposable
         var id = added.GetProperty("id").GetString()!;
         Assert.Equal("shot.png", added.GetProperty("title").GetString()); // files alone are a task
         Assert.Equal("shot.png", added.GetProperty("files")[0].GetProperty("name").GetString());
-        var file = Assert.Single((await CallAsync(peer, "backlog.files", new { id })).GetProperty("result").GetProperty("files").EnumerateArray());
+        var file = Assert.Single((await CallAsync(peer, "backlog.files", new { id })).GetProperty("result").GetProperty("item").GetProperty("files").EnumerateArray());
         var path = file.GetProperty("path").GetString()!;
         Assert.Equal([1, 2, 3], File.ReadAllBytes(path));
         Assert.StartsWith(Path.Combine(_root, "backlog-files", id), path);
@@ -105,6 +105,33 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Null(Reason(await CallAsync(peer, "backlog.remove", new { id })));
         Assert.False(File.Exists(path));
         Assert.NotNull(Reason(await CallAsync(peer, "backlog.files", new { id })));
+    }
+
+    [Fact]
+    public async Task A_window_that_knows_of_no_files_can_not_move_an_item_that_has_some()
+    {
+        var (peer, paste) = (NewPeer(window: true), TakeFiles());
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", files = new[] { new { uploadId = Uploaded(paste, "a.txt") } } }))
+            .GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Equal("has-files", Reason(await CallAsync(peer, "backlog.hold", new { id, held = true, move = "m1" })));
+        Assert.Null(_handler.Service.Store.Get(id)!.Move);
+        Assert.Null(Reason(await CallAsync(peer, "backlog.hold", new { id, held = true, move = "m1", files = true })));
+    }
+
+    /// <summary>After a start nobody heard back from, the agent may be there and was told of the files.</summary>
+    [Theory]
+    [InlineData(BacklogStates.Failed, true)]
+    [InlineData(BacklogStates.Finished, false)]
+    public async Task Files_an_agent_was_told_of_outlive_their_item(string state, bool mayBeRunning)
+    {
+        var (peer, paste) = (NewPeer(window: true), TakeFiles());
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", files = new[] { new { uploadId = Uploaded(paste, "a.txt") } } }))
+            .GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        var store = _handler.Service.Store;
+        store.Put(store.Get(id)! with { State = state, MayBeRunning = mayBeRunning });
+        var path = store.Get(id)!.Files![0].Path;
+        Assert.Equal(BacklogService.Outcome.Done, _handler.Service.Remove(id));
+        Assert.True(File.Exists(path));
     }
 
     [Fact]

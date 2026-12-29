@@ -39,11 +39,18 @@ internal sealed class PlanPictures : IDisposable
             foreach (var p in pictures)
             {
                 var to = Path.Combine(copies.Folder, p.Name);
-                // The size was looked at when it was attached: a file that grew since is cut off here, not copied without end.
                 await using var from = new FileStream(RegularFileOpen.Open(p.Path, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.None), FileAccess.Read, 1);
                 if (from.Length > MaxBytes) throw new IOException("a picture has grown");
                 await using var into = new FileStream(to, FileMode.CreateNew, FileAccess.Write);
-                await from.CopyToAsync(into, ct).ConfigureAwait(false);
+                // As long as it was when it was opened: one that still grows is not followed.
+                var buffer = new byte[81920];
+                for (var left = from.Length; left > 0;)
+                {
+                    var read = await from.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, left)), ct).ConfigureAwait(false);
+                    if (read == 0) break;
+                    await into.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    left -= read;
+                }
                 paths.Add(to);
             }
             return new PlanPictures(copies.Folder, paths);

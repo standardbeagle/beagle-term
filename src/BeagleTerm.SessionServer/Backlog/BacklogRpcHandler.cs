@@ -774,6 +774,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
             BacklogService.Outcome.NoHost => RefuseAsync(client, request, "No host was chosen for it, and it is planned where it will run. Choose a host first", "no-host", ct),
             BacklogService.Outcome.HasAnswers => RefuseAsync(client, request, "It carries an answer of yours that its next agent is told here, so it can't go to another host", "has-answers", ct),
+            BacklogService.Outcome.HasFiles => RefuseAsync(client, request, "It has attached files, and this window is too old to bring them along. Update it", "has-files", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started, so it can't be changed or moved. End its terminal to stop it, or add another item", "not-queued", ct),

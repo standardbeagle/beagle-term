@@ -228,14 +228,15 @@ They are uploaded at once to the host that gets the item, or to this computer wh
 the second. Closing the form keeps the files; a reload of the page loses them, so the phone holds its updates back while there are some.
 
 The session server moves the files to `backlog-files/<item id>/` beside `backlog.db` before it adds the item, and makes them uploads again
-when the item is refused. There they stay for as long as the item is listed. An item that is removed while its agent runs leaves them
-for 30 days. The item says `files: [{name, path, bytes, type}]`.
+when the item is refused. There they stay for as long as the item is listed. If an agent was started for it, they stay 30 days longer:
+that agent may still run, or be resumed. The item says `files: [{name, path, bytes, type}]`.
 
 - **The agent** gets the list of section 2 after its task.
 - **The planner** gets text files as text, before the files that the task names, and up to 8 pictures (png, jpg, gif, webp; 10 MB each) to
   look at. They are copies in a folder of their own, removed when the plan is written. Other files are named to it as left out.
 - **Another host**: before the item is held back, the window reads its files from the one host in slices and uploads them to the other
-  (`backlog.files`, `file.serve`, `paste.file*`). When one does not arrive, nothing has changed.
+  (`backlog.files`, `file.serve`, `paste.file*`). When one does not arrive, nothing has changed. An older window does not know of the files, so the session
+  server lets it move no item that has some (`has-files`).
 - **An older session server** does not say `takesFiles` (`backlog.list`, `backlog.fit`). The form attaches nothing for that host, and an
   item with files is not moved to it.
 - **A phone** needs **Transfer files** as well as **Start agents**.

@@ -5,7 +5,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// Files attached to an item (<see cref="BacklogFiles"/>). A client sends ids of finished uploads, never paths. <c>backlog.files {id}</c> →
-/// <c>{project, agent, files: [{name, path, bytes, type}]}</c>: what a move to another host has to bring there before it holds the item back.
+/// <c>{item}</c> with its <c>files: [{name, path, bytes, type}]</c>: what a move to another host has to bring there before it holds the item
+/// back. Refused as the move would be when the item can't go.
 /// </summary>
 internal sealed partial class BacklogRpcHandler
 {
@@ -20,12 +21,9 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleFiles(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        if (Service.Store.Get(id) is not { } item)
-        {
-            await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotFound, ct);
-            return;
-        }
-        await client.ReplyAsync(request, new { project = item.Project, agent = item.Agent, files = (item.Files ?? []).Select(FileWire).ToArray() }, ct);
+        if (Service.WhyNotMove(id) is { } why) await RefuseOutcomeAsync(client, request, why, ct);
+        else if (Service.Store.Get(id) is { } item) await client.ReplyAsync(request, new { item = Wire(item) }, ct);
+        else await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotFound, ct);
     }
 
     /// <summary>Files on their way into an item. Disposed without <see cref="Keep"/> they are uploads again.</summary>

@@ -122,11 +122,12 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static async Task<(string Error, string? Code)?> BringFilesAsync(ISessionBridge here, ISessionBridge there, string id, BacklogFileMove files)
     {
         var said = await AskAsync(here, "backlog.files", new { id }, CancellationToken.None).ConfigureAwait(false);
-        // A session server from before files has none. That the item is gone is for the move to say.
+        // A session server from before files has none. Why the item can't go is for the move to say: it is refused the same.
         if (said.Refused) return null;
-        if (said.Result is not { } item || !item.TryGetProperty("files", out var attached) || attached.ValueKind != JsonValueKind.Array)
+        if (said.Result is not { } answer || Prop(answer, "item") is not { ValueKind: JsonValueKind.Object } item)
             return ("Nothing was changed. Its host did not answer.", "no-word");
-        if (attached.GetArrayLength() == 0) return null;
+        if (Prop(item, "files") is not { ValueKind: JsonValueKind.Array } attached || attached.GetArrayLength() == 0) return null;
+        if (OnlyHere(item) is { } stays) return ($"Nothing was changed. {stays}.", "only-here");
         // Before anything is sent; asked again once it is held back.
         var fit = await AskAsync(there, "backlog.fit", new { project = Prop(item, "project"), agent = Prop(item, "agent") }, CancellationToken.None).ConfigureAwait(false);
         if (fit is { Refused: false, Done: false }) return ("Nothing was changed. The other host did not answer.", "no-word");
@@ -151,7 +152,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     {
         // Its name on the item: what another window or a second move does to it meanwhile ends this one's say.
         var move = Guid.NewGuid().ToString("N");
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned }, ct).ConfigureAwait(false);
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned, files = true }, ct).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");
