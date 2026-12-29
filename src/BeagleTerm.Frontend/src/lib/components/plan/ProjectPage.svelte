@@ -48,6 +48,7 @@
   import ProjectTile from './ProjectTile.svelte';
   import TimeAxis from './TimeAxis.svelte';
   import TimeLegend from './TimeLegend.svelte';
+  import UntakenAnswers from './UntakenAnswers.svelte';
   import WorkDetail from './WorkDetail.svelte';
   import WorkLists from './WorkLists.svelte';
   import WorkSources from './WorkSources.svelte';
@@ -394,6 +395,7 @@
       </section>
     {/if}
 
+    <UntakenAnswers windowKey={key} {now} {manyHosts} />
     <LeftoverBranches {queues} {now} {manyHosts} />
     <MoveTop {move} />
     <section class="backlog" tabindex="-1" aria-labelledby="project-backlog" data-testid="project-backlog" data-plan-section="project-backlog">
