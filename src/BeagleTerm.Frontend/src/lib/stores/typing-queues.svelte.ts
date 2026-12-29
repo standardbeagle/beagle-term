@@ -14,7 +14,7 @@ import { processStore } from '$lib/stores/process.svelte';
 import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
 import { readAttention } from '$lib/utils/ask-attention';
 import {
-  createTypingQueue, type LeftOver, type Shows, type TypedAnswer, type TypedNumber, type TypedShown, type TypingQueue, type TypingQueueView, type TypingStand
+  createTypingQueue, type LeftOver, type TypedAnswer, type TypedNumber, type TypedShown, type TypingAhead, type TypingQueue, type TypingQueueView, type TypingStand
 } from '$lib/terminal/typing-queue';
 
 const TICK_MS = 100;
@@ -67,18 +67,21 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** The link to the terminal is away, as far as this page knows. */
     away: boolean;
     said: string;
+    /** The same for {@link TypingQueue.ahead}. */
+    drawn: string;
   }
   const entries = new Map<string, Entry>();
   /** Terminals another window has, that this one has not attached to since. It hears no news of them, so what it knows may be old. */
   const held = new Set<string>();
   const views = new SvelteMap<string, TypingQueueView & { program: string }>();
+  const aheads = new SvelteMap<string, TypingAhead>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
   function entryOf(processId: string): Entry {
     let entry = entries.get(processId);
     if (!entry) {
       const made: Entry = {
-        processId, block: null, sends: new Map(), asking: false, askAgain: false, askedAt: -Infinity, away: false, said: '',
+        processId, block: null, sends: new Map(), asking: false, askAgain: false, askedAt: -Infinity, away: false, said: '', drawn: 'null',
         queue: createTypingQueue({
           now: deps.now,
           send(data, typed) {
@@ -101,6 +104,13 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
   /** Tells the page what there is to see. At normal speed there is nothing, and nothing on the page changes. */
   function publish(entry: Entry): void {
     if (held.has(entry.processId)) entry.queue.unheld();
+    const ahead = entry.queue.ahead();
+    const drawn = JSON.stringify(ahead);
+    if (drawn !== entry.drawn) {
+      entry.drawn = drawn;
+      if (ahead) aheads.set(entry.processId, ahead);
+      else aheads.delete(entry.processId);
+    }
     const view = entry.queue.view();
     if ((view.visible || view.state !== 'idle') && !timer) timer = setInterval(tick, TICK_MS);
     if (!view.visible) {
@@ -115,6 +125,12 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     views.set(entry.processId, { ...view, program: entry.block?.program ?? views.get(entry.processId)?.program ?? 'the program' });
   }
 
+  /** Nobody shows it and nothing of it is on its way. */
+  function forget(entry: Entry): void {
+    entries.delete(entry.processId);
+    aheads.delete(entry.processId);
+  }
+
   function tick(): void {
     let busy = false;
     for (const entry of [...entries.values()]) {
@@ -124,7 +140,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       if (deps.connected() && ((entry.away && view.state !== 'idle') || unshown) && deps.now() - entry.askedAt >= ASK_MS) void ask(entry);
       publish(entry);
       if (view.visible || view.state !== 'idle') busy = true;
-      else if (!entry.block) entries.delete(entry.processId);
+      else if (!entry.block) forget(entry);
     }
     if (busy || !timer) return;
     clearInterval(timer);
@@ -178,6 +194,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     if (left) deps.kept(entry.processId, left);
     entries.delete(entry.processId);
     views.delete(entry.processId);
+    aheads.delete(entry.processId);
   }
 
   const on = (processId: string, act: (entry: Entry) => void) => {
@@ -191,8 +208,8 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** What there is to say about this terminal; undefined at normal speed. */
     viewOf: (processId: string | null | undefined) => (processId ? views.get(processId) : undefined),
 
-    /** What a letter typed now would show ({@link TypingQueue.nextShows}). Not reactive: asked when something is typed or drawn. */
-    nextShows: (processId: string): Shows => entries.get(processId)?.queue.nextShows() ?? 'unknown',
+    /** Letters to draw before their program shows them ({@link TypingQueue.ahead}); undefined: none, and what is drawn goes. */
+    aheadOf: (processId: string): TypingAhead | undefined => aheads.get(processId),
 
     /** A block shows this terminal. Returns the unbind; what waits stays. */
     bind(processId: string, block: TypingBlock): () => void {
@@ -202,7 +219,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       return () => {
         if (entry.block !== block) return;
         entry.block = null;
-        if (!timer && entries.get(processId) === entry && !entry.queue.view().visible && entry.queue.view().state === 'idle') entries.delete(processId);
+        if (!timer && entries.get(processId) === entry && !entry.queue.view().visible && entry.queue.view().state === 'idle') forget(entry);
       };
     },
 
@@ -316,6 +333,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       entries.clear();
       held.clear();
       views.clear();
+      aheads.clear();
       if (timer) clearInterval(timer);
       timer = null;
     }

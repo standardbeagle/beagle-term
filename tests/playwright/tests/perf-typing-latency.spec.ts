@@ -7,8 +7,8 @@
  *
  *   BEAGLE_E2E_PERF=1 tman e2e1 tests/perf-typing-latency.spec.ts
  *
- * The numbers are the window's own (input-latency.ts): the last 128 keys, each until its letter was drawn, ahead of the echo or by it.
- * They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
+ * Each letter counts from its key until it is in its place on the screen, drawn ahead of the echo or by it. `product` is the window's own
+ * measure of the same (input-latency.ts). They end up in test-results/perf/typing-latency.jsonl. BEAGLE_PERF_LINKS="5:0,300:1" chooses links (round trip in ms : loss in %).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +37,49 @@ async function typedIn(page: Page): Promise<Locator> {
   for (let i = 0; i < await all.count(); i++)
     if ((await readXtermContentIn(all.nth(i).locator('..'))).includes(MARK)) return all.nth(i);
   throw new Error('no terminal on the screen says it is the one typed in');
+}
+
+/**
+ * From a key to its letter on the screen, by looking at the screen before each frame: the terminal's own row, and over it what is drawn
+ * ahead. A letter counts only in its place, behind all those typed before it. Blanks are not looked for.
+ */
+async function watchLetters(page: Page): Promise<void> {
+  await (await typedIn(page)).evaluate((el) => {
+    const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; buffer: { active: { baseY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
+    const letters = { took: [] as number[], lost: 0, next };
+    let [typed, line] = ['', 0];
+    let waiting: { typed: string; at: number }[] = [];
+    function next() {
+      letters.lost += waiting.length;
+      [typed, waiting] = ['', []];
+      line++;
+    }
+    el.addEventListener('keydown', (e) => {
+      if (e.key.length !== 1 || e.ctrlKey) return;
+      typed += e.key;
+      if (e.key !== ' ') waiting.push({ typed, at: performance.now() });
+    }, true);
+    function look() {
+      requestAnimationFrame(look);
+      if (!waiting.length) return;
+      const buffer = terminal.buffer.active;
+      let row = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false) ?? '';
+      const ahead = el.closest('.pty-container')?.parentElement?.querySelector('[data-testid="typing-at-cursor"] .line');
+      if (ahead) {
+        const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
+        const col = Math.round((ahead.getBoundingClientRect().left - screen.left) / (screen.width / terminal.cols));
+        row = row.slice(0, col) + [...ahead.querySelectorAll('i')].map((i) => i.textContent).join('');
+      }
+      const now = performance.now();
+      waiting = waiting.filter((w) => {
+        if (!row.includes(w.typed)) return true;
+        if (line > 0) letters.took.push(now - w.at);
+        return false;
+      });
+    }
+    look();
+    (window as unknown as { __letters: typeof letters }).__letters = letters;
+  });
 }
 
 /**
@@ -93,16 +136,23 @@ test.describe('typing on a slow link', () => {
         await terminal.click({ position: { x: 20, y: 6 } });
         await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();
 
-        // Words, a line of them deleted now and then. The first keys, before the echo's time is known, leave the 128 that count.
+        await watchLetters(page);
+        // Words, a line of them deleted at its end. The first line, before the link is known, does not count.
         for (let line = 0; line < 4; line++) {
-          await page.keyboard.type('the quick brown fox jumps over the lazy dog and', { delay: KEY_EVERY_MS });
+          const text = `the quick brown fox jumps over the lazy dog ${line}`;
+          await page.keyboard.type(text, { delay: KEY_EVERY_MS });
+          const shows = async () => (await readXtermContentIn((await typedIn(page)).locator('..'))).includes(text);
+          await expect.poll(shows, { timeout: 30_000, message: 'the program shows the whole line, letter for letter' }).toBe(true);
           await page.keyboard.press('Control+u');
-          await page.waitForTimeout(KEY_EVERY_MS);
+          await expect.poll(shows, { timeout: 30_000 }).toBe(false);
+          await page.evaluate(() => (window as unknown as { __letters: { next(): void } }).__letters.next());
         }
-        // What was typed went where it was meant to: the last line is there, or its removal is.
-        expect(await readXtermContentIn((await typedIn(page)).locator('..'))).toContain(MARK);
-        const typing = await measured(page);
-        expect(typing?.count).toBeGreaterThan(60);
+        const seen = await page.evaluate(() => (window as unknown as { __letters: { took: number[]; lost: number } }).__letters);
+        expect(seen.lost, 'letters that were never seen').toBe(0);
+        const took = seen.took.sort((a, b) => a - b);
+        expect(took.length).toBeGreaterThan(90);
+        const of = (share: number) => Math.round(took[Math.ceil(took.length * share) - 1]);
+        const typing = { letters: took.length, p50: of(0.5), p95: of(0.95), max: of(1), product: await measured(page) };
         const line = JSON.stringify({ label: process.env.BEAGLE_PERF_LABEL ?? '', roundTrip, lossPercent: percent, ...typing });
         console.log(`[typing-latency] ${line}`);
         fs.mkdirSync(path.dirname(REPORT), { recursive: true });

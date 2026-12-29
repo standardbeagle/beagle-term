@@ -116,11 +116,16 @@ the next step.
 
 ### 3. Letters before the echo
 
-`EchoPrediction` draws a letter at the cursor as it is typed. It was made for Mosh terminals and now works in every terminal whose echo is
-measured to take longer than 40 ms, whatever the connection. The session server decides whether typing is shown
-(`process.typed`, `shows`), and the window's typing queue says whether that word still holds for the next letter: after an Enter only a word
-said since then counts. With no word, a letter is drawn only after the program has shown one behind the same Enter. Nothing is drawn while
-typing is hidden, and a letter that comes out differently is taken away. The rule is the model `echo-prediction`.
+On a link whose answers usually take 40 ms or more, the window draws each letter at the cursor as it is typed. It is the typing queue
+(`typing-queue.ts`, `ahead`) that says which: it knows every key that is on its way, the session server tells it whether typing is shown and
+where the next letter goes (`process.typed`: `shows`, `at`), and it already drew letters that were late. After an Enter, a Tab or an arrow
+only a word said since then counts, so nothing typed behind it is drawn until then. Letters in front of such a key stay.
+
+Nothing is drawn where the session server cannot say that typing is shown: while a program hides it, in full-screen programs, in a second
+`ssh` or a `tmux` inside the terminal, and with an older session server. An agent's message box counts as shown once it has shown a letter.
+The rule is the model `echo-prediction`.
+
+Mosh hosts keep a rule of their own (`EchoPrediction`), since the session server cannot ask their programs.
 
 A letter drawn ahead counts as on the screen in the window's own measurement (`input-latency.ts`), which writes to the debug log when p95 is
 over 120 ms.

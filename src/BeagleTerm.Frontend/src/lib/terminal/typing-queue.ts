@@ -31,8 +31,11 @@
 export const SHOW_MS = 250;
 /** However slow the link is, the user is told by then. */
 export const MAX_SHOW_MS = 1_000;
-/** So many answers are looked at for what the link takes when nothing holds it up: the quickest of them. */
+/** So many answers are looked at for what the link takes. When nothing holds it up, that is the quickest of them. */
 const ANSWERS_KEPT = 8;
+/** On a link whose answers usually take this long, letters are drawn as they are typed; until they usually take less than {@link QUICK_MS}. */
+export const SLOW_MS = 40;
+export const QUICK_MS = 25;
 /** Shown at least this long after the last key was answered, so a link that comes and goes does not flicker. */
 export const LINGER_MS = 400;
 /** Not shown this long: what is typed next stays here, where it can still be taken back. */
@@ -80,6 +83,12 @@ const TOKENS = new RegExp(`${PASTE.source}|${LONG_KEY.source}|[\\s\\S]`, 'g');
 /** What a terminal says by itself: its focus, its mouse, answers to queries. */
 const SAID = /^(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$?[uy]|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 /* eslint-enable no-control-regex */
+
+/** Not one letter of one cell, nor a Backspace: nothing is drawn ahead from here on. */
+// eslint-disable-next-line no-control-regex
+const NOT_AHEAD = /[^\x08\x20-\x7f\u00a1-\u00ac\u00ae-\u02ff\u0370-\u0482\u048a-\u052f]/;
+/** More than this is no typing. */
+const MAX_AHEAD = 256;
 
 /** Nobody typed this: it is never counted, kept or sent again. */
 export const saidByTerminal = (data: string) => SAID.test(data);
@@ -141,6 +150,9 @@ export interface TypingQueueDeps {
   /** Nobody will tell this page what the program has shown (a phone): a key is done once the terminal has it. */
   untilTaken?: boolean;
 }
+
+/** Letters to draw before their program shows them. `all`: nothing else is on its way. */
+export interface TypingAhead { text: string; all: boolean; at: TypingPoint | null }
 
 /** What was kept for a program that is over. `withheld`: some of it may have been hidden input and is not in `text`. */
 export interface LeftOver { text: string; withheld: boolean }
@@ -226,6 +238,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let took: number[] = [];
   /** Twice what the link takes anyway: a far host is not late with every key. */
   const lateAfter = () => (took.length ? Math.min(MAX_SHOW_MS, Math.max(SHOW_MS, 2 * Math.min(...took))) : SHOW_MS);
+  /** The usual answer takes long enough to be seen. */
+  let slow = false;
   let lingerUntil = 0;
 
   function put(pieces: Piece[], guard: string | null): boolean {
@@ -330,7 +344,11 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     numbered = true;
     if (answer.run !== run) return;
     const it = sent.find((s) => s.seq === answer.through);
-    if (it && !it.again) took = [...took, deps.now() - it.sentAt].slice(-ANSWERS_KEPT);
+    if (it && !it.again) {
+      took = [...took, deps.now() - it.sentAt].slice(-ANSWERS_KEPT);
+      const usual = took.toSorted((a, b) => a - b)[took.length >> 1];
+      slow = usual >= (slow ? QUICK_MS : SLOW_MS);
+    }
     arrived(answer.through);
     stands(answer);
     if (!linkUp || goAgain()) pump();
@@ -634,10 +652,27 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (!may) for (const p of asItWas) p.asked = false;
   }
 
-  /** What a letter typed now would show, as far as that is known: `unknown` too while a key that acts has not been answered. */
-  const nextShows = (): Shows => (elsewhere || shows === 'hidden' ? 'hidden' : pending().some(starts) ? 'unknown' : shows);
-
   const pending = () => [...taken, ...sent].flatMap((s) => s.pieces).concat(waiting);
+
+  /** It may be drawn: typed where the session server had said that it shows, and not taken back since. */
+  const open = (p: Piece) => p.open && !p.secret && shows !== 'hidden';
+
+  /**
+   * What to draw before the program shows it, on a slow link ({@link SLOW_MS}): the letters up to the first key that does more than
+   * add or take back one. Empty: the program has shown them all. Null: nothing may be drawn, and what is drawn goes.
+   */
+  function ahead(): TypingAhead | null {
+    if (!slow || elsewhere || why || shows === 'hidden') return null;
+    const all = pending();
+    if (!all.length) return { text: '', all: true, at };
+    if (!at || !open(all[0])) return null;
+    const closed = all.findIndex((p) => !open(p));
+    const typed = textOf(closed < 0 ? all : all.slice(0, closed));
+    const end = typed.search(NOT_AHEAD);
+    const { text, erased } = fold(end < 0 ? typed : typed.slice(0, end), '');
+    // A Backspace into what the program shows: only the program can take that away.
+    return erased || text.length > MAX_AHEAD ? null : { text, all: closed < 0 && end < 0, at };
+  }
 
   function view(): TypingQueueView {
     const now = deps.now();
@@ -648,7 +683,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       late = false;
       lingerUntil = now + LINGER_MS;
     }
-    const open = (p: Piece) => p.open && !p.secret && shows !== 'hidden';
     const mayAsk = revealable();
     const asked = (p: Piece) => p.asked && mayAsk;
     const programLate = linkUp && taken.length > 0 && !(sent.length && now - sent[0].sentAt >= lateAfter());
@@ -673,7 +707,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, heldAgain, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, nextShows, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, heldAgain, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, ahead, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };

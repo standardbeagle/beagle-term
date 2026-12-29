@@ -7,14 +7,9 @@
  * A prompt that hides what is typed never does, so nothing typed into it is ever drawn. A letter that does not come, or
  * another in its place, ends the passage: what was drawn goes, and nothing more is drawn until the program echoes again.
  *
- * Where the session server says what typing shows ({@link Shows}, typing-queue.ts), its word goes before that: `shown` and `box`
- * open a passage with its first letter, `hidden` and `other` close it. With no word (an older one, Mosh) the rule above holds.
- *
  * Pure and for any connection. It knows the program's screen only through {@link EchoScreen}, never writes to it, and
  * logs nothing. The same idea as Mosh's, from the paper (Winstein and Balakrishnan, 2012).
  */
-
-import type { Shows } from './typing-queue';
 
 /** The program's own screen, without anything drawn over it. */
 export interface EchoScreen {
@@ -54,8 +49,7 @@ export class EchoPrediction {
   get echoMs(): number { return Math.round(this.echo); }
 
   /** Something was typed. Call it before it is sent. */
-  typed(data: string, screen: EchoScreen, now: number, shows: Shows = 'unknown'): void {
-    if (this.closed(shows)) return;
+  typed(data: string, screen: EchoScreen, now: number): void {
     const letters = [...data];
     if (!letters.length || letters.length > MAX_GUESSES || !letters.every((c) => LETTER.test(c))) {
       this.forget();
@@ -68,7 +62,6 @@ export class EchoPrediction {
     const last = this.guesses[this.guesses.length - 1];
     // It has written since, a prompt perhaps, so what it echoed before says nothing about this letter.
     if (!last && (this.rest?.line !== screen.scrolled + screen.row || this.rest.col !== screen.col)) this.proven = false;
-    if (shows === 'shown' || shows === 'box') this.proven = true;
     let line = last?.line ?? screen.scrolled + screen.row;
     let col = last ? last.col + 1 : screen.col;
     for (const ch of letters) {
@@ -77,13 +70,6 @@ export class EchoPrediction {
       this.guesses.push({ ch, line, col, at: now, before: screen.letterAt(line - screen.scrolled, col) });
       col++;
     }
-  }
-
-  /** The session server says that typing is not shown, or shown as something else: what is drawn goes. */
-  closed(shows: Shows): boolean {
-    if (shows !== 'hidden' && shows !== 'other') return false;
-    this.forget();
-    return true;
   }
 
   /** The program has drawn. */

@@ -4,38 +4,74 @@
    * never written into it, so the program's own drawing simply takes their place. Nothing is drawn where the place is not certain
    * (terminal/typing-spot.ts); the note in the header says it all, also to a screen reader.
    *
-   * With `ahead` (an echo that takes long) letters are drawn at once instead, where terminal/echo-prediction.ts expects them.
+   * On a slow link they are drawn as they are typed (TypingQueue.ahead). On a Mosh host `ahead` does that instead, where
+   * terminal/echo-prediction.ts expects them.
    */
+  import { untrack } from 'svelte';
   import type { Terminal } from '@xterm/xterm';
   import type { EchoLetters } from '$lib/terminal/echo-prediction';
   import { lettersToDraw, linesOf, rowOf, type SpotLine } from '$lib/terminal/typing-spot';
   import { typingQueues } from '$lib/stores/typing-queues.svelte';
 
-  interface Props { processId: string; terminal: Terminal; wrapper: HTMLElement; ahead?: EchoLetters | null }
-  let { processId, terminal, wrapper, ahead = null }: Props = $props();
+  /** The session server says that a letter was shown just before the letter itself arrives. What was drawn stays for so long at most. */
+  const KEEP_MS = 100;
+
+  interface Props {
+    processId: string;
+    terminal: Terminal;
+    wrapper: HTMLElement;
+    ahead?: EchoLetters | null;
+    /** Everything typed so far is on the screen, the program's or drawn here. */
+    onalldrawn?: () => void;
+  }
+  let { processId, terminal, wrapper, ahead = null, onalldrawn }: Props = $props();
 
   const view = $derived(typingQueues.viewOf(processId));
-  const letters = $derived(view ? lettersToDraw(view) : null);
+  const typed = $derived(typingQueues.aheadOf(processId));
+  const at = $derived(view?.at ?? typed?.at ?? null);
+  const letters = $derived((view ? lettersToDraw(view) : null) ?? (typed?.text || null));
+  interface Place { x: number; y: number; w: number; h: number; lines: SpotLine[] }
+  /** Drawn last, for as long as the terminal has not caught up with the word that moved or ended it. */
+  let kept = $state.raw<Place | null>(null);
   /** Bumped when the terminal has drawn or scrolled: the place is looked up again. */
   let drawn = $state(0);
   $effect(() => {
-    if (!letters && !ahead) return;
-    const subs = [terminal.onRender?.(() => drawn++), terminal.onScroll?.(() => drawn++)];
+    if (!letters && !ahead && !kept) return;
+    const look = () => {
+      drawn++;
+      // With nothing on its way, the terminal has the last letter now.
+      if (typed && !typed.text) kept = null;
+    };
+    const subs = [terminal.onRender?.(look), terminal.onScroll?.(look)];
     return () => subs.forEach((s) => s?.dispose());
   });
 
-  interface Place { x: number; y: number; w: number; h: number; lines: SpotLine[] }
   const place = $derived.by((): Place | null => {
     void drawn;
     const buffer = terminal.buffer.active;
     if (buffer.viewportY !== buffer.baseY) return null;
-    if (!letters || !view?.at) {
+    if (!letters || !at) {
       return ahead ? placeOf([{ row: ahead.row, col: ahead.col, text: ahead.text }]) : null;
     }
-    const row = rowOf(view.at, terminal.rows, terminal.cols,
+    const row = rowOf(at, terminal.rows, terminal.cols,
       (r, col) => buffer.getLine(buffer.baseY + r)?.translateToString(false, 0, col) ?? '');
-    return row === null ? null : placeOf(linesOf(letters, row, view.at));
+    return row === null ? null : placeOf(linesOf(letters, row, at));
   });
+
+  $effect(() => {
+    if (place && typed) {
+      kept = place;
+      if (typed.all && typed.text) untrack(() => onalldrawn?.());
+      return;
+    }
+    if (!typed) {
+      kept = null;
+      return;
+    }
+    const timer = setTimeout(() => { kept = null; }, KEEP_MS);
+    return () => clearTimeout(timer);
+  });
+  const spot = $derived(place ?? (typed ? kept : null));
 
   function placeOf(lines: SpotLine[]): Place | null {
     const screen = terminal.element?.querySelector('.xterm-screen');
@@ -49,13 +85,13 @@
   }
 </script>
 
-{#if place}
+{#if spot}
   <div class="typing" data-testid="typing-at-cursor" aria-hidden="true"
-    style:font-family={terminal.options.fontFamily} style:font-size="{terminal.options.fontSize}px" style:line-height="{place.h}px">
-    {#each place.lines as line, i (i)}
-      <span class="line" class:last={i === place.lines.length - 1}
-        style:left="{place.x + line.col * place.w}px" style:top="{place.y + line.row * place.h}px" style:height="{place.h}px"
-        >{#each line.text as ch}<i style:width="{place.w}px">{ch}</i>{/each}</span>
+    style:font-family={terminal.options.fontFamily} style:font-size="{terminal.options.fontSize}px" style:line-height="{spot.h}px">
+    {#each spot.lines as line, i (i)}
+      <span class="line" class:last={i === spot.lines.length - 1}
+        style:left="{spot.x + line.col * spot.w}px" style:top="{spot.y + line.row * spot.h}px" style:height="{spot.h}px"
+        >{#each line.text as ch}<i style:width="{spot.w}px">{ch}</i>{/each}</span>
     {/each}
   </div>
 {/if}

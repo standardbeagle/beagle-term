@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_EDITED, MAX_SENT, MAX_SHOW_MS, MAX_SHOWN, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
+  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_EDITED, MAX_SENT, MAX_SHOW_MS, MAX_SHOWN, saidByTerminal, SHOW_MS, SLOW_MS, type TypedAnswer, type TypedNumber
 } from './typing-queue';
 
 /** Longer than anything here was once allowed to be. */
@@ -148,23 +148,119 @@ describe('typing queue', () => {
     expect(key(MAX_SHOW_MS)).toBe(true);
   });
 
-  it('says what the next letter would show, and believes no word from before an Enter', () => {
-    let run = 0;
-    const queue = createTypingQueue({ now: () => 1_000_000, send: (_, typed) => { run = typed.run; return true; } });
-    expect(queue.nextShows()).toBe('unknown');
-    queue.standsAt({ shows: 'shown', place: 'shell' });
-    expect(queue.nextShows()).toBe('shown');
-    queue.type('a');
-    queue.type('\r');
-    expect(queue.nextShows()).toBe('unknown');
-    queue.answered({ run, through: 1, shows: 'shown', place: 'shell' });
-    expect(queue.nextShows()).toBe('unknown');
-    queue.shown({ run, through: 2, shows: 'hidden', place: 'sudo' });
-    expect(queue.nextShows()).toBe('hidden');
-    queue.shown({ run, through: 2, shows: 'shown', place: 'shell' });
-    expect(queue.nextShows()).toBe('shown');
-    queue.unheld();
-    expect(queue.nextShows()).toBe('hidden');
+  describe('letters drawn ahead on a slow link', () => {
+    /** A shell at its prompt whose answers take `ms`. Each typed key is under its own number. */
+    function far(ms = 300) {
+      let now = 1_000_000;
+      let last: TypedNumber = { run: 0, seq: 0 };
+      const queue = createTypingQueue({ now: () => now, send: (_, t) => { last = t; return true; } });
+      const at = (col: number, before = '$ ') => ({ row: 0, col, left: 0, cols: 80, rows: 24, before, box: false });
+      const answer = (through = last.seq, shows: TypedAnswer['shows'] = 'shown') =>
+        queue.answered({ run: last.run, through, shows, place: 'shell' });
+      const show = (through: number, col: number, shows: TypedAnswer['shows'] = 'shown') =>
+        queue.shown({ run: last.run, through, shows, place: 'shell', at: shows === 'shown' ? at(col) : null });
+      queue.standsAt({ shows: 'shown', place: 'shell', at: at(2) });
+      queue.type('a');
+      now += ms;
+      answer();
+      show(1, 3);
+      const ahead = () => queue.ahead()?.text ?? null;
+      return { queue, at, answer, show, ahead, type: (keys: string) => { for (const k of keys) queue.type(k); }, seq: () => last.seq };
+    }
+
+    it('draws them at once, and lets go of each as the program shows it', () => {
+      const t = far();
+      expect(t.queue.ahead()).toEqual({ text: '', all: true, at: t.at(3) });
+      t.type('bcd');
+      expect(t.queue.ahead()).toEqual({ text: 'bcd', all: true, at: t.at(3) });
+      t.answer(2);
+      expect(t.ahead()).toBe('bcd');
+      t.show(2, 4);
+      expect(t.queue.ahead()).toEqual({ text: 'cd', all: true, at: t.at(4) });
+    });
+
+    it('draws nothing on a quick link, and does not come and go where the two meet', () => {
+      const quick = far(SLOW_MS - 1);
+      quick.type('b');
+      expect(quick.ahead()).toBeNull();
+      const edge = far(SLOW_MS);
+      edge.type('b');
+      expect(edge.ahead()).toBe('b');
+      edge.answer(); // at once, and so is the next
+      edge.type('c');
+      edge.answer();
+      expect(edge.ahead()).toBeNull();
+    });
+
+    it('a Backspace takes a drawn letter, and one that is not drawn stays the program\'s to take', () => {
+      const t = far();
+      t.type('bx\x7fc');
+      expect(t.ahead()).toBe('bc');
+      t.type('\x7f\x7f\x7f');
+      expect(t.ahead()).toBeNull();
+    });
+
+    it('keeps the letters in front of a key that acts, and draws none behind it', () => {
+      for (const key of ['\r', '\t', '\x1b[A', '\x15']) {
+        const t = far();
+        t.type('ls');
+        t.queue.type(key);
+        t.type('hunter2');
+        expect(t.ahead()).toBe('ls');
+        expect(t.queue.ahead()!.all).toBe(false);
+        t.show(3, 5); // the two letters
+        expect(t.ahead()).toBe('');
+      }
+    });
+
+    it('stops at what is not one cell wide', () => {
+      for (const wide of ['漢', 'e\u0301', '👍', '\u00ad']) {
+        const t = far();
+        t.type('ab');
+        t.queue.type(wide);
+        t.type('c');
+        expect(t.ahead()).toBe(wide.startsWith('e') ? 'abe' : 'ab');
+      }
+    });
+
+    it('never draws a password typed before its prompt has come, whatever of it the terminal still shows', () => {
+      const t = far();
+      t.type('sudo x\r');
+      t.type('hunter2');
+      expect(t.ahead()).toBe('sudo x');
+      const enter = t.seq() - 7;
+      // The terminal itself shows the first letters: nobody knows yet what reads them.
+      t.show(enter, 0, 'unknown');
+      expect(t.ahead()).toBeNull();
+      t.show(enter + 3, 0, 'unknown');
+      t.type('4');
+      expect(t.ahead()).toBeNull();
+      t.show(enter + 3, 0, 'hidden');
+      t.type('5');
+      expect(t.ahead()).toBeNull();
+    });
+
+    it('takes back at once what typing no longer shows, or another window has', () => {
+      for (const shows of ['hidden', 'other', 'unknown'] as const) {
+        const t = far();
+        t.type('dw');
+        expect(t.ahead()).toBe('dw');
+        t.show(2, 3, shows);
+        expect(t.ahead()).toBeNull();
+      }
+      const t = far();
+      t.type('dw');
+      t.queue.unheld();
+      expect(t.queue.ahead()).toBeNull();
+    });
+
+    it('draws nothing for a session server that does not say what typing shows', () => {
+      const queue = createTypingQueue({ now: () => 1_000_000, send: () => true });
+      queue.type('a');
+      queue.answered(null);
+      queue.type('b');
+      expect(queue.ahead()).toBeNull();
+    });
   });
 
   it('at normal speed every key goes at once, by itself, and nothing shows', () => {

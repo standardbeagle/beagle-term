@@ -1,19 +1,16 @@
 /** Echo prediction (echo-prediction.ts) on a terminal of this window. */
 import { flushSync } from 'svelte';
 import type { Terminal } from '@xterm/xterm';
-import type { Shows } from './typing-queue';
 import { EchoPrediction, type EchoLetters, type EchoScreen } from './echo-prediction';
 
 export interface EchoAhead {
   /** What to draw over the terminal now. */
   readonly letters: EchoLetters | null;
-  /** Call it before it is sent. True: it is drawn, so the user need not wait for its echo. */
-  typed(data: string): boolean;
+  typed(data: string): void;
   dispose(): void;
 }
 
-/** `shows`: what a letter typed now would show, as the session server has said. */
-export function echoAheadOf(terminal: Terminal, shows: () => Shows): EchoAhead {
+export function echoAheadOf(terminal: Terminal): EchoAhead {
   const prediction = new EchoPrediction();
   let letters = $state.raw<EchoLetters | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -32,7 +29,6 @@ export function echoAheadOf(terminal: Terminal, shows: () => Shows): EchoAhead {
   function show() {
     clearTimeout(timer);
     const now = performance.now();
-    prediction.closed(shows());
     const again = prediction.tick(now);
     if (again !== null) timer = setTimeout(show, Math.max(1, again - now));
     const next = prediction.letters(screen);
@@ -51,12 +47,7 @@ export function echoAheadOf(terminal: Terminal, shows: () => Shows): EchoAhead {
 
   return {
     get letters() { return letters; },
-    typed(data) {
-      const before = letters?.text.length ?? 0;
-      prediction.typed(data, screen, performance.now(), shows());
-      show();
-      return (letters?.text.length ?? 0) > before;
-    },
+    typed(data) { prediction.typed(data, screen, performance.now()); show(); },
     dispose() { clearTimeout(timer); for (const s of subs) s.dispose(); }
   };
 }
