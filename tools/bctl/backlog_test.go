@@ -692,7 +692,7 @@ func TestBacklogSourceList_PrintsSourcesAndKinds(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	for _, want := range []string{"src_1", "tag=agent workspace=alpha", "3 ready, 2 queued, 1 running, 4 imported, 1 skipped",
-		"src_2", "worktrack could not be started", "agy gemini-helium-high", "src_2  tagged neon: agy gemini-4-neon-high\nsrc_2  tagged hard: claude opus, max effort\nsrc_2  agy runs without",
+		"src_2", "worktrack could not be started", "agy gemini-helium-high", "src_2  tagged neon: agy gemini-4-neon-high\nsrc_2  tagged hard: claude opus, max effort\nsrc_2  agy asks only before risky commands",
 		"agent claude\n  --model   opus\n  --effort  low max", "kind worktrack: workspace [tag]", "workspace  the workspace"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
