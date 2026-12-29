@@ -252,6 +252,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "whether the user's window holds it, for the next daemon; remote windows never hold a terminal"),
         [Ss + "SessionServer.LiveUpgrade.cs::|| holder is not null && _clients.TryGetValue(holder, out var client) && client.IsLiveHolder && (client.IsWindow || client.IsReturningWindow);"] =
             (Needs.Any, "whether the user's window holds a session, for the next daemon; a hold only ever refuses more"),
+        [Ss + "SmRpcHandler.cs::&& !client.IsWindow && !client.IsReturningWindow"] =
+            (Needs.Any, "sm.connect: any window holds the session all CLI starts share, as it holds every other; a CLI start does not"),
         [Ss + "ProcessRpcHandler.Panes.cs::&& client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);"] =
             (Needs.Any, "pane.*: a session's terminals held by a window, some attached again after a live upgrade and some still kept for it"),
         [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =

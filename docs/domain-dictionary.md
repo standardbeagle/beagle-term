@@ -1,0 +1,250 @@
+# Domain dictionary
+
+The words BeagleTerm uses for its own things, one meaning each. New code, commands, screens, docs, tests and commits use them.
+This file says what a word means; how the thing behaves is in the page each part of the docs has for it. Where the code still
+says something else, the entry names it: the code follows later, and new code takes the word here.
+
+## Where work runs
+
+**Host**
+A place BeagleTerm runs terminals on: **this computer**, a WSL distro or a computer reached over SSH, Mosh or PowerShell remoting.
+- Avoid: remote, box, node. "Workspace" stands for an SSH host in `/workspace`, `workspace://` and the code's `Workspace…` types.
+
+**This computer**
+The **host** the **window** runs on. The code calls it `local`.
+- Avoid: local machine, localhost (that is an address).
+
+**Machine**
+A computer of the **fleet**, with cores and memory to book. A **host** is where a terminal runs; a machine is what a run is given room on.
+- Avoid: runner (a program that takes CI jobs), server.
+
+**Session server**
+The program that owns the terminals, chats, **desktops** and history of its **host**, and keeps them when no **window** is open.
+This computer, a WSL distro and an SSH host each have their own; a host reached over Mosh or PowerShell remoting has none.
+Docs for developers also say "daemon" for the same program.
+- Avoid: backend (the window's own .NET part), workspace server.
+
+**Window**
+The BeagleTerm application a person looks at: a client that attaches to **session servers** and owns no work itself.
+- Avoid: GUI (outside developer docs), app shell.
+
+**Phone client**
+The page a paired phone opens to read the **Inbox**, answer **questions** and use terminals.
+- Avoid: mobile app, web client.
+
+**Session**
+One connection's PowerShell on a **host**, with its folder, variables and history, kept by the **session server** between connections.
+The code calls it a session manager (`sm.*`, `SessionManagerInstance`).
+- Avoid: workspace, connection (the link to the host, which can drop while the session goes on).
+
+**Live upgrade**
+Replacing a **session server** by a newer build while its terminals go on running.
+- Avoid: hot reload, restart (a restart ends what runs).
+
+**Instance**
+One separate set of BeagleTerm data and **session servers** under a name, such as the installed app beside a development build.
+- Avoid: installation. The id a session server gets at each start (`InstanceId`) is another thing.
+
+## What a person sees
+
+**Desktop**
+A named set of terminals, chats and **panels** with their layout. It belongs to one **host** and is shown as one tab of the **window**.
+- States: open (a tab), or detached, which the sidebar lists under "Closed here".
+- Avoid: tab (only the strip's button for a desktop), workspace.
+
+**Close**
+To take a **desktop** or a chat out of view while its work goes on. For a desktop the code also says detach.
+- Avoid: exit, end.
+
+**Shut down**
+To end the work of a **desktop** or of a **session server**, after saying what will end.
+- Avoid: close, kill (for one terminal only).
+
+**Terminal**
+A shell or program with a screen, owned by a **session server** and known by one id and one name wherever it is shown.
+- Avoid: PTY, process (the code's `ManagedProcess` and `process.*`), console.
+
+**Pane**
+One area of a **desktop**'s layout, showing a terminal, a chat or a **panel**, or several as tabs.
+- Avoid: tile (the code's word for a pane that holds a terminal), split (the act that makes one).
+
+**Block**
+One command and its output in a terminal's history, which can be folded, run again or moved to the **dock**.
+- Avoid: execution (the code's word), cell, job.
+
+**Sidebar**
+The left side of the **window**, which shows everything open on every connected **host** through one of its **lenses**.
+- Avoid: rail (the code's word for it).
+
+**Lens**
+One of the ways the **sidebar** groups the same work: **Inbox**, Desktops or Projects, and Fleet where there is one.
+- Avoid: view, tab.
+
+**Dock**
+The right side of the **window**, with a card or icon for each terminal moved there from the current **desktop**, or shown on no desktop.
+- Avoid: background tasks panel (removed), right rail, tray.
+
+**Panel**
+A page of the **window** beside the terminals, such as git status, checks, a browser or a file. It is bound to what it was opened for.
+- Avoid: widget (what draws a command's structured output; the code also uses it for git panels), overlay.
+
+**Widget**
+A drawing of structured output, such as a table, list or chart, in place of plain text.
+- Avoid: panel, component.
+
+**Leader key**
+The key (`Ctrl+'`) that starts a short key sequence for any command and shows a menu of the next keys.
+- Avoid: prefix, chord.
+
+**Status item**
+One short entry in the status bar, put there by a program or by a command the **host** runs.
+- Avoid: badge (a mark on a terminal's card).
+
+**Action**
+A command that a program or a person adds to the **window**'s menus and palette, run on the **host** that offered it.
+- Avoid: plugin command, macro.
+
+## What needs a person
+
+**Activity state**
+What a terminal or chat is doing, as a person needs to know it. One set of five for everything.
+- States: `disconnected`, `needs-input` ("Needs you"), `stalled` ("Quiet"), `working`, `ready` ("Idle"); the first that applies wins.
+- Avoid: status (what a program says in its own words), health.
+
+**Inbox**
+The **lens** that lists what waits for the person on every connected **host**, and what ended unseen.
+- Avoid: notification center, review list.
+
+**Notice**
+Something a program or agent told the person that stays until they have dealt with it. It belongs to a **project**.
+- Avoid: notification (a toast or system message, which passes), alert. "Post" is the code's record behind notices and questions.
+
+**Question**
+A **notice** that asks for an answer: a choice, a text or files. The answer goes back to whoever asked.
+- Avoid: prompt (what a person tells an agent), dialog.
+
+**Interview**
+Several **questions** from one agent, asked in rounds and closed by a summary the person confirms.
+- Avoid: survey, form (a **surface** with fields).
+
+**Surface**
+Something a program shows beside its terminal: a note, table, chart, form, plan or page, with buttons that report back to it.
+- Avoid: panel (one of the places a surface can be shown), popup.
+
+**Permission request**
+An agent's question whether it may use a tool or change a file, asked in its chat or terminal.
+- Avoid: approval prompt, consent (another client asking to act on a terminal).
+
+**Permission level**
+How much an agent chat may do without a **permission request**, from asking each time to Allow all.
+- Avoid: permission mode (Claude Code's own setting).
+
+## Agents and their work
+
+**Agent**
+A coding program that works from prompts, such as Claude Code or Copilot CLI, in a **chat** or a terminal.
+- Avoid: assistant, bot, AI.
+
+**Chat**
+A conversation with an **agent** in its own **pane**, owned by the **session server**.
+- Avoid: session (the agent's own conversation id is one), overlay.
+
+**Thread**
+A message of a **chat** that runs as separate work, in a chat and folder of its own.
+- Avoid: task, subagent (made by the agent itself).
+
+**Transcript**
+The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size.
+- Avoid: log, history (the list of commands).
+
+**Resume**
+To go on with work that a restart of the **session server** ended, from what it recorded.
+- Avoid: reattach (going back to something that still runs), restore (bringing back the layout).
+
+**Template**
+A named agent role on a **host**: the command that starts the agent and the instructions it starts with.
+- Avoid: profile, persona.
+
+**Message**
+Text one terminal's program sends to another's mailbox, on the same or another **host**.
+- Avoid: notice (addressed to the person), event.
+
+**Project**
+What terminals, **notices**, tasks and runs are grouped by: a git repository on any number of **hosts**, or a folder a person pinned.
+- Avoid: repository (its code), workspace.
+
+**Goal**
+Something the person works towards, with an optional day, that pieces of work of any **project** can be under.
+- Avoid: milestone, epic.
+
+**Backlog**
+The work a **host** has queued for new agent terminals, grouped by **project** and ordered by the person.
+- Avoid: task list, job queue.
+
+**Backlog item**
+One prompt in the **backlog**, which starts a new agent terminal when it is ready and there is room.
+- States: `entered`, `ready`, `starting`, `running`, `finished`, `failed`.
+- Avoid: task (what an outside tracker calls it), job, ticket.
+
+**Plan**
+What a **backlog item** will change, needs and waits for, written before it may start.
+- Avoid: spec, estimate.
+
+**Agent slot**
+Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
+- Avoid: seat, worker.
+
+## Runs and long-lived programs
+
+**Operation**
+A command the **session server** runs for a program, which goes on after that program ends and keeps its result.
+- Avoid: background task, job (a PowerShell job).
+
+**Check**
+A build, test run or lint that BeagleTerm recognised, with the **findings** it reported.
+- Avoid: CI run (one that runs on the code's host), test result.
+
+**Finding**
+One thing a **check** reports: a failed test, or a message with its file and line. It is a result, never a failure of BeagleTerm.
+- Avoid: error (something that kept a run from finishing), diagnostic.
+
+**Service**
+A program of the person's own that the **session server** keeps running by a rule and starts again after a restart.
+- Avoid: daemon, background job.
+
+**Add-on**
+A program that is part of someone's BeagleTerm setup and is kept running as a **service** is, such as a status bar feed.
+- Avoid: plugin (a package of skills and tools for an agent), extension.
+
+**Fleet**
+The **machines** a person's builds, tests and agents share.
+- Avoid: cluster, pool.
+
+**Lease**
+One holder's turn on a **machine**, for a limited time. Others wait in line.
+- Avoid: lock, reservation (room booked before a run starts).
+
+## Access
+
+**Secret**
+A key or password kept in Settings > Secrets, given to a command on an allowed **host** and never shown.
+- Avoid: credential (also a sign-in), variable.
+
+**Vault**
+The encrypted store of the **secrets**, opened by the computer's own sign-in.
+- Avoid: keychain, wallet.
+
+**Recovery key**
+The key a person keeps elsewhere, which opens a backup of the **vault** on another computer.
+- Avoid: master password, backup code.
+
+**Connection profile**
+The saved settings for reaching one **host**.
+- Avoid: bookmark, account. A browser profile belongs to an AI account.
+
+## Words with two meanings
+
+- "Session": alone, it is the entry above. An agent's conversation is a **chat**; a signed-in SSH or WinRM link is a connection.
+- "Workspace": only the scheme for SSH hosts. What a person arranges is a **desktop**; what they work on is a **project**.
+- "Close" and "shut down": the first keeps the work, the second ends it. A button never says one and does the other.
+- "Task": a branch with a worktree in the **window**'s task list, or an entry of an outside tracker. BeagleTerm's own queue holds **backlog items**.

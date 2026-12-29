@@ -198,7 +198,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
     /// and the manager goes as soon as nothing live is left in it. The abandonment sweep honours
     /// it without waiting out a detach TTL, and for a keyed shell too — the user already asked.
     /// Never set when the shell itself was kept (a live tab is not awaiting its end), and cleared
-    /// by <see cref="Reattach"/>: a caller that claims the manager since (a reconnect, an
+    /// by <see cref="Reattach"/> and <see cref="RenewUnheld"/>: a caller that claims the manager since (a reconnect, an
     /// adoption, a takeover) has made it somebody's again, and the release must not dispose it.
     /// </summary>
     public bool ReleaseWhenIdle { get => Volatile.Read(ref _releaseWhenIdle); set => Volatile.Write(ref _releaseWhenIdle, value); }
@@ -1708,6 +1708,22 @@ internal sealed partial class SessionManagerInstance : IDisposable
             KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
             ReleaseWhenIdle = false; // claimed again: no longer awaiting its end (stop rule)
             return true;
+        }
+    }
+
+    /// <summary>
+    /// A client is about to use this session manager and does not become its holder (the session every CLI start shares):
+    /// claimed as <see cref="Reattach"/> claims it, with nobody attached, and detached since now.
+    /// </summary>
+    public void RenewUnheld()
+    {
+        lock (_processAdmission)
+        lock (_ownerLock)
+        {
+            if (_stopping) throw new InvalidOperationException(StoppingMessage);
+            MarkDisconnected();
+            KeptAbandonedLoggedAt = null;
+            ReleaseWhenIdle = false;
         }
     }
 

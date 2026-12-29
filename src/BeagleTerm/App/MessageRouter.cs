@@ -269,7 +269,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
         _environmentHandler = new EnvironmentHandler(_dispatcher.Sender, _services.SessionContextManager, _dispatcher.JsonOptions);
         _pluginsHandler = new PluginsHandler(_dispatcher.Sender, _services.PluginService, _sessionManager);
-        _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
+        _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore) { Window = _window };
         // The vault is the local daemon's; leases reach remote hosts through the bridges this
         // backend holds (docs/design/secrets/SPEC.md §5.2).
         if (_options.SignsWindowGrants)

@@ -4,6 +4,9 @@ Photino.NET desktop terminal. Svelte 5 frontend (`src/BeagleTerm.Frontend`), .NE
 (`src/BeagleTerm`), PowerShell SDK, and a session server (`src/BeagleTerm.SessionServer`)
 that runs locally or on a WSL/SSH host.
 
+**Words.** Use the words of [docs/domain-dictionary.md](docs/domain-dictionary.md) in code, texts, tests and commits, and add a
+new concept there in the change that brings it.
+
 **This is the short version.** The full text is in `.claude/rules/guide/`, one file per topic, listed
 under [Read before you change](#read-before-you-change). "→ `name`" means `.claude/rules/guide/name.md`.
 
