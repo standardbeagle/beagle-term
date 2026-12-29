@@ -56,7 +56,7 @@ class Agent {
         + ` Remove-Item $f.FullName; [IO.File]::WriteAllText($f.FullName + '.tmp', $o); Move-Item ($f.FullName + '.tmp') ($f.FullName + 'ne') };`
         + ` Start-Sleep -Milliseconds 150 }`
     ].join('; '));
-    if (!(await textarea(page).isVisible())) await processRows(page).filter({ hasText: 'PowerShell' }).first().click();
+    if (!(await textarea(page).isVisible())) await processRows(page).filter({ has: page.getByTestId('console-icon') }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
     // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
     await textarea(page).fill(`/tile pwsh -NoProfile -File ${file.replace(/\\/g, '/')}`);

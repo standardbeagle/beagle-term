@@ -443,6 +443,15 @@ describe('mobile inbox store', () => {
     expect(store.place('layout-3')?.console).toBeUndefined();
     expect(store.place('p-inline')).toMatchObject({ name: 'claude', desktop: 'web-client' });
 
+    // The console now points at another machine: listed again. Any other layout change asks for nothing.
+    t.emit('desktop:changed', { desktops: [{ processes: [{ id: 'layout-2', role: 'cli', console: { target: 'ssh://buildhost1' } }] }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listings).toBe(1);
+    t.emit('desktop:changed', { desktops: [{ processes: [{ id: 'layout-2', role: 'cli', console: { target: 'ssh://buildhost2' } }] }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listings).toBe(2);
+    listings = 1;
+
     // A terminal the listing did not name: listed again once, however often it reports.
     for (let i = 0; i < 5; i++) t.emit('process:activity', { processId: 'p-unplaced', state: i % 2 ? 'working' : 'idle', agent: 'claude' });
     await vi.advanceTimersByTimeAsync(10_000);

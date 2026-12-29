@@ -1564,6 +1564,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           flushSync();
         }),
         transport.on<Parameters<typeof given.apply>[0]>('delivery:givenChanged', given.apply),
+        // A console pointed at another machine: its card names the new one.
+        transport.on<Pick<ListedDesktops, 'desktops'>>('desktop:changed', (p) => {
+          const moved = (p.desktops ?? []).some((d) => (d.processes ?? []).some((row) => row.role === 'cli' && typeof row.id === 'string'
+            && places[row.id]?.console && (row.console?.target ?? null) !== places[row.id].console!.target));
+          if (moved) void listDesktops();
+        }),
         transport.on('process:activity', onActivity),
         transport.on<Stamped & PromptCacheList>('process:promptCache', (p) => {
           if (!fromHiddenHost(p)) promptCache.apply(p);

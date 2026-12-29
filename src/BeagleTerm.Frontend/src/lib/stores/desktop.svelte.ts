@@ -404,6 +404,14 @@ function createDesktopStore() {
 
   // --- Immutable update helpers ---
 
+  /** One console on a desktop as its rows change here, by the rule its daemon marks them with (CliRoles.Assign). */
+  function withOneConsole(processes: DesktopProcess[]): DesktopProcess[] {
+    const cli = cliOf({ processes });
+    if (!cli) return processes;
+    return processes.map((p) => (p.id === cli.id ? (p.cliRole === 'cli' ? p : { ...p, cliRole: 'cli' })
+      : p.cliRole === 'cli' ? { ...p, cliRole: 'extra-shell' } : p));
+  }
+
   function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
     desktops = desktops.map((d) => (d.id === id ? updater(d) : d));
   }
@@ -577,11 +585,9 @@ function createDesktopStore() {
     if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
     // A command run in its own pane is named by its whole line, which can be longer than a name is kept.
     process = { ...process, name: clipName(process.name) };
-    // A desktop's first shell is its console as it is added, as its daemon marks it (CliRoles.Assign).
-    if (process.type === 'powershell' && !process.cliRole && !cliOf(desktops.find((d) => d.id === desktopId))) process = { ...process, cliRole: 'cli' };
     updateDesktop(desktopId, (d) => ({
       ...d,
-      processes: [...d.processes, process],
+      processes: withOneConsole([...d.processes, process]),
       foregroundProcessId: process.id
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
@@ -602,13 +608,13 @@ function createDesktopStore() {
     paneTabs.processLeft(owner.desktopId, processId);
     let fallback: string | null = null;
     updateDesktop(owner.desktopId, (d) => {
-      const processes = d.processes.filter((p) => p.id !== processId);
+      const processes = withOneConsole(d.processes.filter((p) => p.id !== processId));
       if (d.foregroundProcessId !== processId) return { ...d, processes };
       fallback = fallbackForegroundProcessId(processes, dockedOn(owner.desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     updateDesktop(toDesktopId, (d) => ({
-      ...d, processes: [...d.processes, process], foregroundProcessId: d.foregroundProcessId ?? process.id
+      ...d, processes: withOneConsole([...d.processes, process]), foregroundProcessId: d.foregroundProcessId ?? process.id
     }));
     sendLayoutCommand('desktop:addProcess', { desktopId: toDesktopId, process: backendProcessPayload(process) });
     if (fallback) send('desktop:setForeground', { desktopId: owner.desktopId, processId: fallback });
@@ -2810,12 +2816,12 @@ function createDesktopStore() {
         flushSync(() => {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
-              const processes = d.processes.filter((p) => p.id !== processId);
+              const processes = withOneConsole(d.processes.filter((p) => p.id !== processId));
               const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
               return { ...d, processes, foregroundProcessId: fg };
             }
             if (d.id === to.id) {
-              return { ...d, processes: [...d.processes, moving], foregroundProcessId: d.foregroundProcessId ?? moving.id };
+              return { ...d, processes: withOneConsole([...d.processes, moving]), foregroundProcessId: d.foregroundProcessId ?? moving.id };
             }
             return d;
           });

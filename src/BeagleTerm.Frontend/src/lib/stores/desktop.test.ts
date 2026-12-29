@@ -141,6 +141,19 @@ describe('connectionStatus lifecycle', () => {
     expect(desktopStore.desktops[0].processes.map((p) => p.cliRole)).toEqual(['cli', undefined]);
   });
 
+  it('a console moved to a desktop that has one is an extra shell there, and the shell left behind takes over', () => {
+    emit('desktop:restored', { desktops: ['d1', 'd2'].map((id, i) => ({ id, name: id, sortOrder: i, isActive: i === 0, processes: [] })) });
+    setupSessionManager('sm-1', 'local', null);
+    const [d1, d2] = desktopStore.desktops.slice(-2).map((d) => d.id);
+    desktopStore.createPowerShellProcess(d1, 'sm-1');
+    desktopStore.createPowerShellProcess(d1, 'sm-1');
+    desktopStore.createPowerShellProcess(d2, 'sm-1');
+    const rowsOf = (id: string) => desktopStore.desktops.find((d) => d.id === id)!.processes;
+    expect(desktopStore.moveProcess(rowsOf(d1)[0].id, d2)).toBe(true);
+    expect(rowsOf(d1).map((p) => p.cliRole)).toEqual(['cli']);
+    expect(rowsOf(d2).map((p) => p.cliRole)).toEqual(['cli', 'extra-shell']);
+  });
+
   it('multiple progress messages update in sequence (latest wins)', () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
