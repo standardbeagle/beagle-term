@@ -11,6 +11,13 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
 const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
@@ -61,6 +68,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showTo
 vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
 
 import { mount, unmount, tick } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import FileTree from './FileTree.svelte';
 import FileTreeNode from './FileTreeNode.svelte';
 import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
@@ -196,6 +204,65 @@ describe('FileTree root listing cancelled by another view', () => {
     answerLastList({ entries: [fileA] });
     await settle();
     expect(host!.textContent).toContain('a.txt');
+  });
+});
+
+describe('FileTreeNode torn down while the page has more to draw', () => {
+  const dirOf = (name: string): FileTreeEntry => ({ name, path: `${ROOT}/${name}`, kind: 'dir', size: 0, mtime: '' });
+  const fileIn = (dir: string, name: string): FileTreeEntry => ({ name, path: `${ROOT}/${dir}/${name}`, kind: 'file', size: 1, mtime: '' });
+
+  // A terminal opened beside the tree redraws the desktop: the old tree goes while the new one is still to be drawn. The
+  // cleanup of a folder's row forced that drawing inside the teardown, where no row can be made, and the window ended.
+  for (const listed of [true, false]) {
+    it(`leaves the rest of the page to be drawn after it (${listed ? 'an open folder' : 'a folder still loading'})`, async () => {
+      // A row whose folder changes to one that is already listed: new rows to draw, not drawn yet.
+      const shown = new SvelteMap([['row', dirOf('empty')]]);
+      mountInto(FileTreeNode, { sessionManagerId: SM, get entry() { return shown.get('row')!; }, level: 0 });
+      await settle();
+      (host!.querySelector('.row') as HTMLButtonElement).click();
+      await settle();
+      answerLastList({ entries: [] });
+      await settle();
+      void fileTreeStore.list(SM, `${ROOT}/docs`);
+      answerLastList({ entries: [fileIn('docs', 'guide.md')] });
+      await settle();
+
+      const going = document.createElement('div');
+      document.body.appendChild(going);
+      const old = mount(FileTreeNode as never, { target: going, props: { sessionManagerId: SM, entry: dirOf('src'), level: 0 } });
+      await settle();
+      (going.querySelector('.row') as HTMLButtonElement).click();
+      await settle();
+      if (listed) { answerLastList({ entries: [fileIn('src', 'main.ts')] }); await settle(); }
+
+      shown.set('row', dirOf('docs'));
+      expect(() => void unmount(old)).not.toThrow();
+      await settle();
+      going.remove();
+
+      expect(host!.textContent).toContain('guide.md');
+      expect(fileTreeStore.isWatched(SM, `${ROOT}/src`)).toBe(false);
+      expect(fileTreeStore.getEntries(SM, `${ROOT}/src`)).toBeUndefined();
+    });
+  }
+
+  it('an open folder that is deleted on the host leaves the tree, and the new listing stays', async () => {
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    answerLastList({ entries: [dirOf('src'), fileA] });
+    await settle();
+    (host!.querySelector('.node .row') as HTMLButtonElement).click();
+    await settle();
+    answerLastList({ entries: [fileIn('src', 'main.ts')] });
+    await settle();
+    expect(host!.textContent).toContain('main.ts');
+
+    void fileTreeStore.list(SM, ROOT);
+    answerLastList({ entries: [fileA] });
+    await settle();
+    expect(host!.textContent).not.toContain('src');
+    expect(fileTreeStore.getEntries(SM, ROOT)).toEqual([fileA]);
+    expect(fileTreeStore.isWatched(SM, `${ROOT}/src`)).toBe(false);
   });
 });
 
