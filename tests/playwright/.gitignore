@@ -13,3 +13,5 @@ perf-pty-*.cpuprofile
 .agent-refusals/
 # Screenshots a spec writes for a PR (e.g. acp-permission-level.spec.ts); copied off the box, never committed.
 .screenshots/
+# The programs cli-apps/setup.sh installs.
+cli-apps/.programs/
