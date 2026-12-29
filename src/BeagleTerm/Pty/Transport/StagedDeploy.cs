@@ -94,18 +94,21 @@ internal static class StagedDeploy
     // ---- sizes -------------------------------------------------------------------------------
 
     /// <summary>
-    /// The space the unpacked payload takes, from the payload directory the tar was built from:
+    /// The space the unpacked payload takes (<see cref="ServerDeployment.EmbeddedServerFiles"/>):
     /// each file rounded up to a 4 KiB block, plus a block per directory.
     /// </summary>
-    internal static long MeasureUnpackedBytes(string payloadDir)
+    internal static long MeasureUnpackedBytes(string embeddedDir)
     {
         const long block = 4096;
-        long total = block;
-        foreach (var entry in new DirectoryInfo(payloadDir).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+        long total = 0;
+        var directories = new HashSet<string>(StringComparer.Ordinal) { "" };
+        foreach (var (path, size) in ServerDeployment.EmbeddedServerFiles(embeddedDir))
         {
-            total += entry is FileInfo f ? (f.Length + block - 1) / block * block : block;
+            total += (size + block - 1) / block * block;
+            for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
+                directories.Add(path[..slash]);
         }
-        return total;
+        return total + directories.Count * block;
     }
 
     /// <summary>

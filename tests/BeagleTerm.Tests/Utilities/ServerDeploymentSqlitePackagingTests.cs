@@ -325,6 +325,28 @@ public sealed class ServerDeploymentSqlitePackagingTests
         finally { CleanupRid(rid); }
     }
 
+    /// <summary>What <c>--list-dir</c> writes is read back as the folder's files: those the version hash covers, in its order.</summary>
+    [Fact]
+    public void EmbeddedServerFiles_AreTheSame_FromTheListAndFromTheFolder()
+    {
+        var rid = NewRid();
+        var payload = CreateEmbeddedLayout(rid, frameworkDependent: false, [1, 2, 3], hashFileContent: null);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(payload, "sub"));
+            File.WriteAllText(Path.Combine(payload, "sub", "with space.json"), "{}");
+            File.WriteAllText(Path.Combine(payload, "BeagleTerm.Core.pdb"), "symbols");
+            var fromFolder = ServerDeployment.EmbeddedServerFiles(payload);
+            Assert.Equal([("BeagleTerm.SessionServer", 4L), ("BeagleTerm.SessionServer.dll", 3L), ("sub/with space.json", 2L)], fromFolder);
+
+            var list = ServerDeployment.ListDirectory(payload);
+            Directory.Delete(payload, recursive: true);
+            CreatePackedServer(rid, frameworkDependent: false, list);
+            Assert.Equal(fromFolder, ServerDeployment.EmbeddedServerFiles(payload));
+        }
+        finally { CleanupRid(rid); }
+    }
+
     [Fact]
     public void SelectEmbeddedServer_ReportsNoDir_WhenNothingEmbedded()
     {
