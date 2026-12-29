@@ -245,6 +245,19 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         ReleaseIfClientIsGone(client, sm);
     }
 
+    /// <summary>The <c>sessionKey</c> of the one session every CLI start shares (<c>cliSessionKey</c> in tools/bctl/op_start.go).</summary>
+    private const string CliSessionKey = "bctl-cli";
+
+    /// <summary>
+    /// Whether a connect only means to start something in the session all CLI starts share. Such a client never becomes the
+    /// holder: it may stay connected for as long as its command runs, and every other start would be refused meanwhile. A
+    /// window holds the session as it does any other, and so does a client that adopted it or claims it for a returning window.
+    /// </summary>
+    private bool IsSharedStart(ServerClient client, string indexKey, SessionManagerInstance? existing = null) =>
+        indexKey == SessionManagerRegistry.IndexKeyFor(CliSessionKey, null)
+        && !client.IsWindow && !client.IsReturningWindow
+        && (existing is null || LiveHolderOf(existing) != client.Id && existing.GuardedBy != OwnershipGuard.ReturningWindow);
+
     /// <summary>
     /// Records the window's Claude Code renderer setting (<c>claudeTui</c>) on the manager. A connect
     /// that sends none (an older window, a CLI) leaves what an earlier connect recorded.
@@ -295,7 +308,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return;
 
             // Hand the manager over from whoever held it.
-            HandOver(client, existing);
+            if (!IsSharedStart(client, indexKey, existing)) HandOver(client, existing);
+            else if (LiveHolderOf(existing) is null) existing.RenewUnheld();
             ApplyClaudeTui(existing, request);
             ApplySmartCd(request);
 
@@ -522,6 +536,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         ApplyClaudeTui(sm, request);
         ApplySmartCd(request);
+        if (IsSharedStart(client, indexKey))
+        {
+            sm.MarkDisconnectedIf(client.Id);
+            _registry.RemoveFromClient(client.Id, sm.Id);
+        }
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
