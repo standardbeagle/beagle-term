@@ -353,6 +353,45 @@ public sealed partial class SessionStore
         });
     }
 
+    /// <summary>
+    /// Gives one console's accepted commands and move records to another (a second command window carried into the
+    /// desktop's one): each command keeps its state and gets the next place in the other's order, on the machine
+    /// <paramref name="machineOf"/> names for its old key.
+    /// </summary>
+    public void HandOverConsole(string from, string to, Func<string, string> machineOf, DateTime now)
+    {
+        InWriteTransaction(transaction =>
+        {
+            var held = ReadQueue(transaction, to).Select(e => e.RequestId).ToHashSet(StringComparer.Ordinal);
+            var stamp = now.ToUniversalTime().ToString("o");
+            foreach (var e in ReadQueue(transaction, from))
+            {
+                using var cmd = _connection.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = """
+                    UPDATE desktop_processes SET console_next_seq = COALESCE(console_next_seq, 1) + 1 WHERE id = @to;
+                    UPDATE console_queue SET console_id = @to, request_id = @new, host_key = @h, updated_at = @now,
+                        seq = (SELECT console_next_seq - 1 FROM desktop_processes WHERE id = @to)
+                    WHERE console_id = @from AND request_id = @r;
+                    """;
+                cmd.Parameters.AddWithValue("@from", from);
+                cmd.Parameters.AddWithValue("@to", to);
+                cmd.Parameters.AddWithValue("@r", e.RequestId);
+                cmd.Parameters.AddWithValue("@new", held.Contains(e.RequestId) ? $"{e.RequestId}~{from}" : e.RequestId);
+                cmd.Parameters.AddWithValue("@h", machineOf(e.HostKey));
+                cmd.Parameters.AddWithValue("@now", stamp);
+                cmd.ExecuteNonQuery();
+            }
+            using var moves = _connection.CreateCommand();
+            moves.Transaction = transaction;
+            moves.CommandText = "UPDATE console_moved SET console_id = @to, seq = NULL, updated_at = @now WHERE console_id = @from";
+            moves.Parameters.AddWithValue("@from", from);
+            moves.Parameters.AddWithValue("@to", to);
+            moves.Parameters.AddWithValue("@now", stamp);
+            return moves.ExecuteNonQuery();
+        });
+    }
+
     /// <summary>Marks one row the CLI, or clears the mark (a second CLI found on load). Nothing else on the row changes.</summary>
     public void SetProcessIsCli(string processId, bool isCli)
     {

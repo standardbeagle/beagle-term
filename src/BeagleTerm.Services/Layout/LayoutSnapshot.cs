@@ -114,7 +114,7 @@ public sealed record ProcessSnapshot(
     string? NameSource = null,
     // Where the process was last seen working (ProcessPlaces): JSON the window recorded. Null = never.
     string? Place = null,
-    // What this row is to the desktop's one CLI (CliRoles): "cli", "extra-shell", "machine-shell", or null for
+    // What this row is to the desktop's one CLI (CliRoles): "cli", "machine-shell", or null for
     // anything that is not a console. Decided by the desktop owner's daemon; the window renders it.
     string? Role = null,
     // For a machine shell: the CLI it belongs to.
