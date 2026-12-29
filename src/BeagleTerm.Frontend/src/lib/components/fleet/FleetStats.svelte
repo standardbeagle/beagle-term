@@ -3,7 +3,7 @@
   /**
    * The Fleet panel's efficiency view: the fleet's builds, tests and CI per day — runs as bars, the p90
    * queue wait as a line — the daemon's trend verdict, and a row per host (runs a day, cpu-hours, median
-   * and p90 wait, how much of its cores tman's runs used, how far its bookings overstate that, and its outcomes:
+   * and p90 wait, how busy the whole machine is now, how much of its cores tman's runs used, how far its bookings overstate that, and its outcomes:
    * fleet faults — the fleet's own failures — apart from verdicts, failing tests that are the work's result and a
    * success for the fleet, drawn in a neutral colour). Asked of the daemon as `fleet:stats`, which
    * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
@@ -12,7 +12,7 @@
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { FleetRunStats } from '$lib/types/fleet';
-  import { TREND_TEXT, ageText, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
+  import { TREND_TEXT, ageText, busyText, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
 
   interface Props {
     /** Days to show, ending today. */
@@ -57,6 +57,10 @@
     return `${c.machine} (${c.error ? `${c.error}; ` : ''}${age})`;
   }));
 
+  const busy = $derived(stats?.fleet.busy);
+  const today = $derived(stats?.fleet.days.at(-1));
+  const leftOut = $derived((stats?.hosts ?? []).filter((h) => h.leftOut).map((h) => `${h.host} (${h.leftOut})`));
+
   function perDay(n: number, of: number): string {
     return of > 0 ? upTo(n / of, 1) : '0';
   }
@@ -73,6 +77,17 @@
   {:else if !stats}
     <p class="note">Reading the run history…</p>
   {:else}
+    {#if busy}
+      <p class="busy" data-testid="fleet-stats-busy" data-state={busy.state}>
+        Busy now: <strong>{busyText(busy)}</strong>{#if busy.state === 'measured'}{` (${upTo(busy.cores ?? 0, 1)} of ${busy.capacityCores} cores, Windows and WSL together${busy.at ? `, read ${ageText(busy.at, stats.at)} ago` : ''})`}{/if}
+        <span class="detail">— tman's runs today, on average: {shareText(today?.utilisation)}{today?.underWayRuns ? `, ${today.underWayRuns} under way included` : ''}</span>
+      </p>
+      {#if busy.reason}<p class="note" data-testid="fleet-stats-busy-unknown">Not known now: {busy.reason}</p>{/if}
+      {#if leftOut.length > 0}<p class="note" data-testid="fleet-stats-left-out">Not in the share: {leftOut.join('; ')}</p>{/if}
+      {#if today?.underWayUnmeasured}
+        <p class="note" data-testid="fleet-stats-under-way-unmeasured">{today.underWayUnmeasured} more under way whose CPU tman cannot see: in “Busy now”, not in today's average.</p>
+      {/if}
+    {/if}
     {#if missing.length > 0}
       <p class="missing" role="status" data-testid="fleet-stats-missing">Missing recent work: {missing.join('; ')}</p>
     {/if}
@@ -96,7 +111,7 @@
     {/if}
     <table class="hosts" data-testid="fleet-stats-hosts">
       <thead>
-        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th title="Booked core-hours over the CPU-hours that ran: how far bookings overstate use">Booked</th><th title="The fleet's own failures: queue timeouts, limits, lost runs, missing tools, a harness that could not judge, runs cancelled by the system. +N?: failures from before runs were classified, not split.">Fleet faults</th><th title="Failing tests, lint or builds: the work's result. The fleet did its job.">Verdicts</th><th title="Ended while still queued: moved, withdrawn or its caller gone.">Cancelled</th></tr>
+        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="The whole machine's processors now, Windows and WSL together">Now</th><th title="CPU used by tman's runs, of the host's cores, on average over these days">Used</th><th title="Booked core-hours over the CPU-hours that ran: how far bookings overstate use">Booked</th><th title="The fleet's own failures: queue timeouts, limits, lost runs, missing tools, a harness that could not judge, runs cancelled by the system. +N?: failures from before runs were classified, not split.">Fleet faults</th><th title="Failing tests, lint or builds: the work's result. The fleet did its job.">Verdicts</th><th title="Ended while still queued: moved, withdrawn or its caller gone.">Cancelled</th></tr>
       </thead>
       <tbody>
         {#each [...stats.hosts, stats.fleet] as h, i (i === stats.hosts.length ? "\u0000fleet" : h.host)}
@@ -106,6 +121,7 @@
             <td>{h.total.cpuHours}</td>
             <td>{waitText(h.total.waitP50Seconds)}</td>
             <td>{waitText(h.total.waitP90Seconds)}</td>
+            <td data-testid="fleet-stats-now" title={h.busy?.reason}>{busyText(h.busy)}</td>
             <td>{shareText(h.total.utilisation)}</td>
             <td>{ratioText(h.total.bookedOverUsedCores)}</td>
             <td class="faults" class:has-faults={(h.total.fleetFaults ?? 0) > 0} data-testid="fleet-stats-faults"
@@ -144,7 +160,7 @@
     font-size: 10px;
     padding: 1px 6px;
   }
-  .trend { margin: 4px 0; }
+  .trend, .busy { margin: 4px 0; }
   .missing { margin: 4px 0; color: var(--tx-warn, #d4a017); overflow-wrap: anywhere; }
   .detail { color: var(--fg-muted); }
   .chart { display: block; max-width: 100%; }

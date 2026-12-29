@@ -64,6 +64,12 @@ internal sealed class FleetRunHour
     /// </summary>
     public int Cancelled { get; set; }
     public double CpuSeconds { get; set; }
+    /// <summary>
+    /// The part of <see cref="CpuSeconds"/> that runs which ended in this hour used in earlier ones, by hour (Unix ms), each run's CPU
+    /// taken as spread evenly over its time: a day's use is what ran in it, and not all of what ended in it. Null when no run began
+    /// earlier, and in hours saved before this was kept.
+    /// </summary>
+    public Dictionary<long, double>? CpuBefore { get; set; }
     public double WallSeconds { get; set; }
     /// <summary>Σ booked cores × wall: what the runs held, against <see cref="CpuSeconds"/>, what they used.</summary>
     public double BookedCoreSeconds { get; set; }
@@ -89,6 +95,7 @@ internal sealed class FleetRunHour
         var c = (FleetRunHour)MemberwiseClone();
         c.Kinds = new Dictionary<string, int>(Kinds, StringComparer.Ordinal);
         c.InfraCauses = new Dictionary<string, int>(InfraCauses, StringComparer.Ordinal);
+        c.CpuBefore = CpuBefore is null ? null : new Dictionary<long, double>(CpuBefore);
         c.WaitHist = (int[])WaitHist.Clone();
         c.Open = Open?.ToList();
         return c;
@@ -212,8 +219,11 @@ internal sealed class FleetRunHistory
     }
 
     /// <summary>Whether a finished record is work the history counts.</summary>
-    internal static bool Counts(TmanRunRecord r) =>
-        !r.Service && !r.Nested && !FleetLiveRuns.IsStandingHold(r.Hold, r.Labels) && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
+    internal static bool Counts(TmanRunRecord r) => Counts(r.Service, r.Nested, r.Hold, r.Labels, r.Queue);
+
+    /// <summary>The same rule for a run still under way (<see cref="FleetHostNow"/>).</summary>
+    internal static bool Counts(bool service, bool nested, bool hold, IReadOnlyDictionary<string, string> labels, string? queue) =>
+        !service && !nested && !FleetLiveRuns.IsStandingHold(hold, labels) && labels.GetValueOrDefault("kind") is not ("agent" or "subagent") && queue != FleetAllocations.AgentsQueue;
 
     /// <summary>A fault of the fleet's own (<see cref="RunOutcome.Alerts"/>) — never a failing test.</summary>
     internal static bool Failed(TmanRunRecord r) => r.Outcome.Alerts;
@@ -344,7 +354,11 @@ internal sealed class FleetRunHistory
                     row.BookedMemMbSeconds = row.BookedMemMbSeconds + bm * wall;
                     row.PeakMemMbSeconds = row.PeakMemMbSeconds + pm * wall;
                 }
-                if (r.Measured) row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
+                if (r.Measured)
+                {
+                    row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
+                    NoteCpuBefore(row, r);
+                }
                 row.WallSeconds = row.WallSeconds + wall;
                 row.BookedCoreSeconds = row.BookedCoreSeconds + BookedSeconds(r);
                 if (wait is { } wv)
@@ -368,6 +382,21 @@ internal sealed class FleetRunHistory
     }
 
     private static double BookedSeconds(TmanRunRecord r) => (r.AdmittedCores is { } c && c > 0 ? c : 0) * r.Wall;
+
+    // Not further back than AcceptWindow: what a longer run used before that stays in the hour it ended in.
+    private static void NoteCpuBefore(FleetRunHour row, TmanRunRecord r)
+    {
+        if (r.CpuSeconds <= 0 || r.Wall <= 0) return;
+        const long hourMs = 3_600_000;
+        var perMs = r.CpuSeconds / (r.Wall * 1000);
+        var start = r.EndedAt.ToUnixTimeMilliseconds() - r.Wall * 1000;
+        var oldest = row.Hour - (long)AcceptWindow.TotalMilliseconds;
+        for (var hour = row.Hour - hourMs; hour >= oldest && hour + hourMs > start; hour -= hourMs)
+        {
+            row.CpuBefore ??= [];
+            row.CpuBefore[hour] = row.CpuBefore.GetValueOrDefault(hour) + (hour + hourMs - Math.Max(hour, start)) * perMs;
+        }
+    }
 
     private static void CountUnmeasured(FleetRunHour row, TmanRunRecord r)
     {

@@ -263,6 +263,7 @@ internal sealed partial class FleetAllocations : IDisposable
         {
             // One that is off by design, or has no tman, has no runs to miss.
             Expected = () => _specs.Where(s => Poller(s.Name)?.Last.State is not ("asleep" or "no-tman")).Select(s => s.Name).ToList(),
+            HostsNow = () => FleetHostNow.Of(LastPolls(), _time.GetUtcNow()),
         };
         _startPolling = startPolling;
         _transportOf = transportOf ?? DefaultTransport;
@@ -472,9 +473,12 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
     private static BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds => Settings.ServerSettings.Current.Health;
 
+    private List<(FleetMachineSpec Spec, MachinePoll Poll)> LastPolls() =>
+        _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
+
     internal (FleetSnapshotWire Snapshot, byte[] Content) Build(long rev)
     {
-        var machines = _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
+        var machines = LastPolls();
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
         var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
