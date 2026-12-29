@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.Utilities;
 using Porta.Pty;
 
@@ -41,7 +42,7 @@ internal static class PortaPtySpawn
             }
         }
         if (!OperatingSystem.IsWindows()) options.UseAsyncIo = PtyAsyncIo.Enabled;
-        try { return await PtyProvider.SpawnAsync(options, ct).ConfigureAwait(false); }
+        try { return await PtyWinsize.SpawnAsync(options, ct).ConfigureAwait(false); }
         // Its message quotes the whole command line, and every caller logs what it catches.
         catch (Exception ex) when (CommandLog.StartFault(options.App, options.CommandLine, ex) is { } fault) { throw fault; }
     }

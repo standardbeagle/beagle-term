@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer.LiveUpgrade;
@@ -29,7 +30,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
-internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledge
+internal sealed class AdoptedPtyConnection : IPtyConnection, IPixelSizedPty, IExitStatusKnowledge
 {
     /// <summary>The exit code reported when this daemon could not learn it (it is not the child's parent).</summary>
     internal const int UnknownExitCode = -1;
@@ -234,9 +235,11 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         return _pidfd >= 0 ? UnixHandles.PidfdSendSignal(_pidfd, signal) : UnixHandles.kill(_pid, signal);
     }
 
-    public void Resize(int cols, int rows)
+    public void Resize(int cols, int rows) => Resize(cols, rows, 0, 0);
+
+    public void Resize(int cols, int rows, ushort xPixels, ushort yPixels)
     {
-        var ws = new PtyWinsize.WinSize { Rows = (ushort)Math.Clamp(rows, 1, ushort.MaxValue), Cols = (ushort)Math.Clamp(cols, 1, ushort.MaxValue) };
+        var ws = PtyWinsize.Size(cols, rows, xPixels, yPixels);
         if (!WithMaster(fd => PtyWinsize.SetWinSize(fd, ref ws) == 0))
             throw new InvalidOperationException($"Resizing terminal failed with error {UnixHandles.LastError}");
     }

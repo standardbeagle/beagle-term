@@ -27,17 +27,17 @@ With the versions `setup.sh` pins, on Linux, 2026-12-28.
 | yazi 26.9.1 | asks for name, attributes, kitty graphics, cell size | sixel, shows | shows |
 | chafa 1.18.3 | environment, then asks for attributes | sixel, shows | shows |
 | chafa `-f symbols` | told | coloured cells, shows | shows |
-| chafa `-f iterm` | told | **gap** (1) | |
-| timg 1.6.3 | cell size, name, then attributes | sixel, shows (3) | shows |
+| chafa `-f iterm` | told | iTerm2 image, shows (1) | shows |
+| timg 1.6.3 | cell size, name, then attributes | sixel, shows, also as the terminal's own command | shows |
 | timg `-pi` | told | iTerm2 image, shows | shows |
 | viu 1.8.0 | asks for attributes; prefers sixel | sixel, shows | shows |
 | viu `--protocol iterm`, `-b` | told | iTerm2 image, blocks: both show | shows |
 | kitten icat 0.51.1 | asks for kitty graphics, has nothing else | **gap**: kitty graphics | |
 | chafa, timg, mpv told to use kitty | told | **gap**: kitty graphics | |
-| ranger 1.9.4, `iterm2` previews | `preview_images_method` | **gap** (2) | |
+| ranger 1.9.4, `iterm2` previews | `preview_images_method` | iTerm2 image, shows (1) | shows |
 | fzf 0.77.0, text preview | | shows, follows typing | |
 | fzf with a `chafa -f sixel` preview | told | sixel, shows | shows |
-| fzf with its `fzf-preview.sh` | chafa, which cannot ask inside a preview | coloured cells, shows (4) | not checked |
+| fzf with its `fzf-preview.sh` | chafa, which cannot ask inside a preview | coloured cells, shows (2) | not checked |
 | Neovim 0.13.0 | `COLORTERM` and questions | 24-bit colour | text shows |
 | Neovim, Ctrl+I apart from Tab | kitty keyboard | **gap**: kitty keyboard | |
 | image.nvim 1.5.1, `sixel` backend | setting | sixel, shows | shows |
@@ -53,10 +53,9 @@ With the versions `setup.sh` pins, on Linux, 2026-12-28.
 
 ### Found by this suite
 
-1. **iTerm2 images need a `size`, and PNG, JPEG or GIF.** The protocol makes the size optional and iTerm2 takes more formats. chafa sends TIFF without a size, so nothing shows. This is in `@xterm/addon-image` 0.9.0.
-2. **An iTerm2 image with a wrong size shows nothing.** ranger states the length of the base64 text instead of the file's. iTerm2 forgives this; the addon waits for bytes that never come.
-3. **A program that is the terminal's own command can start before the terminal has its size in pixels.** timg then asks for the cell size and waits 50 ms, which is shorter than the way to the window and back, and settles for block characters (3 of 4 runs). From a shell prompt the size is there. The tests therefore start a program once the window answers, so this one has no test: it depends on timing.
-4. **Not BeagleTerm's: `fzf-preview.sh` hangs in every terminal on a system with uutils coreutils** (Ubuntu 25.10 and later). It runs `stty size`, and that `stty` also writes the settings back, for which the system stops a background program. The test is skipped there.
+1. **Fixed: iTerm2 images that `@xterm/addon-image` 0.9.0 refuses.** It wants the exact `size`, and PNG, JPEG or GIF. The protocol makes the size optional, and iTerm2 forgives a wrong one and takes more formats. chafa sends TIFF without a size, ranger the length of the base64 text. BeagleTerm puts both right before the addon sees them (`iterm-image.ts`). It reads the plain TIFF chafa writes; a compressed one still shows nothing.
+2. **Not BeagleTerm's: `fzf-preview.sh` hangs in every terminal on a system with uutils coreutils** (Ubuntu 25.10 and later). It runs `stty size`, and that `stty` also writes the settings back, for which the system stops a background program. The test is skipped there.
+3. **Fixed: a terminal's own command could start before the terminal had its size in pixels.** timg then settled for block characters. The size is now set before the program runs, on Linux; on macOS it follows right after the start.
 
 ## How programs find out
 

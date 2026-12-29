@@ -372,13 +372,101 @@ public class TerminalImageTests
         Assert.Equal("b", Row(t, 0));
     }
 
-    [Fact]
-    public void InlineImage_MoreDataThanItsDeclaredSize_IsRefused()
+    [Theory]
+    [InlineData("")]           // chafa: no size, which the protocol allows
+    [InlineData(";size=44")]   // ranger: the length of the base64 text
+    [InlineData(";size=10")]
+    [InlineData(";size=99999999")]
+    public void InlineImage_WithoutItsRightSize_IsDrawn_AsTheWindowPutsItRight(string size)
     {
         var t = NewTerminal();
-        var file = Png(30, 50);
-        Feed(t, $"{Esc}]1337;File=inline=1;size=10:{Convert.ToBase64String(file)}\u0007");
+        Feed(t, $"{Esc}]1337;File=inline=1{size}:{Convert.ToBase64String(Png(30, 50))}\u0007" + "b");
+        var image = Assert.Single(t.Images.All);
+        Assert.Equal((30, 50), (image.PixelWidth, image.PixelHeight));
+        Assert.Equal(2, t.Buffer.Y);
+    }
+
+    [Fact]
+    public void InlineImage_TooLongForTheWindowToPutRight_NeedsItsRightSize()
+    {
+        // Over 10,000,000 characters xterm.js hands the sequence to the image addon alone.
+        var file = new byte[7_600_000];
+        Png(30, 50).CopyTo(file, 0);
+        var body = Convert.ToBase64String(file);
+        Assert.True(body.Length > InlineImageDecoder.NormalizedTextLimit);
+
+        var refused = NewTerminal();
+        Feed(refused, $"{Esc}]1337;File=inline=1;size={file.Length - 1}:{body}\u0007");
+        Assert.Empty(refused.Images.All);
+
+        var drawn = NewTerminal();
+        Feed(drawn, $"{Esc}]1337;File=inline=1;size={file.Length}:{body}\u0007");
+        Assert.Single(drawn.Images.All);
+    }
+
+    /// <summary>A TIFF as chafa 1.18 writes it: header, RGBA pixels, and only then the directory.</summary>
+    private static byte[] Tiff(int w, int h, bool little = true, params (ushort Tag, uint Value)[] other)
+    {
+        var pixels = w * h * 4;
+        var tags = new SortedDictionary<ushort, uint>
+        {
+            [256] = (uint)w, [257] = (uint)h, [262] = 2, [273] = 8, [274] = 1, [277] = 4,
+            [278] = (uint)h, [279] = (uint)pixels, [284] = 1, [338] = 2,
+        };
+        foreach (var (tag, value) in other) tags[tag] = value;
+        var ms = new MemoryStream();
+        void U16(ushort v) { var b = BitConverter.GetBytes(v); if (!little) Array.Reverse(b); ms.Write(b); }
+        void U32(uint v) { var b = BitConverter.GetBytes(v); if (!little) Array.Reverse(b); ms.Write(b); }
+        ms.Write(little ? "II"u8 : "MM"u8);
+        U16(42);
+        U32((uint)(8 + pixels));
+        ms.Write(new byte[pixels]);
+        U16((ushort)(tags.Count + 1));
+        // BitsPerSample: a list elsewhere in the file, which is not read.
+        U16(258); U16(3); U32(4); U32((uint)(8 + pixels + 2 + (tags.Count + 1) * 12 + 4));
+        foreach (var (tag, value) in tags) { U16(tag); U16(4); U32(1); U32(value); }
+        U32(0);
+        for (var i = 0; i < 4; i++) U16(8);
+        return ms.ToArray();
+    }
+
+    [Theory]
+    [InlineData(30, 50, true)]
+    [InlineData(30, 50, false)]
+    [InlineData(200, 100, true)] // its directory lies behind the prefix the decoder keeps
+    public void InlineImage_Tiff_AdvancesByItsRows(int w, int h, bool little)
+    {
+        var file = Tiff(w, h, little);
+        var t = NewTerminal(cols: 40, rows: 20);
+        Feed(t, $"{Esc}]1337;File=inline=1:{Convert.ToBase64String(file)}\u0007b");
+        var image = Assert.Single(t.Images.All);
+        Assert.Equal((w, h), (image.PixelWidth, image.PixelHeight));
+        Assert.Equal((h + 19) / 20 - 1, t.Buffer.Y);
+        Assert.Equal(TileMap(t), TileMap(RoundTrip(t)));
+    }
+
+    [Theory]
+    [InlineData(259, 5u)]    // compressed
+    [InlineData(262, 1u)]    // not RGB
+    [InlineData(274, 6u)]    // turned
+    [InlineData(284, 2u)]    // separate planes
+    [InlineData(256, 29u)]   // of another sample size
+    [InlineData(273, 4000u)] // its pixels are not in the file
+    [InlineData(257, 4000000000u)]
+    public void InlineImage_ATiffTheWindowCannotDraw_MovesNothing(int tag, uint value)
+    {
+        var t = NewTerminal();
+        Feed(t, Iip(Tiff(30, 20, other: ((ushort)tag, value))) + "b");
         Assert.Empty(t.Images.All);
+        Assert.Equal("b", Row(t, 0));
+    }
+
+    [Fact]
+    public void InlineImage_ATiffAfterAnother_IsReadByItsOwnDirectory()
+    {
+        var t = NewTerminal();
+        Feed(t, Iip(Tiff(30, 20)) + Iip(Tiff(20, 40)) + Iip(Png(10, 10)));
+        Assert.Equal([(30, 20), (20, 40), (10, 10)], t.Images.All.Select(i => (i.PixelWidth, i.PixelHeight)));
     }
 
     [Fact]

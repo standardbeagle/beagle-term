@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -1906,7 +1907,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         string? tmuxPane = null,
         bool jobControl = true,
         string? processId = null,
-        bool continueChat = false)
+        bool continueChat = false,
+        CellPixelSize? cell = null)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy). One on the host is StartRemoteTerminalAsync's, for a caller that asks for that.
@@ -1930,7 +1932,7 @@ internal sealed partial class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat);
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat, cell);
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1945,7 +1947,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
         string? tmuxPane,
         bool jobControl,
         string processId,
-        bool continueChat)
+        bool continueChat,
+        CellPixelSize? cell)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -2057,8 +2060,11 @@ internal sealed partial class SessionManagerInstance : IDisposable
                     var (app, commandLine) = jobParent is null
                         ? (executable, resolvedArgs)
                         : JobControlParent.Wrap(jobParent, executable, resolvedArgs, env);
-                    ptyConnection = await SpawnPtyAsync(new PtyOptions
+                    var (xPixels, yPixels) = cell?.PixelsFor(cols, rows) ?? default;
+                    ptyConnection = await SpawnPtyAsync(new SizedPtyOptions
                     {
+                        XPixels = xPixels,
+                        YPixels = yPixels,
                         App = app,
                         CommandLine = commandLine,
                         Cols = cols,
@@ -2104,6 +2110,8 @@ internal sealed partial class SessionManagerInstance : IDisposable
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
+            // The screen's image measure, and the PTY's pixel size where it could not be set before the program ran.
+            if (usePty && cell is { } size) managed.ApplyCellSize(size);
             managed.KeepsResumeOnExit = continueChat;
             _unpublishedProcesses.Add(managed);
             _unpublishedConnections.Remove(ptyConnection);

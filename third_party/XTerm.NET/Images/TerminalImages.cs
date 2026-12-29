@@ -53,7 +53,7 @@ public sealed class TerminalImage
 
 /// <summary>
 /// Inline images on a <see cref="Terminal"/>, placed exactly as @xterm/addon-image 0.9.0 places
-/// them so that text written after an image lands on the same rows here as in the window. Local,
+/// them (behind the window's <c>iterm-image.ts</c>, see <see cref="InlineImageDecoder"/>) so that text written after an image lands on the same rows here as in the window. Local,
 /// not in the fork.
 /// </summary>
 /// <remarks>
@@ -82,7 +82,7 @@ public sealed class TerminalImages
     /// <summary>The addon's <c>sixelSizeLimit</c> default: a sixel payload over it is aborted.</summary>
     public const long SixelSizeLimit = 25_000_000;
 
-    /// <summary>The addon's <c>iipSizeLimit</c> default: a declared inline-image size over it is refused.</summary>
+    /// <summary>The addon's <c>iipSizeLimit</c> default: an inline image with more bytes is refused.</summary>
     public const long InlineImageSizeLimit = 20_000_000;
 
     /// <summary>Most bytes of one image sequence kept for re-emission.</summary>
@@ -464,7 +464,8 @@ public sealed class TerminalImages
                 return;
             }
 
-            if (!InlineImageDecoder.TryReadDimensions(_decoder.Prefix, out var w, out var h)
+            if (!_decoder.TryReadTiffDimensions(out var w, out var h)
+                && !InlineImageDecoder.TryReadDimensions(_decoder.Prefix, out w, out h)
                 || (InlineImageDecoder.NeedsMoreForDimensions(_decoder.Prefix) && !TryDimensionsFromCapture(out w, out h)))
             {
                 _capture.Release();

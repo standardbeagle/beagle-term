@@ -300,7 +300,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
         // The cell size, when sent, is kept for later resizes that do not repeat it (see ManagedProcess.Resize).
         if (cell is not null) _cell = cell;
-        PtyWinsize.Apply(_connection, cols, rows, _cell);
+        CellPixelSize.Resize(_connection, cols, rows, _cell);
 
         // Wrapped lines reflow rather than clip, so this preserves text.
         _pump.ResizeScreen(cols, rows, cell);

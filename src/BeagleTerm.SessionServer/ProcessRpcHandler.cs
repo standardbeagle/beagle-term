@@ -771,7 +771,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(admission.Command, admission.Args, cols, rows,
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
-                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId);
+                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId,
+                cell: CellPixelSize.FromRequest(request));
             bound = true;
             admission.Bind(managed.Id);
             // A title the caller or its template gave wins; a command wrapped in tman is otherwise named
@@ -795,8 +796,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             _processIndex.TryAdd(managed.Id, managed);
             if (start is not null) start.StartedAs(managed.Id);
             else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
-            // The window's cell size: the PTY's pixel size and the screen's image measure.
-            if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed, tags);
