@@ -148,7 +148,12 @@
     run: (line) => { void handleExecute(line); },
     onSearchChange: (view) => { searchView = view; },
   });
-  const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
+  /** What stands in the folder's place while the machine the line goes to has no shell: the bar keeps its line. */
+  const targetWithoutShell = $derived.by(() => {
+    if (!isCli || !effectiveMachine || effectiveMachine.home) return undefined;
+    const status = consoleStore.statusOf(effectiveMachine, cli);
+    return status === 'connecting' ? 'connecting… · will start in ~' : status === 'failed' ? 'not connected' : undefined;
+  });
   const promptSm = $derived(
     promptSmId
       ? sessionManagerStore.getSessionManager(promptSmId)
@@ -1729,8 +1734,8 @@
   </button>
   {/if}
   <div class="place">
-  {#if targetConnecting}
-    <span class="prompt-cwd" data-testid="prompt-cwd">connecting… · will start in ~</span>
+  {#if targetWithoutShell}
+    <span class="prompt-cwd" data-testid="prompt-cwd">{targetWithoutShell}</span>
   {:else if desktopStore.isSessionReady || !desktopStore.connectionStatus}
     {#if shellDiffers}
       <span class="prompt-shell-wrap">
@@ -1768,7 +1773,7 @@
     </div>
   {/if}
   <div class="bar-entry">
-  {#if !targetConnecting && !desktopStore.isSessionReady && desktopStore.connectionStatus}
+  {#if !targetWithoutShell && !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
       <span class="connecting-spinner" aria-hidden="true"></span>
     </span>
