@@ -557,11 +557,7 @@
   }
 
   /**
-   * "Insert" from a chat: the command goes to the terminal input and THIS chat steps aside so the
-   * user can see and edit it.
-   */
-  /**
-   * A code block's Insert: into the command line the chat steps aside for. Named, not "the one in front":
+   * A code block's Insert: into the command line the chat steps aside for, where the user can see and edit it. Named, not "the one in front":
    * in front is the chat, which has no command line, and the text would be lost.
    */
   function insertCommand(slot: AgentChatSlot, command: string) {
