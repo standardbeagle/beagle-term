@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Sessions;

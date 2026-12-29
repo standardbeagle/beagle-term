@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using BeagleTerm.PtyHost;
 using Microsoft.Win32.SafeHandles;
 using Porta.Pty;
 
@@ -26,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// </summary>
 [SupportedOSPlatform("linux")]
-internal sealed class CommandTerminal : IPtyConnection
+internal sealed class CommandTerminal : IPtyConnection, IPixelSizedPty
 {
     private readonly int _master;
     private readonly int _slave;
@@ -146,19 +147,13 @@ internal sealed class CommandTerminal : IPtyConnection
 
     public bool WaitForExit(int milliseconds) => _closed.Wait(milliseconds);
 
-    public void Resize(int cols, int rows)
+    public void Resize(int cols, int rows) => Resize(cols, rows, 0, 0);
+
+    public void Resize(int cols, int rows, ushort xPixels, ushort yPixels)
     {
         if (Volatile.Read(ref _state) == 2 || cols <= 0 || rows <= 0) return;
-        var size = new WinSize { Rows = (ushort)rows, Cols = (ushort)cols };
-        ioctl(_master, TIOCSWINSZ, ref size);
-    }
-
-    /// <summary>Resize with the window's pixel size (<see cref="PtyWinsize"/>). False when nothing was set.</summary>
-    internal bool Resize(int cols, int rows, ushort xPixels, ushort yPixels)
-    {
-        if (Volatile.Read(ref _state) == 2 || cols <= 0 || rows <= 0) return false;
         var size = new WinSize { Rows = (ushort)rows, Cols = (ushort)cols, XPixel = xPixels, YPixel = yPixels };
-        return ioctl(_master, TIOCSWINSZ, ref size) == 0;
+        ioctl(_master, TIOCSWINSZ, ref size);
     }
 
     /// <summary>

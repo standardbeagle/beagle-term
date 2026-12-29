@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer.PtyHost;
@@ -26,7 +27,7 @@ namespace BeagleTerm.SessionServer.PtyHost;
 /// a read after that, which happens only when a failed handover thaws this daemon, attaches again from
 /// <see cref="Consumed"/> and carries on.</para>
 /// </summary>
-internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
+internal sealed class HostPtyConnection : IPtyConnection, IPixelSizedPty, IExitStatusKnowledge
 {
     private readonly PtyHostClient _client;
     private readonly object _lock = new();
@@ -185,10 +186,14 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         catch (Exception ex) { ServerLog.Log($"ptyhost: kill of session {Session} failed: {ex.GetType().Name}"); }
     }
 
-    public void Resize(int cols, int rows)
+    public void Resize(int cols, int rows) => Resize(cols, rows, 0, 0);
+
+    public void Resize(int cols, int rows, ushort xPixels, ushort yPixels)
     {
         if (Volatile.Read(ref _disposed) == 1) throw new ObjectDisposedException(nameof(HostPtyConnection));
-        _client.SendControl(new JsonObject { ["op"] = "resize", ["session"] = Session, ["cols"] = cols, ["rows"] = rows });
+        var request = new JsonObject { ["op"] = "resize", ["session"] = Session, ["cols"] = cols, ["rows"] = rows };
+        _client.AddPixels(request, xPixels, yPixels);
+        _client.SendControl(request);
     }
 
     /// <summary>The donor's let-go after a live upgrade: stop routing, never signal, never close.</summary>
