@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace BeagleTerm.Utilities;
 
 /// <summary>A host's mark that it keeps an early build for now: which build (its version hash) and until when, by the host's clock.</summary>
@@ -10,29 +12,53 @@ public sealed record EarlyBuildMark(string Build, DateTimeOffset Until);
 public static class ServerDeployment
 {
     /// <summary>
-    /// Finds the embedded session-server directory for the given runtime identifier.
-    /// Looks for <c>{AppDir}/session-server/{rid}/BeagleTerm.SessionServer</c>
-    /// (self-contained) or <c>{AppDir}/session-server/{rid}-fd/</c> (framework-dependent).
+    /// Finds the embedded session server for the given runtime identifier:
+    /// <c>{AppDir}/session-server/{rid}</c> (self-contained) or <c>{AppDir}/session-server/{rid}-fd</c>
+    /// (framework-dependent). A package carries it packed, as <c>.tar.gz</c>, <c>.hash</c> and <c>.list</c>
+    /// beside that path, and the folder itself is not there; a developer build has the folder.
+    /// What is in it: <see cref="EmbeddedServerFiles"/>.
     /// </summary>
     /// <param name="rid">Target runtime identifier (e.g. "linux-x64", "linux-arm64").</param>
     /// <param name="frameworkDependent">
     /// When true, looks for the smaller framework-dependent build variant ({rid}-fd).
     /// The caller must confirm the remote host has a compatible .NET runtime before using this.
     /// </param>
-    /// <returns>The directory path if found, or null.</returns>
+    /// <returns>The path if the server is there, packed or as a folder, or null.</returns>
     public static string? FindEmbeddedServerDir(string rid, bool frameworkDependent = false)
     {
         var dirName = frameworkDependent ? $"{rid}-fd" : rid;
         var candidate = Path.Combine(AppContext.BaseDirectory, "session-server", dirName);
 
-        if (Directory.Exists(candidate) &&
-            File.Exists(Path.Combine(candidate, "BeagleTerm.SessionServer")))
-        {
-            return candidate;
-        }
-
-        return null;
+        var packed = File.Exists(candidate + ".tar.gz") && File.Exists(candidate + ".hash") && File.Exists(candidate + ListExtension);
+        return packed || File.Exists(Path.Combine(candidate, "BeagleTerm.SessionServer")) ? candidate : null;
     }
+
+    private const string ListExtension = ".list";
+
+    /// <summary>
+    /// The files of an embedded server (<see cref="FindEmbeddedServerDir"/>) with their sizes: from the list beside its
+    /// archive, or from the folder of a developer build. The files the version hash covers, in its order.
+    /// </summary>
+    public static IReadOnlyList<(string Relative, long Size)> EmbeddedServerFiles(string embeddedDir)
+    {
+        var list = embeddedDir + ListExtension;
+        if (File.Exists(list))
+        {
+            return File.ReadLines(list).Select(line => line.Split('\t', 2))
+                .Select(f => (f[1], long.Parse(f[0], NumberStyles.None, CultureInfo.InvariantCulture))).ToList();
+        }
+        return ServerVersionHash.EnumerateManifestFiles(embeddedDir)
+            .Select(f => (f.Relative, new FileInfo(f.Full).Length)).ToList();
+    }
+
+    /// <summary>
+    /// The text of the <c>.list</c> that a package carries beside a server's archive: <c>{size}\t{relative/path}\n</c> for
+    /// each file of <paramref name="directory"/>. Written by the session server's <c>--list-dir</c>, read by
+    /// <see cref="EmbeddedServerFiles"/>, compared with the archive by <c>scripts/verify-package.ps1</c>.
+    /// </summary>
+    public static string ListDirectory(string directory) =>
+        string.Concat(ServerVersionHash.EnumerateManifestFiles(directory)
+            .Select(f => string.Create(CultureInfo.InvariantCulture, $"{new FileInfo(f.Full).Length}\t{f.Relative}\n")));
 
     /// <summary>
     /// Finds the pre-built tar.gz for the given runtime identifier.
@@ -93,7 +119,7 @@ public static class ServerDeployment
     /// <param name="rid">Target runtime identifier (e.g. "linux-x64").</param>
     /// <param name="dotnetVersionOutput">Raw <c>dotnet --version</c> output from the remote host
     /// ("MISSING" when absent).</param>
-    /// <returns>The chosen embedded directory (null when nothing is embedded for
+    /// <returns>The path of the chosen embedded server (null when nothing is embedded for
     /// <paramref name="rid"/>) and whether it is the framework-dependent variant.</returns>
     public static (string? Dir, bool UseFd) SelectEmbeddedServer(string rid, string dotnetVersionOutput)
     {
@@ -190,7 +216,7 @@ public static class ServerDeployment
     /// applied to one copy would leave the other host type running stale servers.
     /// </para>
     /// </summary>
-    /// <param name="embeddedDir">Chosen payload directory, or null when nothing is embedded.</param>
+    /// <param name="embeddedDir">Path of the chosen payload, or null when nothing is embedded.</param>
     /// <param name="localHash">Hash of that payload, or null when it could not be computed.</param>
     /// <param name="remoteHash">Hash the remote recorded at its last deploy, or null when none.</param>
     /// <param name="socketRunning">Whether the remote daemon's socket is currently live.</param>

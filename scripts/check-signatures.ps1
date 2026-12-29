@@ -22,8 +22,6 @@ function Test-ProgramFile([string]$File) {
 
 $files = foreach ($f in Get-ChildItem -LiteralPath $root -Recurse -File -Force) {
     $relative = $f.FullName.Substring($root.Length + 1)
-    # Payloads for Linux and macOS hosts: Windows never loads them.
-    if ($relative -match '(^|\\)session-server\\(linux|osx)[^\\]*\\') { continue }
     # .cmd and .bat take no signature, so a signed build with one fails: such a file has to go.
     $kind = if ($f.Extension -in '.ps1', '.psm1', '.psd1', '.ps1xml', '.cdxml', '.vbs', '.msi', '.cmd', '.bat') { 'script' } elseif (Test-ProgramFile $f.FullName) { 'program' } else { continue }
     $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
