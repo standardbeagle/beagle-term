@@ -1325,6 +1325,11 @@ public sealed partial class SessionServer
     {
         if (_transcripts is not { } store || !ResumePolicy.Allowed) return null;
         if (state.ClaudeArgv is not { Length: > 0 } argv || !ClaudeResumeArgv.IsClaude(argv[0])) return null;
+        return HandedChatsResume(store, processId);
+    }
+
+    internal static ProgramResumeTracker HandedChatsResume(TranscriptStore store, string processId)
+    {
         // The chat's next conversation (/clear) is on the account of the one it is in now.
         var now = ProgramResumeStore.LoadAsync(store, processId, CancellationToken.None).GetAwaiter().GetResult();
         var account = now is null ? null : ClaudeConversationAccount.OfAsync(store, now.Argv, CancellationToken.None).GetAwaiter().GetResult();

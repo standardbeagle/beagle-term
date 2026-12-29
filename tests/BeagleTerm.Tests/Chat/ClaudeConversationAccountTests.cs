@@ -38,6 +38,23 @@ public sealed class ClaudeConversationAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task AChatHandedOverInALiveUpgradeKeepsItsAccountForItsNextConversation()
+    {
+        ResumeCommand Chat(string id) => new(ClaudeResumeArgv.Build(["claude", "-p", "--input-format", "stream-json"], id, keepPrint: true)!, "/src");
+        await using (var store = new TranscriptStore(_dir.Path))
+        {
+            ProgramResumeStore.Save(store, "p1", Chat(Id));
+            ClaudeConversationAccount.Keep(store, Chat(Id), Folder);
+        }
+        await using (var store = new TranscriptStore(_dir.Path))
+        {
+            using var tracker = BeagleTerm.SessionServer.SessionServer.HandedChatsResume(store, "p1");
+            tracker.Synthesize(Chat(Other)); // it was cleared
+        }
+        Assert.Equal(Folder, (await StartAsync(["--resume", Other]))[ClaudeConversationAccount.Variable]);
+    }
+
+    [Fact]
     public async Task AConversationNobodyPickedAnAccountForIsLeftAsItIs()
     {
         await StartAsync(["--session-id", Id], Folder);
