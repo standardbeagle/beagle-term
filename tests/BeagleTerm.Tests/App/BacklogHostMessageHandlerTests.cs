@@ -249,6 +249,17 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Equal(("agy", "gemini-helium-high", asks), (item.Agent, item.Model, item.AsksPermissions));
     }
 
+    [Fact]
+    public async Task ThatItIsToBePlannedAtOnceAndToldOf_GoesAlong()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { PlanAskedAt = _here.Time.GetUtcNow().UtcDateTime, NotifyOnPlan = true });
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        var item = Assert.Single(_there.Items);
+        Assert.True(item is { NotifyOnPlan: true, IsPlanDue: true });
+    }
+
     /// <summary>A session server from before models takes it without a word about the model.</summary>
     [Fact]
     public async Task AHostThatDoesNotKeepTheModel_GivesItBack()
