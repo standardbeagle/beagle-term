@@ -319,7 +319,7 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	ok := true
 	for _, d := range r.Results {
 		if d.Delivered {
-			fmt.Fprintf(out, "%s -> %s (%s)%s%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d), redactedNote(d))
+			fmt.Fprintf(out, "%s -> %s (%s)%s%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d), deliveredNote(d))
 			continue
 		}
 		if d.Queued && d.Mode == "mailbox" {
@@ -368,9 +368,10 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	return ok
 }
 
-// redactedNote is the daemon's word that the recipient got less than was written.
-func redactedNote(d msgDelivery) string {
-	if !d.Redacted {
+// deliveredNote is the daemon's word on a message that arrived: the recipient is idle and what happens now, or it got less
+// than was written.
+func deliveredNote(d msgDelivery) string {
+	if d.Note == "" {
 		return ""
 	}
 	return " [" + d.Note + "]"

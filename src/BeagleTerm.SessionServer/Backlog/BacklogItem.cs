@@ -151,6 +151,8 @@ internal sealed record BacklogItem
     public BacklogArrival? Arrival { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
     public DateTime? StartAskedAt { get; init; }
+    /// <summary>They did so in a window (<see cref="MayPassLimit"/>). Says nothing without <see cref="StartAskedAt"/>.</summary>
+    public bool StartAskedByUser { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
     public string? PlanProblem { get; init; }
     /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
@@ -164,9 +166,11 @@ internal sealed record BacklogItem
     public string? Landing { get; init; }
     /// <summary>
     /// What the user said of an agent whose terminal is open. It stands when that ends, once a look at the folder shows that nothing was done since;
-    /// null: nobody said anything, and git is asked again.
+    /// null: nobody said anything, and git is asked again. With no <see cref="Landing"/> yet: its own agent said so within a turn that is not over.
     /// </summary>
     public string? LandingSaid { get; init; }
+    /// <summary>Its agent or the user said that it ends without solving its task. Whatever its exit code, that task is not done.</summary>
+    public bool Unsolved { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
     public bool Worked { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
@@ -182,6 +186,10 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public bool GivesWay => State == BacklogStates.Ready && Priority != BacklogPriority.Urgent && StartAskedAt is null;
 
+    /// <summary>It starts although as many agents run as may. Only the user's own word does that, never an agent's.</summary>
+    [JsonIgnore]
+    public bool MayPassLimit => StartAskedAt is not null && StartAskedByUser;
+
     /// <summary>Of those that wait, one the backlog may start.</summary>
     [JsonIgnore]
     public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;
@@ -193,6 +201,10 @@ internal sealed record BacklogItem
     /// <summary>Its agent rests with its terminal open, and all it did is on main or was given up: it holds nothing until it goes on.</summary>
     [JsonIgnore]
     public bool IsFreed => State == BacklogStates.Running && Landing is (BacklogLanding.Landed or BacklogLanding.GivenUp);
+
+    /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
+    [JsonIgnore]
+    public bool Succeeded => State == BacklogStates.Finished && ExitCode == 0 && !Unsolved;
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
@@ -238,6 +250,12 @@ internal static class BacklogPriority
     public const string Low = "low";
 
     public static readonly IReadOnlyList<string> All = [Urgent, High, Normal, Low];
+
+    /// <summary>What other trackers call <see cref="Normal"/>.</summary>
+    private const string Medium = "medium";
+
+    /// <summary>The priority somebody told, by its name here; null: none of them.</summary>
+    public static string? Named(string? told) => told == Medium ? Normal : told is not null && IsValid(told) ? told : null;
 
     /// <summary>Higher runs first.</summary>
     public static int Weight(string priority) => priority switch

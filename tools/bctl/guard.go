@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -15,9 +17,18 @@ import (
 // a terminal's PATH where tman holds runs small. The rule is the daemon's (HubStepGuard: who started the step, what it
 // weighs, what to run): this finds the real tool, asks guard.check, and does what the answer says. It decides nothing,
 // and a daemon that does not answer runs the tool as it is: a broken guard must never stop a terminal.
+//
+// The next tool on PATH may be another wrapper that looks the tool up from the front of PATH again and so hands the step
+// straight back: tman's shims do. So the guard names two tools: real, the next one, and bare, the next one that is no
+// wrapper. What must not come back runs bare: the child of the `tman run` the daemon answers with (a new pid, which
+// tman's shim does not know again: 17 nested runs of one `go vet .` on the hub, 2026-12-28), a step no daemon answered
+// for, and a step this process already handed to real once (guardPassEnv).
 
 const (
-	guardDirEnv     = "BEAGLE_HUB_GUARD_DIR"
+	guardDirEnv = "BEAGLE_HUB_GUARD_DIR"
+	// guardPassEnv is "<pid> <tool>" of the step this process handed to a wrapper: exec keeps the pid, so a step that
+	// comes back carries its own pid, and a child that inherits the variable does not.
+	guardPassEnv    = "BEAGLE_HUB_GUARD_PASS"
 	guardAskTimeout = 5 * time.Second
 	guardRefused    = 126
 )
@@ -47,18 +58,23 @@ func cmdGuard(args []string) {
 	os.Exit(guardRun(tool, rest, os.Getenv, guardAsk, guardExec, failOpen, os.Stderr))
 }
 
-// guardRun is the client's whole job, its effects passed in: find the real tool past the shims, ask, then exec the
-// answer, or print the refusal and return its status.
+// guardRun is the client's whole job, its effects passed in: find the tool past the shims, ask, then exec the answer, or
+// print the refusal and return its status.
 func guardRun(tool string, args []string, getenv func(string) string,
 	ask func(params map[string]any) (*guardAnswer, error), execv func(argv []string, env []string) error,
 	failOpen func(tool string, err error), stderr io.Writer) int {
-	real := guardFindReal(tool, getenv("PATH"), getenv(guardDirEnv))
-	if real == "" {
+	bare := guardFindBare(tool, getenv("PATH"), getenv(guardDirEnv))
+	if bare == "" {
 		fmt.Fprintf(stderr, "%s: command not found (past BeagleTerm's hub step guard)\n", tool)
 		return 127
 	}
-	argv := append([]string{real}, args...)
-	params := map[string]any{"tool": tool, "real": real, "args": args, "pid": os.Getpid()}
+	real := guardFindReal(tool, getenv("PATH"), getenv(guardDirEnv))
+	pass := strconv.Itoa(os.Getpid()) + " " + tool
+	if getenv(guardPassEnv) == pass {
+		real = bare // it came back: judged again, but never handed to the wrapper again
+	}
+	argv := append([]string{bare}, args...)
+	params := map[string]any{"tool": tool, "real": real, "bare": bare, "args": args, "pid": os.Getpid()}
 	if t := guardFindReal("tman", getenv("PATH"), getenv(guardDirEnv)); t != "" {
 		params["tman"] = t
 	}
@@ -82,17 +98,64 @@ func guardRun(tool string, args []string, getenv func(string) string,
 			return guardRefused
 		default:
 			argv = a.Exec
+			if i := slices.Index(argv, real); a.Action == "capped" && i >= 0 {
+				argv[i] = bare // a daemon from before bare caps real, and bctl is updated without a daemon restart
+			}
 		}
 	}
-	if err := execv(argv, os.Environ()); err != nil {
+	env := guardEnvWithout(os.Environ(), guardPassEnv)
+	if argv[0] == real && real != bare {
+		env = append(env, guardPassEnv+"="+pass)
+	}
+	if err := execv(argv, env); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", tool, err)
 		return 126
 	}
 	return 0
 }
 
-// guardFindReal is the first executable named tool on path that is not in the shim directory.
+// guardFindReal is the first executable named tool on path that is not in the shim directory. It may be another wrapper.
 func guardFindReal(tool, path, shimDir string) string {
+	return guardFind(tool, path, shimDir, func(string) bool { return false })
+}
+
+// guardFindBare is the first executable named tool on path that is no wrapper: the tool itself.
+func guardFindBare(tool, path, shimDir string) string {
+	return guardFind(tool, path, shimDir, guardIsWrapper)
+}
+
+// guardIsWrapper says whether the executable at p is a PATH shim that would look the tool up again: one of tman's (by its
+// directory, or by its script wherever it was put), or the hub step guard's own of another BeagleTerm instance.
+func guardIsWrapper(p string) bool {
+	if strings.HasSuffix(filepath.ToSlash(filepath.Dir(p)), "tman/shims") {
+		return true
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return false
+	}
+	script := string(head)
+	return strings.HasPrefix(script, "#!") && (strings.Contains(script, "TMAN_SHIM_PASS") ||
+		strings.Contains(script, "tman-wrap") || strings.Contains(script, "BeagleTerm's hub step guard"))
+}
+
+// guardEnvWithout is env without the variable name.
+func guardEnvWithout(env []string, name string) []string {
+	kept := make([]string, 0, len(env)+1)
+	for _, e := range env {
+		if !strings.HasPrefix(e, name+"=") {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
+func guardFind(tool, path, shimDir string, skipFile func(p string) bool) string {
 	skip := filepath.Clean(shimDir)
 	for _, dir := range filepath.SplitList(path) {
 		if dir == "" {
@@ -102,7 +165,7 @@ func guardFindReal(tool, path, shimDir string) string {
 			continue
 		}
 		p := filepath.Join(dir, tool)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 && !skipFile(p) {
 			return p
 		}
 	}

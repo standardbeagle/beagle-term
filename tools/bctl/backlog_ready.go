@@ -20,15 +20,19 @@ const backlogReadyUsage = `
   bctl backlog set-plan ID [--revision N] (--file F | stdin)
                                     Give it a plan of your own, as JSON: {commit, summary, touches: [],
                                     reliesOn: [], testedBy, needs: {cores, memMb, kind}, dependsOn: [],
-                                    questions: []}. commit is the full id of the commit you read;
+                                    questions: []}. Work that changes nothing in the repository
+                                    says changesNothing: true in place of touches. commit is the full id of the commit you read;
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
-  bctl backlog start ID        Start a ready item before the others, as soon as there is room
+  bctl backlog start ID        Start a ready item before the others, as soon as there is room.
+                                    "Start now" in the window starts it over the limit of agents too
   bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
-                                    The work of an item is on main, or was given up: other items may
-                                    change its files again. Its agent has ended or has stopped working;
-                                    if it goes on, it needs its files again
+                                    The work of an item is on main: other items may change its files
+                                    again. Its agent has ended or has stopped working; if it goes on, it
+                                    needs its files again. --given-up: it ends without solving its task.
+                                    Say that at any time, also while it runs: its terminal goes on, its
+                                    files are free once its turn is over, and its task is not marked done
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. With --project also the
@@ -52,6 +56,7 @@ type backlogPlanning struct {
 	Plan *struct {
 		Summary  string   `json:"summary"`
 		Touches  []string `json:"touches"`
+		Nothing  bool     `json:"changesNothing"`
 		ReliesOn []string `json:"reliesOn"`
 		Commit   *string  `json:"commit"`
 		TestedBy *string  `json:"testedBy"`
@@ -130,6 +135,9 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 			fmt.Fprintln(out, "Nothing is refactored first:", f.What)
 		}
 		list("Questions for the user", pl.Questions)
+		if pl.Nothing {
+			fmt.Fprintln(out, "Changes: nothing in the repository")
+		}
 		list("Changes", pl.Touches)
 		list("Relies on", pl.ReliesOn)
 		list("After", pl.DependsOn)
@@ -324,6 +332,25 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		if code != 0 {
 			return code, true
 		}
+		var said struct {
+			Item struct {
+				Unsolved bool   `json:"unsolved"`
+				State    string `json:"state"`
+				Planning struct {
+					SaidDone bool   `json:"saidDone"`
+					Landing  string `json:"landing"`
+				} `json:"planning"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(raw, &said) == nil && givenUp && said.Item.Unsolved {
+			if said.Item.State == "running" && said.Item.Planning.Landing == "" {
+				return r.item(raw, "noted as not solved; its task will not be marked done, and its files are free once its turn is over"), true
+			}
+			return r.item(raw, "noted as not solved; its task will not be marked done"), true
+		}
+		if json.Unmarshal(raw, &said) == nil && said.Item.Planning.SaidDone {
+			return r.item(raw, "noted; its files are free once your turn is over"), true
+		}
 		return r.item(raw, "its files are free"), true
 
 	case "plans":
@@ -429,10 +456,12 @@ func backlogReadyMCPTools() []mcpTool {
 			InputSchema: schema(map[string]map[string]any{
 				"id":       id,
 				"revision": {"type": "integer", "description": "planning.revision of the item you read. Default 0: it has no plan yet."},
-				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary", "touches"}, "properties": map[string]any{
-					"commit":   str("Full id of the commit you read."),
-					"summary":  str("What changes, in a few sentences."),
-					"touches":  list("Files and folders it changes, relative to the repository."),
+				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary"}, "properties": map[string]any{
+					"commit":  str("Full id of the commit you read."),
+					"summary": str("What changes, in a few sentences."),
+					"touches": list("Files and folders it changes, relative to the repository. Needed unless changesNothing is true."),
+					"changesNothing": map[string]any{"type": "boolean", "description": "The work leaves every file of the repository as it is, such as a report kept elsewhere. " +
+						"It then runs beside any other item."},
 					"reliesOn": list("Files it assumes but does not change."),
 					"testedBy": str("How it is tested."),
 					"needs":    map[string]any{"type": "object", "description": "{cores, memMb, kind: linux | windows}"},
@@ -494,7 +523,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default), when the host can't see it; of your own item you may say it before your turn ends, and it counts from then. Other items may then change its files. Or say that an item ends without solving its task (landed: false): at any time, also while it runs, by you or for another item. Its task is then not marked done, also when the agent exits with 0.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")

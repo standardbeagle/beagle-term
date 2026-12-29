@@ -42,6 +42,27 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}
 }
 
+func TestBacklogDoneWithinTheTurnSaysWhenItCounts(t *testing.T) {
+	for planning, want := range map[string]string{`{"saidDone":true}`: "once your turn is over", `{"landing":"landed"}`: "its files are free"} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.finish": {`{"item":{"id":"bl_a","state":"running","priority":"high","planning":` + planning + `}}`}}}
+		if code, _, out := runBacklogTest(t, c, backlogTestEnv("", true, nil), "done", "bl_a"); code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, no %q in %q", code, want, out)
+		}
+	}
+}
+
+func TestBacklogGivenUpSaysThatItsTaskIsNotDone(t *testing.T) {
+	for item, want := range map[string]string{
+		`"state":"running","unsolved":true,"planning":{"saidDone":true}`:                    "files are free once its turn is over",
+		`"state":"finished","unsolved":true,"exitCode":0,"planning":{"landing":"given-up"}`: "its task will not be marked done",
+	} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.finish": {`{"item":{"id":"bl_a","priority":"high",` + item + `}}`}}}
+		if code, _, out := runBacklogTest(t, c, backlogTestEnv("", true, nil), "done", "bl_a", "--given-up"); code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, no %q in %q", code, want, out)
+		}
+	}
+}
+
 func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
 	for first, want := range map[string]string{
 		`{"what":"One reader","serves":["bl_a","bl_b"]}`: "Refactored first: One reader\nIt serves: bl_a, bl_b\n",
@@ -52,6 +73,14 @@ func TestBacklogShowSaysWhatIsRefactoredFirst(t *testing.T) {
 		if code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a"); code != 0 || !strings.Contains(out, want) {
 			t.Errorf("exit %d, no %q in %q", code, want, out)
 		}
+	}
+}
+
+func TestBacklogShowSaysThatNothingChanges(t *testing.T) {
+	list := strings.Replace(readyListJSON, `"touches":["src/login"]`, `"touches":[],"changesNothing":true`, 1)
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	if code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a"); code != 0 || !strings.Contains(out, "Changes: nothing in the repository\n") {
+		t.Errorf("exit %d, %q", code, out)
 	}
 }
 

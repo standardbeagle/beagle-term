@@ -174,6 +174,7 @@ func TestBacklogVerbsSendTheirParams(t *testing.T) {
 		{[]string{"retry", "bl_a"}, "backlog.retry", map[string]any{"id": "bl_a"}},
 		{[]string{"move", "bl_a", "--before", "bl_b"}, "backlog.reorder", map[string]any{"id": "bl_a", "beforeId": "bl_b"}},
 		{[]string{"move", "--top", "bl_a"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "top"}},
+		{[]string{"move", "bl_a", "--top", "--priority", "medium"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "top", "priority": "normal"}},
 		{[]string{"move", "bl_a", "--bottom"}, "backlog.reorder", map[string]any{"id": "bl_a", "position": "bottom"}},
 		{[]string{"pause"}, "backlog.pause", map[string]any{}},
 		{[]string{"pause", "--project", "web"}, "backlog.pause", map[string]any{"project": "web"}},
@@ -283,6 +284,14 @@ func TestBacklogListNamesAnIdleAgentsSlot(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
+	}
+}
+
+func TestBacklogListSaysThatNoLimitIsSet(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":16,"limitSet":false,"running":3}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if !strings.Contains(out, "running 3, no limit set") {
+		t.Errorf("no word of the open limit in\n%s", out)
 	}
 }
 

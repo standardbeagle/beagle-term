@@ -20,13 +20,13 @@ public sealed class BacklogSettingsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, false, 2)]
-    [InlineData("", false, 2)]
-    [InlineData("plans \"on\"\n", true, 2)]
-    [InlineData("plans \"off\"\n", false, 2)]
+    [InlineData(null, false, null)]
+    [InlineData("", false, null)]
+    [InlineData("plans \"on\"\n", true, null)]
+    [InlineData("plans \"off\"\n", false, null)]
     [InlineData("max-running \"3\"\n", false, 3)]
     [InlineData("// planning\nlater \"a\" \"b\" { more \"c\" }\nplans \"on\"\nmax-running \"64\"", true, 64)]
-    public void TheFileDecides(string? file, bool plans, int max)
+    public void TheFileDecides(string? file, bool plans, int? max)
     {
         Assert.Equal(new BacklogSettings(plans, max), Read(file));
         Assert.Empty(_log);
@@ -42,10 +42,10 @@ public sealed class BacklogSettingsTests : IDisposable
     [InlineData(null, "on", "5", true, 5)]
     [InlineData("plans \"on\"", null, "5", true, 5)]
     [InlineData("max-running \"3\"", "on", null, true, 3)]
-    [InlineData(null, "off", "0", false, 2)]
-    [InlineData(null, null, "many", false, 2)]
+    [InlineData(null, "off", "0", false, null)]
+    [InlineData(null, null, "many", false, null)]
     [InlineData(null, null, "100", false, 64)]
-    public void AVariableCountsForWhatTheFileLeavesOut(string? file, string? plansVariable, string? maxVariable, bool plans, int max) =>
+    public void AVariableCountsForWhatTheFileLeavesOut(string? file, string? plansVariable, string? maxVariable, bool plans, int? max) =>
         Assert.Equal(new BacklogSettings(plans, max), Read(file, plansVariable, maxVariable));
 
     [Theory]
@@ -71,5 +71,5 @@ public sealed class BacklogSettingsTests : IDisposable
 
     [Fact]
     public void AFolderThatIsNotThereIsNoSetting() =>
-        Assert.Equal(new BacklogSettings(false, 2), BacklogSettings.In(Path.Combine(_temp.Path, "none"), _ => null, _log.Add).Now);
+        Assert.Equal(new BacklogSettings(false, null), BacklogSettings.In(Path.Combine(_temp.Path, "none"), _ => null, _log.Add).Now);
 }

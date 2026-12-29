@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * "All projects": what needs the user first, then what an agent should pick up and what room there is, then every project with
-   * its open pieces, those with something going on first. What waits for whom, the stages and the times are the daemon's.
+   * "All projects": what needs the user first, then what an agent should pick up, then every project with its
+   * open pieces, those with something going on first (or the goals). The room on machines and accounts comes last, so that it
+   * never pushes the projects down. What waits for whom, the stages and the times are the daemon's.
    */
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -164,65 +165,67 @@
       </p>
     {/if}
 
-    <div class="two" class:alone={machines.length + accounts.length === 0}>
-      <div class="waiting">
-        <section aria-labelledby="plan-needs">
-          <div class="sec">
-            <h3 id="plan-needs">Needs you</h3>
-            <span>{o.needsYouTotal === 0 ? '0. No question, permission or sign-in waits for you' : o.needsYouTotal === 1 ? '1' : `${count(o.needsYouTotal)}, the longest wait first`}</span>
-          </div>
-          {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} {now} {manyHosts} projects={o.projects} forUser />{/if}
-        </section>
-        {#if o.forAgents.length > 0}
-          <section aria-labelledby="plan-agents">
-            <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{capitalized(least(o.forAgentsTotal, o.forAgentsAtLeast))}. Nothing for you to do</span></div>
-            <AttentionList items={o.forAgents} total={o.forAgentsTotal} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
-          </section>
-        {/if}
-      </div>
-      {#if machines.length + accounts.length > 0}
-        <div class="room">
-          {#if machines.length > 0}
-            <section>
-              <div class="sec">
-                <h3>{machines.every((m) => m.old) ? 'Room when last read' : 'Room free right now'}</h3>
-                {#if hasPlanPage('days')}<button type="button" class="plan-link" onclick={() => planView.open('days')}>Plan the next days</button>{/if}
-              </div>
-              <RoomList rows={machines} label="Machines" />
-            </section>
-          {/if}
-          {#if accounts.length > 0}
-            <section><div class="sec"><h3>AI accounts</h3></div><RoomList rows={accounts} label="AI accounts" /></section>
-          {/if}
+    <div class="waiting">
+      <section aria-labelledby="plan-needs">
+        <div class="sec">
+          <h3 id="plan-needs">Needs you</h3>
+          <span>{o.needsYouTotal === 0 ? '0. No question, permission or sign-in waits for you' : o.needsYouTotal === 1 ? '1' : `${count(o.needsYouTotal)}, the longest wait first`}</span>
         </div>
+        {#if o.needsYou.length > 0}<AttentionList items={o.needsYou} total={o.needsYouTotal} {now} {manyHosts} projects={o.projects} forUser />{/if}
+      </section>
+      {#if o.forAgents.length > 0}
+        <section aria-labelledby="plan-agents">
+          <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{capitalized(least(o.forAgentsTotal, o.forAgentsAtLeast))}. Nothing for you to do</span></div>
+          <AttentionList items={o.forAgents} total={o.forAgentsTotal} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
+        </section>
       {/if}
     </div>
 
-    {#if planGroup.by === 'goal'}
-      <GoalsView {axis} {now} {manyHosts} pickOf={(p: PieceOf) => pickOf(p.project, p.piece)} />
-    {:else}
-      {#if groups.busy.length > 0 || unfolded.size > 0}
-        <div class="legend"><TimeLegend /></div>
-        <div class="cols heads" aria-hidden="true">
-          <span>Project</span>
-          <div class="subcols"><span>Piece of work{anyGoal ? ' and its goal' : ''}</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
-        </div>
-        <p class="squares-key">The five squares are the stages: {STAGES}.</p>
-      {/if}
-      {#each groups.busy as p (p.key)}{@render group(p)}{/each}
+    <!-- Its own box, so that the sticky column heads end with the list and do not lie over the room below it. -->
+    <div data-testid="plan-list">
+      {#if planGroup.by === 'goal'}
+        <GoalsView {axis} {now} {manyHosts} pickOf={(p: PieceOf) => pickOf(p.project, p.piece)} />
+      {:else}
+        {#if groups.busy.length > 0 || unfolded.size > 0}
+          <div class="legend"><TimeLegend /></div>
+          <div class="cols heads" aria-hidden="true">
+            <span>Project</span>
+            <div class="subcols"><span>Piece of work{anyGoal ? ' and its goal' : ''}</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
+          </div>
+          <p class="squares-key">The five squares are the stages: {STAGES}.</p>
+        {/if}
+        {#each groups.busy as p (p.key)}{@render group(p)}{/each}
   
-      {#if groups.resting.length > 0}
-        <p class="rest">Open, and nobody is on it now:
-          {#each groups.resting as p (p.key)}
-            <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({least(p.piecesTotal, morePieces(p))})</button>{' '}
-          {/each}
-        </p>
-        {#each groups.resting.filter((p) => unfolded.has(p.key)) as p (p.key)}{@render group(p)}{/each}
+        {#if groups.resting.length > 0}
+          <p class="rest">Open, and nobody is on it now:
+            {#each groups.resting as p (p.key)}
+              <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({least(p.piecesTotal, morePieces(p))})</button>{' '}
+            {/each}
+          </p>
+          {#each groups.resting.filter((p) => unfolded.has(p.key)) as p (p.key)}{@render group(p)}{/each}
+        {/if}
+        {#if idleHere.length > 0}{@render names('Nothing open', idleHere)}{/if}
+        {#if idleAway.length > 0}{@render names('Out of reach', idleAway)}{/if}
       {/if}
-      {#if idleHere.length > 0}{@render names('Nothing open', idleHere)}{/if}
-      {#if idleAway.length > 0}{@render names('Out of reach', idleAway)}{/if}
+      {#if o.projectsTotal > o.projects.length}<p class="rest">{count(o.projectsTotal - o.projects.length)} more projects are not listed here.</p>{/if}
+    </div>
+
+    {#if machines.length + accounts.length > 0}
+      <div class="room">
+        {#if machines.length > 0}
+          <section>
+            <div class="sec">
+              <h3>{machines.every((m) => m.old) ? 'Room when last read' : 'Room free right now'}</h3>
+              {#if hasPlanPage('days')}<button type="button" class="plan-link" onclick={() => planView.open('days')}>Plan the next days</button>{/if}
+            </div>
+            <RoomList rows={machines} label="Machines" />
+          </section>
+        {/if}
+        {#if accounts.length > 0}
+          <section><div class="sec"><h3>AI accounts</h3></div><RoomList rows={accounts} label="AI accounts" /></section>
+        {/if}
+      </div>
     {/if}
-    {#if o.projectsTotal > o.projects.length}<p class="rest">{count(o.projectsTotal - o.projects.length)} more projects are not listed here.</p>{/if}
   {/if}
   <GoalUndo />
 </PlanFrame>
@@ -232,10 +235,9 @@
   .say { margin: 0 0 12px; max-width: 78ch; font-size: 1.04em; line-height: 1.5; overflow-wrap: anywhere; }
   .caution { margin: -6px 0 12px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); }
 
-  .two { display: grid; grid-template-columns: minmax(0, 1fr) 24em; gap: 18px 22px; margin-bottom: 20px; }
-  .two.alone { grid-template-columns: minmax(0, 1fr); }
-  .two > div { min-width: 0; }
-  .two section + section { margin-top: 14px; }
+  .waiting { margin-bottom: 20px; }
+  .waiting section + section { margin-top: 14px; }
+  .room { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22em, 100%), 1fr)); gap: 14px 30px; margin-top: 24px; }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }
   .sec span, .sec button { font-size: 0.86em; }
   .sec span { color: var(--text-muted); }
@@ -269,9 +271,6 @@
   .lone p { margin: 0 0 10px; overflow-wrap: anywhere; }
 
   @container plan-page (max-width: 88em) {
-    .two { grid-template-columns: minmax(0, 1fr); }
-    .room { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22em, 100%), 1fr)); gap: 14px 30px; }
-    .two .room section + section { margin-top: 0; }
     .cols { --col-gap: 10px; --name-col: 9.4em; --piece-cols: minmax(9em, 1.4fr) 13.6em minmax(6em, 0.8fr) 11.4em; }
   }
   @container plan-page (max-width: 53em) {

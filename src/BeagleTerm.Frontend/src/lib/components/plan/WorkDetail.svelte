@@ -145,14 +145,17 @@
     {/if}
     {#if may.manage && planning?.maySettle}
       <p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes the same files can start.</p>
-      <div class="acts"><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Given up</button></div>
+      <div class="acts"><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button><button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Not solved</button></div>
+    {:else if may.manage && item.state === 'running'}
+      {#if item.unsolved}<p data-testid="work-unsolved">It ends without solving its task, as was said. Its files are held until its agent has stopped.</p>
+      {:else}<div class="acts"><button type="button" class="plan-btn" data-testid="work-end-unsolved" disabled={busy} title="Its task is not marked done. The terminal goes on, and its files are held until the agent has stopped" onclick={() => workActs.settle(row, false)}>Ends, not solved</button></div>{/if}
     {/if}
 
     {#if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
     {#if plan}<h4>Plan</h4><p class="asked">{plan.summary}</p>{/if}
     <dl>
       {#if plan}
-        {#if plan.touches.length > 0}<dt>Changes</dt>{@render files(plan.touches, plan.touchesTotal)}{/if}
+        {#if plan.touches.length > 0}<dt>Changes</dt>{@render files(plan.touches, plan.touchesTotal)}{:else if plan.changesNothing}<dt>Changes</dt><dd>Nothing in the repository</dd>{/if}
         {#if plan.reliesOn.length > 0}<dt>Relies on</dt>{@render files(plan.reliesOn, plan.reliesOnTotal)}{/if}
         {#if plan.changedSince.length > 0}<dt>Changed on main since</dt>{@render files(plan.changedSince, plan.changedSinceTotal)}{/if}
         {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main, ' : ''}{dayTime(plan.checkedAt, now)}</dd>{/if}

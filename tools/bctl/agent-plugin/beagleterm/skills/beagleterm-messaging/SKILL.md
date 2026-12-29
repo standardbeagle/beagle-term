@@ -152,7 +152,8 @@ your status about that work (beagleterm-operations, "Your status is a promise"):
 
 - It comes once per batch. If you do not read, you are not pinged again until new mail arrives;
   reading or acking re-arms it for whatever you left unread.
-- It is typed only when your terminal is idle — never while you are working, never at a question
+- It is typed only when your turn is over (a background job you left running does not count) — never in
+  the middle of a turn, never at a question
   (needs-input), never over a line the user has not sent, and never into a plain shell. Only agents
   whose questions BeagleTerm can recognise (Claude Code, Codex, Gemini) are pinged; others (opencode,
   aider, …) are not — poll `message_read` yourself, or ask senders to use `--typed`.
@@ -160,6 +161,8 @@ your status about that work (beagleterm-operations, "Your status is a promise"):
   The user can switch it off for a whole session server with `BEAGLE_MAILBOX_PING=off`.
 
 So you do not need `--typed "check your mailbox"` to wake an idle agent: a mailbox message does it.
+The answer to your send says when the recipient is idle and whether it is woken. Agents mailed together
+are woken a few seconds apart.
 
 ## Commands
 

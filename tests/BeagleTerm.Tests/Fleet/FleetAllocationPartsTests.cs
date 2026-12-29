@@ -1,5 +1,6 @@
 using System.Net;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -109,6 +110,24 @@ public sealed class FleetAllocationPartsTests
           "admitted":[{"id":"r1","state":"running","command":"make -j8","cores":2,"memMb":2048}]}],
          "holds":[{"id":"h9","queue":"default","hold":true,"cores":1,"memMb":512}]}
         """;
+
+    /// <summary>The backlog goes over two agents on this word alone, so it is given only by a queue that counts each start.</summary>
+    [Theory]
+    [InlineData(4, 3, true, false, BacklogRoom.Free)]
+    [InlineData(4, 3, false, false, BacklogRoom.Unknown)] // the gate is off: nothing the backlog starts is booked
+    [InlineData(4, 0, false, false, BacklogRoom.Full)]
+    [InlineData(null, null, true, false, BacklogRoom.Unknown)] // cores and memory only, and nobody knows what it needs
+    [InlineData(null, null, true, true, BacklogRoom.Free)]
+    public void RoomForOneMoreAgent_IsKnownOnlyWhereItsStartIsCounted(int? slots, int? free, bool books, bool estimated, string expected)
+    {
+        var queue = TmanJson.ParseQueue(NewQueue)!.Queue("agents")! with { WaitingCount = 0, Budget = new TmanCost(8, 8192, slots), Free = new TmanCost(7, 7168, free) };
+        var item = new BacklogItem
+        {
+            Id = "bl_a", Project = "/p", ProjectName = "p", Agent = BacklogAgents.Claude, Prompt = "a", Title = "a",
+            Estimate = estimated ? new BacklogEstimate(1, 1024) : null,
+        };
+        Assert.Equal(expected, FleetBacklogCapacity.RoomIn(queue, "here", item, books).State);
+    }
 
     [Fact]
     public void QueueJson_NewShape_ReadsSlotsEffectiveBudgetAndUserReserve_AndKeepsOnlyTheProgramName()

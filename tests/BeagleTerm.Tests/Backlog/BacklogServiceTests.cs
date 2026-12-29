@@ -1768,6 +1768,26 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
     }
 
+    /// <summary>The daemon that ends the item would never see the word, and close its task.</summary>
+    [Theory]
+    [InlineData("another serves")]
+    [InlineData("handing over")]
+    public async Task Not_solved_is_refused_where_it_cannot_be_kept(string where)
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        if (where == "another serves") s.GiveUp();
+        else Assert.True(await s.FreezeAsync(TestTimeouts.Hang) && s.Store.HoldWrites());
+
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetLanding(item.Id, BacklogLanding.GivenUp));
+        Assert.False(s.Store.Get(item.Id)!.Unsolved);
+        if (where == "another serves") return;
+        s.ResumeAfterHandover();
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.GivenUp));
+        Assert.True(new BacklogStore(Db).Get(item.Id)!.Unsolved);
+    }
+
     [Fact]
     public void How_long_a_run_took_survives_a_write_held_back_and_reaches_the_next_daemon()
     {

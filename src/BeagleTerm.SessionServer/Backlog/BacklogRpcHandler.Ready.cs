@@ -31,6 +31,7 @@ internal sealed partial class BacklogRpcHandler
                 summary = p.Summary,
                 touches = p.Touches.Take(MaxWirePaths).ToArray(),
                 touchesTotal = p.Touches.Count,
+                changesNothing = p.ChangesNothing,
                 reliesOn = p.ReliesOn.Take(MaxWirePaths).ToArray(),
                 reliesOnTotal = p.ReliesOn.Count,
                 changedSince = changed.Take(MaxWirePaths).ToArray(),
@@ -50,12 +51,18 @@ internal sealed partial class BacklogRpcHandler
             used = i.PlanUse is { } u ? UseWire(u) : null,
             landing = i.Landing,
             maySettle = Service.MaySettle(i),
+            // Its agent said so within its turn; carried out when that is over.
+            saidDone = i is { State: BacklogStates.Running, Landing: null, LandingSaid: not null },
         };
     }
 
     /// <summary>Why an item that waits has not started, in the words its row shows; null when nothing holds it.</summary>
     internal string? WhyWaits(BacklogItem i) =>
         (Service.PlansFirst && Service.NotReadyBecause(i) is { Why: not null } why ? NotReadyText(why, i) : null) ?? Service.WaitOf(i).Text;
+
+    /// <summary>Why "Start now" does nothing for it, and so what would help.</summary>
+    private string NotReadyText(BacklogItem? item) =>
+        item is null || Service.NotReadyBecause(item) is not { Why: not null } why ? "That item is not ready to run yet" : $"That item is not ready to run yet: {NotReadyText(why, item)}";
 
     private string NotReadyText(ReadyVerdict why, BacklogItem i) => why.Why == NotReady.Held ? HeldText(i) : WhyText(why, i);
 
@@ -135,7 +142,7 @@ internal sealed partial class BacklogRpcHandler
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         client.TryDeclareWindow(request);
-        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans", "no-planner", ct);
+        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans. Write it yourself: bctl backlog set-plan", "no-planner", ct);
         else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
     }
 
@@ -157,8 +164,9 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleStart(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
         if (GetIntParam(request, "revision") is not { } revision) await RefuseAsync(client, request, "Give the revision of the plan you saw", "bad-request", ct);
-        else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision)), ct);
+        else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision, client.IsWindow)), ct);
     }
 
     private async Task HandleHold(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -188,18 +196,20 @@ internal sealed partial class BacklogRpcHandler
             await RefuseAsync(client, request, "Say whether its work is on main (landed: true) or was given up (false)", "bad-request", ct);
             return;
         }
-        var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp);
-        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id)), "not-waiting", ct);
+        var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp, CallerIdentity.Of(client, request).ProcessId);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, NothingToFinish(Service.Store.Get(id), landed.GetBoolean()), "not-waiting", ct);
         else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
     }
 
-    private string NothingToFinish(BacklogItem? item) => item switch
+    private string NothingToFinish(BacklogItem? item, bool landed) => item switch
     {
-        { State: BacklogStates.Starting } => "It is just starting, so it needs its files",
+        { State: BacklogStates.Starting } => "It is just starting, so it needs its files. Say it again once it runs",
+        { IsWaiting: false, Lease.State: BacklogLease.Completed } when !landed => "Its task is closed in its tracker already. Reopen the task there, and say why",
+        { IsWaiting: false } when !landed => "Its tracker is being told that it is done. Reopen the task there, and say why",
         { Landing: BacklogLanding.Landed } => "Its work already counts as on main",
         { Landing: BacklogLanding.GivenUp } => "Its work was given up already",
-        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over",
-        { IsWaiting: true } => "It has not started, so there is no work to finish",
+        { State: BacklogStates.Running } when Service.PlansFirst => "Its agent is at work or stands at a prompt within its turn, or something it started still runs, so it needs its files. Say so once its turn is over, or let that agent say it itself: then it counts from the end of the turn. That it was not solved can be said at any time",
+        { IsWaiting: true } => "It has not started, so there is no work to finish. If nobody is to do it, remove it",
         _ => "That item holds no files",
     };
 
@@ -243,7 +253,7 @@ internal sealed partial class BacklogRpcHandler
         var (outcome, item, problem) = act();
         if (outcome == BacklogService.Outcome.Refused) await RefuseAsync(client, request, $"The plan can't be used: {problem}", "bad-plan", ct);
         else if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "The plan has changed since; look at it again", "changed", ct);
-        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct, item);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }
 

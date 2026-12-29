@@ -24,7 +24,7 @@ namespace BeagleTerm.SessionServer;
 /// the user's window included (<c>read-only</c>).</item>
 /// <item><b>Terminal</b>: a policy that types a line needs a screen (<c>no-terminal</c>) and a live
 /// process (<c>exited</c>).</item>
-/// <item><b>Activity</b> (<see cref="ActivityGate"/>): any state, idle or needs-input, or idle only
+/// <item><b>Activity</b> (<see cref="ActivityGate"/>): any state, at its prompt with or without needs-input, or idle only
 /// (<c>busy</c>, with the state).</item>
 /// <item><b>Agent prompt</b> (<see cref="InputPolicy.RequireAgentPrompt"/>): a token, an agent CLI the
 /// classifier recognises, prompt rules that tell a question from idle, and a non-generic verdict
@@ -514,6 +514,7 @@ internal sealed class TerminalInputWriter
         {
             ActivityGate.IdleOnly => state == ActivityClassifier.Idle,
             ActivityGate.IdleOrNeedsInput => AtPrompt(verdict, needsInputCounts: true),
+            ActivityGate.TurnOver => AtPrompt(verdict, needsInputCounts: false),
             _ => true,
         };
         if (!allowed) return InputOutcome.Refused(InputOutcome.Busy, state);
@@ -568,7 +569,12 @@ internal enum ActivityGate
     /// (<see cref="TerminalInputWriter.AtPrompt"/>): a typed message.
     /// </summary>
     IdleOrNeedsInput,
-    /// <summary>Idle only — never needs-input, where Enter would answer the highlighted choice.</summary>
+    /// <summary>
+    /// Idle, or working only in the background with its turn over (<see cref="TerminalInputWriter.AtPrompt"/>) —
+    /// never needs-input, where Enter would answer the highlighted choice: the mailbox ping.
+    /// </summary>
+    TurnOver,
+    /// <summary>Idle only — never needs-input, and not while background work will still wake the agent.</summary>
     IdleOnly,
 }
 
@@ -722,8 +728,8 @@ internal sealed record InputPolicy(
     public static readonly InputPolicy DaemonNote = new(true, ActivityGate.IdleOnly, false, false, DraftRule.WaitThenType, LogName: "input.daemonNote",
         EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
-    /// <summary>The idle mailbox ping: an idle agent at its prompt, never over the user's unsent text.</summary>
-    public static readonly InputPolicy MailboxPing = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
+    /// <summary>The mailbox ping: an agent at its prompt with its turn over, never over the user's unsent text.</summary>
+    public static readonly InputPolicy MailboxPing = new(true, ActivityGate.TurnOver, true, false, DraftRule.WaitThenSkip,
         EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>

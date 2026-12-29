@@ -543,6 +543,19 @@ func TestMsgSendToAHostThatIsAway_SaysItHasNotArrived(t *testing.T) {
 	}
 }
 
+// The recipient is idle: the sender hears that, and what happens now.
+func TestMsgSendSaysThatTheAgentIsIdle(t *testing.T) {
+	f := newMsgFake()
+	f.send = func(int, map[string]any) (any, error) {
+		return msgSendReply{MessageID: "m1", Results: []msgDelivery{
+			{Address: "%3", Mode: "mailbox", Delivered: true, State: "idle", Status: "queued", Note: "it is idle: told now"},
+		}}, nil
+	}
+	if code, out, _ := runMsgT(t, f, "send", "%3", "hi"); code != 0 || out != "m1 -> %3 (mailbox) [it is idle: told now]\n" {
+		t.Fatalf("code %d out %q", code, out)
+	}
+}
+
 // The recipient got less than was written: said for a message that arrived too, in the daemon's words.
 func TestMsgSendSaysThatASecretWasRemoved(t *testing.T) {
 	f := newMsgFake()

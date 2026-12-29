@@ -1748,6 +1748,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
             AskAccountShort = ct => IsShort("claude", ct),
+            IsAgentShort = IsShort,
             AskSpareShort = ct => IsShort("agy", ct),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,

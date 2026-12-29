@@ -61,9 +61,30 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal(("overlaps", id), (why.GetProperty("code").GetString(), why.GetProperty("itemId").GetString()));
         Assert.Contains("“First”", why.GetProperty("text").GetString());
 
-        Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id = two, revision = 1 })));
+        var refused = await CallAsync("backlog.start", new { id = two, revision = 1 });
+        Assert.Equal("not-ready", Reason(refused));
+        Assert.Contains("“First” changes the same files", refused.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal("changed", Reason(await CallAsync("backlog.start", new { id, revision = 0 })));
         Assert.True(Item(await CallAsync("backlog.start", new { id, revision = 1 })).GetProperty("planning").GetProperty("startAsked").GetBoolean());
+        // An agent's word puts it first; only a window's lets it pass the limit.
+        Assert.False(_service.Store.Get(id!)!.MayPassLimit);
+        await CallAsync("backlog.start", new { id, revision = 1, window = true });
+        Assert.True(_service.Store.Get(id!)!.MayPassLimit);
+    }
+
+    [Fact]
+    public async Task Medium_is_normal_wherever_a_priority_is_told()
+    {
+        async Task<string?> Priority(string method, object args) => Item(await CallAsync(method, args)).GetProperty("priority").GetString();
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", priority = "medium" })).GetProperty("id").GetString();
+        Assert.Equal(BacklogPriority.Normal, _service.Store.Get(id!)!.Priority);
+        Assert.Equal("low", await Priority("backlog.update", new { id, priority = "low" }));
+        Assert.Equal("normal", await Priority("backlog.update", new { id, priority = "medium" }));
+        Assert.Equal("high", await Priority("backlog.reorder", new { id, position = "top", priority = "high" }));
+        Assert.Equal("normal", await Priority("backlog.reorder", new { id, position = "top", priority = "medium" }));
+        foreach (var (method, args) in new (string, object)[]
+            { ("backlog.add", new { project = "app", prompt = "x", priority = "asap" }), ("backlog.update", new { id, priority = "asap" }), ("backlog.reorder", new { id, position = "top", priority = "asap" }) })
+            Assert.Contains("urgent, high, normal", (await CallAsync(method, args)).GetProperty("error").GetProperty("message").GetString());
     }
 
     [Fact]

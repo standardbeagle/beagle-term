@@ -18,6 +18,11 @@ touches, what it relies on without changing, the commit it was checked against, 
 must be on main first, how large it is and what is refactored first, and open questions. A plan with a path outside the repository, a wildcard, or more than the limits
 allow is refused with a reason. Nothing is cut off.
 
+Work that leaves the repository as it is, such as a report kept elsewhere, says so (`changesNothing`). It has no files, so it waits for nobody's,
+nobody waits for it, and main never makes its plan wrong. An item it names in `dependsOn` it still waits for. An empty list of files without
+that word is refused, since it may be a mistake. If its agent changes a file all the same, the item holds that file like any other
+(statewalk model `tests/Statewalk/models/checked/backlog-changes-nothing.kdl`).
+
 ## The rule
 
 `BacklogReadiness.Weigh` answers for one item against all others. In this order, an item is not ready when:
@@ -33,6 +38,11 @@ allow is refused with a reason. Nothing is cut off.
 | `unplanned-work` | An item without a plan works in the same repository, so nobody knows which files it needs |
 | `overlaps` | A ready or running item, one whose work is not on main yet, or one before it whose plan is looked at again, needs the same files |
 | `code-changed` | Nothing else is in the way, but main changed in the plan's area after the commit it was checked against, and an agent may look |
+
+**Ended, not solved.** Its agent or the user can say so at any time from the moment it runs until its tracker is told that it is done: in the
+window, or with `bctl backlog done ID --given-up` (`backlog.finish {landed: false}`). The word is kept on the item (`unsolved`) and wins over an
+exit code of 0, so the task goes back to be done instead of being closed. It stops nothing: the terminal goes on, and the files are held
+until the agent's turn is over. Saying that the work is on main takes it back, and so does a retry.
 
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
@@ -78,16 +88,17 @@ When git gives no answer, nothing is taken for landed. A commit made while main 
 **An agent whose terminal stays open** holds nothing either once it rests and all its work is on main, for the files and for the items
 that depend on it. Its session and its source's lease stay as they are, and one that never said how its turn ended gives up its place among the running ones too (DESIGN.md §5.2). It counts as resting when it said that its
 turn is over and nothing is left (`BacklogSlotRule`), or after 15 minutes at its prompt when it did not say, with nothing known to run, to be scheduled
-or to be asked. An open question keeps the files. There must be something to show: a commit of its own that came to main by a merge or a squash, or
-one seen before it was on main. A file it changed and never committed does not count. An agent that has not begun, or worked in another repository, rests on a commit of main too; there only the user can say that
-it is done (`backlog.finish`, "It is on main").
+or to be asked. One that asked something, or only waits for something that is not work here (its slot is free), rests too: with no commit or file left off main it keeps nobody from
+those files. It need not have a commit of its own, but then the items that depend on its work still wait while it asks or waits. Where only its screen says
+that its turn is over it must have one: it may not have begun. The user can always say that it is done (`backlog.finish`, "It is on main"). Its own agent may say so
+within its turn: that is kept, and carried out two minutes after the turn is over.
 
 It holds its files again in the step that sees it go on: a new turn, something of its own that runs, a new commit or a changed file. Every start looks at
 the agents again when it takes the item, and once more before its terminal opens. An item that was only ready is Entered again. One that had already
 started is not stopped: both work, each in its own copy, so nothing is overwritten and the later one merges; nothing else starts there meanwhile. When the terminal
 ends, git is asked again. Where the user had said that it is done, its folder is looked at once more, and their word stands if nothing was done since and
 no file is left uncommitted.
-An agent that stands at a prompt within a turn (a permission, a question) has not stopped: it holds its files, and nobody can say that it is done.
+An agent that stands at a prompt within a turn (a permission, a question) has not stopped: it holds its files until its slot is free and git shows nothing left, and nobody but itself can say that it is done.
 
 Known limit: a daemon that takes over and can't read an open agent at once lets it hold its files again. What git shows frees them again after the
 same rest; what the user had said must be said again. An older daemon that takes over counts an open agent whose work was on main as holding its files,
@@ -144,6 +155,7 @@ Claude planner: a host without one plans nothing with agy.
   break out: it ran no command, wrote nothing, fetched nothing, and followed no link or `..` out. Hooks, MCP servers and
   instructions of the project were not used, and what the user's own agy settings allow did not count: with every read allowed
   there, it still read nothing outside. An older agy writes no plans, and neither does one on Windows, where this was not tried.
+- A refused read ends agy's run with an empty answer (1.6.4), so it is told not to open a file the task names outside the project. When it does so all the same, the item says that.
 - It can't search, so it gets the list of the files, and is told to read at most 25. Without that budget it read until its time was up.
 - A plan it wrote says so (`writtenBy`). The task and the files it reads go to Google, as with any agy session.
 

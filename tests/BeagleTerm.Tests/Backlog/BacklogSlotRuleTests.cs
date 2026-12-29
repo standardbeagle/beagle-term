@@ -70,15 +70,15 @@ public sealed class BacklogSlotRuleTests
         BacklogSlot.Next(BacklogSlot.Next(null, before ?? facts, T0, TimeSpan.FromMinutes(2)), facts, T0.AddMinutes(minutes), TimeSpan.FromMinutes(2))!;
 
     [Fact]
-    public void An_agent_that_waits_for_work_elsewhere_frees_its_slot_after_five_quiet_minutes_and_is_not_finished()
+    public void An_agent_that_waits_for_work_elsewhere_frees_its_slot_after_a_quiet_minute_and_is_not_finished()
     {
-        Assert.Equal((false, "idle, keeps its slot: it waits for “suite”"), (After(4.9, Quiet).Free, After(4.9, Quiet).Text));
-        var free = After(5, Quiet);
+        Assert.Equal((false, "idle, keeps its slot: it waits for “suite”"), (After(0.9, Quiet).Free, After(0.9, Quiet).Text));
+        var free = After(1, Quiet);
         Assert.Equal((true, false, "it waits for “suite”; its slot is free", T0), (free.Free, free.Finished, free.Text, free.Since));
-        Assert.True(After(5, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
+        Assert.True(After(1, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
     }
 
-    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
+    public static TheoryData<string> Keeps => ["busy", "quiet for half a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
 
     [Theory]
     [MemberData(nameof(Keeps))]
@@ -88,7 +88,7 @@ public sealed class BacklogSlotRuleTests
         var facts = which switch
         {
             "busy" => Quiet with { QuietSince = null },
-            "quiet for a minute" => Quiet with { QuietSince = late.AddMinutes(-1) },
+            "quiet for half a minute" => Quiet with { QuietSince = late.AddSeconds(-30) },
             "helpers" => Quiet with { Helpers = true },
             "subtask" => Done with { Subtasks = 1 },
             "auto-continue" => Done with { AutoContinue = true },
@@ -105,7 +105,7 @@ public sealed class BacklogSlotRuleTests
     [Fact]
     public void An_agent_that_waits_for_the_user_frees_its_slot_after_a_quarter_of_an_hour()
     {
-        foreach (var facts in new[] { Done with { Asked = true }, Done with { OpenQuestion = true }, Done with { Activity = "needs-input", Subtasks = 1, QuietSince = T0 } })
+        foreach (var facts in new[] { Done with { Asked = true }, Done with { OpenQuestion = true, TurnEnded = false }, Done with { Activity = "needs-input", Subtasks = 1, QuietSince = T0 } })
         {
             Assert.False(After(14.9, facts).Free);
             Assert.Equal((true, false), (After(15, facts).Free, After(15, facts).Finished));
@@ -114,6 +114,15 @@ public sealed class BacklogSlotRuleTests
         Assert.True(After(15, Done with { Activity = "needs-input", Subtasks = 1, Unmeasured = true }).Free);
         // A quiet quarter of an hour spent on something else is not one spent waiting for an answer.
         Assert.False(After(15, Done with { Asked = true }, before: Quiet).Free);
+    }
+
+    [Fact]
+    public void An_agent_whose_turn_is_over_with_a_posted_question_open_frees_its_slot_at_once()
+    {
+        var free = After(0, Done with { OpenQuestion = true });
+        Assert.Equal((true, false, "a question it posted is open; its slot is free"), (free.Free, free.Finished, free.Text));
+        foreach (var keeps in new[] { Done with { OpenQuestion = true, Behind = true }, Done with { OpenQuestion = true, Helpers = true }, Done with { OpenQuestion = true, Subtasks = 1 }, Done with { OpenQuestion = true, Activity = "working" } })
+            Assert.False(BacklogSlot.Next(null, keeps, T0, TimeSpan.FromMinutes(2)) is { Free: true });
     }
 
     /// <summary>agy: its turn is over and nothing runs, and whether it asked something is not told.</summary>
