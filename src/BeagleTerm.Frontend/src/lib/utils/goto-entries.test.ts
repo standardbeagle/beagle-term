@@ -79,9 +79,9 @@ describe('buildGotoEntries', () => {
     d2: [shell('d2', 'p3', 'working'), shell('d2', 'p4', 'exited')]
   });
 
-  it('lists every desktop, needing input first and exited last', () => {
+  it('lists every desktop\'s rows in their own order, whatever each is doing', () => {
     expect(buildGotoEntries(desktops, 'd1', all).map((r) => [r.processId, r.state])).toEqual([
-      ['p2', 'needs-input'], ['p3', 'working'], ['p1', 'idle'], ['p4', 'exited']
+      ['p1', 'idle'], ['p2', 'needs-input'], ['p3', 'working'], ['p4', 'exited']
     ]);
   });
 

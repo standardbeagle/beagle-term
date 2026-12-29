@@ -39,8 +39,8 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
     open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
     focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][],
     left: [] as string[], placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][],
-    /** Desktops settled, how many placements were applied by then, and what those took off the dock. */
-    settled: [] as [string, number, string[]][]
+    /** Desktops settled, and how many placements were applied by then. */
+    settled: [] as [string, number][]
   };
   const deps: DesktopSyncDeps = {
     desktops: () => tabs,
@@ -56,7 +56,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
         return true;
       },
       leaveProcess: (pid: string) => { calls.left.push(pid); },
-      settlePlacements: (id: string, undocked: string[]) => { calls.settled.push([id, calls.placement.length, undocked]); },
+      settlePlacements: (id: string) => { calls.settled.push([id, calls.placement.length]); },
       focus: (id: string, processId?: string) => { calls.focus.push(processId ? `${id}/${processId}` : id); }
     } as any,
     applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); return k === 'pane'; },
@@ -197,7 +197,7 @@ describe('desktop-sync', () => {
         { id: 'p1', placement: { kind: 'drawer' } }, { id: 'p2', placement: { kind: 'pane' } }
       ] }]
     }));
-    expect(calls.settled).toEqual([['main', 2, ['p2']]]);
+    expect(calls.settled).toEqual([['main', 2]]);
   });
 
   it('applies a row\'s dock columns before the placements that name them (another window, a CLI)', async () => {
