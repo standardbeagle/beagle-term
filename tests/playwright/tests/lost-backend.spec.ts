@@ -1,6 +1,6 @@
 // e2e: linux
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
-import { textarea, waitForSession } from '../fixtures';
+import { addDesktop, textarea, waitForSession } from '../fixtures';
 
 /**
  * The page loses its link to the BeagleTerm backend. The link is cut at the page's own socket, so the backend, its
@@ -91,8 +91,15 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
   const context = await browser.newContext();
   const page = await context.newPage();
   const link = await cuttableLink(page);
+  const activeDesktop = () => page.evaluate(async () =>
+    ((await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } }).desktopStore.activeDesktopId);
+  const opened: string[] = [];
   try {
     await waitForSession(page, '/?auto-session');
+    opened.push(await activeDesktop());
+    // A second desktop, so that the first one's console, out of sight, has a note of its own too.
+    await addDesktop(page);
+    opened.push(await activeDesktop());
     const input = textarea(page);
     const strip = page.getByTestId('connection-strip');
     const before = await blocks(page).count();
@@ -135,12 +142,12 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     link.restore();
     await expect(page.getByTestId('connection-strip')).not.toContainText('reconnecting', { timeout: 20_000 }).catch(() => undefined);
     await Promise.race([
-      page.evaluate(async () => {
+      page.evaluate(async (ids) => {
         const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-          desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, options?: { force?: boolean }): Promise<unknown> };
+          desktopStore: { shutdownDesktop(id: string, options?: { force?: boolean }): Promise<unknown> };
         };
-        await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, { force: true });
-      }).catch(() => undefined),
+        for (const id of ids) await ds.desktopStore.shutdownDesktop(id, { force: true });
+      }, opened).catch(() => undefined),
       page.waitForTimeout(15_000).catch(() => undefined)
     ]);
     await context.close();
