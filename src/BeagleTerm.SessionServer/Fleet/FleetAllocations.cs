@@ -606,6 +606,8 @@ internal sealed partial class FleetAllocations : IDisposable
         }
         var spec = new ReserveSpec(LocalMachine, AgentsQueue, "agent", Slots: 1, Holder: holder, Program: program,
             AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal", Origin: origin);
+        // Read before the booking: slots added before the first look at the queue are still slots added during the wait.
+        var before = poller.Last;
         var (hold, error) = Holds.Start(spec);
         if (hold is null)
         {
@@ -624,7 +626,7 @@ internal sealed partial class FleetAllocations : IDisposable
             int? said = -1;
             var first = true;
             var seenGeneration = 0;
-            var policy = new SlotRetakePolicy();
+            var policy = new SlotRetakePolicy(before.State == "ok" ? before.Queue?.Queue(QueueOf(hold))?.Budget.Slots : null);
             // A moment for tman to admit at once: a free slot shows no "waiting" at all.
             try { await Task.Delay(TimeSpan.FromMilliseconds(750), _time, cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
