@@ -18,13 +18,14 @@
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import RunCommand from './RunCommand.svelte';
   import { untrack } from 'svelte';
-  import { flip } from 'svelte/animate';
+  import { listSlide } from '$lib/utils/list-slide.svelte';
   import {
     loadCollapsed,
     loadViewMode,
     nextOrder,
     saveCollapsed,
     saveViewMode,
+    SECTION_ORDER,
     sectionsOf,
     type SectionId,
     type SectionOrder,
@@ -71,8 +72,11 @@
     drawn = nextOrder(drawn, cards, Date.now(), { hold: touching });
     return sectionsOf(drawn, cards);
   });
-  const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const moveMs = reduceMotion ? 0 : 200;
+  /** One per section: a card that comes to one does not slide the cards of the others. */
+  const slides = Object.fromEntries(SECTION_ORDER.map((id) => [
+    id,
+    listSlide(() => sections.find((s) => s.id === id)?.cards.map((c) => c.processId) ?? [])
+  ])) as Record<SectionId, ReturnType<typeof listSlide>>;
 
   function setMode(next: TerminalsViewMode): void {
     mode = next;
@@ -139,8 +143,9 @@
             </button>
           </h2>
           {#if !collapsed[section.id]}
+            {@const slide = slides[section.id]}
             {#each section.cards as card (card.processId)}
-              <div class="slot" animate:flip={{ duration: moveMs }}>
+              <div class="slot" animate:slide>
                 <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} onmessages={(id) => store.showMessages(id)} />
               </div>
             {/each}
