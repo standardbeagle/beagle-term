@@ -144,6 +144,29 @@ public sealed class LiveUpgradeEndpointTests
         }
     }
 
+    /// <summary>
+    /// The restart script removes the socket right after its stop signal. Bound again by the server it stopped, the path would
+    /// be taken when the next server starts, which then refuses to.
+    /// </summary>
+    [Fact]
+    public async Task AServerToldToStop_DoesNotBindItsRemovedSocketAgain()
+    {
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync();
+        try
+        {
+            server.RecordAndSaveOnSignal();
+            File.Delete(server.SocketPath);
+
+            Assert.Equal(EndpointCheck.NotServing, await server.CheckEndpointAsync(verify: false));
+            Assert.False(File.Exists(server.SocketPath), "the path stays free for the next server");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task ADisplacedServerThatRunsATerminal_KeepsIt_AndIsNotStopped()
     {

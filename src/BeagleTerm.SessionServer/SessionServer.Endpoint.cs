@@ -119,8 +119,9 @@ public sealed partial class SessionServer
         return named is { } pid && pid != Environment.ProcessId;
     }
 
+    /// <summary>Not once it is ending: bound again then, the path would be taken when the next server starts, and free soon after.</summary>
     private bool ServesEndpoint =>
-        (_boundSocket || _endpointLost) && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && Volatile.Read(ref _disposed) == 0;
+        (_boundSocket || _endpointLost) && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && !IsEnding;
 
     /// <summary>
     /// Whether a connection to this server's path reaches THIS server: <c>health</c> names the client id it was given,
