@@ -23,6 +23,8 @@ export interface PlanShell {
   /** Actions of a place (docs/features/ui-actions.md): the route to its host, and what draws the buttons. */
   actionRoute?(hostKey: string): string | undefined;
   Actions?: Component<{ place: ActionPlace; label?: string }>;
+  /** A project's answers nobody has taken yet, by the window's key. */
+  UntakenAnswers?: Component<{ windowKey: string; now: number; manyHosts?: boolean }>;
   /** Where a terminal is, or would open, as a sentence. Null when it is in front already, or not known. */
   whereOpens?(processId: string): string | null;
   /** Reactive: what answering a paused agent costs, when its host says that it does. */
@@ -49,6 +51,7 @@ export const planShell = {
   watchTerminals: (): (() => void) => bound?.watchTerminals?.() ?? (() => {}),
   actionRoute: (hostKey: string): string | undefined => bound?.actionRoute?.(hostKey),
   get Actions() { return bound?.Actions; },
+  get UntakenAnswers() { return bound?.UntakenAnswers; },
   whereOpens: (processId: string): string | null => bound?.whereOpens?.(processId) ?? null,
   promptCache: (processId: string): PromptCacheRecord | undefined => bound?.promptCache?.(processId),
   get sharedNotices() { return bound?.sharedNotices; },
