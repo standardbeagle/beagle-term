@@ -22,6 +22,7 @@
   import { phoneOffer, phonePage } from './phone-page.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { knownTime } from './terminals-model';
+  import { CONSOLE } from '$lib/utils/card-identity';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
   import { createPushClient, refFromHash, type PushClient } from './push-client';
   import PushControl from './components/PushControl.svelte';
@@ -583,7 +584,8 @@
 
   {#if store && opened && transport}
     {#key opened.processId}
-      <TerminalView {transport} {scopes} above={waitsForYou} name={terminalName(opened)} onclose={() => store?.close()}
+      <TerminalView {transport} {scopes} above={waitsForYou} name={store.look(opened.processId)?.identity.agent === CONSOLE ? `${CONSOLE.label} · ${store.look(opened.processId)!.identity.lead}` : terminalName(opened)}
+        console={store.look(opened.processId)?.identity.agent === CONSOLE} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
         takeLine={() => store?.run.takeLine(opened!.processId) ?? null} onunrun={(line) => store?.run.giveBack(line)}
         when={store.openedListed ? knownTime(opened) : null} now={store.now} promptCache={store.promptCache(opened.processId)}

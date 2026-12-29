@@ -7,7 +7,7 @@
  * selected and the rail can be collapsed, and expansion and the last focused row survive both.
  */
 import { hostLabelOf } from '$lib/utils/host-name';
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { flushSync } from 'svelte';
 import { connectRailGraph, createRailGraph, type RailGraph, type RailGraphSources } from './rail-graph.svelte';
 import { railSources } from './rail-sources';
@@ -127,6 +127,8 @@ function createRailStore() {
   const expanded = new SvelteSet<string>();
   /** Desktops whose "+ n more" was opened. */
   const showAll = new SvelteSet<string>();
+  /** Per desktop, its rows past the tenth that were shown for their state and stay (`keepLate`). */
+  const late = new SvelteMap<string, ReadonlySet<string>>();
   let focusedKey = $state<RailRowKey | null>(null);
   let toast = $state<RailToast | null>(null);
   let announcement = $state('');
@@ -222,6 +224,16 @@ function createRailStore() {
       else expanded.add(desktopId);
     },
     isShowingAll: (desktopId: string) => showAll.has(desktopId),
+    /** Rows past the tenth that were shown for their state, and stay while the user is with them (DesktopTree). */
+    keptLate: (desktopId: string): ReadonlySet<string> | undefined => late.get(desktopId),
+    keepLate(desktopId: string, keys: readonly string[]) {
+      const held = late.get(desktopId);
+      if (keys.every((k) => held?.has(k))) return;
+      late.set(desktopId, new Set([...(held ?? []), ...keys]));
+    },
+    letLateGo(desktopId: string) {
+      late.delete(desktopId);
+    },
     showAllOf(desktopId: string) {
       showAll.add(desktopId);
     },
@@ -307,6 +319,7 @@ function createRailStore() {
     reset() {
       expanded.clear();
       showAll.clear();
+      late.clear();
       focusedKey = null;
       dismissToast();
       announcer.reset();

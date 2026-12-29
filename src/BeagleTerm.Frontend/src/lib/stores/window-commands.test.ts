@@ -36,6 +36,12 @@ describe('window commands', () => {
     expect(applyWindowCommand({ cmd: 'rename', process: 'a', name: '  ' }, d)).toMatch(/name/);
     expect(applyWindowCommand({ cmd: 'rename', process: 'nope', name: 'x' }, d)).toMatch(/no terminal/);
   });
+  it('refuses to rename the console, which has one name everywhere', () => {
+    const d = deps();
+    const desktops = d.desktops().map((x) => ({ ...x, processes: x.processes.map((p) => (p.id === 'a' ? { ...p, cliRole: 'cli' as const } : p)) }));
+    expect(applyWindowCommand({ cmd: 'rename', process: 'a', name: 'build' }, { ...d, desktops: () => desktops })).toMatch(/console/);
+    expect(d.renameProcess).not.toHaveBeenCalled();
+  });
   it('splits beside a terminal on the active desktop, and refuses one from another desktop', () => {
     const d = deps();
     expect(applyWindowCommand({ cmd: 'split', process: 'b' }, d)).toBeUndefined();

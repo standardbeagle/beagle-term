@@ -36,6 +36,8 @@
   } from '$lib/utils/rail-nodes';
   import { inBackgroundOf, quietOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
+  import ConsoleIcon from '../ConsoleIcon.svelte';
+  import { consoleLink, consoleMachine, isConsole } from '$lib/stores/console-identity';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
@@ -153,6 +155,7 @@
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
   // Only an agent changes the row: telling agents apart is what the identity is for, while a
   // shell or a program keeps the name it has always shown (and that Rename edits).
+  const consoleRow = $derived(!!process && node.kind === 'process' && isConsole(process) ? process : null);
   const identity = $derived(process ? processIdentity(process, chat) : null);
   const who = $derived(identity?.agent ? identity : null);
   // A terminal named only after its command line leads with its project, as its pane title does
@@ -172,6 +175,8 @@
   // Where a terminal that is not an agent works: project · branch, else its folder — what tells one shell from
   // another, read by the daemon from where the terminal is now. An agent's who-line says the same for it.
   const placeLine = $derived.by(() => {
+    // The console says the machine its next command runs on; the prompt at its foot says the folder and branch.
+    if (consoleRow) return consoleMachine(consoleRow)?.label ?? null;
     if (who || !(node.kind === 'terminal' || node.kind === 'process')) return null;
     const place = processActivity.placeOf(node.activityId);
     if (!place) return null;
@@ -265,7 +270,7 @@
 
   const awaitsPlace = $derived.by(() => {
     // Nothing to wait for once the row says where it works: its project, or an older row's who-line.
-    if (!placeGrace || notRunning || (line ? line.leadIsProject : whoLine)) return false;
+    if (consoleRow || !placeGrace || notRunning || (line ? line.leadIsProject : whoLine)) return false;
     // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
     // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
     // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
@@ -367,7 +372,7 @@
     ? `${programAccessibleName(node, shownWords, who?.who)}${badgeWords}. Enter to open.`
     : who
     ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}${badgeWords}`
-    : `${nodeAccessibleName(node, age)}${badgeWords}`}
+    : `${nodeAccessibleName(consoleRow ? { ...node, hostLabel: placeLine } : node, age)}${badgeWords}`}
   aria-describedby={hover.open ? hover.id : undefined}
   bind:this={rowEl}
   data-agent={who?.agent}
@@ -397,10 +402,12 @@
   oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); hover.cancel(); onContextMenu(e); } : undefined}
   onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
-  <span class="lead" class:marked={!!who || !!line} title={line ? wholeState || undefined : undefined}>
-    {#if line}
+  <span class="lead" class:marked={!!who || !!line || !!consoleRow} title={line ? wholeState || undefined : undefined}>
+    {#if consoleRow}
+      <ConsoleIcon state={orb} link={consoleLink(consoleRow)} size={line ? 'calc(22 * var(--px))' : 'calc(16 * var(--px))'} />
+    {:else if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
-      <span class="mark tile" class:plain={!face} class:wide={hasWide(face?.mark ?? '')} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
+      <span class="mark tile" class:plain={!face} class:wide={hasWide(face?.mark ?? '')} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? 'Sh'} aria-hidden="true"></span>
       {#if orb || !notRunning}<span class="badge"><StateOrb state={orb ?? (identity?.agent ? 'idle' : 'shell')} halo={orb === 'needs'} size={10} /></span>{/if}
     {:else if who}
       <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->

@@ -13,7 +13,7 @@
    *   running  ring + breathing dot (alive, but the daemon cannot say it is busy: a dev server, htop)
    *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
    *   idle     a small closed faint ring (an agent at its prompt: nothing owed either way)
-   *   shell    the `›_` prompt glyph (a shell at its prompt)
+   *   shell    a boxed prompt (a shell at its prompt; the bare prompt sign is the console's, ConsoleIcon)
    *   pending  a 4 px dot (nothing reported yet)
    */
   export type OrbState = 'needs' | 'working' | 'background' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen'
@@ -105,8 +105,8 @@
   {:else if state === 'idle'}
     <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1" />
   {:else if state === 'shell'}
-    <path d="M1.8 3.6 4.6 6 1.8 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-    <path d="M6 9.2h4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    <rect x="1" y="1.75" width="10" height="8.5" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.2" />
+    <path d="M3.6 4.4 5.4 6 3.6 7.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
   {:else if state === 'pending'}
     <circle cx="6" cy="6" r="2" fill="currentColor" />
   {:else if state === 'done'}

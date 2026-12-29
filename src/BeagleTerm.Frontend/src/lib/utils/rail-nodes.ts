@@ -108,6 +108,8 @@ export type RailNode =
       kind: 'process';
       processId: string;
       tile: boolean;
+      /** The desktop's console: it is titled "Console" and wears its own icon. */
+      console?: true;
       /** "last command failed · exit 1" until the next command starts (`turnIndex.lastOutcome`). */
       lastFailure?: { exit?: number; reason: string };
       /** The process's activity id, for the leaf's own telemetry read. */
@@ -400,7 +402,7 @@ export function buildDesktopNodes(
         hostKey: p.hostKey,
         hostLabel: labelOf(p.hostKey, p.hostLabel),
         title: (p.tile && p.daemonProcessId ? input.nameOf?.(p.daemonProcessId) : undefined) || p.name,
-        ...(p.command && p.command !== p.name ? { detail: p.command } : {}),
+        ...(p.console ? { console: true as const } : p.command && p.command !== p.name ? { detail: p.command } : {}),
         status,
         facts,
         ...(interruption ? { interruption } : {}),
@@ -475,16 +477,22 @@ export const CHILD_LIMIT = 10;
 /**
  * §4.1: more than ten children shows the first ten in position order, plus any blocked or failed
  * child beyond them (appended in position order), then "+ n more". Never re-sorted by state.
+ * `kept` are later ones that were shown and must stay though their state no longer asks for it (`railStore.keepLate`);
+ * `late` is every such row now: past the limit, and not there for being a process.
  * A desktop process is never folded away either: the rail is where processes are switched (there
  * is no taskbar), so one hidden behind "+ n more" could not be reached in one click.
  */
-export function visibleChildren(nodes: readonly RailNode[], limit = CHILD_LIMIT): { shown: RailNode[]; hidden: number } {
-  if (nodes.length <= limit) return { shown: [...nodes], hidden: 0 };
-  const shown = nodes.slice(0, limit);
-  for (const n of nodes.slice(limit)) {
-    if (n.kind === 'process' || isBlockedNode(n) || n.status === 'needs' || n.status === 'failed' || n.status === 'lost') shown.push(n);
+export function visibleChildren(nodes: readonly RailNode[], kept?: ReadonlySet<string>): { shown: RailNode[]; hidden: number; late: string[] } {
+  const shown = nodes.slice(0, CHILD_LIMIT);
+  const late: string[] = [];
+  for (const n of nodes.slice(CHILD_LIMIT)) {
+    if (n.kind !== 'process') {
+      if (!(isBlockedNode(n) || n.status === 'needs' || n.status === 'failed' || n.status === 'lost' || kept?.has(n.key))) continue;
+      late.push(n.key);
+    }
+    shown.push(n);
   }
-  return { shown, hidden: nodes.length - shown.length };
+  return { shown, hidden: nodes.length - shown.length, late };
 }
 
 /** A desktop's children, counted for its badge and its accessible name. */

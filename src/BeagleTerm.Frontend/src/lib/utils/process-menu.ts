@@ -11,6 +11,8 @@ import type { DesktopMenuItem } from './desktop-menu';
 
 export interface ProcessMenuFacts {
   type: string;
+  /** The desktop's console: it is called that everywhere, so there is no Rename. */
+  console?: boolean;
   /** The process is on the dock (`dockStore.isDocked`). */
   docked: boolean;
   /** It runs through a remote session manager (`sessionManagerStore.isRemoteProcess`). */
@@ -44,14 +46,14 @@ function clearLabel(label: string): string {
 }
 
 /**
- * Rename, Dock to right rail / Restore from dock, then Detach for a remote process (disabled once
+ * Rename (not for the console), Dock to right rail / Restore from dock, then Detach for a remote process (disabled once
  * its host is down), then the clear action when there is something gone, then Close — named for
  * what it does to an agent or to a connect still in flight. Close is always offered: a tab stuck
  * on "Connecting..." against a host that never answers must be stoppable from where it is shown.
  */
 export function buildProcessMenu(facts: ProcessMenuFacts, acts: ProcessMenuActs): DesktopMenuItem[] {
   const items: DesktopMenuItem[] = [
-    { label: 'Rename', action: acts.rename },
+    ...(facts.console ? [] : [{ label: 'Rename', action: acts.rename }]),
     ...(acts.location ? [{ label: 'Location…', action: acts.location }] : []),
     { label: facts.docked ? 'Restore from dock' : 'Dock to right rail', action: acts.toggleDock }
   ];

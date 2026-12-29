@@ -188,6 +188,8 @@ internal sealed record HandedProcess
     public HandedProgramState? Program { get; init; }
     /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
     public HandedActivity? Activity { get; init; }
+    /// <summary>What the donor measured of its agent's rest (<see cref="HandedRest"/>); absent when nothing, and from an older donor.</summary>
+    public HandedRest? Rest { get; init; }
     /// <summary>
     /// What the activity tick kept about the terminal's turns (<see cref="HandedTurn"/>). Always written, so its absence
     /// means an older donor: the adopter then says the times are unknown instead of taking the upgrade's.
@@ -253,6 +255,29 @@ internal sealed record HandedShellResume
         for (var gone = then; gone is not null; gone = gone.Then)
             ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? "-"} is not kept");
         return null;
+    }
+}
+
+/// <summary>
+/// What the processes behind an agent had used of this host, and what it was seen to wait for. It takes two looks to tell a quiet
+/// agent, so without the donor's last one every agent that only waits took its slot again after an upgrade.
+/// The slot itself is in <c>backlog.db</c> (<see cref="Backlog.RestingAgent"/>).
+/// </summary>
+internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWaitWatch.Seen? Waits)
+{
+    /// <summary>
+    /// How old the looks in a crash note may get. The next daemon allows no more CPU for a long gap than for two minutes
+    /// (<see cref="Backlog.HostUse.LongestGap"/>), and an agent that waits uses that much in about an hour.
+    /// </summary>
+    internal static readonly TimeSpan NoteAge = TimeSpan.FromMinutes(10);
+
+    /// <summary>What of this is a reason to write a crash note: since when it is quiet, and a look in another <see cref="NoteAge"/> than the noted one's.</summary>
+    internal HandedRest ForNoteFacts()
+    {
+        var looks = new[] { Host?.At, Waits?.Beside?.At }.Concat(Waits?.Uses?.Values.Select(u => (DateTime?)u.At) ?? []);
+        var last = looks.Max() ?? default;
+        return new(new(TimeSpan.Zero, new DateTime(last.Ticks - last.Ticks % NoteAge.Ticks, DateTimeKind.Utc), Host?.QuietSince),
+            new(new(TimeSpan.Zero, default, Waits?.Beside?.QuietSince), null, null, null));
     }
 }
 

@@ -1146,7 +1146,7 @@ Not open here 3
 
 - Desktop order is the user's. It never reorders by state. A desktop expands only by the user's act.
 - **Click activates and never toggles. The chevron toggles. Double-click renames.** (`DesktopCard.svelte:166–167` today; three E2E rows in 9.1.)
-- More than 10 children: the first 10 **in position order**, plus any blocked or failed child beyond them (appended in position order), then "+ n more". Rows are never re-sorted by state.
+- More than 10 children: the first 10 **in position order**, plus any blocked or failed child beyond them (appended in position order), then "+ n more". Rows are never re-sorted by state. One that was shown for its state stays when that clears, while the pointer or the keyboard is in the list and until the user leaves the desktop.
 - When "Not open here" is below the fold, a **docked bar** above the footer ("Not open here 3 ↓") jumps to it. It is part of the layout and covers no row (`mockup-states`, Short window).
 - A desktop with children on more than one host shows its own host tag and each differing child carries its own.
 
@@ -1576,6 +1576,7 @@ Weights, and the mockup now matches them (v3's spec said 600/700 while the page 
 | Desktop | 24px monogram tile + corner badge | name | host tag · branch · path, or pips when collapsed | chevron; hover: more, close |
 | Project | **leading chevron**, tile + badge | repo name | owner · "2 checkouts", or host tag · branch | |
 | Path (no repository) | **leading chevron**, **folder tile** | path | host tag | |
+| Child, the desktop's console | its own icon (a prompt sign on a tile) with the state as a badge, in every state | "Console" · the machine it points at | state word when there is one | |
 | Child, quiet | kind glyph | title · breadcrumb | — | age |
 | Child, not quiet | state orb | title · age *(age moves to line 2 when the title would elide)* | **state word first**, then the age if it moved, then agent | |
 | Not-open desktop | dashed tile | name + button | "closed 2h ago · 1 agent was working" | |

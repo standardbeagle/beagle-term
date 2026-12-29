@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using Microsoft.Extensions.Time.Testing;
 
 namespace BeagleTerm.Statewalk;
@@ -32,6 +34,8 @@ namespace BeagleTerm.Statewalk;
 ///                             a job on this host uses a whole core meanwhile (ProcessRpcHandler.HostCpuOverride)
 ///   closes                    the grace passes, and BacklogService.CloseFinishedAsync ends the terminal
 ///   landed, changedByHand     what the look at git writes on the item (BacklogItem.Landing)
+///   restart                   a second handler and service over the same backlog.db, given the terminal by its description in a manifest
+///                             (ProcessRpcHandler.DescribeForHandover, through JSON); a question's caller asks again, as bctl does
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
 /// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
 /// </summary>
@@ -41,12 +45,15 @@ sealed class BacklogSlotDriver : IScenarioDriver
 
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
-    private readonly ProcessRpcHandler _processes;
     private readonly Peer _self;
-    private readonly ManagedProcess _term;
+    private readonly FeedPty _pty = new(pid: 1) { SupportsCancellableRead = true };
     private readonly string _token;
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "sw-backlog-" + Guid.NewGuid().ToString("N")[..8]);
-    private readonly BacklogService _backlog;
+    /// <summary>The session server: its terminals and its backlog. A restart replaces all three.</summary>
+    private ProcessRpcHandler _processes;
+    private ManagedProcess _term;
+    private BacklogService _backlog;
+    private int _servers;
     private readonly HashSet<string> _others = [];
     private string _item = "", _next = "";
     private DateTimeOffset _promptedAt;
@@ -67,23 +74,37 @@ sealed class BacklogSlotDriver : IScenarioDriver
     public BacklogSlotDriver()
     {
         Directory.CreateDirectory(_folder);
-        _processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time, HostCpuOverride = _ => _cpu };
+        _processes = NewProcesses();
         _self = new Peer(_clients);
         var id = "sw-backlog-" + Guid.NewGuid().ToString("N")[..8];
-        _term = new ManagedProcess(new ProcessModel
+        _term = NewTerminal(new ProcessModel
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, new FeedPty(pid: 1), onExited: (_, pid, _) => _backlog!.OnExited(pid, 129), hasScreen: true) { ProcessTable = () => _waitsForRun ? s_waiting : s_agent, StatusClock = _time };
+        });
         _term.AttachAndStartReading(null);
         _processes.SeedProcessForTest(_term);
         _token = ProcessTokens.Issue(id);
-        _processes.OnlyWaits.Add(BookedRunWaits.All);
+        _backlog = NewBacklog();
+    }
+
+    private ProcessRpcHandler NewProcesses()
+    {
+        var processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time, HostCpuOverride = _ => _cpu };
+        processes.OnlyWaits.Add(BookedRunWaits.All);
+        return processes;
+    }
+
+    private ManagedProcess NewTerminal(ProcessModel model) =>
+        new(model, _pty, onExited: (_, pid, _) => _backlog.OnExited(pid, 129), hasScreen: true) { ProcessTable = () => _waitsForRun ? s_waiting : s_agent, StatusClock = _time };
+
+    private BacklogService NewBacklog()
+    {
         var main = new BacklogMain(_time);
-        _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
+        var backlog = new BacklogService(new BacklogStore(Path.Combine(_folder, "backlog.db")), _time, maxRunning: 1)
         {
             NudgeOnChange = false,
-            InstanceId = "statewalk",
+            InstanceId = "statewalk-" + ++_servers,
             ProjectRoot = _ => _folder,
             IsLive = pid => _others.Contains(pid) || _processes.BacklogFactsOf(pid) is not null,
             FactsOf = _processes.BacklogFactsOf,
@@ -91,12 +112,37 @@ sealed class BacklogSlotDriver : IScenarioDriver
             Main = main, Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_folder, "drops"), _time), _time),
             CloseFactsOf = _processes.CloseFactsOf, CloseTerminal = _processes.CloseFinishedAsync,
         };
-        _backlog.Start = (item, _, _, _) =>
+        backlog.Start = (item, _, _, _) =>
         {
-            if (item.Id == _item) return Task.FromResult(BacklogStartResult.Started(id));
+            if (item.Id == _item) return Task.FromResult(BacklogStartResult.Started(_term.Model.Id));
             _others.Add("p-" + item.Id);
             return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
         };
+        return backlog;
+    }
+
+    /// <summary>The next session server: it has what is on disk, and the terminal as this one describes it.</summary>
+    private async Task<Reply?> RestartAsync()
+    {
+        HandedProcess? handed = null;
+        if (_processes.TryGetLiveProcess(_term.Model.Id, out _))
+        {
+            if (!await _term.FreezeAsync(Waits.Bound)) return Reply.Fault("the terminal's read did not stop");
+            handed = JsonSerializer.Deserialize<HandedProcess>(
+                JsonSerializer.Serialize(_processes.DescribeForHandover(_term, -1, -1, screen: null), HandoverManifest.Json), HandoverManifest.Json);
+            _processes.ForgetHandedOver(_term);
+        }
+        _backlog.Dispose();
+        _processes = NewProcesses();
+        if (handed is not null)
+        {
+            _term = NewTerminal(_term.Model);
+            _term.RestoreActivity(handed.Activity, _time.GetUtcNow().UtcDateTime);
+            _processes.AdoptHandedOver(_term, handed);
+            if (_question is { } open) _question = _term.BeginUserWait(open.Thread, open.Evidence);
+        }
+        _backlog = NewBacklog();
+        return null;
     }
 
     // Each item has a project of its own, so none waits for another's checkout.
@@ -170,6 +216,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 break;
             case "answered":
                 _term.EndUserWait(_question!, answered: true, _time.GetUtcNow().UtcDateTime);
+                _question = null;
                 _jobHere = false;
                 break;
             case "closes":
@@ -188,6 +235,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
             case "landed" or "changedByHand":
                 _backlog.Store.Put(_backlog.Store.Get(_item)! with { Landing = r.Action == "landed" ? BacklogLanding.Landed : null });
                 break;
+            case "restart": refused = await RestartAsync(); break;
             case "endsWhileHeld" or "endsWhileFree":
                 _others.Remove("p-" + _next);
                 _backlog.OnExited("p-" + _next, 0);

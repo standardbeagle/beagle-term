@@ -33,6 +33,10 @@ describe('buildProcessMenu', () => {
     expect(r.calls).toEqual(['location']);
   });
 
+  it('offers no Rename for the console: it is called that everywhere', () => {
+    expect(labels(facts({ console: true }))).toEqual(['Dock to right rail', 'Close']);
+  });
+
   it('says Restore from dock for a docked process', () => {
     expect(labels(facts({ docked: true }))).toEqual(['Rename', 'Restore from dock', 'Close']);
   });

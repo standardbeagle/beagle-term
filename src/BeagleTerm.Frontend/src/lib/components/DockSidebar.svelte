@@ -72,7 +72,6 @@
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { processLineOf, processRingState } from '$lib/stores/process-identity';
   import { tellApart } from '$lib/utils/process-line';
-  import { needsFirst, storedOrder } from '$lib/utils/list-order';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -97,10 +96,9 @@
   let { desktop, onForeground, onLeave }: Props = $props();
 
   /**
-   * A card's click (or Enter, or its ↗): the process leaves the dock, drops in at the END of the
-   * desktop's process list and comes to the front — bringing a docked process to the front is
-   * what undocks it (process-state.svelte.ts foregroundProcess; the daemon moves its row to the
-   * end). A suspended one is resumed (`fg`) on the way. A terminal takes the whole content area:
+   * A card's click (or Enter, or its ↗): the process leaves the dock and comes to the front, its
+   * place in the desktop's list kept — bringing a docked process to the front is what undocks it
+   * (process-state.svelte.ts foregroundProcess). A suspended one is resumed (`fg`) on the way. A terminal takes the whole content area:
    * the card was a glance at it, and asking to see it means the terminal, not one block among a
    * transcript.
    *
@@ -202,20 +200,10 @@
   const noneDrawn = $derived(drawnList.length === 0);
   const byColumn = $derived((noneDrawn && drop ? drawnColumns(columns, dockStore.view, []).slice(0, 1) : drawnList)
     .map((d) => {
-      const stored = live(dockStore.dockedInDrawn(desktop.id, d));
-      // What needs the user is drawn first; the rest keep the user's own order, and a drag writes that order back.
-      const work = workNow.filter((e) => workColumn(e) === d.column.id);
-      return {
-        column: d.column, stored: stored.map((p) => p.id), processes: needsFirst(stored, needsUser), work,
-        // Background work that waits for the user comes right after the terminals that do: `needing` of them.
-        needing: stored.filter(needsUser).length, waiting: work.filter(waitsForUser), rest: work.filter((e) => !waitsForUser(e))
-      };
+      // The user's own order, then the background work in the order it started. What needs the user is marked in its
+      // place: an item that moved when its state changed, or by the click that looked at it, went from under the pointer.
+      return { column: d.column, processes: live(dockStore.dockedInDrawn(desktop.id, d)), work: workNow.filter((e) => workColumn(e) === d.column.id) };
     }));
-
-  /** It asks for the user, or it ended badly and they have not seen it. */
-  function waitsForUser(e: WorkEntry): boolean {
-    return e.item.needsUser || e.item.failed;
-  }
 
   /** The drawn column a piece of background work is in; null while it is put away. */
   function workColumn(e: WorkEntry): string | null {
@@ -506,10 +494,7 @@
   /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
   let selectedId = $state<string | null>(null);
   /** Every card, column by column: the keyboard walks them in this order. */
-  const cardIds = $derived(byColumn.flatMap((c) => {
-    const [docked, waiting, rest] = [c.processes, c.waiting.map((e) => e.item), c.rest.map((e) => e.item)];
-    return [...docked.slice(0, c.needing), ...waiting, ...docked.slice(c.needing), ...rest].map((x) => x.id);
-  }));
+  const cardIds = $derived(byColumn.flatMap((c) => [...c.processes, ...c.work.map((e) => e.item)].map((x) => x.id)));
   /** The one card Tab lands on (roving tabindex). */
   const tabStop = $derived(
     selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
@@ -744,7 +729,7 @@
       <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
         Delete shuts it down, Escape goes back. The menu key opens a card's menu, which moves it to another column.</span>
     {/if}
-    {#each byColumn as { column, processes, stored, work, needing, waiting, rest }, ci (column.id)}
+    {#each byColumn as { column, processes, work }, ci (column.id)}
       {@const collapsedCol = columnCollapsed(column)}
       {@const ids = processes.map((p) => p.id)}
       <section
@@ -794,15 +779,11 @@
         </div>
         {/if}
         <div class="dock-column-body">
-          {#snippet waitingWork()}
-            {@render workList(waiting, 'Waiting for you in the background', column, collapsedCol)}
-          {/snippet}
           <SortableList
             items={processes}
             key={(p) => p.id}
             onReorder={(moved) => {
-              const order = storedOrder(stored, ids, moved);
-              dockStore.reorder(desktop.id, [...order, ...dockStore.dockedFor(desktop.id).filter((id) => !order.includes(id))]);
+              dockStore.reorder(desktop.id, [...moved, ...dockStore.dockedFor(desktop.id).filter((id) => !moved.includes(id))]);
             }}
             showHandle={!collapsedCol && column.type === 'preview'}
             handleTestId="dock-drag-handle"
@@ -812,8 +793,6 @@
             onDropOutside={dropTileOutside}
             onDragMove={(at) => { dragOverColumn = at ? (columnBodyAt(at.x, at.y)?.dataset.columnId ?? null) : null; }}
             insertAt={insertAtIn(column.id, ids)}
-            fixed={waiting.length > 0 ? waitingWork : undefined}
-            fixedAt={needing}
           >
             {#snippet item(proc, meta)}
               {#if column.type === 'compact' && !collapsedCol}
@@ -855,7 +834,7 @@
               {/if}
             {/snippet}
           </SortableList>
-          {@render workList(rest, 'In the background', column, collapsedCol)}
+          {@render workList(work, 'In the background', column, collapsedCol)}
           {#if processes.length === 0 && (work.length === 0 || drop) && !isWorkColumn(column.id) && !collapsedCol}
             <div class="drop-hint" data-testid="dock-drop-hint" class:active={!!drop}>
               {drop ? 'Release to dock it here' : 'Drag a terminal here, or use a card\'s ⋯ menu'}

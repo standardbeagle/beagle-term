@@ -57,7 +57,7 @@ test('one panel: opens by itself without the keyboard, lists everything, pops ou
     await expect(inFront).toHaveCount(1, { timeout: 30_000 });
     // Another terminal to type in: what only informs is read by looking at the terminal that posted it.
     // A new terminal covers the console, so back to that first.
-    await processes.filter({ hasText: 'PowerShell' }).first().click();
+    await processes.filter({ has: page.getByTestId('console-icon') }).first().click();
     await textarea(page).fill('/tile pwsh -NoLogo -NoProfile');
     await textarea(page).press('Enter');
     await expect(processes).toHaveCount(3, { timeout: 30_000 });

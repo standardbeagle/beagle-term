@@ -51,6 +51,22 @@ public sealed class ClaudeWorktreeTrustTests : IDisposable
         Assert.Equal(20, JsonDocument.Parse(File.ReadAllText(Config)).RootElement.GetProperty("projects").EnumerateObject().Count());
     }
 
+    /// <summary>Looked at as its holder let go of it: taken for an old one, the lock the next writer has just made would be removed.</summary>
+    [Fact]
+    public void A_lock_that_is_gone_was_not_left_behind() => Assert.False(ClaudeWorktreeTrust.IsLeftBehind(Lock));
+
+    /// <summary>On Windows the file is gone for a moment while a session replaces it, which it does under the lock.</summary>
+    [Fact]
+    public async Task A_file_that_is_gone_while_another_holds_the_lock_is_waited_for()
+    {
+        Directory.CreateDirectory(Lock);
+        var waits = Trust("/w/own", TimeSpan.FromSeconds(60));
+        File.WriteAllText(Config, "{}");
+        Directory.Delete(Lock);
+
+        Assert.True(await waits);
+    }
+
     [Fact]
     public async Task What_a_session_writes_under_the_lock_is_kept()
     {
