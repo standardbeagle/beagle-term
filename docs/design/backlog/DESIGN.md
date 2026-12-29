@@ -29,8 +29,9 @@ Where things live follows the tmux model and "core owns decisions":
 |---|---|
 | `id` | `bl_` + 10 hex digits. |
 | `project`, `projectName` | The daemon's project key (`origin:…`, `repo:…`, `folder:…`; `ProjectRegistry`) and its display name. A client may name the project by key, by name, or by a path inside one of its checkouts. The daemon resolves it. An ambiguous name is refused with the candidates. |
-| host | Implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
-| `agent` | `claude` or `agy`. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
+| `unassignedHost` | No host was chosen. It waits in the backlog of the user's own computer, unplanned (`no-host`), until a connected host takes it (§9.2). Its project may be one only another host has. |
+| host | Otherwise implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
+| `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI account lasts until it refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
 | `permissions` | Null, or `{skipped, text}` for an item whose agy is to run without permission questions (§5.3): whether it does, in words. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
@@ -50,7 +51,7 @@ Where things live follows the tmux model and "core owns decisions":
 says the same thing:
 
 - `waitingFor` is one of `paused`, `project-paused`, `retry-later`, `behind` (another item is next),
-  `running-cap`, `capacity`, `no-session` or `not-saved`.
+  `running-cap`, `capacity`, `no-session`, `no-host`, `no-agent` (none is installed), `held` or `not-saved`.
 - `activity` is the running terminal's state in the shared vocabulary: `working`, `needs-input` or
   `ready`.
 - `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
@@ -667,12 +668,14 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 
 | Method | Params |
 |---|---|
-| `backlog.add` | `{project?, cwd?, agent?, model?, effort?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
+| `backlog.add` | `{project?, cwd?, agent?, model?, effort?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?, unassignedHost?, projectName?}`: `unassignedHost` with a project this host does not have takes its key and `projectName`; `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is; `move` names that move, and for 75 seconds nobody else removes the item |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move and for 60 seconds after the hold (`late`), or the copy that move brought |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
-| `backlog.update` | `{id, priority?, title?, prompt?}` |
+| `backlog.update` | `{id, priority?, title?, prompt?, agent?, model?, effort?}`: null leaves the agent, the model or the effort open; another agent drops the model and the effort |
+| `backlog.unassigned` | `{}`: the items without a host, the first to give away first: `{items: [{id, project, agent}]}` |
+| `backlog.takeHere` | `{id}`: this host takes one of them; refused as `moving` while it goes to another |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
 | `backlog.limit` | `{most}`: the most agents at once, 1 to 64, written to `backlog.kdl`; replies `{maxRunning}`. Same callers as `backlog.pause` |
 | `backlog.retry` | `{id}` |
@@ -689,8 +692,8 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry` and `clear`.
-The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
+**`bctl backlog`** has the verbs `add`, `assign`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry` and `clear`.
+The MCP tools are `backlog_add`, `backlog_assign`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
 `backlog_resume`, `backlog_limit`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
@@ -734,6 +737,17 @@ is where the move put the item: once somebody else has moved it, the undo is ref
 
 A plan answers with `order`, a short text that names the queued items' places. A move that passes it on is refused with
 `changed` when they are no longer the ones the preview was made from.
+
+### 9.2 Work without a host
+
+The Add work form opens with no host and no agent, with the project and the priority last chosen. Such an item is kept by the session
+server of the user's own computer, since hosts never speak to each other. The window's backend (`BacklogHostAssigner`) looks every 15
+seconds: it asks each connected host with `backlog.fit`, and gives the item to the best one that has the project, an agent and a free
+place that its own waiting work will not take (`isFree`). This computer takes it in place (`backlog.takeHere`); another host gets it by
+the same move as "Run on another host" (state model `backlog-rehost`). A host gets one a round, and one that refused an item is not
+asked for it again for five minutes. The user can choose the host and the agent in the item's detail at any time before it starts. An
+older session server answers no `isFree` and is given nothing by itself; one here that does not say `takesUnassigned` gets the form as it
+was, with a host and an agent. Nothing is given away while no window is open.
 
 ## 10. Decisions (resolved 2026-12-08)
 

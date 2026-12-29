@@ -200,6 +200,112 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal(5, _started.Count);
     }
 
+    private string AddOpen(BacklogService s, string? agent = null, bool unassignedHost = false, string project = "a")
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        return s.Add(new BacklogService.AddRequest(project, project, agent, "do it", null, null, BacklogPriority.Normal, null, null, null, UnassignedHost: unassignedHost)).Item!.Id;
+    }
+
+    [Theory]
+    [InlineData("claude,agy", "", "claude")]
+    [InlineData("claude,agy", "claude", "agy")]
+    [InlineData("agy", "", "agy")]
+    [InlineData("claude", "claude", "claude")]
+    [InlineData("claude,agy", "claude,agy", "claude")]
+    public async Task An_item_without_an_agent_starts_on_an_installed_one_whose_account_lasts(string installed, string isShort, string expected)
+    {
+        // Also with a limit the user set: the accounts still say which agent.
+        var s = NewService(maxRunning: 5);
+        s.HasAgent = installed.Split(',').Contains;
+        s.IsAgentShort = (agent, _) => Task.FromResult(isShort.Split(',').Contains(agent));
+        var id = AddOpen(s);
+        Give(s, id, Plan("src/a"));
+        Assert.Null(s.Store.Get(id)!.Agent);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, expected), (State(s, id), s.Store.Get(id)!.Agent));
+
+        // Queued again, it is open again.
+        s.OnExited("p-" + id, 1);
+        Assert.Equal(BacklogService.Outcome.Done, s.Retry(id).Outcome);
+        Assert.Null(s.Store.Get(id)!.Agent);
+    }
+
+    [Fact]
+    public async Task Without_any_agent_an_open_item_waits_and_says_so_and_holds_nobody_up()
+    {
+        var s = NewService();
+        s.HasAgent = _ => false;
+        var (open, named) = (AddOpen(s), AddOpen(s, BacklogAgents.Claude));
+        Give(s, open, Plan("src/a"));
+        Give(s, named, Plan("src/b"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([named], _started);
+        Assert.Equal((BacklogWaits.NoAgent, BacklogService.NoAgentText), s.WaitOf(s.Store.Get(open)!));
+
+        s.HasAgent = _ => true;
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([named, open], _started);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_item_without_a_host_is_neither_planned_nor_started_until_a_host_takes_it(bool plansFirst)
+    {
+        var s = NewService(plansFirst: plansFirst);
+        s.HasAgent = _ => true;
+        var id = AddOpen(s, unassignedHost: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Equal((BacklogWaits.NoHost, BacklogService.NoHostText), s.WaitOf(s.Store.Get(id)!));
+        Assert.Equal(BacklogService.Outcome.NoHost, s.SetPlan(id, Plan("src/a"), 0).Outcome);
+        Assert.Equal([id], s.WithoutHost().Select(i => i.Id));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.TakeHere(id).Outcome);
+        Assert.Empty(s.WithoutHost());
+        if (plansFirst) Give(s, id, Plan("src/a"));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([id], _started);
+        // Asked twice, it is one host's once.
+        Assert.Equal(BacklogService.Outcome.Done, s.TakeHere(id).Outcome);
+    }
+
+    [Fact]
+    public void One_without_a_host_that_is_held_back_is_not_given_away_and_stays_held_when_it_is_taken()
+    {
+        var s = NewService();
+        var id = AddOpen(s, unassignedHost: true);
+        s.SetHeld(id, true);
+        Assert.Empty(s.WithoutHost());
+        s.TakeHere(id);
+        Assert.NotNull(s.Store.Get(id)!.HeldAt);
+    }
+
+    [Fact]
+    public void One_that_has_no_host_keeps_no_other_item_from_being_ready()
+    {
+        var s = NewService();
+        AddOpen(s, unassignedHost: true);
+        var id = Add(s);
+        Give(s, id, Plan("src/a"));
+        Assert.Equal(BacklogStates.Ready, State(s, id));
+    }
+
+    [Fact]
+    public void Another_agent_is_noted_and_the_same_one_changes_nothing()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src/a"));
+        s.Update(id, null, null, null, starts: i => new(BacklogAgents.Agy, "gemini-helium-high", null));
+        var item = s.Store.Get(id)!;
+        // The plan is of the work, whoever does it.
+        Assert.Equal((BacklogAgents.Agy, "gemini-helium-high", BacklogStates.Ready), (item.Agent, item.Model, item.State));
+        s.Update(id, null, null, null, starts: _ => new(null, null, null));
+        Assert.Null(s.Store.Get(id)!.Agent);
+    }
+
     private sealed class NoRoomAtFirst : IBacklogCapacity
     {
         public bool HasRoom;

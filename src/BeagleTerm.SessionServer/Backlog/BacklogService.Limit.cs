@@ -1,3 +1,5 @@
+using BeagleTerm.Acp;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
@@ -36,10 +38,46 @@ internal sealed partial class BacklogService
             ? $"{running} agents running, and the AI account of {agent} would run out before it refills, so no more of them start"
         : null;
 
-    /// <summary>Asked only where the answer decides: without a set number, on a machine that can tell its room.</summary>
+    /// <summary>Whether an agent's program is found on this host, as a start would look for it. The first look asks the user's shell for its PATH.</summary>
+    public Func<string, bool> HasAgent { get; set; } = agent => Path.IsPathRooted(AgentExecutableResolver.Resolve(BacklogAgents.Argv(agent, "").Command));
+
+    internal const string NoAgentText = "No agent is installed on this host. Install claude or agy";
+
+    /// <summary>The agents installed here, as last looked at.</summary>
+    private volatile IReadOnlySet<string> _installed = new HashSet<string>(StringComparer.Ordinal);
+    private DateTime _agentsLookedAt;
+
+    private bool PicksAgents => _store.List().Any(i => i is { Agent: null, MayStart: true });
+
+    /// <summary>
+    /// The agent an item without one starts now: the first installed one whose AI account lasts until it refills, else the first installed.
+    /// Null: none is.
+    /// </summary>
+    private string? PickAgent()
+    {
+        var here = BacklogAgents.All.Where(_installed.Contains).ToList();
+        return here.FirstOrDefault(a => !_shortAgents.Contains(a)) ?? here.FirstOrDefault();
+    }
+
+    /// <summary>Which agents are installed, looked at while an item waits that names none. Outside <c>_gate</c>.</summary>
+    private async Task LookAtAgentsAsync(CancellationToken ct)
+    {
+        if (Now - _agentsLookedAt < AccountsLookedAtEvery || !PicksAgents) return;
+        _agentsLookedAt = Now;
+        try
+        {
+            _installed = await Task.Run(() => BacklogAgents.All.Where(HasAgent).ToHashSet(StringComparer.Ordinal), ct).WaitAsync(AccountsAnswerWithin, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"backlog: which agents are installed could not be told ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>Asked only where the answer decides: which agent an item without one gets, or, without a set number, how many a machine that can tell its room runs.</summary>
     private async Task LookAtAccountsAsync(CancellationToken ct)
     {
-        if (IsAgentShort is not { } ask || IsLimitSet || Now - _accountsLookedAt < AccountsLookedAtEvery || MaxRunning <= DefaultMaxRunning) return;
+        if (IsAgentShort is not { } ask || Now - _accountsLookedAt < AccountsLookedAtEvery || (IsLimitSet || MaxRunning <= DefaultMaxRunning) && !PicksAgents) return;
         _accountsLookedAt = Now;
         var isShort = new HashSet<string>(StringComparer.Ordinal);
         foreach (var agent in BacklogAgents.All)

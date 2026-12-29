@@ -132,7 +132,8 @@ internal sealed partial class BacklogService : IDisposable
     private IEnumerable<BacklogItem> CutOff(IEnumerable<BacklogItem> starting) => starting
             .Select(i => i.ProcessId is not null
                 ? i with { State = BacklogStates.Running, Reason = null }
-                : i with { State = NewState, Attempts = Math.Max(0, i.Attempts - 1), Reason = "interrupted: the session server restarted while it was starting" });
+                : i with { State = NewState, Attempts = Math.Max(0, i.Attempts - 1), Reason = "interrupted: the session server restarted while it was starting" })
+            .Select(i => i.IsWaiting ? i.Unpicked() : i);
 
     // ---- another session server on the same file (tests/Statewalk/models/backlog-displaced.kdl) -----------------------
 
@@ -408,7 +409,11 @@ internal sealed partial class BacklogService : IDisposable
                 Settle();
                 await LookAtAccountsAsync(ct).ConfigureAwait(false);
                 // Read again before every start: an agent that went back to work meanwhile holds its slot again.
-                do RefreshSlots();
+                do
+                {
+                    RefreshSlots();
+                    await LookAtAgentsAsync(ct).ConfigureAwait(false);
+                }
                 while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             }
             BroadcastWaits();
@@ -674,7 +679,7 @@ internal sealed partial class BacklogService : IDisposable
         BacklogItem? elsewhere = null;
         DateTime? asked;
         bool mayPassLimit;
-        string? checkout;
+        string? checkout, agent;
         var now = Now;
         MainLook? look = null;
         if (_toLookAt is { } toLookAt)
@@ -697,12 +702,17 @@ internal sealed partial class BacklogService : IDisposable
             HashSet<string> cleaning;
             lock (_cleanups) cleaning = [.. _cleaning];
             var rested = items.Where(i => !cleaning.Contains(i.Id)).ToList();
-            var candidate = BacklogOrder.Next(rested.Where(i => i.MayPassLimit || noPlace.GetValueOrDefault(i.Agent) is null), HeldNow, _lastStart, now);
+            var pick = PickAgent();
+            // Who starts it, and why not now.
+            string? AgentOf(BacklogItem i) => i.Agent ?? pick;
+            (string Wait, string Text)? HeldBackBy(BacklogItem i) => AgentOf(i) is not { } its ? (BacklogWaits.NoAgent, NoAgentText)
+                : !i.MayPassLimit && noPlace.GetValueOrDefault(its) is { } full ? (BacklogWaits.RunningCap, full) : null;
+            var candidate = BacklogOrder.Next(rested.Where(i => HeldBackBy(i) is null), HeldNow, _lastStart, now);
             // At the limit it is said also when nothing waits: an item added next reads why it does.
             var heldBack = candidate is null ? BacklogOrder.Next(rested, HeldNow, _lastStart, now) : null;
-            if (candidate is null && noPlace.GetValueOrDefault(heldBack?.Agent ?? ThreadRequest.Agent) is { } text && (heldBack is not null || taken >= MaxRunning))
+            if (candidate is null && (heldBack is not null ? HeldBackBy(heldBack) : taken >= MaxRunning ? HeldBackBy(ThreadRequest) : null) is { } why)
             {
-                SetBlocked(BacklogWaits.RunningCap, text);
+                SetBlocked(why.Wait, why.Text);
                 return false;
             }
             if (candidate is null || start is null)
@@ -722,6 +732,7 @@ internal sealed partial class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.NoSession, NoSessionText);
                 return false;
             }
+            agent = AgentOf(candidate);
             var room = RoomFor(candidate);
             if (room.State == BacklogRoom.Full)
             {
@@ -739,7 +750,7 @@ internal sealed partial class BacklogService : IDisposable
             (asked, mayPassLimit) = (candidate.StartAskedAt, candidate.MayPassLimit);
             next = candidate with
             {
-                State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
+                State = BacklogStates.Starting, Agent = agent, AgentPicked = candidate.Agent is null, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
                 DaemonInstanceId = InstanceId, Owner = _owner,
                 Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false, PermissionsSkipped = null,
                 KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
@@ -1005,6 +1016,7 @@ internal sealed partial class BacklogService : IDisposable
                     NotBefore = Now + RetryBackoff * current.Attempts,
                 };
             }
+            if (after.IsWaiting) after = after.Unpicked();
             _store.Put(after);
         }
         if (result.ProcessId is { } bound)
@@ -1351,11 +1363,11 @@ internal sealed partial class BacklogService : IDisposable
 
     // ---- the user's acts --------------------------------------------------------------------------------------
 
-    internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
+    internal sealed record AddRequest(string Project, string ProjectName, string? Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
         string? Model = null, string? Effort = null, bool SkipPermissions = false, string? AddedBy = null,
-        bool SettlesBranches = false);
+        bool SettlesBranches = false, bool UnassignedHost = false);
 
     /// <summary>
     /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
@@ -1400,7 +1412,8 @@ internal sealed partial class BacklogService : IDisposable
                 Source = r.Source,
                 CreatedAt = now,
                 AddedBy = r.AddedBy,
-                State = PlansFirst && r is { SettlesBranches: true, Held: false } ? BacklogStates.Ready : NewState,
+                UnassignedHost = r.UnassignedHost,
+                State = r.Held ? BacklogStates.Entered : PlansFirst && r.SettlesBranches ? BacklogStates.Ready : NewState,
                 SettlesBranches = r.SettlesBranches,
                 HeldAt = r.Held ? now : null,
                 HeldByUser = r.Held && r.HeldByUser,
@@ -1409,7 +1422,7 @@ internal sealed partial class BacklogService : IDisposable
             };
             if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
             if (!_store.Commit(put: [item], remove: covered)) return (Outcome.NotSaved, null);
-            unseen = HoldUntilSeen(r.Project);
+            unseen = !r.UnassignedHost && HoldUntilSeen(r.Project);
         }
         foreach (var id in covered) Removed?.Invoke(id);
         Changed?.Invoke(item);
@@ -1420,7 +1433,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, NoHost }
 
     /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
     /// <param name="move">
@@ -1678,7 +1691,7 @@ internal sealed partial class BacklogService : IDisposable
             // One that is starting has its project's turn already; the service notes it once the start is through.
             foreach (var i in items.Where(i => i.State == BacklogStates.Starting)) last[i.Project] = Now;
             input = new BacklogPlanInput(items, items.Where(HoldsSlot).Select(i => i.Id).ToHashSet(StringComparer.Ordinal), HeldNow,
-                last, MaxRunning, _store.Runs(), Now);
+                last, MaxRunning, _store.Runs(), Now, PickAgent());
         }
         if (move is null) return (Outcome.Done, input, BacklogPlan.Of(input), null);
         if (input.Items.FirstOrDefault(i => i.Id == move.Id) is not { } item) return (Outcome.NotFound, null, null, null);
@@ -1691,7 +1704,8 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <param name="byUser">Asked in a window. Another task drops the plan, and with it a question only the user may answer.</param>
-    public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt, bool byUser = true)
+    /// <param name="starts">Another agent, model and effort; null keeps them.</param>
+    public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt, bool byUser = true, Func<BacklogItem, AgentChoice>? starts = null)
     {
         BacklogItem updated;
         lock (_gate)
@@ -1703,6 +1717,12 @@ internal sealed partial class BacklogService : IDisposable
             if (updated.Prompt != item.Prompt && item.IsWaiting && item.Plan is { Questions.Count: > 0 } && !byUser) return (Outcome.AsksUser, item);
             // The leave was given for the task as it was. An agent, which is asked itself, does not write what one that isn't asked does.
             if (updated.Prompt != item.Prompt && !byUser) updated = updated with { SkipPermissions = false };
+            if (starts?.Invoke(item) is { } on && on != new AgentChoice(item.Agent, item.Model, item.Effort))
+                updated = updated with
+                {
+                    Agent = on.Agent, AgentPicked = false, Model = on.Model, Effort = on.Effort, Move = EditedIn(item),
+                    SkipPermissions = updated.SkipPermissions && on.Agent == BacklogAgents.Agy,
+                };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
@@ -1710,6 +1730,9 @@ internal sealed partial class BacklogService : IDisposable
         LookSoon();
         return (Outcome.Done, updated);
     }
+
+    /// <summary>What an item is started on. No agent: the backlog picks one.</summary>
+    internal sealed record AgentChoice(string? Agent, string? Model, string? Effort);
 
     /// <summary>The item with its task as it is given. Another prompt is another task: what was planned, and is being planned now, is for the old one.</summary>
     private static BacklogItem WithTask(BacklogItem item, string priority, string title, string prompt)
@@ -1754,7 +1777,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (SettlerOfAll(items, item.Project) is { } under) return (Outcome.Duplicate, under);
                 covered = CoveredBySettlerOfAll(items, item.Project);
             }
-            again = item with
+            again = item.Unpicked() with
             {
                 State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
@@ -1889,6 +1912,8 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Why a queued item is not running yet, decided here so every client says the same thing.</summary>
     public (string? Wait, string? Text) WaitOf(BacklogItem item, IReadOnlyList<BacklogItem>? all = null)
     {
+        if (item is { UnassignedHost: true, IsWaiting: true, HeldAt: null }) return (BacklogWaits.NoHost, NoHostText);
+        if (!PlansFirst && item is { State: BacklogStates.Entered, HeldAt: not null }) return (BacklogWaits.Held, HeldText(item));
         if (!item.MayStart) return (null, null);
         if (PausedNow(item) is { } paused) return paused;
         var pause = HeldNow;
@@ -2049,7 +2074,7 @@ internal sealed partial class BacklogService : IDisposable
         if (item.StartedAt is not { } start || end <= start) return;
         double? waited = _asked.TryGetValue(item.Id, out var asked)
             ? Math.Clamp((asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds, 0, (end - start).TotalSeconds) : null;
-        _store.AddRun(new BacklogRun(item.Id, item.Project, item.Agent, start, end, waited));
+        _store.AddRun(new BacklogRun(item.Id, item.Project, item.Agent!, start, end, waited));
     }
 
     /// <summary>
@@ -2065,7 +2090,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var items = _store.List();
             var others = items.Count(i => i.Id != item.Id && HoldsSlot(i)) + _threads.Count;
-            return NoPlaceFor(item.Agent, others, others, items);
+            return NoPlaceFor(item.Agent!, others, others, items);
         }
     }
 

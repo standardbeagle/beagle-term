@@ -39,6 +39,14 @@ public sealed class BacklogPlanTests
     }
 
     [Fact]
+    public void An_item_without_an_agent_takes_as_long_as_the_agent_that_would_start_it()
+    {
+        var open = Item("a") with { Agent = null };
+        var input = Input([open], Runs("a", 30, 30, 30));
+        Assert.Equal(new(Now.AddMinutes(30), Now.AddMinutes(30)), Of(BacklogPlan.Of(input with { Picks = BacklogAgents.Claude }), open).Ends);
+    }
+
+    [Fact]
     public void The_order_the_runs_are_kept_in_changes_nothing()
     {
         BacklogItem[] items = [Item("a"), Item("a"), Item("b")];

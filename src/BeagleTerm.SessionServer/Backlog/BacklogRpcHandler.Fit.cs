@@ -1,5 +1,4 @@
 using System.Globalization;
-using BeagleTerm.Acp;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Terminal;
 
@@ -12,13 +11,39 @@ internal sealed partial class BacklogRpcHandler
     internal Func<CancellationToken, Task<HostResourcesResponse>>? Measure { get; set; }
 
     /// <summary>Whether an agent's program is found on this host, as a start would look for it.</summary>
-    internal Func<string, bool> HasAgent { get; set; } = agent => Path.IsPathRooted(AgentExecutableResolver.Resolve(BacklogAgents.Argv(agent, "").Command));
+    internal Func<string, bool> HasAgent { get => Service.HasAgent; set => Service.HasAgent = value; }
+
+    /// <summary>As many of its own items as may wait for a place while it takes one that no host was chosen for: the rest of those goes to other hosts, or waits for the next look.</summary>
+    private const int MostDue = 2;
+
+    private const int MaxUnassignedWire = 100;
+
+    private async Task HandleUnassigned(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        await client.ReplyAsync(request, new { items = Service.WithoutHost().Take(MaxUnassignedWire).Select(i => new { id = i.Id, project = i.Project, agent = i.Agent }).ToArray() }, ct);
+    }
+
+    private async Task HandleTakeHere(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        // Paused here, it waits here.
+        if (Service.Store.Get(id) is { UnassignedHost: true } item && await FitAsync(item.Project, item.Agent, ct) is { Refusal: { } why and not BacklogFitRefusals.Paused } cant)
+        {
+            await RefuseAsync(client, request, cant.Text, why, ct);
+            return;
+        }
+        var (outcome, taken) = Service.TakeHere(id);
+        if (outcome == BacklogService.Outcome.Moving) await RefuseAsync(client, request, BacklogService.HeldText(taken!), "moving", ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct, taken);
+        else await client.ReplyAsync(request, new { item = Wire(taken!) }, ct);
+    }
 
     private async Task HandleFit(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        var agent = request.GetStringParam("agent") ?? BacklogAgents.Claude;
-        if (Clean(request.GetStringParam("project"), MaxKeyChars) is not { } project || !BacklogAgents.IsValid(agent))
+        var agent = NotEmpty(request.GetStringParam("agent"));
+        if (Clean(request.GetStringParam("project"), MaxKeyChars) is not { } project || agent is not null && !BacklogAgents.IsValid(agent))
         {
             await RefuseAsync(client, request, "Name the project, and an agent this host knows", "bad-request", ct);
             return;
@@ -26,21 +51,22 @@ internal sealed partial class BacklogRpcHandler
         await client.ReplyAsync(request, await FitAsync(project, agent, ct), ct);
     }
 
-    private async Task<BacklogFit> FitAsync(string project, string agent, CancellationToken ct)
+    private async Task<BacklogFit> FitAsync(string project, string? agent, CancellationToken ct)
     {
         if (_projects.Get(project) is not { } entry || Service.ProjectRoot(entry.Key) is null)
             return new(BacklogFitRefusals.NoProject, false, null, "The project isn't on this host");
         // Off the caller's thread: the first look asks the user's shell for its PATH.
-        if (!await Task.Run(() => HasAgent(agent), ct).ConfigureAwait(false))
-            return new(BacklogFitRefusals.NoAgent, false, null, $"{agent} isn't installed on this host");
+        if (!await Task.Run(() => agent is null ? BacklogAgents.All.Any(HasAgent) : HasAgent(agent), ct).ConfigureAwait(false))
+            return new(BacklogFitRefusals.NoAgent, false, null, agent is null ? BacklogService.NoAgentText : $"{agent} isn't installed on this host");
         if (Service.Pause.Blocks(entry.Key))
             return new(BacklogFitRefusals.Paused, false, null, "Paused on this host");
 
         var (running, most) = (Service.RunningCount, Service.MaxRunning);
         var hasPlace = running < most && Service.NoRoom is null;
+        var isFree = hasPlace && Service.DueCount < Math.Min(most - running, MostDue);
         var use = await UseAsync(ct).ConfigureAwait(false);
         var agents = Service.IsLimitSet ? $"{running} of {most} agents running" : $"{running} agent{(running == 1 ? "" : "s")} running";
-        return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}");
+        return new(null, hasPlace, use?.Load, use is null ? agents : $"{agents}, {use.Value.Text}", isFree);
     }
 
     private async Task<(double Load, string Text)?> UseAsync(CancellationToken ct)

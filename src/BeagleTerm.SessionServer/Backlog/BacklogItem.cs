@@ -61,7 +61,15 @@ internal sealed record BacklogItem
     public required string Id { get; init; }
     public required string Project { get; init; }
     public required string ProjectName { get; init; }
-    public required string Agent { get; init; }
+    /// <summary>The agent it starts; null: none was chosen, and the backlog picks one at the start (<see cref="AgentPicked"/>).</summary>
+    public string? Agent { get; init; }
+    /// <summary>The backlog picked <see cref="Agent"/> for this start. Should that come to nothing, the next one picks again (<see cref="Unpicked"/>).</summary>
+    public bool AgentPicked { get; init; }
+    /// <summary>
+    /// No host was chosen: it waits here, unplanned, until this host takes it (<see cref="BacklogService.TakeHere"/>) or it goes to another one.
+    /// Its project may be one that only another host has.
+    /// </summary>
+    public bool UnassignedHost { get; init; }
     /// <summary>The model its agent starts on (<see cref="BacklogAgents.Problem"/>); null: the one the CLI is set to.</summary>
     public string? Model { get; init; }
     /// <summary>The effort its agent starts with; null: the one the CLI is set to.</summary>
@@ -216,7 +224,10 @@ internal sealed record BacklogItem
 
     /// <summary>Of those that wait, one the backlog may start.</summary>
     [JsonIgnore]
-    public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;
+    public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready && !UnassignedHost;
+
+    /// <summary>As it was before the backlog picked an agent for it.</summary>
+    public BacklogItem Unpicked() => AgentPicked ? this with { Agent = null, AgentPicked = false } : this;
 
     /// <summary>Its plan says that it changes nothing in the repository, and nothing it changed was seen: it is in nobody's way.</summary>
     [JsonIgnore]
@@ -318,4 +329,10 @@ internal static class BacklogWaits
     /// <summary>Its start cannot be recorded; one that is not on record could be made again after a restart.</summary>
     public const string NotSaved = "not-saved";
     public const string Behind = "behind";
+    /// <summary>No host was chosen for it (<see cref="BacklogItem.UnassignedHost"/>).</summary>
+    public const string NoHost = "no-host";
+    /// <summary>No agent was chosen for it, and this host has none to pick.</summary>
+    public const string NoAgent = "no-agent";
+    /// <summary>Held back on a backlog without plans, where only a move to another host does that.</summary>
+    public const string Held = "held";
 }

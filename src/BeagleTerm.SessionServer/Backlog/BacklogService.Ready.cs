@@ -83,7 +83,8 @@ internal sealed partial class BacklogService
         // Without anybody to write it, the plan it has is the one that counts.
         i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp,
         // Not one that is over without work that could still land, such as one whose start failed, though its agent may be running.
-        Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList());
+        Needs: i.Overview?.Needs.Where(n => _store.Get(n) is { } needed && (needed.IsWaiting || needed.HoldsFiles && !needed.MayBeRunning)).ToList(),
+        NoHost: i.UnassignedHost);
 
     /// <summary>
     /// No agent looks at its plan again for now: by the limit, because the last try did not reach one, or because planning is off or the AI account
@@ -212,6 +213,14 @@ internal sealed partial class BacklogService
         }
     }
 
+    internal const string NoHostText = "Waits for a host: a connected one that has the project and a free place takes it";
+
+    /// <summary>One held back by a move that was cut short may be on two hosts, and only the user can say which of them goes on.</summary>
+    internal static string HeldText(BacklogItem i) =>
+        i.Move is not null ? "It is being moved to another host. If that was cut short, it may be listed there too: let only one go on, then remove the other"
+        : i.Arrival is { } came && came.At == i.HeldAt ? "It came from another host, and waits until you let it go on. If it is still listed there too, let only one go on, then remove the other"
+        : "You put it back; it waits until you let it go on";
+
     // ---- the start ------------------------------------------------------------------------------------------------
 
     /// <summary>What main was when a start looked: for which item, at which revision of its plan, and whether that fits.</summary>
@@ -301,7 +310,7 @@ internal sealed partial class BacklogService
         lock (_gate)
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
-            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (!item.IsWaiting) return (Outcome.NotQueued, item);
             if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
             if (item.Move is null && held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
             updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || (item.Move?.HeldByUser ?? item.HeldByUser), StartAskedAt = null, Move = null }
@@ -343,13 +352,59 @@ internal sealed partial class BacklogService
             StartAskedAt = m.PlanRevision == item.PlanRevision ? m.StartAskedAt : null }
         : null);
 
+    /// <summary>
+    /// This host takes an item that no host was chosen for. Not while a move of it to another host is under way or was cut short: that host may
+    /// have it already, and may have started it.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) TakeHere(string id)
+    {
+        BacklogItem updated;
+        bool unseen;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (!item.UnassignedHost) return (Outcome.Done, item);
+            if (!item.IsWaiting) return (Outcome.NotQueued, item);
+            if (item.Move is not null) return (Outcome.Moving, item);
+            updated = item with { UnassignedHost = false, State = item.HeldAt is null ? NewState : item.State };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+            unseen = HoldUntilSeen(item.Project);
+        }
+        Changed?.Invoke(updated);
+        if (unseen) FollowSoon();
+        Settle();
+        Nudge();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
+    }
+
+    /// <summary>The items no host was chosen for, in the order they are given to one. Not those held back, by the user or for a move that is under way or was cut short.</summary>
+    public IReadOnlyList<BacklogItem> WithoutHost() =>
+        [.. BacklogOrder.WithinProject(_store.List().Where(i => i is { UnassignedHost: true, IsWaiting: true, HeldAt: null }))];
+
+    /// <summary>
+    /// How many of this host's own items are due before one that came now: those that may start, and those an agent is about to plan. One that
+    /// waits for the user or for another item's work takes no place soon.
+    /// </summary>
+    public int DueCount
+    {
+        get
+        {
+            var items = _store.List();
+            var (pause, now) = (HeldNow, Now);
+            var plansItself = PlanWriter is not null && PlanSettings.OnItsOwn && !AccountShort;
+            return items.Count(i => BacklogOrder.IsEligible(i, pause, now) || i is { State: BacklogStates.Entered, UnassignedHost: false, HeldAt: null } && !pause.Blocks(i)
+                && (plansItself || i.PlanAskedAt is not null) && NotReadyBecause(i, items)?.Why is NotReady.NoPlan or NotReady.CodeChanged or NotReady.PlannedAgain);
+        }
+    }
+
     private (Outcome, BacklogItem?) ChangeWaiting(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
     {
         BacklogItem updated;
         lock (_gate)
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
-            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (!item.IsWaiting) return (Outcome.NotQueued, item);
             if (refuse?.Invoke(item) is { } why) return (why, item);
             if (change(item) is not { } changed) return (Outcome.NotMoving, item);
             updated = changed;
@@ -376,6 +431,7 @@ internal sealed partial class BacklogService
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
+            if (item.UnassignedHost) return (Outcome.NoHost, item, null);
             if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
             clean = clean with { DependsOn = [.. clean.DependsOn.Where(d => !_landedAndGone.Contains(d))] };
             var items = _store.List();
