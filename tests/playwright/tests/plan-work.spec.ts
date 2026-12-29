@@ -194,6 +194,9 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const itemOf = async (page: Page, title: string) => (await request(page, 'backlog:list')).items.find((i: any) => i.project === key && i.title === title);
 const answersOf = async (page: Page, title: string) => (await itemOf(page, title))?.planning?.answers?.map((a: any) => a.answer) ?? [];
 
+/** The desktop in front. Its terminal may be, and then there is no command bar. */
+const desktop = (p: Page) => p.locator('.desktop-content:not(.hidden)');
+
 /** A page of its own, filmed when a film is asked for. */
 async function filmed(browser: Browser, baseURL: string | undefined, film: string, phone: boolean, run: (p: Page) => Promise<void>) {
   const { defaultBrowserType: _, ...iphone } = devices['iPhone 13'];
@@ -237,7 +240,7 @@ test('what a plan asks is a question like any other: answered in the panel, on t
     await filmed(browser, baseURL, 'panel', false, async (p) => {
       await p.goto('/');
       const panel = p.getByTestId('notice-column');
-      await expect(textarea(p)).toBeVisible({ timeout: 60_000 });
+      await expect(desktop(p)).toBeVisible({ timeout: 60_000 });
       await showQuestion(p, store.question);
       const card = panel.getByTestId('post-round');
       await expect(card.getByTestId('post-round-why')).toHaveText(store.why);
@@ -268,7 +271,7 @@ test('what a plan asks is a question like any other: answered in the panel, on t
 
     await filmed(browser, baseURL, 'project', false, async (p) => {
       await p.goto('/');
-      await expect(textarea(p)).toBeVisible({ timeout: 60_000 });
+      await expect(desktop(p)).toBeVisible({ timeout: 60_000 });
       // Closed is "not now": the item still asks, and its page still opens it.
       const panel = p.getByTestId('notice-column');
       if (await panel.isVisible()) await panel.getByTestId('notice-column-close').click();
