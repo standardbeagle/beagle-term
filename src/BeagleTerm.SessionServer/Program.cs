@@ -278,14 +278,14 @@ static int StartRefused(SocketInUseException ex)
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
-    // FIRST, before anything that writes to Console or can spawn a child. The ignored SIGINT/SIGQUIT
+    ConfigurePowerShellSdk(); // first in every PowerShell mode; writes to no Console and starts no child
+    // Next, before anything that writes to Console or can spawn a child. The ignored SIGINT/SIGQUIT
     // this daemon inherits from the shell's background-job setup passes through exec into every PTY
     // child, whose Ctrl+C is then dead for its whole life. And the first use of Console installs .NET's
     // own handler, once: cleared after that it is gone for good, and SIGINT kills the daemon with no
     // teardown. See NativeSignals.
     NativeSignals.ClearInheritedSignalIgnores();
 
-    ConfigurePowerShellSdk();
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
     LaunchDirectory.EnterDaemonDirectory();
