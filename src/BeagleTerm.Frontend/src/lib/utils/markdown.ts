@@ -39,6 +39,9 @@ const mathDisplayExtension: TokenizerExtension & RendererExtension = {
   },
 };
 
+/** "20K for the first and 30": an amount and then prose, between the dollar signs of two prices. */
+const PRICE_THEN_WORDS = /^\d[\d.,]*[kKmMbB]?\s+[A-Za-z]{2,}/;
+
 const mathInlineExtension: TokenizerExtension & RendererExtension = {
   name: 'mathInline',
   level: 'inline',
@@ -46,9 +49,10 @@ const mathInlineExtension: TokenizerExtension & RendererExtension = {
     return src.indexOf('$');
   },
   tokenizer(src) {
-    // Match $...$ but not $$...$$ (display math) and not escaped \$
-    const match = src.match(/^\$([^\$\n]+?)\$/);
-    if (match) {
+    // Match $...$ but not $$...$$ (display math) and not escaped \$. As pandoc has it, no space stands inside either
+    // dollar and no digit after the last one: in "$55 order drops to $49.50" they are prices.
+    const match = src.match(/^\$(?!\s)([^\$\n]+?)(?<!\s)\$(?!\d)/);
+    if (match && !PRICE_THEN_WORDS.test(match[1])) {
       return { type: 'mathInline', raw: match[0], text: match[1].trim() };
     }
   },
