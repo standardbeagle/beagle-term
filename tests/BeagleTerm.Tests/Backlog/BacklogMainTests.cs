@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Microsoft.Extensions.Time.Testing;
@@ -104,6 +105,267 @@ public sealed class BacklogMainTests : IDisposable
         var later = new BacklogMain(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(3)));
         Assert.Empty((await later.RecentCommitsAsync(Checkout, TimeSpan.FromDays(1), CancellationToken.None))!);
         Assert.Null(await _main.RecentCommitsAsync(_temp.Path, TimeSpan.FromDays(1), CancellationToken.None));
+    }
+
+    /// <summary>As <see cref="NewRepos"/>, but main holds only docs, and the code is on develop. Returns develop's commit.</summary>
+    private async Task<string> CodeOnAnotherBranch()
+    {
+        await Git(_temp.Path, "init", "-q", "--bare", "-b", "main", Remote);
+        await Git(_temp.Path, "clone", "-q", Remote, Other);
+        await Git(Other, "checkout", "-q", "-B", "main");
+        await Save(Other, "docs/plan.md", "1");
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Other, "checkout", "-q", "-b", "develop");
+        var code = await Save(Other, "src/one/a.cs", "1");
+        await Git(Other, "push", "-q", "origin", "develop");
+        await Git(_temp.Path, "clone", "-q", Remote, Checkout);
+        return code;
+    }
+
+    private sealed class Writer(DateTime now, bool finds = true) : IPlanWriter
+    {
+        public readonly List<string> Commits = [];
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
+        {
+            Commits.Add(commit);
+            return Task.FromResult(finds && File.Exists(Path.Combine(folder, "src/one/a.cs"))
+                ? new PlanAnswer(new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one/a.cs"], CheckedCommit = commit, CheckedAt = now, WrittenBy = "agent", WrittenAt = now })
+                : new PlanAnswer(null, PlanNamedFiles.Problem(["src/one/a.cs"])));
+        }
+        public Task<OverviewAnswer> LookOverAsync(OverviewRequest request, string folder, CancellationToken ct) =>
+            Task.FromResult(new OverviewAnswer(BacklogOverview.Read("""{"items":[]}""", request)));
+    }
+
+    private BacklogService OnBranches(Dictionary<string, string> folders, IPlanWriter? writer = null, bool plansFirst = true, Action<BacklogItem>? started = null) =>
+        new(new BacklogStore(null), _time, 5, plansFirst: plansFirst)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Main = _main, ProjectRoot = _ => Checkout, Home = _temp.Path,
+            Worktrees = new GitBacklogWorktrees(), PlanFolders = new GitBacklogWorktrees(), PlanWriter = writer,
+            Start = (item, _, cwd, _) =>
+            {
+                folders[item.Id] = cwd;
+                started?.Invoke(item);
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+
+    private static string AddTo(BacklogService s, string? baseBranch) =>
+        s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null, BaseBranch: baseBranch)).Item!.Id;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_item_whose_code_is_not_on_the_default_branch_is_planned_started_and_landed_there(bool saidOfTheProject)
+    {
+        var code = await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var writer = new Writer(_time.GetUtcNow().UtcDateTime);
+        var told = "";
+        var s = OnBranches(folders, writer, started: i => told = i.Prompt);
+        if (saidOfTheProject) Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "app", baseBranch: "develop"));
+        var id = AddTo(s, saidOfTheProject ? null : "develop");
+
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        var planned = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Ready, code, "develop"), (planned.State, planned.Plan?.CheckedCommit, planned.Plan?.BaseBranch));
+        Assert.Equal([code], writer.Commits);
+
+        await s.TickAsync(CancellationToken.None);
+        var running = s.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Running, "develop"), (running.State, running.Worktree?.BaseBranch));
+        Assert.NotEqual(Checkout, folders[id]);
+        Assert.Equal(code, await Git(folders[id], "rev-parse", "HEAD"));
+        Assert.Contains("develop", told);
+
+        await Save(folders[id], "src/one/a.cs", "better");
+        await Git(folders[id], "push", "-q", "origin", "HEAD:topic");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TestTimeouts.Hang));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal((BacklogLanding.Waiting, "kept: 1 commit not on develop"), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.WorktreeState));
+
+        // What the project says now is of the next work: this one ends where it began.
+        if (saidOfTheProject) s.SetPlanSettings(null, "app", baseBranch: "");
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", "origin/topic");
+        await Git(Other, "push", "-q", "origin", "develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Landed, s.Store.Get(id)!.Landing);
+    }
+
+    [Fact]
+    public async Task Without_plans_an_item_starts_from_its_branch_too()
+    {
+        var code = await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        var id = AddTo(s, "develop");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(code, await Git(folders[id], "rev-parse", "HEAD"));
+        Assert.NotEqual(Checkout, folders[id]);
+        Assert.Equal("develop", s.Store.Get(id)!.Worktree!.BaseBranch);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_branch_that_is_not_there_is_named_and_the_default_never_takes_its_place(bool plansFirst)
+    {
+        await CodeOnAnotherBranch();
+        var (folders, writer) = (new Dictionary<string, string>(), new Writer(_time.GetUtcNow().UtcDateTime));
+        var s = OnBranches(folders, writer, plansFirst);
+        var id = AddTo(s, "nowhere");
+        if (plansFirst) await s.PlanNextAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        var item = s.Store.Get(id)!;
+        Assert.Contains("no branch nowhere", plansFirst ? item.PlanProblem : item.Reason);
+        Assert.Empty(folders);
+        Assert.Empty(writer.Commits);
+        Assert.Null((await _main.ReadAsync(Checkout, null, CancellationToken.None, "nowhere")).Head);
+        Assert.Contains("no branch develop", (await _main.ReadAsync(_temp.Path, null, CancellationToken.None, "develop")).Error);
+    }
+
+    [Theory]
+    [InlineData(null, "main")]
+    [InlineData("develop", "develop")]
+    public async Task A_plan_that_fails_says_which_branch_and_commit_was_looked_at(string? baseBranch, string named)
+    {
+        await CodeOnAnotherBranch();
+        var writer = new Writer(_time.GetUtcNow().UtcDateTime, finds: false);
+        var s = OnBranches([], writer);
+        var id = AddTo(s, baseBranch);
+        await s.PlanNextAsync(CancellationToken.None);
+        var problem = s.Store.Get(id)!.PlanProblem;
+        Assert.Contains("src/one/a.cs", problem);
+        Assert.EndsWith($"Looked at the branch {named}, commit {Assert.Single(writer.Commits)[..8]}", problem);
+    }
+
+    [Fact]
+    public async Task Another_branch_for_the_project_makes_its_plans_out_of_date()
+    {
+        await CodeOnAnotherBranch();
+        var writer = new Writer(_time.GetUtcNow().UtcDateTime);
+        var s = OnBranches([], writer);
+        s.SetPlanSettings(null, "app", baseBranch: "develop");
+        var (follows, own) = (AddTo(s, null), AddTo(s, "develop"));
+        await s.PlanNextAsync(CancellationToken.None);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Empty(s.Store.Get(follows)!.Plan!.ChangedSince);
+
+        s.SetPlanSettings(null, "app", baseBranch: "");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.NotEmpty(s.Store.Get(follows)!.Plan!.ChangedSince);
+        Assert.Empty(s.Store.Get(own)!.Plan!.ChangedSince);
+        Assert.Equal(["develop"], s.BaseBranchesIn("app").All);
+    }
+
+    [Fact]
+    public async Task Work_begun_in_the_checkout_keeps_to_the_default_when_the_project_gets_a_branch()
+    {
+        await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        var id = AddTo(s, null);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(Checkout, folders[id]);
+        s.SetPlanSettings(null, "app", baseBranch: "develop");
+        Assert.Null(s.BaseBranchOf(s.Store.Get(id)!));
+    }
+
+    [Fact]
+    public async Task A_branch_of_an_item_is_merged_only_on_the_one_its_work_ends_on()
+    {
+        await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        var id = AddTo(s, "develop");
+        await s.TickAsync(CancellationToken.None);
+        var branch = s.Store.Get(id)!.Worktree!.Branch;
+        // Another item starts from that very branch, and one from a third.
+        AddTo(s, branch);
+        AddTo(s, "release/2");
+        var bases = s.BaseBranchesIn("app");
+        Assert.Equal(["develop"], bases.For(branch));
+        Assert.Null(bases.For("somebodys"));
+
+        await Save(folders[id], "src/one/b.cs", "2");
+        await Git(folders[id], "push", "-q", "origin", "HEAD:release/2", "HEAD:main", "HEAD:refs/heads/" + branch);
+        var ledger = new BranchLedger(_main, new BranchDrops(Path.Combine(_temp.Path, "drops"), _time), _time)
+        {
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = s.BaseBranchesIn,
+        };
+        var (left, problem) = await ledger.LeftAsync("app", Checkout, b => b == branch, CancellationToken.None);
+        Assert.Null(problem);
+        Assert.Equal((branch, 1), (Assert.Single(left).Name, left[0].Commits));
+
+        // Whoever brings it to its end is told where that is.
+        var (_, settler) = s.SettleBranch("app", "app", new BranchWork(left[0], null, false, null, BranchStanding.Leftover), byUser: true);
+        Assert.Equal("develop", settler!.BaseBranch);
+
+        await Git(folders[id], "push", "-q", "origin", "HEAD:develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        Assert.Empty((await ledger.LeftAsync("app", Checkout, b => b == branch, CancellationToken.None)).Left);
+    }
+
+    [Fact]
+    public async Task A_settler_goes_by_the_default_when_the_work_began_there_or_its_branch_is_gone()
+    {
+        await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        BranchWork Left(string branch, string tip) => new(new BranchFacts(branch, tip, true, null, null, 1, 0, _time.GetUtcNow().UtcDateTime, "x"), null, false, null, BranchStanding.Leftover);
+        var id = AddTo(s, null);
+        await s.TickAsync(CancellationToken.None);
+        s.SetPlanSettings(null, "app", baseBranch: "develop");
+        var (_, settler) = s.SettleBranch("app", "app", Left("bl/" + id[3..], "t1"), byUser: true);
+        Assert.Null(s.BaseBranchOf(settler!));
+        // Nobody knows whose it is: as the project says.
+        var (_, other) = s.SettleBranch("app", "app", Left("somebodys", "t2"), byUser: true);
+        Assert.Equal("develop", s.BaseBranchOf(other!));
+
+        await Git(Remote, "branch", "-D", "develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        for (var i = 0; i < 4 && !folders.ContainsKey(other!.Id); i++) await s.TickAsync(CancellationToken.None);
+        Assert.Contains(other!.Id, folders);
+        Assert.Null(s.BaseBranchOf(s.Store.Get(other.Id)!));
+    }
+
+    [Fact]
+    public async Task A_worktree_is_not_made_again_from_a_branch_that_is_gone()
+    {
+        await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        var s = OnBranches(folders, plansFirst: false);
+        var id = AddTo(s, "develop");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TestTimeouts.Hang));
+        Assert.False(Directory.Exists(folders[id]));
+        await Git(Remote, "branch", "-D", "develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        s.Store.Put(s.Store.Get(id)! with { Conversation = "claude:0b1f7a52-3c4d-4e5f-8a9b-0c1d2e3f4a5b" });
+        var (outcome, _, why) = await s.ReopenAsync(id, CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.Refused, outcome);
+        Assert.Contains("no branch develop", why);
+    }
+
+    [Fact]
+    public async Task A_plan_for_another_branch_never_decides_where_the_work_starts()
+    {
+        var code = await CodeOnAnotherBranch();
+        var folders = new Dictionary<string, string>();
+        // Plans are written only when asked for, so nobody looks at this one again: it starts all the same, from the branch it has now.
+        var s = OnBranches(folders, new Writer(_time.GetUtcNow().UtcDateTime));
+        s.SetPlanSettings(false);
+        var id = AddTo(s, null);
+        var docs = (await _main.ReadAsync(Checkout, null, CancellationToken.None)).Head!;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = docs, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        s.SetPlanSettings(null, "app", baseBranch: "develop");
+        await s.WatchAsync(CancellationToken.None);
+        for (var n = 0; n < 3 && folders.Count == 0; n++) await s.TickAsync(CancellationToken.None);
+        Assert.Equal(code, await Git(folders[id], "rev-parse", "HEAD"));
     }
 
     [Fact]

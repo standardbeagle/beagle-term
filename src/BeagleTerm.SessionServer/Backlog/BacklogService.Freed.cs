@@ -87,7 +87,7 @@ internal sealed partial class BacklogService
     private async Task<bool> HasOwnWorkAsync(string folder, BacklogItem item, IEnumerable<string> tips, CancellationToken ct)
     {
         foreach (var tip in tips.Where(t => t != item.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal))
-            if (item.Worked || await Main!.WasOffMainAsync(folder, tip, ct).ConfigureAwait(false)) return true;
+            if (item.Worked || await Main!.WasOffMainAsync(folder, tip, ct, BaseBranchOf(item)).ConfigureAwait(false)) return true;
         return false;
     }
 }

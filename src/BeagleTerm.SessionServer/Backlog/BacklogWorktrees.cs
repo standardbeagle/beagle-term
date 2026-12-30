@@ -4,7 +4,11 @@ using BeagleTerm.SessionServer.Capabilities;
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>A git worktree a backlog item runs in: made from <see cref="Checkout"/>, the repository's main folder, at <see cref="BaseSha"/>, on <see cref="Branch"/>.</summary>
-internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout);
+internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout)
+{
+    /// <summary>The branch its work starts from and ends on, as its item said when it was made; null: the repository's default.</summary>
+    public string? BaseBranch { get; init; }
+}
 
 /// <summary>
 /// One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.
@@ -157,9 +161,9 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     {
         var root = removed.Checkout;
         if (!Directory.Exists(root)) throw new BacklogRemakeRefusedException("its repository is gone");
-        var (main, _) = await RepositoryGit.MainOfAsync(root, ct).ConfigureAwait(false);
+        var (main, _) = await RepositoryGit.MainOfAsync(root, ct, removed.BaseBranch).ConfigureAwait(false);
         if (main is null || (await RepositoryGit.CommitAsync(root, main, ct).ConfigureAwait(false)).Sha is not { } baseSha)
-            throw new BacklogRemakeRefusedException("the repository has no commit to branch from");
+            throw new BacklogRemakeRefusedException(removed.BaseBranch is { } named ? $"the repository has no branch {named}" : "the repository has no commit to branch from");
         string? branch = null;
         for (var n = 1; branch is null; n++)
         {
@@ -222,12 +226,12 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         if (status.ExitCode != 0 || status.TimedOut) return "its state could not be read";
         if (status.Stdout.Trim().Length > 0) return "uncommitted changes";
         // Pushed is not merged: until its work is on main it stays, and goes with its branch then (BranchLedger).
-        var (reference, _) = await RepositoryGit.MainOfAsync(wt.Path, ct).ConfigureAwait(false);
+        var (reference, _) = await RepositoryGit.MainOfAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false);
         string[] onMain = reference is null or "HEAD" ? [] : [reference];
         string[] tips = tip is null ? ["HEAD"] : ["HEAD", tip];
         var own = await RepositoryGit.RunAsync(wt.Path, ["rev-list", "--count", .. tips, "--not", wt.BaseSha, .. onMain], ct).ConfigureAwait(false);
         if (own.ExitCode != 0 || !int.TryParse(own.Stdout.Trim(), out var count)) return "its commits could not be read";
-        return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on main" : null;
+        return count > 0 ? $"{count} commit{(count == 1 ? "" : "s")} not on {wt.BaseBranch ?? "main"}" : null;
     }
 
     private static string FirstLine(string s)

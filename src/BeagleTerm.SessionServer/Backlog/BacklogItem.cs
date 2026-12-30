@@ -86,6 +86,8 @@ internal sealed record BacklogItem
     /// <summary>What the user attached to it when it was added (<see cref="BacklogFiles"/>). Never changed afterwards.</summary>
     public IReadOnlyList<BacklogFile>? Files { get; init; }
     public string? Cwd { get; init; }
+    /// <summary>The branch its work starts from and ends on, as whoever added it said; null: its project's (<see cref="PlanSettings.Branches"/>), else the repository's default. Empty: the default, whatever the project says; so for one that settles a branch which ends there.</summary>
+    public string? BaseBranch { get; init; }
     public string Priority { get; init; } = BacklogPriority.Normal;
     public double Rank { get; init; }
     public BacklogEstimate? Estimate { get; init; }

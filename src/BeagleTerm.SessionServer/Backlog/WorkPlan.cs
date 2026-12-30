@@ -40,6 +40,8 @@ internal sealed record WorkPlan
     public IReadOnlyList<string> ReliesOn { get; init; } = [];
     public required string CheckedCommit { get; init; }
     public required DateTime CheckedAt { get; init; }
+    /// <summary>The base branch that commit was read from; null: the repository's default. A plan for another branch than the item's is out of date.</summary>
+    public string? BaseBranch { get; init; }
     public string? TestedBy { get; init; }
     public WorkNeeds? Needs { get; init; }
     /// <summary>One of <see cref="Sizes"/>; null where nobody said.</summary>

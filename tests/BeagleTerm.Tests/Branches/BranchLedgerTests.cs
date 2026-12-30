@@ -102,6 +102,68 @@ public sealed class BranchLedgerTests : IDisposable
         Assert.Empty(_drops.List());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_branch_work_ends_on_is_no_leftover_nor_is_what_it_has(bool named)
+    {
+        await NewRepos();
+        await Git(Checkout, "checkout", "-q", "-b", "develop");
+        await Git(Checkout, "merge", "-q", "--no-ff", "topic", "-m", "merge");
+        await Git(Checkout, "push", "-q", "origin", "develop");
+        await Git(Checkout, "checkout", "-q", "main");
+        var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            FoldersOf = _ => [Checkout, Topic],
+            WorkersOf = (_, _) => new([], false, null),
+            BasesOf = project => named && project == Project ? new(["develop"], _ => null) : BaseBranches.None,
+        };
+        var (left, _) = await ledger.LeftAsync(Project, Checkout, _ => true, CancellationToken.None);
+        Assert.Equal(named ? [] : ["develop", "topic"], left.Select(f => f.Name).Order());
+        Assert.Equal(named ? 1 : 0, await ledger.TidyAsync(Project, _ => true, CancellationToken.None));
+        Assert.Equal(named ? "develop main | develop main" : "develop main topic | develop main topic", await Branches());
+    }
+
+    [Fact]
+    public async Task A_base_branch_that_can_not_be_read_leaves_only_its_own_branches_untold()
+    {
+        await NewRepos();
+        await Git(Checkout, "branch", "-q", "other", "topic");
+        await Git(Checkout, "remote", "set-url", "origin", Path.Combine(_temp.Path, "out-of-reach"));
+        var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = _ => new(["release/2"], b => b == "topic" ? ["release/2"] : []),
+        };
+        var read = await ledger.LookAsync(Project, CancellationToken.None);
+        Assert.NotNull(read.Problem);
+        Assert.Null(read.Branches.Single(b => b.Facts.Name == "topic").Facts.Commits);
+        Assert.True(read.Branches.Single(b => b.Facts.Name == "other").Facts.Commits > 0);
+    }
+
+    [Fact]
+    public async Task A_base_branch_is_never_dropped_and_one_that_is_gone_holds_nothing()
+    {
+        await NewRepos();
+        var develop = Path.Combine(_temp.Path, "develop");
+        await Git(Checkout, "worktree", "add", "-q", "-b", "develop", develop, "main");
+        await Git(develop, "merge", "-q", "--no-ff", "topic", "-m", "merge");
+        await Git(develop, "push", "-q", "origin", "develop");
+        await File.WriteAllTextAsync(Path.Combine(develop, "note.txt"), "x");
+        var ledger = new BranchLedger(new BacklogMain(_time), _drops, _time)
+        {
+            FoldersOf = _ => [Checkout], WorkersOf = (_, _) => new([], false, null), BasesOf = _ => new(["develop"], _ => null),
+        };
+        Assert.Equal(BranchLedger.DropOutcome.IsBase, (await ledger.DropAsync(Project, "develop", await Git(develop, "rev-parse", "HEAD"), "x", "the user", null, CancellationToken.None)).Outcome);
+
+        // Gone from the remote by somebody's hand: what was merged into it is not safe for that.
+        await Git(Checkout, "worktree", "remove", "--force", develop);
+        await Git(Checkout, "branch", "-q", "-D", "develop");
+        await Git(Remote, "branch", "-q", "-D", "develop");
+        _time.Advance(BacklogMain.FetchEvery);
+        Assert.Equal(0, await ledger.TidyAsync(Project, _ => true, CancellationToken.None));
+        Assert.Contains("topic", await Branches());
+    }
+
     [Fact]
     public async Task A_dropped_branch_can_be_brought_back_with_the_files_nobody_had_committed()
     {

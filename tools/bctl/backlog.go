@@ -24,7 +24,7 @@ import (
 const backlogUsage = `bctl backlog — queue agent sessions for a project; they start when they are ready and there is room
 
   bctl backlog add [--project P] [--agent claude|agy] [--model M] [--effort E]
-                        [--title T] [--cwd DIR]
+                        [--title T] [--cwd DIR] [--branch B]
                         [--priority urgent|high|normal|low] [--desktop D] [--cores N] [--mem MB]
                         [--source KIND:REF] [--url URL] [--settles-branches] [--json]
                         (-- PROMPT… | --prompt-file F | stdin)
@@ -36,7 +36,10 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     missing or its account is short. A model or an effort is one
                                     agent's own, so give them with --agent. Without --model
                                     and --effort the agent runs as its CLI is set; source list prints
-                                    the models and efforts this host takes. --settles-branches: this
+                                    the models and efforts this host takes. --branch: its work
+                                    starts from that branch of the repository and is merged there;
+                                    without it that is the project's (plans --project P --branch B),
+                                    else the repository's default. --settles-branches: this
                                     item merges or drops every branch left over in the project, so it
                                     is not held by them; one per project, and it needs no prompt.
   bctl backlog list [--project P] [--all] [--json]
@@ -133,6 +136,8 @@ type backlogAdd struct {
 	Project, Cwd, Agent, Model, Effort, Prompt, Title, Priority, Desktop string
 	Cores, MemMb                                                         int
 	Source                                                               backlogSource
+	// Branch is where its work starts and ends; empty: the project's, else the repository's default.
+	Branch string
 	// SettlesBranches: it settles all that is left over in the project; the daemon has the prompt when none is given.
 	SettlesBranches bool
 }
@@ -164,7 +169,7 @@ func (a backlogAdd) params(callerCwd string) (map[string]any, error) {
 	a.Priority = backlogPriority(a.Priority)
 	params := map[string]any{"prompt": a.Prompt, "source": a.Source}
 	for k, v := range map[string]string{"project": a.Project, "agent": a.Agent, "model": a.Model, "effort": a.Effort, "title": a.Title,
-		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd} {
+		"priority": a.Priority, "desktop": a.Desktop, "cwd": a.Cwd, "baseBranch": a.Branch} {
 		if v != "" {
 			params[k] = v
 		}
@@ -269,6 +274,32 @@ func checkAssigned(raw json.RawMessage, asked map[string]any) error {
 	return nil
 }
 
+// checkBranchKept refuses an answer to an add whose item does not name the branch asked for: a session server from before base branches
+// ignores it, and the work would start from the repository's default. The item is taken out again.
+func checkBranchKept(raw json.RawMessage, params map[string]any, remove func(id string) error) error {
+	want, _ := params["baseBranch"].(string)
+	if want == "" {
+		return nil
+	}
+	var r struct {
+		Item struct {
+			ID         string  `json:"id"`
+			BaseBranch *string `json:"baseBranch"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("the session server's answer can't be read: %v", err)
+	}
+	if deref(r.Item.BaseBranch) == want {
+		return nil
+	}
+	const old = "this host's session server is too old to start work from a branch"
+	if err := remove(r.Item.ID); err != nil {
+		return fmt.Errorf("%s, and %s is in the backlog without it: remove it (%v)", old, r.Item.ID, err)
+	}
+	return errors.New(old + "; nothing was queued")
+}
+
 // backlogTagRule sends a source's items with Tag to an agent, model and effort of their own.
 type backlogTagRule struct {
 	Tag string `json:"tag"`
@@ -331,6 +362,7 @@ type backlogItem struct {
 		Text string `json:"text"`
 	} `json:"permissions"`
 	Title       string  `json:"title"`
+	BaseBranch  *string `json:"baseBranch"`
 	Priority    string  `json:"priority"`
 	State       string  `json:"state"`
 	Reason      *string `json:"reason"`
@@ -720,6 +752,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		a.Effort, flags = takeStringFlag(flags, "--effort")
 		a.Title, flags = takeStringFlag(flags, "--title")
 		a.Cwd, flags = takeStringFlag(flags, "--cwd")
+		a.Branch, flags = takeStringFlag(flags, "--branch")
 		a.Priority, flags = takeStringFlag(flags, "--priority")
 		a.Desktop, flags = takeStringFlag(flags, "--desktop")
 		cores, flags = takeStringFlag(flags, "--cores")
@@ -796,6 +829,14 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		raw, code := call("backlog.add", params)
 		if code != 0 {
 			return code
+		}
+		if err := checkBranchKept(raw, params, func(id string) error {
+			if _, code := call("backlog.remove", map[string]any{"id": id}); code != 0 {
+				return errors.New("it could not be removed")
+			}
+			return nil
+		}); err != nil {
+			return fail("backlog add: %v", err)
 		}
 		return item(raw, "queued")
 

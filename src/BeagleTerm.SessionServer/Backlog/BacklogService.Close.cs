@@ -161,11 +161,13 @@ internal sealed partial class BacklogService
         if (there.Select(f => RepoIdentityResolver.Locate(f)?.Root).FirstOrDefault(r => r is not null) is not { } folder)
             // A folder without git has no main its work could be missing from. One that had a worktree is not such a folder.
             return item.Worktree is null ? null : Untold("its repository is gone");
+        var baseBranch = BaseBranchOf(item);
+        var main = baseBranch ?? "main";
         // Compared with main as it is there now: what was merged a minute ago is on it.
         if (Main is null) return Untold("main can't be read");
-        if ((await Main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) return Untold(stale);
+        if ((await Main.ReadAsync(folder, null, ct, baseBranch).ConfigureAwait(false)).Error is { } stale) return Untold(stale);
         // For the ledger no work can be missing from a main that is not there; here nobody can say that it is on it.
-        if ((await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false)).Reference is null or "HEAD") return Untold("its repository has no main branch");
+        if ((await RepositoryGit.MainOfAsync(folder, ct, baseBranch).ConfigureAwait(false)).Reference is null or "HEAD") return Untold("its repository has no main branch");
         // Only what it made itself: a branch whose owner can't be told is listed with the project's (BranchLedger), and holds no session.
         var made = new HashSet<string>(StringComparer.Ordinal);
         // It may have made a branch in its folder that nobody has seen it on.
@@ -178,19 +180,19 @@ internal sealed partial class BacklogService
         if (item.Worktree is { } own ? Directory.Exists(own.Path) : isNew)
         {
             made.Add(stands);
-            var behind = await ledger.LeftBehindAsync(folder, began, ct).ConfigureAwait(false);
+            var behind = await ledger.LeftBehindAsync(folder, began, ct, baseBranch).ConfigureAwait(false);
             if (behind.Problem is { } silent) return Untold(silent);
             if (!behind.Any && isNew) return Untold("git keeps no record of what was committed in its folder");
-            if (behind.Loose is { } loose) return new(BacklogKeepsOpen.Work, $"commit {loose} is on no branch, and not on main");
+            if (behind.Loose is { } loose) return new(BacklogKeepsOpen.Work, $"commit {loose} is on no branch, and not on {main}");
             made.UnionWith(behind.Names);
         }
         var isOwn = Owns(item, made);
-        var (left, problem) = await ledger.LeftAsync(folder, isOwn, ct).ConfigureAwait(false);
+        var (left, problem) = await ledger.LeftAsync(item.Project, folder, isOwn, ct).ConfigureAwait(false);
         if (problem is not null) return Untold(problem);
         var (open, unheard) = await ledger.OpenRequestAsync(item.Project, isOwn, ct).ConfigureAwait(false);
         if (open is not null)
             return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
-        if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on main");
+        if (left is [var work, ..]) return new(BacklogKeepsOpen.Work, $"{Left(work)} on {work.Name}, and not on {main}");
         if (unheard) return Untold("GitHub did not say which pull requests are open");
         if (!item.SettlesBranches) return null;
         // One look serves every item of a project in one pass.
@@ -302,7 +304,9 @@ internal sealed partial class BacklogService
         {
             if (ended.Worktree is not { } removed || Worktrees is not { } worktrees) return (Outcome.Refused, null, "The folder it worked in is gone");
             // As main is there now, where it can be asked; else as it was last seen.
-            if (Main is { } main && Directory.Exists(removed.Checkout)) await main.ReadAsync(removed.Checkout, null, CancellationToken.None).ConfigureAwait(false);
+            if (Main is { } main && Directory.Exists(removed.Checkout)
+                && await main.ReadAsync(removed.Checkout, null, CancellationToken.None, removed.BaseBranch).ConfigureAwait(false) is { NoBranch: true, Error: { } missing })
+                return (Outcome.Refused, null, "Its worktree could not be made again: " + missing);
             try
             {
                 await worktrees.RemakeAsync(removed, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);

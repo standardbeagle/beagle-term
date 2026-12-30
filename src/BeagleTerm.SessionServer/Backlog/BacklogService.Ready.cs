@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.ProgramQuestion;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -6,7 +7,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// Main as it is now, against a plan: its newest commit, and the paths that changed since <c>since</c>. <paramref name="Error"/>
 /// says why it could not be read.
 /// </summary>
-internal sealed record MainNow(string? Head, IReadOnlyList<string> Changed, string? Error = null);
+internal sealed record MainNow(string? Head, IReadOnlyList<string> Changed, string? Error = null)
+{
+    /// <summary>The branch that was read; null: it has no name, or nobody said.</summary>
+    public string? Branch { get; init; }
+
+    /// <summary>The base branch asked for is not there (any more), which git and its remote both said. Not so where nobody could tell.</summary>
+    public bool NoBranch { get; init; }
+}
 
 /// <summary>
 /// Entered and Ready to run (docs/design/backlog/READY.md; statewalk model <c>backlog-ready</c>). An item is made ready only here
@@ -28,14 +36,60 @@ internal sealed partial class BacklogService
     /// <summary>Reads main for an item, and what changed there since a commit. Tests put their own here.</summary>
     public Func<BacklogItem, string, CancellationToken, Task<MainNow>>? ReadMain { get; set; }
 
-    private Task<MainNow>? MainFor(BacklogItem item, string since, CancellationToken ct) =>
+    private Task<MainNow>? MainFor(BacklogItem item, string since, string? baseBranch, CancellationToken ct) =>
         ReadMain is { } read ? read(item, since, ct)
         : Main is not { } main ? null
-        : FolderOf(item) is { } folder ? main.ReadAsync(folder, since, ct)
+        : FolderOf(item) is { } folder ? main.ReadAsync(folder, since, ct, baseBranch)
         : Task.FromResult(new MainNow(null, [], "The project's folder isn't known on this host"));
 
     /// <summary>Which repository an item changes. Two folders of one repository must give the same text.</summary>
     public Func<BacklogItem, string> RepositoryOf { get; set; } = i => i.Project;
+
+    /// <summary>
+    /// The branch an item's work starts from and ends on: its own, else its project's; once it has begun, what its worktree was made from, whatever
+    /// the project says since. Null: the repository's default. Wherever main is named of an item, this branch takes its place.
+    /// </summary>
+    public string? BaseBranchOf(BacklogItem item)
+    {
+        var named = item.IsWaiting || item is { State: BacklogStates.Starting, Worktree: null } ? item.BaseBranch ?? PlanSettings.BranchOf(RepositoryOf(item))
+            // Without a worktree it began in the project's checkout, on the default, or in the folder of a branch it settles.
+            : item.Worktree is { } made ? made.BaseBranch : item.BaseBranch;
+        return named is "" ? null : named;
+    }
+
+    /// <summary>The branches other than the default that work of a project ends on, as long as the project or one of its items says so.</summary>
+    public BaseBranches BaseBranchesIn(string project)
+    {
+        var items = _store.List().Where(i => i.Project == project).ToList();
+        string[] all = [.. items.SelectMany(i => (i.KeptWorktrees ?? []).Select(k => k.Worktree.BaseBranch).Append(i.Worktree?.BaseBranch).Append(i.BaseBranch).Append(BaseBranchOf(i)))
+            .Append(PlanSettings.BranchOf(project)).OfType<string>().Where(b => b.Length > 0).Distinct(StringComparer.Ordinal)];
+        return all.Length == 0 ? BaseBranches.None : new(all, branch => OwnerOf(branch, items, all) is { } owner ? BaseOf(owner, branch) is { } its ? [its] : [] : null);
+    }
+
+    /// <summary>
+    /// Whose work a branch is: the item it was made for or is named for, else the one whose agent was seen on it. Null: nobody knows, and so for a
+    /// base branch, where many agents come by.
+    /// </summary>
+    private BacklogItem? OwnerOf(string branch, IReadOnlyList<BacklogItem> items, IReadOnlyCollection<string> bases)
+    {
+        var workers = items.Where(i => !i.IsBranchSettler).ToList();
+        return workers.FirstOrDefault(i => BacklogBranchName.IsFor(branch, i.Id) || i.Worktree?.Branch == branch || i.KeptWorktrees?.Any(k => k.Worktree.Branch == branch) == true)
+            ?? (bases.Contains(branch) ? null : workers.FirstOrDefault(i => Owns(i)(branch)));
+    }
+
+    /// <summary>What a branch of an item ends on: one of an earlier start on what that start was made from.</summary>
+    private string? BaseOf(BacklogItem owner, string branch) =>
+        // In line again it keeps the last one until its next start.
+        owner.Worktree is { } last && last.Branch == branch ? last.BaseBranch
+        : owner.KeptWorktrees?.FirstOrDefault(k => k.Worktree.Branch == branch) is { } kept ? kept.Worktree.BaseBranch : BaseBranchOf(owner);
+
+    /// <summary>The base branch of the item whose work a branch is, empty for the default; null: nobody knows whose it is.</summary>
+    private string? OwnersBase(string project, string branch) =>
+        _store.List().Where(i => i.Project == project).ToList() is var items && OwnerOf(branch, items, []) is { } owner ? BaseOf(owner, branch) ?? "" : null;
+
+    /// <summary>What changed for a plan: all of it, when the plan is for another branch than the item's work starts from now.</summary>
+    private IReadOnlyList<string> ChangedFor(BacklogItem item, WorkPlan plan, IReadOnlyList<string> changed) =>
+        plan.BaseBranch == BaseBranchOf(item) ? changed : BacklogMain.Everything;
 
     /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
     public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
@@ -47,7 +101,7 @@ internal sealed partial class BacklogService
     /// <summary>The documents main's history says should be shared in a project; null when it can't be read here.</summary>
     public async Task<IReadOnlyList<SharedFileProposal>?> ProposeSharedAsync(string project, CancellationToken ct) =>
         Main is { } main && CheckoutOf(ProjectRoot(project), _store.List()) is { } folder
-        && await main.RecentCommitsAsync(folder, SharedFileProposals.Within, ct).ConfigureAwait(false) is { } commits
+        && await main.RecentCommitsAsync(folder, SharedFileProposals.Within, ct, PlanSettings.BranchOf(project)).ConfigureAwait(false) is { } commits
             ? SharedFileProposals.From(commits, SharedIn(project)) : null;
 
     public PlanChecks PlanChecks { get; set; } = PlanChecks.Default;
@@ -215,7 +269,7 @@ internal sealed partial class BacklogService
     // ---- the start ------------------------------------------------------------------------------------------------
 
     /// <summary>What main was when a start looked: for which item, at which revision of its plan, and whether that fits.</summary>
-    private sealed record MainLook(string Item, int Revision, string? Commit, bool Fits);
+    private sealed record MainLook(string Item, int Revision, string? Commit, string? BaseBranch, bool Fits);
 
     /// <summary>The item main is to be read for before it can start. Only the tick uses it, one at a time.</summary>
     private BacklogItem? _toLookAt;
@@ -229,14 +283,15 @@ internal sealed partial class BacklogService
         if (next.Plan is not { } plan)
         {
             Settle();
-            return new MainLook(next.Id, 0, null, false);
+            return new MainLook(next.Id, 0, null, null, false);
         }
         var main = new MainNow(plan.CheckedCommit, []);
+        var baseBranch = BaseBranchOf(next);
         if (ReadMain is not null || Main is not null)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
             cts.CancelAfter(MainTimeout);
-            try { main = await MainFor(next, plan.CheckedCommit, cts.Token)!.ConfigureAwait(false); }
+            try { main = await MainFor(next, plan.CheckedCommit, baseBranch, cts.Token)!.ConfigureAwait(false); }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 ServerLog.Log($"backlog: reading main for {next.Id} failed ({ex.GetType().Name}: {ex.Message})");
@@ -249,18 +304,18 @@ internal sealed partial class BacklogService
         {
             // Another plan came while main was read, or main moved once more: that is looked at next.
             if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit
-                || now.ChangedSince.Count != plan.ChangedSince.Count) return i;
+                || now.ChangedSince.Count != plan.ChangedSince.Count || BaseBranchOf(i) != baseBranch) return i;
             if (main.Head is not { } head) return i with { NotBefore = Now + MainRetry, Reason = main.Error ?? "The project's main branch can't be read" };
             var shared = SharedIn(RepositoryOf(i));
-            var compared = BacklogReadiness.Against(now, head, main.Changed, shared, Now);
+            var compared = BacklogReadiness.Against(now, head, ChangedFor(i, now, main.Changed), shared, Now);
             var fresh = BacklogReadiness.ChangedSince(compared, shared).Count == 0;
             // It goes all the same when nobody may look: on main as it is now, with what changed named to its agent.
-            if (!fresh && MayNotLook(i) && compared.CheckedCommit != head) compared = compared with { CheckedCommit = head, CheckedAt = Now };
+            if (!fresh && MayNotLook(i) && compared.CheckedCommit != head) compared = compared with { CheckedCommit = head, CheckedAt = Now, BaseBranch = baseBranch };
             (fits, commit) = (fresh || MayNotLook(i), compared.CheckedCommit);
             return ReferenceEquals(compared, now) ? i : i with { Plan = compared };
         });
         Settle();
-        return new MainLook(next.Id, plan.Revision, commit, fits);
+        return new MainLook(next.Id, plan.Revision, commit, baseBranch, fits);
     }
 
     /// <summary>
@@ -269,7 +324,7 @@ internal sealed partial class BacklogService
     /// </summary>
     private bool StillReady(BacklogItem item, MainLook? look, IReadOnlyList<BacklogItem> items) =>
         item.State == BacklogStates.Ready && item.Plan is { } plan && look is { Fits: true } && look.Item == item.Id
-        && look.Revision == plan.Revision && look.Commit == plan.CheckedCommit && Weigh(item, items.Select(AsPlanned)).IsReady;
+        && look.Revision == plan.Revision && look.Commit == plan.CheckedCommit && look.BaseBranch == BaseBranchOf(item) && Weigh(item, items.Select(AsPlanned)).IsReady;
 
     /// <summary>
     /// "Start now": a ready item goes first. It still waits for the machine to have room and for a pause to end. <paramref name="revision"/> is
@@ -321,13 +376,15 @@ internal sealed partial class BacklogService
     /// </summary>
     /// <param name="ifUnassigned"><c>Changed</c> unless it still waits for a host that nobody chose: a move nobody asked for ends none that somebody did.</param>
     /// <param name="bringsFiles">The mover takes attached files along. A window from before there were any does not, and the item would lose them.</param>
-    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by, bool ifUnassigned = false, bool bringsFiles = false) => ChangeWaiting(id, item => item with
+    /// <param name="bringsBranch">The same of the item's base branch.</param>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by, bool ifUnassigned = false, bool bringsFiles = false, bool bringsBranch = false) => ChangeWaiting(id, item => item with
     {
         State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
         Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
             : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
     }, item => ifUnassigned && item is not { UnassignedHost: true, HeldAt: null, Move: null } ? Outcome.Changed
-        : !bringsFiles && item.Files is { Count: > 0 } ? Outcome.HasFiles : WhyNotMove(item));
+        : !bringsFiles && item.Files is { Count: > 0 } ? Outcome.HasFiles
+        : !bringsBranch && BaseBranchOf(item) is not null ? Outcome.HasBranch : WhyNotMove(item));
 
     /// <summary>Why the item can't go to another host now; null when it can. Asked before its files are copied there, and again as it is held back.</summary>
     internal Outcome? WhyNotMove(string id)
@@ -532,15 +589,16 @@ internal sealed partial class BacklogService
 
     /// <summary>Main moved in a repository: every plan there is compared with it, and those it reaches are Entered again.</summary>
     /// <param name="changedSince">What changed between a commit and <paramref name="head"/>; null when that cannot be told.</param>
-    public void MainMoved(string repository, string head, Func<string, IReadOnlyList<string>?> changedSince)
+    /// <param name="baseBranch">The branch <paramref name="head"/> is of, where it is not the default: only items that start from it are compared.</param>
+    public void MainMoved(string repository, string head, Func<string, IReadOnlyList<string>?> changedSince, string? baseBranch = null)
     {
-        foreach (var item in _store.List().Where(i => i.IsWaiting && i.Plan is not null && RepositoryOf(i) == repository))
+        foreach (var item in _store.List().Where(i => i.IsWaiting && i.Plan is not null && RepositoryOf(i) == repository && BaseBranchOf(i) == baseBranch))
         {
             var since = item.Plan!.CheckedCommit;
             if (since == head || changedSince(since) is not { } changed) continue;
             // One that starts meanwhile works on the commit it was taken with.
             Touch(item.Id, i => i.IsWaiting && i.Plan is { } plan && plan.CheckedCommit == since
-                ? i with { Plan = BacklogReadiness.Against(plan, head, changed, SharedIn(repository), Now) } : i);
+                ? i with { Plan = BacklogReadiness.Against(plan, head, ChangedFor(i, plan, changed), SharedIn(repository), Now) } : i);
         }
         Settle();
     }
@@ -602,17 +660,17 @@ internal sealed partial class BacklogService
             var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.IsActive || i.HoldsFiles)).ToList();
             foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
                 await LookAtWorkAsync(item.Id, ct).ConfigureAwait(false);
-            foreach (var repository in concerned.GroupBy(RepositoryOf, StringComparer.Ordinal))
+            foreach (var repository in concerned.GroupBy(i => (Name: RepositoryOf(i), BaseBranch: BaseBranchOf(i))))
             {
                 if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
-                var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
+                var now = await main.ReadAsync(folder, null, ct, repository.Key.BaseBranch).ConfigureAwait(false);
                 if (now.Head is not { } head || IsFrozen) continue;
                 foreach (var item in repository.Where(MayHaveLanded))
                     await LookAtLandingAsync(folder, item.Id, ct).ConfigureAwait(false);
                 var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
                 foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
                     changed[since] = await main.ChangedAsync(folder, since, head, ct).ConfigureAwait(false);
-                if (!IsFrozen) MainMoved(repository.Key, head, changed.GetValueOrDefault);
+                if (!IsFrozen) MainMoved(repository.Key.Name, head, changed.GetValueOrDefault, repository.Key.BaseBranch);
             }
         }
         finally { Volatile.Write(ref _watching, 0); }
@@ -629,6 +687,7 @@ internal sealed partial class BacklogService
         if (Main is not { } main || _store.Get(id) is not { Tip: { } tip } item || !MayHaveLanded(item)) return;
         var rest = RestOf(item);
         if (item.IsActive && !RestsLongEnough(rest)) return;
+        var baseBranch = BaseBranchOf(item);
         // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
         // merged and removed, only the last commit seen on one says what must be on main.
         var tips = (item.BranchTips ?? new Dictionary<string, string>()).Where(t => MayBeOwn(item, t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
@@ -636,7 +695,7 @@ internal sealed partial class BacklogService
         var (moved, unknown) = (false, false);
         foreach (var branch in BranchesToRead(item))
         {
-            if (await main.BranchAsync(folder, branch, ct).ConfigureAwait(false) is not { } work) continue;
+            if (await main.BranchAsync(folder, branch, ct, baseBranch).ConfigureAwait(false) is not { } work) continue;
             if (work.Tip is not { } live) { unknown = true; continue; }
             if (tips.GetValueOrDefault(branch) == live) continue;
             tips[branch] = live;
@@ -652,9 +711,9 @@ internal sealed partial class BacklogService
             item = kept;
             Settle();
         }
-        if (unknown || !await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
         foreach (var last in tips.Values)
-            if (!await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
+            if (!await main.HasLandedAsync(folder, last, ct, baseBranch).ConfigureAwait(false)) return;
         var worked = item.Worked;
         if (item.IsActive)
         {
@@ -680,7 +739,7 @@ internal sealed partial class BacklogService
 
     /// <summary>Uncommitted files in the folder it left behind, and commits newer than those looked at, are on nobody's main.</summary>
     private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
-        item.Worktree is { } wt && Directory.Exists(wt.Path) && (await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false } now || now.Tip != item.Tip);
+        item.Worktree is { } wt && Directory.Exists(wt.Path) && (await Main!.WorkAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false) is not { Uncommitted: false } now || now.Tip != item.Tip);
 
     /// <summary>The same in a folder its agent made itself, as last looked at.</summary>
     private bool HasOpenFilesElsewhere(BacklogItem item) =>
@@ -695,15 +754,15 @@ internal sealed partial class BacklogService
         Dictionary<string, string>? tips = null;
         try
         {
-            work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false);
+            work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false);
             if (work is not null && _store.Get(id) is { } item)
                 foreach (var branch in BranchesToRead(item))
                 {
-                    var other = await main.BranchAsync(wt.Path, branch, ct).ConfigureAwait(false);
+                    var other = await main.BranchAsync(wt.Path, branch, ct, wt.BaseBranch).ConfigureAwait(false);
                     if (other is null && item.BranchTips?.GetValueOrDefault(branch) is { } last)
                     {
                         // The branch is gone, not the work. When git has thrown that away too, what it changed is still on record.
-                        other = await main.ChangedByAsync(wt.Path, last, ct).ConfigureAwait(false);
+                        other = await main.ChangedByAsync(wt.Path, last, ct, wt.BaseBranch).ConfigureAwait(false);
                         if (ReferenceEquals(other.Paths, BacklogMain.Everything)) other = other with { Paths = item.ChangedPaths ?? [] };
                     }
                     if (other is null) continue;

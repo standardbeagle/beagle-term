@@ -59,6 +59,30 @@ public sealed class BacklogReadyRpcTests : IDisposable
     private static object Plan(params string[] touches) => new { commit = Commit, summary = "do it", touches, testedBy = "tman testf X", questions = Array.Empty<string>() };
 
     [Fact]
+    public async Task A_base_branch_is_kept_with_the_item_or_its_project_and_checked()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", baseBranch = "release/2" })).GetProperty("id").GetString()!;
+        Assert.Equal("release/2", _service.Store.Get(id)!.BaseBranch);
+        foreach (var bad in new object[] { "-x", "a..b", "a b", new string('a', 201), 5 })
+        {
+            Assert.Equal("bad-branch", Reason(await CallAsync("backlog.add", new { project = "app", prompt = "x", baseBranch = bad })));
+            Assert.Equal("bad-branch", Reason(await CallAsync("backlog.planSettings", new { project = "app", baseBranch = bad })));
+        }
+
+        async Task<string?> SetAsync(object args) => (await CallAsync("backlog.planSettings", args)).GetProperty("result").TryGetProperty("baseBranch", out var b) ? b.GetString() : null;
+        Assert.Equal("develop", await SetAsync(new { project = "app", baseBranch = "develop" }));
+        // Without a word about it, it stays.
+        Assert.Equal("develop", await SetAsync(new { project = "app", onItsOwn = true }));
+        var follows = Item(await CallAsync("backlog.add", new { project = "app", prompt = "Second" })).GetProperty("id").GetString()!;
+        Assert.Equal(("release/2", "develop"), (_service.BaseBranchOf(_service.Store.Get(id)!), _service.BaseBranchOf(_service.Store.Get(follows)!)));
+        // A plan somebody sends is for the branch the item has.
+        await CallAsync("backlog.setPlan", new { id = follows, revision = 0, plan = Plan("src/login") });
+        Assert.Equal("develop", _service.Store.Get(follows)!.Plan!.BaseBranch);
+        Assert.Null(await SetAsync(new { project = "app", baseBranch = "" }));
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.planSettings", new { baseBranch = "develop" })));
+    }
+
+    [Fact]
     public async Task An_item_says_why_it_is_not_ready_and_which_item_is_in_the_way()
     {
         var one = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" }));

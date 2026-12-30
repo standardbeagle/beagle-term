@@ -42,6 +42,8 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
 
     /// <summary>Folders of the project's repositories on this host.</summary>
     public Func<string, IReadOnlyList<string>> FoldersOf { get; init; } = _ => [];
+    /// <summary>The branches other than main that the project's work ends on.</summary>
+    public Func<string, BaseBranches> BasesOf { get; init; } = _ => BaseBranches.None;
     /// <summary>What GitHub says of the project; null: it could not be asked.</summary>
     public Func<string, CancellationToken, Task<GitHubWork?>> RequestsOf { get; init; } = (_, _) => Task.FromResult<GitHubWork?>(null);
     public Func<string, BranchFacts, BranchWorkers> WorkersOf { get; init; } = (_, _) => BranchWorkers.None;
@@ -77,7 +79,9 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             var pending = drops.Pending(repository);
             // Compared with main as it is there now; where that can't be had, with the last one known, and it says so.
             if ((await main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) problem = stale;
-            var read = await _reader.ReadAsync(folder, ct).ConfigureAwait(false);
+            var (bases, unasked) = await BasesInAsync(project, folder, ct).ConfigureAwait(false);
+            problem = unasked ?? problem;
+            var read = await _reader.ReadAsync(folder, ct, bases: bases).ConfigureAwait(false);
             if (read.Error is { } error)
             {
                 problem = error;
@@ -117,12 +121,14 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// Which of the named branches of one repository hold work that is not on main and was not dropped; for whoever would forget the last
     /// thing that names them. <c>Problem</c>: that could not be told.
     /// </summary>
-    public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string folder, Func<string, bool> named, CancellationToken ct)
+    /// <param name="project">Whose base branches count; null: only main does.</param>
+    public async Task<(IReadOnlyList<BranchFacts> Left, string? Problem)> LeftAsync(string? project, string folder, Func<string, bool> named, CancellationToken ct)
     {
         if (!IsRepository(folder)) return ([], null);
         if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
         // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
-        var read = await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..])).ConfigureAwait(false);
+        var bases = project is null ? BaseBranches.None : (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases;
+        var read = await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..]), bases).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
         var pending = drops.Pending(common);
@@ -133,7 +139,8 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     /// What was committed in a folder since then and left there for something else: the branches that have it, whatever they are called now,
     /// and a commit that no branch has and that is not on main. <c>Any</c> is false where git keeps no record of it.
     /// </summary>
-    public async Task<(IReadOnlySet<string> Names, string? Loose, bool Any, string? Problem)> LeftBehindAsync(string folder, DateTime since, CancellationToken ct)
+    /// <param name="baseBranch">Where that work ends, if not on main.</param>
+    public async Task<(IReadOnlySet<string> Names, string? Loose, bool Any, string? Problem)> LeftBehindAsync(string folder, DateTime since, CancellationToken ct, string? baseBranch = null)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (await BranchReader.TrailAsync(folder, since, ct).ConfigureAwait(false) is not { } trail) return (names, null, true, "git can't tell what was committed in its folder");
@@ -143,7 +150,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             // On no branch, git writes down the whole commit.
             var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
             if (on is not null && !detached) names.Add(on);
-            if (await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false)) continue;
+            if (await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false)) continue;
             if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
             names.UnionWith(holders);
             // One that a branch had and has no more was amended, rebased or taken back there.
@@ -151,6 +158,26 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         }
         return (names, loose, trail.Any, null);
     }
+
+    /// <summary>
+    /// The project's base branches that this one of its repositories has, as they are on the remote now; one that is gone there holds nothing for sure.
+    /// <c>Problem</c>: one could not be asked for, and counts as it was last seen.
+    /// </summary>
+    private async Task<(BaseBranches Bases, string? Problem)> BasesInAsync(string project, string folder, CancellationToken ct)
+    {
+        var bases = BasesOf(project);
+        var gone = new List<string>();
+        string? problem = null;
+        foreach (var name in bases.All)
+        {
+            var now = await main.ReadAsync(folder, null, ct, name).ConfigureAwait(false);
+            if (now.NoBranch) gone.Add(name);
+            else problem = now.Error ?? problem;
+        }
+        return (bases.Without(gone), problem);
+    }
+
+    private bool IsBase(string project, BranchFacts facts) => !facts.Detached && BasesOf(project).All.Contains(NameThere(facts));
 
     /// <summary>
     /// Each repository once, however many of its working trees the project lists: a folder of it, and its git folder. <c>Closed</c>: a folder
@@ -212,13 +239,13 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var gone = 0;
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             var pending = drops.Pending(repository);
             foreach (var facts in read.Branches)
             {
                 var drop = DropOf(pending, facts);
                 if (drop is null && !(facts is { Local: true, Commits: 0, Uncommitted: 0 } && ours(facts))) continue;
-                if (WorkersOf(project, facts).InUse) continue;
+                if (WorkersOf(project, facts).InUse || IsBase(project, facts)) continue;
                 // Days can lie between the drop and this: its copy is looked at again before the last other one goes.
                 if (drop is not null && facts.Commits != 0 && !await IsWholeAsync(folder, drops.BundleFor(drop.Id), drop.Tip, ct).ConfigureAwait(false)
                     && !(facts.Tip == drop.Tip && await BundleAsync(folder, facts, read.Main!, drops.BundleFor(drop.Id), ct).ConfigureAwait(false)))
@@ -238,7 +265,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         return gone;
     }
 
-    internal enum DropOutcome { Done, Later, NotFound, Changed, AtWork, OwnFolder, NotSaved }
+    internal enum DropOutcome { Done, Later, NotFound, Changed, AtWork, OwnFolder, IsBase, NotSaved }
 
     /// <summary>
     /// Gives a branch up, for a reason somebody states. Its commits, and one with the files nobody committed, are put in a bundle, that is
@@ -251,9 +278,11 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             if (read.Branches.FirstOrDefault(b => b.Name == branch) is not { } facts) continue;
             if (facts.Tip != tip) return (DropOutcome.Changed, null);
+            // Other work starts from it, and what was merged into it may be nowhere else.
+            if (IsBase(project, facts)) return (DropOutcome.IsBase, null);
             var workers = WorkersOf(project, facts);
             if (workers.AtWork.Any(p => p != caller)) return (DropOutcome.AtWork, null);
             // The project's own folder can't go, and main can't either.
