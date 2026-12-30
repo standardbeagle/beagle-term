@@ -1,0 +1,78 @@
+// e2e: linux
+/**
+ * What a /claude chat shows of Claude's work, through the real window and daemon, against the mock CLI
+ * (`fixtures/mock-claude.js`): the answer while it is written, every tool call and subagent in its place, an answer that
+ * was cut off, and the same after a reload, when the window rebuilds the chat from what the daemon kept.
+ */
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import { resetAppState, textarea, claudeChat, chatHeader, chatMessages } from '../fixtures';
+import { waitForLayoutPersisted } from '../fixtures/layout-signals';
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+async function openClaude(p: Page) {
+  await textarea(p).fill('/claude');
+  await textarea(p).press('Enter');
+  await expect(claudeChat(p), 'Claude panel did not open').toBeVisible({ timeout: 8_000 });
+  await expect(chatHeader(p), 'the CLI never answered').not.toContainText('Starting...', { timeout: 20_000 });
+}
+
+async function say(p: Page, text: string, modifier?: 'Control') {
+  const input = claudeChat(p).locator('.input-area textarea');
+  await expect(input).toBeEnabled({ timeout: 10_000 });
+  await input.fill(text);
+  await input.press(modifier ? `${modifier}+Enter` : 'Enter');
+}
+
+const work = (p: Page) => chatMessages(p).getByTestId('chat-work');
+const interrupted = (p: Page) => chatMessages(p).getByTestId('chat-interrupted');
+
+test('the work stays in the chat, opens on demand, and is there after a reload', async ({ localPage: page }) => {
+  await openClaude(page);
+  await say(page, '/work');
+  await expect(chatMessages(page)).toContainText('A $55 order with FOLD10 drops to $49.50.', { timeout: 15_000 });
+
+  const seesTheWork = async () => {
+    // A thought, an edit, two commands and two subagents, whose own calls are folded into them.
+    await expect(work(page)).toHaveCount(6);
+    await expect(work(page).nth(1)).toContainText('+1 −1');
+    await expect(work(page).nth(2)).toHaveAttribute('data-state', 'failed');
+    await expect(work(page).nth(4)).toContainText('read the cart');
+    await expect(work(page).nth(4)).toContainText('Report of read');
+  };
+  await seesTheWork();
+
+  await work(page).nth(1).getByRole('button').click();
+  await expect(work(page).nth(1)).toContainText('+return price * quantity');
+
+  await claudeChat(page).locator('.input-area textarea').press('Control+o');
+  await expect(work(page), 'the calls of the subagents are open too').toHaveCount(8);
+  await expect(work(page).nth(3)).not.toContainText('commit 60');
+  await work(page).nth(3).getByRole('button', { name: 'Show all 60 lines' }).click();
+  await expect(work(page).nth(3)).toContainText('commit 60');
+  await claudeChat(page).locator('.input-area textarea').press('Control+o');
+  await seesTheWork();
+
+  await waitForLayoutPersisted(page);
+  await page.reload();
+  await expect(claudeChat(page)).toBeVisible({ timeout: 20_000 });
+  await seesTheWork();
+});
+
+test('an answer is there while it is written, and says so when it is overtaken', async ({ localPage: page }) => {
+  await openClaude(page);
+  await say(page, '/write 50');
+  await expect(chatMessages(page)).toContainText('until all of it is there.', { timeout: 15_000 });
+  await expect(interrupted(page)).toHaveCount(0);
+
+  await say(page, '/write 1000');
+  await expect(chatMessages(page).locator('.message.assistant').nth(1)).toContainText('This answer is', { timeout: 15_000 });
+  await say(page, 'urgent', 'Control');
+  await expect(chatMessages(page)).toContainText('Echo: urgent', { timeout: 20_000 });
+  await expect(interrupted(page)).toHaveCount(1);
+  await expect(chatMessages(page).locator('.message.assistant').nth(1)).not.toContainText('all of it is there');
+  await expect(chatMessages(page).locator('.message-usage'), 'the first answer and the last have figures').toHaveCount(2);
+});
