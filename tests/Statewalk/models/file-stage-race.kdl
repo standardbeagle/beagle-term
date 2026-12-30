@@ -1,7 +1,7 @@
-// Two daemons writing one fleet file during a live upgrade (FleetLeaseFile, FleetResourceFile, FleetRunHistoryFile —
-// FleetFiles.StagePath). Each daemon serialises its own saves (a lock per file), and each save stages the whole new
-// file and renames it over the old one, so a crash leaves the old file or the new one. But for a moment the outgoing
-// daemon (d, the donor) and the incoming one (a, the adopter) are both running, and both write.
+// Two daemons writing one fleet file during a live upgrade (FleetLeaseFile and FleetRunHistoryFile, by FleetFiles.StagePath;
+// FleetResourceFile does the same through ChoiceFile). Each daemon serialises its own saves (a lock per file), and each save
+// stages the whole new file and renames it over the old one, so a crash leaves the old file or the new one. But for a moment
+// the outgoing daemon (d, the donor) and the incoming one (a, the adopter) are both running, and both write.
 //
 // Steps per save: open the stage (create, truncating whatever is there), finish writing it (flushed), rename it over the
 // file. Each writer has its own stage (named for its process): s_d and s_a. A rename publishes what the writer's stage
@@ -12,8 +12,9 @@
 // a opens (truncating d's), d renames — a's half-written stage is the file. A torn lease file is read back as no
 // leases; a torn run history is set aside and starts again empty.
 //
-// Check and TLC only: the two writers are two processes, which the in-process driver does not host.
+// Driven by FileStageRaceDriver: the two writers are two processes, and each saves the leases and the run history.
 model "fleet-file-stage-race"
+fixture "two-daemons-one-fleet-file"
 
 actor "daemon" role="daemon"
 
@@ -102,7 +103,6 @@ machine "WriterA" {
 invariant "file-never-torn" "file is Good"
 
 variant "unprotected" expect="deadlock file-never-torn" description="one shared stage name for both writers" {
-    remove "Stage.s_a"
     remove "WriterA.aOpens" "effect" instance="s_a" from="Empty"
     remove "WriterA.aOpens" "effect" instance="s_a" from="Whole"
     add "WriterA.aOpens" {
