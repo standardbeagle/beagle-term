@@ -324,10 +324,8 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 **`workspace:attach` names the remote session `remoteSessionId`, and also accepts `sessionId`.**
 Payload: `{ host: string, remoteSessionId?: string, sessionId?: string, cols?: number, rows?: number }`,
 answered with `pty:created` or `workspace:error`. `remoteSessionId` is the documented spelling —
-it names an id in the DAEMON's space, not the GUI's — but the only producer
-(`pty.svelte.ts` `attachWorkspaceSession`) has always sent `sessionId`, so every attach it issued
-came back "requires a remoteSessionId" and attaching to a listed remote session never worked from
-the UI. `WorkspaceMessageHandler` reads `remoteSessionId` first and falls back to `sessionId`.
+it names an id in the DAEMON's space, not the GUI's. `WorkspaceMessageHandler` reads it first and
+falls back to `sessionId`. The page does not send this message.
 
 ## Claude CLI
 

@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   isServiceHealthy,
   extractServiceStatusData,
-  getHealthClass,
 } from './service-status';
 
 describe('isServiceHealthy', () => {
@@ -179,64 +178,6 @@ describe('extractServiceStatusData', () => {
   });
 });
 
-describe('getHealthClass', () => {
-  it('returns "healthy" for "running" status', () => {
-    expect(getHealthClass('running')).toBe('healthy');
-  });
-
-  it('returns "healthy" for "healthy" status', () => {
-    expect(getHealthClass('healthy')).toBe('healthy');
-  });
-
-  it('returns "healthy" for "up" status', () => {
-    expect(getHealthClass('up')).toBe('healthy');
-  });
-
-  it('returns "healthy" for "Running" (case insensitive)', () => {
-    expect(getHealthClass('Running')).toBe('healthy');
-  });
-
-  it('returns "unhealthy" for "stopped" status', () => {
-    expect(getHealthClass('stopped')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "error" status', () => {
-    expect(getHealthClass('error')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "unknown" status', () => {
-    expect(getHealthClass('unknown')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for undefined status', () => {
-    expect(getHealthClass(undefined)).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for empty string status', () => {
-    expect(getHealthClass('')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "down" status', () => {
-    expect(getHealthClass('down')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "failed" status', () => {
-    expect(getHealthClass('failed')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "degraded" status', () => {
-    expect(getHealthClass('degraded')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "starting" status', () => {
-    expect(getHealthClass('starting')).toBe('unhealthy');
-  });
-
-  it('returns "unhealthy" for "stopping" status', () => {
-    expect(getHealthClass('stopping')).toBe('unhealthy');
-  });
-});
-
 describe('integration scenarios', () => {
   it('correctly identifies a healthy running service', () => {
     const data = {
@@ -248,7 +189,6 @@ describe('integration scenarios', () => {
     };
     const extracted = extractServiceStatusData(data);
     expect(isServiceHealthy(extracted.status)).toBe(true);
-    expect(getHealthClass(extracted.status)).toBe('healthy');
   });
 
   it('correctly identifies a stopped service', () => {
@@ -258,7 +198,6 @@ describe('integration scenarios', () => {
     };
     const extracted = extractServiceStatusData(data);
     expect(isServiceHealthy(extracted.status)).toBe(false);
-    expect(getHealthClass(extracted.status)).toBe('unhealthy');
   });
 
   it('correctly identifies a service in error state', () => {
@@ -269,7 +208,6 @@ describe('integration scenarios', () => {
     };
     const extracted = extractServiceStatusData(data);
     expect(isServiceHealthy(extracted.status)).toBe(false);
-    expect(getHealthClass(extracted.status)).toBe('unhealthy');
   });
 
   it('handles service with minimal data', () => {
@@ -278,7 +216,6 @@ describe('integration scenarios', () => {
     expect(extracted.name).toBe('redis');
     expect(extracted.status).toBe('unknown');
     expect(isServiceHealthy(extracted.status)).toBe(false);
-    expect(getHealthClass(extracted.status)).toBe('unhealthy');
   });
 
   it('handles service with status but no name', () => {
@@ -287,6 +224,5 @@ describe('integration scenarios', () => {
     expect(extracted.name).toBe('Unknown');
     expect(extracted.status).toBe('up');
     expect(isServiceHealthy(extracted.status)).toBe(true);
-    expect(getHealthClass(extracted.status)).toBe('healthy');
   });
 });

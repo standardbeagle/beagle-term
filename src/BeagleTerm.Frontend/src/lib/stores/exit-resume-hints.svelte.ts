@@ -53,10 +53,6 @@ export function exitResumeHint(executionId: string): string[] | undefined {
   return hints.get(executionId);
 }
 
-export function forgetExitResumeHint(executionId: string): void {
-  hints.delete(executionId);
-}
-
 /** Test seam. */
 export function resetExitResumeHints(): void {
   hints.clear();

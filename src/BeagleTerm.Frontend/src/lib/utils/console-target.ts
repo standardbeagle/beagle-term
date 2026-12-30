@@ -149,11 +149,6 @@ export function completeMachine(partial: string, machines: ConsoleMachine[]): st
   return /[\s;|&(){}"'<>]/.test(hit.label) ? null : hit.label.slice(partial.length);
 }
 
-/** The machine a dialog number key or `Ctrl+Alt+N` names; only the first nine have one. */
-export function machineByNumber(machines: ConsoleMachine[], n: number): ConsoleMachine | undefined {
-  return machines.find((m) => m.number === n);
-}
-
 /**
  * Filtering the dialog's machine list: digits jump to a number only while the filter is EMPTY; once a letter is
  * typed, digits are filter text, so `buildhost3` and `Ubuntu-24.04` filter as expected.

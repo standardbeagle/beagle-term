@@ -197,6 +197,3 @@ export interface DatabaseResponseMap {
   'db:schema:result': DatabaseReply<DatabaseSchema>;
   'db:close:result': DatabaseReply<DatabaseCloseResult>;
 }
-
-export type DatabaseRequestType = keyof DatabaseRequestMap;
-export type DatabaseResponseType = keyof DatabaseResponseMap;

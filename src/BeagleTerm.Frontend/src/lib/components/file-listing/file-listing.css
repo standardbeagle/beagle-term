@@ -12,7 +12,6 @@
   /* Expand and Properties side by side. */
   --fl-gutter: max(2.6em, calc(2 * var(--tap) + 2px));
   --fl-dim: var(--fg-muted);
-  --fl-gap: 2ch;
   position: relative;
   display: flex;
   flex-direction: column;

@@ -516,10 +516,6 @@ function createKeybindingsStore() {
     return BLOCK_BINDINGS;
   }
 
-  function getBindings(): KeyBinding<KeybindingAction>[] {
-    return GLOBAL_BINDINGS;
-  }
-
   function getBindingsByTier(tier: 1 | 2 | 3 | 4): KeyBinding<KeybindingAction>[] {
     return GLOBAL_BINDINGS.filter((b) => b.tier === tier);
   }
@@ -555,7 +551,6 @@ function createKeybindingsStore() {
     getDockBindings,
     getGitBindings,
     getBlockBindings,
-    getBindings,
     getBindingsByTier,
     getTreeBindings,
     getRailBindings,

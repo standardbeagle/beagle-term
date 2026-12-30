@@ -60,10 +60,6 @@ export interface ProfileDeletedPayload {
   id: string;
 }
 
-export interface ProfileErrorPayload {
-  error: string;
-}
-
 export interface ProfileConnectingPayload {
   profileId: string;
   name: string;
@@ -82,33 +78,6 @@ export interface ProfileWslResultPayload {
   wslMessage?: string | null;
 }
 
-export interface ProfileDockerResultPayload {
-  containers: string[];
-}
-
 export interface HistoryRecentResultPayload {
   entries: ConnectionHistoryEntry[];
-}
-
-// Workspace types (remote session management)
-export type WorkspaceConnectionStatus = 'connecting' | 'connected' | 'error' | 'disconnected';
-
-export interface WorkspaceRemoteSession {
-  sessionId: string;
-  name: string;
-  command: string;
-  cwd: string;
-  pid: number;
-  running: boolean;
-  attached: boolean;
-}
-
-export interface WorkspaceSessionsPayload {
-  host: string;
-  sessions: WorkspaceRemoteSession[];
-}
-
-export interface WorkspaceErrorPayload {
-  host: string;
-  error: string;
 }

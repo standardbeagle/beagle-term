@@ -51,7 +51,6 @@ describe('attention store', () => {
 
     expect(attentionStore.isWaiting('d1')).toBe(true);
     expect(attentionStore.isWaiting('d2')).toBe(false);
-    expect(attentionStore.anyWaiting).toBe(true);
   });
 
   it('asks the host for the OS-level signal', () => {
@@ -315,7 +314,6 @@ describe('attention store', () => {
       attentionStore.forgetDesktop('d2');
 
       expect(attentionStore.isWaiting('d2')).toBe(false);
-      expect(attentionStore.anyWaiting).toBe(false);
       expect(sent.filter((m) => m.type === 'attention:clear')).toHaveLength(1);
 
       // Nothing pending survives to be re-lit by a later blur.
@@ -331,7 +329,6 @@ describe('attention store', () => {
       attentionStore.forgetDesktop('d2');
 
       expect(attentionStore.isWaiting('d3')).toBe(true);
-      expect(attentionStore.anyWaiting).toBe(true);
     });
   });
 });

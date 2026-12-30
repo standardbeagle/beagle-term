@@ -63,12 +63,6 @@ function createCapabilityRegistry() {
     return bySession.get(sessionManagerId)?.get(capabilityId)?.available ?? false;
   }
 
-  /** All advertised capabilities for a session (empty if none negotiated yet). */
-  function getCapabilities(sessionManagerId: string): CapabilityDescriptor[] {
-    const caps = bySession.get(sessionManagerId);
-    return caps ? [...caps.values()] : [];
-  }
-
   function cleanup(): void {
     for (const unsub of unsubscribes) unsub();
     unsubscribes = [];
@@ -81,7 +75,6 @@ function createCapabilityRegistry() {
     },
     initialize,
     isAvailable,
-    getCapabilities,
     cleanup
   };
 }

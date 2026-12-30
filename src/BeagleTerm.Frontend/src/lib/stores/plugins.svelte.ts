@@ -21,9 +21,6 @@ function createPluginRegistry() {
   let widgets = $state<Map<string, LoadedWidget>>(new Map());
   let pluginAPIs = $state<Map<string, PluginAPI>>(new Map());
 
-  const registeredPluginNames = $derived(Array.from(plugins.keys()));
-  const registeredWidgetKinds = $derived(Array.from(widgets.keys()));
-
   /** Per-plugin generation, bumped on every state change. Plain Map: never read reactively. */
   const generations = new Map<string, number>();
   const generationOf = (name: string) => generations.get(name) ?? 0;
@@ -245,12 +242,6 @@ function createPluginRegistry() {
     syncPlugins,
     get plugins() {
       return plugins;
-    },
-    get registeredPluginNames() {
-      return registeredPluginNames;
-    },
-    get registeredWidgetKinds() {
-      return registeredWidgetKinds;
     },
     registerPlugin,
     unregisterPlugin,
