@@ -239,7 +239,7 @@ internal sealed partial class BacklogService
             try
             {
                 await RemovePlanFoldersAsync(cts.Token).ConfigureAwait(false);
-                await Task.WhenAll([WatchAsync(cts.Token), .. Enumerable.Range(0, MaxPlanners).Select(_ => PlanAllAsync(cts.Token))]).ConfigureAwait(false);
+                await Task.WhenAll([WatchAsync(cts.Token, WorkLookEvery), .. Enumerable.Range(0, MaxPlanners).Select(_ => PlanAllAsync(cts.Token))]).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
             catch (Exception ex) { ServerLog.Log($"backlog: looking at the plans failed ({ex.GetType().Name}: {ex.Message})"); }

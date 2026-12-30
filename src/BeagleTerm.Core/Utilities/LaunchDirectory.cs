@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace BeagleTerm.Utilities;
 
 /// <summary>
@@ -26,22 +28,36 @@ public static class LaunchDirectory
         return !string.IsNullOrEmpty(home) && Directory.Exists(home) ? home : Path.GetTempPath();
     }
 
+    internal static readonly TimeSpan SearchEvery = TimeSpan.FromMinutes(1);
+    private const int MaxFound = 256;
+    private static readonly ConcurrentDictionary<string, (string Path, string File, long At)> Found = new(StringComparer.Ordinal);
+
     /// <summary>
     /// The file to start for a program named without a folder ("git"). On Unix .NET looks for it beside the running
     /// program, in this process's current folder, then on PATH, whatever folder the child is given: that fails when the
     /// current folder is gone, and otherwise can start a file of that name in the user's project. This is the same
     /// lookup without the current folder. A program found nowhere is named beside the running program, so that the start
     /// fails with "no such file" instead of searching again.
+    /// <para>
+    /// The place found is kept (a PATH can have a thousand entries, and git is started many times a minute) for as long as PATH is the same and
+    /// the program is there, and no longer than <see cref="SearchEvery"/>: another copy may have come earlier on PATH.
+    /// </para>
     /// </summary>
     public static string Program(string name)
     {
         if (OperatingSystem.IsWindows() || name.Length == 0 || name.Contains('/')) return name;
         const UnixFileMode execute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        if (Found.TryGetValue(name, out var known) && known.Path == path && Environment.TickCount64 - known.At < SearchEvery.TotalMilliseconds && IsProgram(known.File)) return known.File;
         var beside = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? "/", name);
-        var onPath = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':')
+        var onPath = path.Split(':')
             .Where(dir => dir.StartsWith('/')) // a relative or empty entry means the current folder again
             .Select(dir => Path.Combine(dir, name));
-        return onPath.Prepend(beside).FirstOrDefault(IsProgram) ?? beside;
+        if (onPath.Prepend(beside).FirstOrDefault(IsProgram) is not { } file) return beside;
+        // Names can come from users; those in use are few.
+        if (Found.Count >= MaxFound) Found.Clear();
+        Found[name] = (path, file, Environment.TickCount64);
+        return file;
 
         static bool IsProgram(string file)
         {
