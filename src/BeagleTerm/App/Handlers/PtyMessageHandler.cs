@@ -42,13 +42,11 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:background", p => { HandlePtyBackground(p); return Task.CompletedTask; });
         register("pty:foreground", p => { HandlePtyForeground(p); return Task.CompletedTask; });
         register("pty:close", p => { HandlePtyClose(p); return Task.CompletedTask; });
-        register("pty:detach", p => { HandlePtyDetach(p); return Task.CompletedTask; });
         register("pty:resolveCommand", HandlePtyResolveCommandAsync);
         register("pty:resolveLaunch", HandlePtyResolveLaunchAsync);
         register("pty:recoverCwd", HandlePtyRecoverCwdAsync);
         register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
         register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
-        register("session:rename", p => { HandleSessionRename(p); return Task.CompletedTask; });
     }
 
 
@@ -138,28 +136,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         if (!_ptySessionManager.CloseSession(sessionId))
         {
             _sender.ReplyError("pty:close", RequestIds.From(payload), $"PTY session not found: {sessionId}");
-        }
-    }
-
-
-    private void HandlePtyDetach(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session == null)
-        {
-            _sender.ReplyError("pty:detach", ids, $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        _backgroundedPtySessions.TryRemove(sessionId, out _);
-
-        var detached = _ptySessionManager.DetachSession(sessionId);
-        if (!detached)
-        {
-            _sender.ReplyError("pty:detach", ids, $"Failed to detach PTY session: {sessionId}");
         }
     }
 
@@ -358,28 +334,4 @@ internal sealed class PtyMessageHandler : IMessageHandler
 
         _sender.Send("pty:iframe:release", new { sessionId });
     }
-
-
-    private void HandleSessionRename(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var name = payload.GetProperty("name").GetString()!;
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session == null)
-        {
-            _sender.ReplyError("session:rename", ids, $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        // Known gap: a daemon-hosted PTY (WorkspacePtyTransport) is also named on the daemon
-        // (`session.rename`), and that name is what `session.list` reports after a reload. It is
-        // not forwarded here because the daemon-side session id is private to the transport —
-        // PtySession exposes neither it nor the connection — so the GUI-side id is all this
-        // handler has, and the daemon would reject it. Forwarding needs the transport to expose
-        // its remote session id first.
-        session.Name = name;
-    }
-
 }
