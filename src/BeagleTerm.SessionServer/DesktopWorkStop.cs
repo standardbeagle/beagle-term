@@ -61,7 +61,8 @@ internal sealed record DesktopStopVerdict(
 internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,
     TranscriptStore? resumeStore = null, OwnHostProof? own = null,
     Func<string, (string? ProcessId, bool UnderWay)>? startOf = null, Func<string, string?>? tileOf = null,
-    Func<string, (string? ProcessId, bool UnderWay)>? continuedBy = null, Func<string, string, bool>? onAnother = null)
+    Func<string, (string? ProcessId, bool UnderWay)>? continuedBy = null, Func<string, string, bool>? onAnother = null,
+    Func<string, (IReadOnlyList<string> ProcessIds, bool UnderWay)>? inlineOf = null)
 {
     /// <summary>
     /// The process <paramref name="tile"/> runs. Its row is written by a window, which hears of a start after it was made:
@@ -82,22 +83,35 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
         : continuedBy?.Invoke(a.Id).ProcessId is { } now && onAnother?.Invoke(now, desktop.Id) != true ? now : null;
 
     /// <summary>
+    /// The inline terminals that were started here for a console of <paramref name="desktop"/> and that its rows do not name: a
+    /// window records one only after it has heard of its start. One that another desktop records is that one's.
+    /// </summary>
+    private List<string> Unrecorded(DesktopSnapshot desktop)
+    {
+        if (inlineOf is null) return [];
+        var recorded = DesktopStopNames.Processes(desktop).ToHashSet(StringComparer.Ordinal);
+        return [.. desktop.Processes.SelectMany(p => inlineOf(p.Id).ProcessIds)
+            .Where(id => !recorded.Contains(id) && sm.Holds(SmStopSelector.Process(id)) && onAnother?.Invoke(id, desktop.Id) != true)];
+    }
+
+    /// <summary>
     /// Whether a terminal of <paramref name="desktop"/> runs here, or is being started in a session that stays. Asked after
     /// the stop and again just before the rows go: a tile can be started again after its own stop, while others are still
     /// being stopped, and nothing would point at it any more.
     /// </summary>
     public bool StillRuns(DesktopSnapshot desktop, IReadOnlySet<string> abandoned)
         => desktop.Processes.Any(p => !abandoned.Contains(p.Id) && StillRuns(p))
-            || (desktop.Attachments ?? []).Any(a => !abandoned.Contains(a.Id) && StillRuns(a, desktop));
+            || (desktop.Attachments ?? []).Any(a => !abandoned.Contains(a.Id) && StillRuns(a, desktop))
+            || Unrecorded(desktop).Any(id => !abandoned.Contains(id) && sm.Runs(id));
 
     private bool StillRuns(AttachmentSnapshot a, DesktopSnapshot desktop) => DesktopStopNames.IsProcessAttachment(a)
         && ((ContinuationOf(a, desktop) is { } process && sm.Runs(process))
             || (continuedBy?.Invoke(a.Id).UnderWay == true && desktop.Processes.FirstOrDefault(p => p.Id == a.OwnerProcessId) is { } owner
                 && sm.Holds(SmStopSelector.Key(DesktopStopNames.ShellKey(owner)))));
 
-    private bool StillRuns(ProcessSnapshot tile) => tile.Type == "pty"
-        && ((ProcessOf(tile) is { } process && sm.Runs(process))
-            || (startOf?.Invoke(tile.Id).UnderWay == true && sm.Holds(SmStopSelector.Key(DesktopStopNames.ShellKey(tile)))));
+    private bool StillRuns(ProcessSnapshot p) => (p.Type == "pty" && ProcessOf(p) is { } process && sm.Runs(process))
+        || (((p.Type == "pty" && startOf?.Invoke(p.Id).UnderWay == true) || inlineOf?.Invoke(p.Id).UnderWay == true)
+            && sm.Holds(SmStopSelector.Key(DesktopStopNames.ShellKey(p))));
 
     private readonly OwnHostProof _own = own ?? new OwnHostProof(null, resumeStore, byAddress: false);
 
@@ -138,7 +152,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
         var failures = new List<DesktopStopFailure>();
         var running = desktop.Processes.ToDictionary(p => p, ProcessOf, ReferenceEqualityComparer.Instance);
         var continued = (desktop.Attachments ?? []).ToDictionary(a => a, a => ContinuationOf(a, desktop), ReferenceEqualityComparer.Instance);
-        var started = running.Values.Concat(continued.Values).OfType<string>().ToList();
+        var unrecorded = Unrecorded(desktop).Except(continued.Values.OfType<string>()).ToList();
+        var started = running.Values.Concat(continued.Values).OfType<string>().Concat(unrecorded).ToList();
         var stop = StopRequest.Naming(DesktopStopNames.Named(desktop).Concat(started));
         // One of them may end with another before its own stop, in whichever session it runs.
         using var closing = sm.MarkClosing(DesktopStopNames.Processes(desktop).Concat(started));
@@ -190,6 +205,21 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
             {
                 RpcErrorScrub.LogFault("desktop shutdown: attachment", ex);
                 failures.Add(new DesktopStopFailure(a.Id, a.Kind, "It could not be stopped"));
+            }
+        }
+
+        foreach (var id in unrecorded)
+        {
+            try
+            {
+                await sm.StopAsync(SmStopSelector.Process(id), stop, AnyHolder, ct);
+                ForgetResume(id);
+                stopped.Add(id);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                RpcErrorScrub.LogFault("desktop shutdown: inline terminal", ex);
+                failures.Add(new DesktopStopFailure(id, DesktopAttachmentKinds.Pty, "It could not be stopped"));
             }
         }
 

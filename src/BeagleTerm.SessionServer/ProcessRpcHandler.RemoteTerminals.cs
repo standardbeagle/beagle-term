@@ -23,7 +23,7 @@ internal sealed partial class ProcessRpcHandler
         request.GetParam("remote") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.False or JsonValueKind.Undefined) };
 
     private async Task StartRemoteTerminalAsync(ServerClient client, JsonRpcRequest request, string? continueOf, SessionManagerInstance sm,
-        TileStarts.Start? start, int cols, int rows, Action<ManagedProcess>? begun, CancellationToken ct)
+        TileStarts.Start? start, TileStarts.InlineStart? inline, int cols, int rows, Action<ManagedProcess>? begun, CancellationToken ct)
     {
         Task RefuseAsync(string message, string refusal)
         {
@@ -83,6 +83,7 @@ internal sealed partial class ProcessRpcHandler
                 return;
             }
         }
+        inline?.Begin(processId);
 
         try
         {
@@ -91,6 +92,7 @@ internal sealed partial class ProcessRpcHandler
                 ? await sm.StartMoshTerminalAsync(command, args, mosh, cols, rows, processId, OnProcessExited, ct)
                     ?? throw new RemoteTerminalRefusedException("Ended", $"The first terminal on {hostLabel} has ended already. Open another.")
                 : await sm.StartRemoteTerminalAsync(command, args, folder, cols, rows, mayCompile, processId, OnProcessExited, ct);
+            inline?.Keep();
 
             // Before it can be found: whoever takes it from then on is its owner.
             _processOwners[managed.Id] = client.Id;
@@ -128,6 +130,7 @@ internal sealed partial class ProcessRpcHandler
         {
             RpcErrorScrub.LogFault("process.spawn", unsure);
             start?.Unsure(unsure.Message);
+            inline?.Keep();
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message, new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, ct);
         }
         catch (Exception ex)

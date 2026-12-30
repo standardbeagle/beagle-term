@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
-import { openFromMarker } from '../fixtures/questions';
+import { openFromMarker, putAllAway } from '../fixtures/questions';
 import { testTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -192,6 +192,8 @@ test('a large page is read in the panel with its question, in the window and on 
     await context.close();
     await page.emulateMedia({ colorScheme: null }).catch(() => {});
     await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});
+    // What was answered stays to be read, and the panel with it would take its room from the next spec's terminals.
+    await putAllAway(page).catch(() => {});
     await closeAllSessions().catch(() => {});
     dir.dispose();
   }

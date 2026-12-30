@@ -402,6 +402,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>Whether a desktop here has the process <paramref name="id"/>, a console's say; true when the rows cannot be read.</summary>
+    internal bool HasProcess(string id)
+    {
+        try { return _layout.ListDesktops().Desktops.Any(d => d.Processes.Any(p => p.Id == id)); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a console failed: {ex.GetType().Name}");
+            return true;
+        }
+    }
+
     /// <summary>The terminal tile, on any desktop, whose row names <paramref name="processId"/>; null when none does, or the rows cannot be read.</summary>
     internal string? TileOfDaemonProcess(string processId)
     {
@@ -994,6 +1005,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
     // -- Attachment mutations -------------------------------------------------
 
+    /// <summary>Told of every attachment once a desktop records it (<see cref="TileStarts.Recorded"/>).</summary>
+    internal Action<string>? TerminalRecorded { get; set; }
+
     /// <summary><c>kind</c> is required and never inferred: a row whose kind was guessed restores through the wrong path.</summary>
     private Outcome HandleRecordAttachment(JsonRpcRequest r)
     {
@@ -1031,6 +1045,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             sourceUri: Text(r, "sourceUri", MaxFieldChars),
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             payload: payload);
+        if (desktop is not null) TerminalRecorded?.Invoke(id); // an unknown desktop records nothing
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }
 

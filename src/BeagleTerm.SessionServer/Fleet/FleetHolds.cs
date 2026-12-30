@@ -226,6 +226,8 @@ internal sealed class FleetHolds : IDisposable
             oldLabel = hold.Label;
             oldDetached = hold.Detached;
             generation = ++hold.Generation;
+            // With the number, under one lock: the gate's loop reads both, and says a re-take only once.
+            hold.RetakenWhy = why;
             hold.Process = null;
             hold.TmanId = null;
             hold.Position = null;
@@ -260,7 +262,6 @@ internal sealed class FleetHolds : IDisposable
             if (!endedMeanwhile && process is not null)
             {
                 hold.Process = process;
-                hold.RetakenWhy = why;
                 hold.RetakenAt = _time.GetUtcNow();
             }
         }
