@@ -71,7 +71,8 @@ When another computer usually takes 40 ms or more to answer, the window shows ea
 at the cursor at once, dimmer and underlined. The program's own answer then takes its place. If the
 program shows something else, the letter goes away.
 
-- Text a program hides, such as a password, is never shown.
+- Text a program hides, such as a password, is never shown. One exception: after `stty -echo` at the shell's own prompt the first letters
+  show until the host has said that the shell left them out, since bash gives no sign of it before.
 - An Enter, an arrow or another key that does something waits for the program, as before.
 - In a full-screen program such as `vim`, and in a second `ssh` or a `tmux` inside the terminal,
   letters appear when the program shows them.

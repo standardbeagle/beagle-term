@@ -124,7 +124,7 @@ internal sealed class TypedEcho
         {
             if (field is { Box: true } box && !Echoes(box)) (BoxEchoes, _foreign) = (false, ActivityClassifier.MentionsSecret(box.Text));
             _expected = field is { Box: false } line ? line.Text.TrimEnd() + new string(' ', line.Blanks) : field?.Text;
-            _shownBlanks = field?.Blanks ?? 0;
+            _shownBlanks = field is { Box: false } shell ? shell.Blanks : 0;
             _shown = Bare(_expected);
             _pasting = false;
             Follows = field is { Inside: false };
@@ -229,7 +229,7 @@ internal sealed class TypedEcho
             (_shown, _shownBlanks) = (_keys[partly - 1].After!, _keys[partly - 1].Blanks);
             _keys.RemoveRange(0, partly);
         }
-        Follows = text == _shown && !field.Value.Inside;
+        Follows = text == _shown && !field.Value.Inside && !BehindASpaceNotCounted(field.Value);
         if (_keys.Count == 0) return;
 
         if (unread == 0) foreach (var k in _keys) k.ReadAt ??= now;
@@ -253,7 +253,7 @@ internal sealed class TypedEcho
             // An arrow, a Tab or an Escape put another text there: a recalled line, or a label of a box for something else.
             if (left.After is null && field.Value.Box && text != _shown) (BoxEchoes, BoxDiffers) = (false, true);
             _keys.RemoveRange(0, done + 1);
-            (_shown, _shownBlanks) = (text!, field.Value.Blanks);
+            (_shown, _shownBlanks) = (text!, field.Value.Box ? left.Blanks : field.Value.Blanks);
             if (left.After != text)
             {
                 _expected = null;
@@ -287,6 +287,14 @@ internal sealed class TypedEcho
         foreach (var k in _keys) if (unread is null || k.ReadAt is not null) k.DrewAt ??= gone;
         return false;
     }
+
+    /// <summary>
+    /// The next key is a space, and the place of the next letter may be behind it already: a box is redrawn with more than was looked
+    /// at, and on a new row nothing tells. Whoever draws the keys behind the last one shown from there would leave one blank too many.
+    /// </summary>
+    private bool BehindASpaceNotCounted(TypingField field) =>
+        _keys.Count > 0 && _keys[0] is var next && next.After == _shown && next.Blanks > _shownBlanks
+        && (field.Blanks > _shownBlanks || field.Before.Length == 0);
 
     /// <summary>
     /// The field stands as it stood, or in the middle of an input, and what was typed up to this key should have changed it.
