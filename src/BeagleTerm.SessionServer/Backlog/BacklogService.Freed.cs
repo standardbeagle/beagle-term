@@ -32,10 +32,7 @@ internal sealed partial class BacklogService
 
     /// <summary>What its agent said within its turn (<see cref="SetLanding"/>), once that is over; null: nothing to carry out now. Under <c>_gate</c>.</summary>
     private BacklogItem? CarryOutWord(BacklogItem? item, BacklogSlot? slot) =>
-        item is { State: BacklogStates.Running, Landing: null, LandingSaid: { } said } && RestsFor(slot, IdleGrace) ? AsSaid(item, said) : null;
-
-    /// <summary>What it did until now is what was spoken of: the next look at its folder takes that as it finds it.</summary>
-    private static BacklogItem AsSaid(BacklogItem item, string landing) => item with { Landing = landing, LandingSaid = landing, Tip = null, BranchTips = null };
+        BacklogClosingWord.AtTurnEnd(item) is { } said && RestsFor(slot, IdleGrace) ? said : null;
 
     /// <summary>
     /// Whether the items that need its work may go by it. One freed with nothing to show, while it waits for an answer or for something it
@@ -77,8 +74,6 @@ internal sealed partial class BacklogService
         Main is not null && item is { Landing: null, LandingSaid: null, Worktree: not null } && _saidBefore.GetValueOrDefault(item.Id) is { } before
         && before.ProcessId == item.ProcessId && before.Tip == item.Tip && ReferenceEquals(before.BranchTips, item.BranchTips)
             ? item with { LandingSaid = before.LandingSaid } : item;
-
-    private static BacklogItem HoldAgain(BacklogItem item) => item with { Landing = null, LandingSaid = null };
 
     /// <summary>
     /// Whether an open agent has done anything here. One that has not begun rests on a commit of main too, so it must have, where only its

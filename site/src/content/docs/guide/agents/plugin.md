@@ -103,6 +103,7 @@ The server exposes its tools in these groups:
 | Serve | `serve_*` |
 | Shells | `shells_list` |
 | Leftovers | `leftover_*` |
+| Containers | `container_*` |
 | Machine outlook | `machine_outlook` |
 | Projects | `project_*` |
 | User formats | `user_formats` |
