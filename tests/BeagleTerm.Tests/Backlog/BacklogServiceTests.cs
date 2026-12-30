@@ -1814,7 +1814,7 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal((1, 2), (s.ThreadCount, s.RunningCount));
     }
 
-    // ---- a live upgrade: one daemon at a time acts on the queue (tests/Statewalk/models/checked/backlog-handover.kdl) ----
+    // ---- a live upgrade: one daemon at a time acts on the queue (tests/Statewalk/models/backlog-handover.kdl) ----
 
     [Fact]
     public async Task A_freeze_waits_for_the_start_under_way_and_nothing_starts_until_the_hand_over_failed()
