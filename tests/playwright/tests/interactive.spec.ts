@@ -39,6 +39,19 @@ async function isCommandAvailable(command: string): Promise<boolean> {
   }
 }
 
+/**
+ * The history is back after htop. The list folds an earlier command to one row that still shows its last line;
+ * unfolded, its output is there.
+ */
+async function expectHistoryBack(page: Page): Promise<void> {
+  const earlier = page.locator('.execution-block', { hasText: 'Write-Output "before-htop"' }).first();
+  await expect(earlier).toBeVisible({ timeout: 5_000 });
+  await earlier.getByRole('button', { name: 'Expand the output' }).click();
+  const output = earlier.locator('.output-block').first();
+  await expect(output).toBeVisible({ timeout: 5_000 });
+  await expect(output).toContainText('before-htop', { timeout: 5_000 });
+}
+
 test.describe('htop (via /x PTY)', () => {
   test('htop exits cleanly and restores shell with history', async ({ localPage: page }) => {
     let htopCmd: string;
@@ -88,14 +101,7 @@ test.describe('htop (via /x PTY)', () => {
     await expect.poll(async () => (await exitedBlock.boundingBox())?.height ?? Infinity,
       { message: 'the exited htop block kept its full height', timeout: 10_000 }).toBeLessThan(80);
 
-    // The history is back. The list folds an earlier command to one row that still shows its last line; unfolded, its
-    // output is there.
-    const earlier = page.locator('.execution-block', { hasText: 'Write-Output "before-htop"' }).first();
-    await expect(earlier).toBeVisible({ timeout: 5_000 });
-    await earlier.getByRole('button', { name: 'Expand the output' }).click();
-    const firstOutput = earlier.locator('.output-block').first();
-    await expect(firstOutput).toBeVisible({ timeout: 5_000 });
-    await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+    await expectHistoryBack(page);
   });
 });
 
@@ -309,9 +315,7 @@ async function runHtopAutoptyTest(p: Page) {
   await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
 
-  const firstOutput = p.locator('.output-block').first();
-  await expect(firstOutput).toBeVisible({ timeout: 5_000 });
-  await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+  await expectHistoryBack(p);
 }
 
 test.describe('htop (auto-PTY in workspace sessions)', () => {
