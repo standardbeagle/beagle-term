@@ -70,9 +70,9 @@ Each model is one state space, kept small enough to go through completely: every
 
 | Models | Spaces | States | Requests of a full run |
 |---|---|---|---|
-| driven against the daemon | 125 | 7,630 | 121,780 |
-| driven against the window | 9 | 1,257 | 8,463 |
-| not driven | 218 | 35,480 | 1,069,560 |
+| driven against the daemon | 126 | 7,658 | 122,089 |
+| driven against the window | 13 | 1,281 | 8,568 |
+| not driven | 213 | 35,434 | 1,069,203 |
 
 A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
 states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2,700 states and 52,006 requests.

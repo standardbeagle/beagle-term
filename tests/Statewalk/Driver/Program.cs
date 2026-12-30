@@ -21,6 +21,7 @@ static class Program
 
     static async Task<int> Main(string[] args)
     {
+        if (args is [SmartCdHandoverDriver.AdopterMode, var record]) return SmartCdHandoverDriver.RunAdopter(record);
         // Before any daemon type loads: its log, its instance and its path settings are this run's own, so
         // nothing reads or writes the user's ~/.beagle-term or ~/.config/beagleterm.
         var scratch = Directory.CreateTempSubdirectory("fleet-statewalk-").FullName;
