@@ -19,8 +19,6 @@ vi.mock('$lib/stores/messages', () => ({
 import { authPromptStore } from './auth-prompts.svelte';
 import { notificationStore } from './notifications.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
-import { overlayForIframeRequest, subscribeIframeRouting, type IframeOverlay } from './iframe-routing';
-import type { Desktop } from '$lib/types/desktop';
 
 function emit(type: string, payload: unknown) {
   for (const h of [...(handlers.get(type) ?? [])]) h(payload);
@@ -82,40 +80,6 @@ describe('authPromptStore', () => {
     authPromptStore.resync();
     expect(mockSend).toHaveBeenCalledWith('auth:resync', {});
   });
-});
-
-describe('iframe routing', () => {
-  const desktops = [
-    { id: 'd1', processes: [{ id: 'p1', type: 'pty', sessionId: 'pty-1' }] },
-    { id: 'd2', processes: [] }
-  ] as unknown as Desktop[];
-
-  function overlays() {
-    const d1: IframeOverlay = { iframeState: null };
-    const d2: IframeOverlay = { iframeState: null };
-    return { d1, d2, set: { overlayStates: new Map([['d1', d1], ['d2', d2]]), activeOverlay: d2 } };
-  }
-
-  it('shows a page on the overlay of the desktop whose PTY asked, else on the active one', () => {
-    const o = overlays();
-    expect(overlayForIframeRequest(desktops, o.set, 'pty-1')).toBe(o.d1);
-    expect(overlayForIframeRequest(desktops, o.set, 'pty-unknown')).toBe(o.d2);
-  });
-
-  it('request and release go to the right overlay', () => {
-    handlers.clear();
-    const o = overlays();
-    const unsubs = subscribeIframeRouting(() => desktops, o.set);
-    const request = { sessionId: 'pty-1', url: 'http://localhost:3000' };
-    emit('pty:iframe:request', request);
-    expect(o.d1.iframeState).toEqual(request);
-    expect(o.d2.iframeState).toBeNull();
-
-    emit('pty:iframe:release', { sessionId: 'pty-1' });
-    expect(o.d1.iframeState).toBeNull();
-    unsubs.forEach((u) => u());
-  });
-
 });
 
 describe('an expired replace question', () => {

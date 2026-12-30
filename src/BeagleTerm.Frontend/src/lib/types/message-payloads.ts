@@ -62,20 +62,6 @@ export interface ChildrenResultPayload {
   children: ObjectData[];
 }
 
-// Terminal socket iframe types
-export interface IframeRequestPayload {
-  sessionId: string;
-  mode: 'srcdoc' | 'src';
-  content?: string;
-  url?: string;
-  title?: string;
-}
-
-export interface IframeMessagePayload {
-  sessionId: string;
-  data: unknown;
-}
-
 // Process watching types
 export interface ProcessExitedPayload {
   pid: number;

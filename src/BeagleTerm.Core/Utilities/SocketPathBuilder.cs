@@ -5,7 +5,7 @@ namespace BeagleTerm.Utilities;
 
 /// <summary>
 /// Builds Unix domain socket paths using XDG_RUNTIME_DIR with a temp-directory fallback.
-/// Centralises the socket path logic shared by TerminalSocket, ControlSocket, and SessionServer.
+/// Centralises the socket path logic shared by ControlSocket and SessionServer.
 /// </summary>
 public static class SocketPathBuilder
 {

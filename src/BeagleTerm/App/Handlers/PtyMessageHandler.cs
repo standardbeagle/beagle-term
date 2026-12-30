@@ -45,8 +45,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:resolveCommand", HandlePtyResolveCommandAsync);
         register("pty:resolveLaunch", HandlePtyResolveLaunchAsync);
         register("pty:recoverCwd", HandlePtyRecoverCwdAsync);
-        register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
-        register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
     }
 
 
@@ -309,29 +307,5 @@ internal sealed class PtyMessageHandler : IMessageHandler
             resolveDone.Cancel();
             _ = heartbeat.ContinueWith(_ => resolveDone.Dispose(), TaskScheduler.Default);
         }
-    }
-
-
-    private async Task HandlePtyIframePostMessageAsync(JsonElement payload)
-    {
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement) ? sidElement.GetString() : null;
-        if (string.IsNullOrEmpty(sessionId)) return;
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session?.Socket == null) return;
-
-        var data = payload.TryGetProperty("data", out var dataElement) ? (object)dataElement : null;
-        if (data != null)
-        {
-            await session.Socket.DeliverIframeMessage(data);
-        }
-    }
-
-    private void HandlePtyIframeRelease(JsonElement payload)
-    {
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement) ? sidElement.GetString() : null;
-        if (string.IsNullOrEmpty(sessionId)) return;
-
-        _sender.Send("pty:iframe:release", new { sessionId });
     }
 }

@@ -105,8 +105,7 @@ export interface SendRefusal {
 
 /** Refused traffic the user did not start: telling them about it would only be noise. */
 const PAGE_OWN: ReadonlySet<string> = new Set([
-  'rpc:cancel', 'browser:telemetry', 'browser:result', 'window:callResult', 'closeSession',
-  'pty:iframe:release', 'pty:iframe:postMessage'
+  'rpc:cancel', 'browser:telemetry', 'browser:result', 'window:callResult', 'closeSession'
 ]);
 
 /** Acts whose refusal shows where they were made: a block's or a chat's own error line. */

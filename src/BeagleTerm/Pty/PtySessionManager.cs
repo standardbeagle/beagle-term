@@ -44,26 +44,6 @@ public sealed class PtySessionManager : IDisposable
     public event EventHandler<PtyModeChangedEventArgs>? ModeChanged;
 
     /// <summary>
-    /// Event fired when a socket client requests an iframe.
-    /// </summary>
-    public event EventHandler<IframeRequestEventArgs>? IframeRequested;
-
-    /// <summary>
-    /// Event fired when a socket client releases an iframe.
-    /// </summary>
-    public event EventHandler<IframeReleaseEventArgs>? IframeReleased;
-
-    /// <summary>
-    /// Event fired when a socket client sends a postMessage to the iframe.
-    /// </summary>
-    public event EventHandler<IframePostMessageEventArgs>? IframePostMessageReceived;
-
-    /// <summary>
-    /// Event fired when a socket client requests starting a background process.
-    /// </summary>
-    public event EventHandler<BackgroundStartRequestEventArgs>? BackgroundStartRequested;
-
-    /// <summary>
     /// Creates a new PTY session and starts it with the given options
     /// </summary>
     /// <param name="options">Configuration for the PTY session</param>
@@ -99,15 +79,6 @@ public sealed class PtySessionManager : IDisposable
         try
         {
             await session.StartAsync(options, cancellationToken);
-
-            // Wire socket events if the terminal socket was created
-            if (session.Socket != null)
-            {
-                session.Socket.IframeRequested += OnSocketIframeRequested;
-                session.Socket.IframeReleased += OnSocketIframeReleased;
-                session.Socket.IframePostMessageReceived += OnSocketIframePostMessageReceived;
-                session.Socket.BackgroundStartRequested += OnSocketBackgroundStartRequested;
-            }
 
             if (BeagleTrace.IsEnabled(BeagleTrace.Category.Pty))
             {
@@ -429,30 +400,6 @@ public sealed class PtySessionManager : IDisposable
         session.Dispose();
     }
 
-    private void OnSocketIframeRequested(object? sender, IframeRequestEventArgs e)
-    {
-        try { IframeRequested?.Invoke(this, e); }
-        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframeRequested handler: {ex.Message}"); }
-    }
-
-    private void OnSocketIframeReleased(object? sender, IframeReleaseEventArgs e)
-    {
-        try { IframeReleased?.Invoke(this, e); }
-        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframeReleased handler: {ex.Message}"); }
-    }
-
-    private void OnSocketIframePostMessageReceived(object? sender, IframePostMessageEventArgs e)
-    {
-        try { IframePostMessageReceived?.Invoke(this, e); }
-        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframePostMessageReceived handler: {ex.Message}"); }
-    }
-
-    private void OnSocketBackgroundStartRequested(object? sender, BackgroundStartRequestEventArgs e)
-    {
-        try { BackgroundStartRequested?.Invoke(this, e); }
-        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in BackgroundStartRequested handler: {ex.Message}"); }
-    }
-
     private void UnsubscribeEvents(PtySession session)
     {
         session.OutputReceived -= OnSessionOutputReceived;
@@ -460,15 +407,6 @@ public sealed class PtySessionManager : IDisposable
         session.ModeChanged -= OnSessionModeChanged;
         session.Exited -= OnSessionExited;
         session.Unverified -= OnSessionUnverified;
-
-        // Unsubscribe socket events
-        if (session.Socket != null)
-        {
-            session.Socket.IframeRequested -= OnSocketIframeRequested;
-            session.Socket.IframeReleased -= OnSocketIframeReleased;
-            session.Socket.IframePostMessageReceived -= OnSocketIframePostMessageReceived;
-            session.Socket.BackgroundStartRequested -= OnSocketBackgroundStartRequested;
-        }
     }
 
     /// <summary>

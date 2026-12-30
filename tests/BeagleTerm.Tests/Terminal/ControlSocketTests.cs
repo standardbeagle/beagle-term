@@ -68,6 +68,17 @@ public class ControlSocketTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DisposeAsync_DeletesSocketFile()
+    {
+        var path = _socket.SocketPath;
+        Assert.True(File.Exists(path));
+
+        await _socket.DisposeAsync();
+
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
     public void AuthKey_IsNotEmpty()
     {
         Assert.NotEmpty(_socket.AuthKey);

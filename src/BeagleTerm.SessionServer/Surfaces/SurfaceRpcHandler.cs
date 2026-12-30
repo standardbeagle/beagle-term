@@ -55,7 +55,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     private static readonly HashSet<string> States = new(StringComparer.Ordinal) { "fresh", "stale" };
 
     /// <summary>The carriers a caller of the RPC may claim. <c>osc</c> is the daemon's own.</summary>
-    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc", PromptCarrier };
+    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "rpc", PromptCarrier };
 
     /// <summary>
     /// A command at the person's own prompt (<c>tbl</c>), which is gone when the user acts on its table: a dismissal is not
