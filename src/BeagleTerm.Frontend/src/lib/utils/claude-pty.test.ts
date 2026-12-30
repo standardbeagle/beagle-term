@@ -24,6 +24,8 @@ describe('claude-pty', () => {
         '--input-format', 'stream-json',
         '--output-format', 'stream-json',
         '--verbose',
+        // Text while it is written.
+        '--include-partial-messages',
         // This chat answers permission prompts and questions; without it the CLI denies them itself.
         '--permission-prompt-tool', 'stdio',
         '--print',

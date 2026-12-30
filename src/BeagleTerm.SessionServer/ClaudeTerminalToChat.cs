@@ -88,6 +88,7 @@ internal static class ClaudeTerminalToChat
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--permission-prompt-tool", "stdio",
         "--print",
     ];
@@ -105,7 +106,7 @@ internal static class ClaudeTerminalToChat
         for (var i = 1; i < terminalArgv.Count; i++)
         {
             var a = terminalArgv[i];
-            if (a is "--print" or "-p" or "--verbose") continue;
+            if (a is "--print" or "-p" or "--verbose" or "--include-partial-messages") continue;
             if (a is "--input-format" or "--output-format" or "--permission-prompt-tool") { i++; continue; }
             argv.Add(a);
         }
