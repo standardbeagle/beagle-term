@@ -391,7 +391,7 @@ public sealed class LiveUpgradeRequestTests
     /// <summary>
     /// The backlog starts work nobody asks for at that moment, so no request gate holds it. An item running before the
     /// hand-over stays running, and one queued during it is started once, by the daemon that serves afterwards
-    /// (tests/Statewalk/models/checked/backlog-handover.kdl).
+    /// (tests/Statewalk/models/backlog-handover.kdl).
     /// </summary>
     [SkippableTheory]
     [InlineData(null)]

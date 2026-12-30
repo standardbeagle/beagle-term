@@ -14,7 +14,7 @@
 //
 // Left out: what the other server changes about an item (its title, say) in the seconds before the first one notices, which the first one's own
 // start or end may write over in the file; several
-// items and the count of agents (BacklogServiceTests); a file that cannot be written; the sources; a hand-over (checked/backlog-handover.kdl).
+// items and the count of agents (BacklogServiceTests); a file that cannot be written; the sources; a hand-over (backlog-handover.kdl).
 //
 // Safety: one agent at a time, and none after it (`one-agent`), a run stays on record while it goes on (`a-run-is-on-record`), an
 // end that was seen is written (`an-end-is-on-record`), and an old row never replaces a newer one (`a-note-stays`).
