@@ -483,7 +483,7 @@ public sealed class LiveUpgradeRequestTests
     /// <summary>
     /// A program that cannot move, and a disk that takes no record of it: the upgrade is refused, everything runs on in the old daemon,
     /// and the next try, with the disk in order, ends the program on record
-    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
+    /// (tests/Statewalk/models/upgrade-needs-its-record.kdl).
     /// </summary>
     [SkippableFact]
     public async Task AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan()

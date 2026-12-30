@@ -474,7 +474,7 @@ internal sealed class ShutdownLedger
     /// <see cref="HandoverFailed"/> takes both back. A stop meanwhile records the moving ones again: whether they move is
     /// decided later than this process may be killed. Once they have, <see cref="HandedOn"/> and <see cref="Adopted"/> drop them.
     /// Null when the file says all that; else why it does not, for the user: the upgrade must not go on, or what it ends would be
-    /// gone without a trace (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
+    /// gone without a trace (tests/Statewalk/models/upgrade-needs-its-record.kdl).
     /// </summary>
     public string? HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
     {

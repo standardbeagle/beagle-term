@@ -9,7 +9,7 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// Drives the BeagleTerm daemon for statewalk. It hosts the daemon's own handlers in this process and sends them the
 /// JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a fresh temp directory.
-/// Nothing here opens a socket (LiveUpgradeRollbackDriver binds its own), reads the user's configuration or reaches a
+/// Nothing here opens a socket (the live upgrades of Upgrade/ bind their own), reads the user's configuration or reaches a
 /// running daemon, so the user's own terminals and fleet are never touched. The model's fixture picks the driver, which
 /// names it (<see cref="Fixtures"/>); what a driver hosts, sends and observes is in its own summary. With an argument
 /// (<c>domain</c>) the drivers are those of that layer, which call the type that holds the rule and send no request.
