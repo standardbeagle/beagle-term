@@ -138,3 +138,30 @@ Mosh hosts keep a rule of their own (`EchoPrediction`), since the session server
 
 A letter drawn ahead counts as on the screen in the window's own measurement (`input-latency.ts`), which writes to the debug log when p95 is
 over 120 ms.
+
+bash gives no sign that `stty -echo` was used at its own prompt until it leaves a letter out. There, the first letters show until the
+session server has said so.
+
+### Measured in the product
+
+`perf-typing-latency.spec.ts`, 29 December 2026, all three steps together: from the key event until the letter is in its place on the screen,
+looked at before each frame. bash on an SSH host behind a relay that makes the link slow (10 Mbit/s), with three terminals beside it that
+never stop writing. 108 letters for each run, typed one every 120 ms, in milliseconds.
+
+| Round trip | Loss | Runs | Median | 95th percentile | Slowest |
+|---|---|---|---|---|---|
+| 5 ms | none | 1 | 10 | 16 | 17 |
+| 50 ms | none | 1 | 9 | 24 | 49 |
+| 150 ms | none | 1 | 10 | 25 | 48 |
+| 300 ms | none | 1 | 10 | 28 | 47 |
+| 5 ms | 1 % | 1 | 10 | 18 | 29 |
+| 50 ms | 1 % | 1 | 9 | 22 | 33 |
+| 150 ms | 1 % | 3 | 9 to 10 | 16 to 19 | 34 |
+| 300 ms | 1 % | 4 | 8 to 10 | 17 to 28 | 50 |
+
+The target is met on all of them, for letters typed at a prompt that is on the screen. What this does not say:
+
+- Letters typed right behind an Enter, before the prompt is back, wait for it: at least a round trip. So do the letters named above, as in
+  full-screen programs.
+- The relay delays what is lost by one round trip more, and does not send less afterwards as a real connection does.
+- The keyboard and the screen are not in it. They are the 45 ms counted above.
