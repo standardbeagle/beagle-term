@@ -9,15 +9,15 @@
  * directory and machine. (The pane header used to show the running program's place while the block left its own out,
  * which put the program's identity on the shell's row.)
  */
-import type { ShellStatus } from './console.svelte';
+import { tabHostKey, tabHostLabel, type ShellStatus } from './console.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { AgentChatSlot } from './desktop-overlay.svelte';
 import { processInBackground, terminalPlace, type PlaceView } from './process-identity';
-import { processConnectionKey } from './connection.svelte';
+import { LOCAL_CONNECTION_KEY } from './connection.svelte';
 import { processActivity } from './process-activity.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
-import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+import { hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
 import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
@@ -61,7 +61,7 @@ export function paneHeaderFacts(f: {
     const title = formatTileTitle('{name}', { name });
     return { name, state, glyph: p.type === 'browser' ? '◫' : '▤', place: null, machine: null, title, label: name };
   }
-  const hostKey = processConnectionKey(p);
+  const hostKey = tabHostKey(p);
   const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
   const place = terminalPlace(p, f.chat);
   // The console wrapper has its own template, whose default shows no place (its prompt line does); an agent chat or a
@@ -70,8 +70,11 @@ export function paneHeaderFacts(f: {
   const state = paneTileState(f.state, p.type === 'agent' || !!f.fronted ? 'agent' : 'shell', processInBackground(p));
   // A console says the machine its next command runs on, which need not be its own.
   const target = isConsole(p) ? consoleMachine(p) : undefined;
-  const host = target?.label ?? hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
-  const machine = machineLabel({ host, hostTitle: target && target.hostKey !== hostKey ? hostTitleOf(target.hostKey) : hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
+  const host = target?.label ?? tabHostLabel(p, sm?.hostLabel ?? p.source?.hostname ?? null);
+  // `local` stored as a remote tab's own machine is not where the tab is (console.svelte.ts `machinesOf`).
+  const named = target && !(target.home && target.hostKey === LOCAL_CONNECTION_KEY) ? target.hostKey : hostKey;
+  const hostTitle = !named ? host : named === hostKey ? hostTitleOf(named, sm?.hostLabel) : hostTitleOf(named);
+  const machine = machineLabel({ host, hostTitle, home: f.homeHost, remote: place.remoteHost });
   const known = place.source ? place : null;
   const configured = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
   const template = f.besidePanels && !shell ? programFirst(configured) : configured;

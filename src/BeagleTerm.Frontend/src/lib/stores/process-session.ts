@@ -179,11 +179,13 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // The session is up, so a failed connect reported for this tab is over — before the
     // duplicate check, because a retried reattach comes back under the same id.
     clearFailedConnect(processId);
-    if (proc.sessionId === sessionId) return;
     const previousSessionId = proc.sessionId;
+    if (previousSessionId === sessionId && proc.connectionStatus === undefined) return;
     // Sets sessionId (gates input readiness): mutate, then flush (flush-sync rule).
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionId }));
+    // The open's own progress (`workspace:progress`) set a status after the connect cleared it: it ends here.
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionId, connectionStatus: undefined }));
     flushSync();
+    if (previousSessionId === sessionId) return;
     // A local process carries no `source` at all (createPowerShellProcess), so "local" is the
     // absence of a remote source, not `source.kind === 'local'`.
     if (previousSessionId && (!proc.source || proc.source.kind === 'local')) {

@@ -22,6 +22,7 @@ import { endingOf } from './desktop-shared';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectionKind } from '../types/session-models';
 import { setupOf } from '../utils/host-setup';
+import { uriHost } from '../utils/source';
 import { isFirstInstall } from '../utils/first-install-text';
 import {
   isShell,
@@ -109,6 +110,10 @@ function hooksOf(h: MachineConnectHooks): MachineConnectHooks {
 export const LINK_DOWN = 'link-down';
 /** The request left and no answer came back: the owner may have acted on it. */
 export const NO_ANSWER = 'no-answer';
+/** The console's own machine has no connection key yet, so nothing may be stored for it. */
+export const STILL_CONNECTING = 'still-connecting';
+/** Only a first connect tells the machine's connection key, so no console can hold it yet. */
+export const KEY_UNKNOWN = 'key-unknown';
 
 function refusalOf(error: RpcError): ConsoleRefusal {
   const payload = error.payload as { error?: string; reason?: string; code?: string } | undefined;
@@ -127,6 +132,24 @@ export function cliOf(desktop: { processes: DesktopProcess[] } | undefined): Des
   if (!desktop) return undefined;
   return desktop.processes.find((p) => p.cliRole === 'cli')
     ?? desktop.processes.find((p) => p.type === 'powershell' && p.cliRole === undefined);
+}
+
+type HostedTab = Pick<DesktopProcess, 'sessionManagerId' | 'source'>;
+
+/**
+ * The connection key of a tab's machine, or undefined while only the backend can name it: a `psremote://` or
+ * `docker://` address has no key until its connect answers, and `processConnectionKey` then falls back to `local`.
+ */
+export function tabHostKey(tab: HostedTab): string | undefined {
+  const key = processConnectionKey(tab);
+  const remote = !!tab.source?.uri && tab.source.kind !== 'local';
+  return remote && key === LOCAL_CONNECTION_KEY ? undefined : key;
+}
+
+/** The name of a tab's machine: its key's, else (none yet) the address it connects to. */
+export function tabHostLabel(tab: HostedTab, label?: string | null): string {
+  const key = tabHostKey(tab);
+  return key ? hostLabelOf(key, label) : uriHost(tab.source!.uri!);
 }
 
 /** A row this window could not claim: one another window took to run, or one that ended without running. */
@@ -156,6 +179,22 @@ function createConsoleStore() {
 
   function homeKeyOf(cli: DesktopProcess): string {
     return processConnectionKey(cli);
+  }
+
+  /**
+   * The home machine to name to the daemon, which stores the first one it hears for good. Undefined while neither the
+   * tab's key nor settings are known: nothing that would make the settings is sent then.
+   */
+  function seedKeyOf(cli: DesktopProcess): string | undefined {
+    return tabHostKey(cli) ?? settings.get(cli.id)?.hosts.find((h) => !h.processId)?.hostKey;
+  }
+
+  const stillConnecting = (): ConsoleRefusal =>
+    ({ message: 'This console\'s own machine is not connected yet. Try again when it is.', reason: STILL_CONNECTING });
+
+  /** The home machine's name. `local` stored for a remote tab (an older window did) is not where the tab is. */
+  function homeLabelOf(cli: DesktopProcess, hostKey: string): string {
+    return hostKey === LOCAL_CONNECTION_KEY ? tabHostLabel(cli) : hostLabelOf(hostKey);
   }
 
   /**
@@ -316,7 +355,7 @@ function createConsoleStore() {
         return {
           hostKey: h.hostKey,
           number: h.number,
-          label: shell?.label ?? hostLabelOf(h.hostKey),
+          label: h.processId ? shell?.label ?? hostLabelOf(h.hostKey) : homeLabelOf(cli, h.hostKey),
           ...(h.processId ? { processId: h.processId } : {}),
           home: !h.processId
         };
@@ -448,10 +487,12 @@ function createConsoleStore() {
       return () => readyListeners.delete(fn);
     },
 
-    /** Makes the CLI's settings exist on its daemon. */
+    /** Makes the CLI's settings exist on its daemon, once its own machine is known. Asked again when the tab changes. */
     async ensure(cli: DesktopProcess): Promise<void> {
       if (settings.get(cli.id)?.shell || unsupported.has(cli.id)) return;
-      await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), shell: 'ps-bash' });
+      const homeHostKey = seedKeyOf(cli);
+      if (!homeHostKey) return;
+      await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey, shell: shellHere.get(cli.id) ?? 'ps-bash' });
     },
 
     /**
@@ -493,14 +534,16 @@ function createConsoleStore() {
      */
     async setTarget(cli: DesktopProcess, hostKey: string | null, shell: ConsoleShell | null,
       { ifTarget, ignoreIf }: { ifTarget?: string; ignoreIf?: () => boolean } = {}): Promise<ConsoleRefusal | null> {
+      const homeHostKey = seedKeyOf(cli);
       const keptHere = () => {
-        if (!unsupported.has(cli.id) || (hostKey && hostKey !== homeKeyOf(cli))) return false;
+        if ((homeHostKey && !unsupported.has(cli.id)) || (hostKey && hostKey !== homeKeyOf(cli))) return false;
         if (shell) shellHere.set(cli.id, shell);
         return true;
       };
       if (keptHere()) return null;
+      if (!homeHostKey) return stillConnecting();
       const r = await op('setConsoleTarget', cli.id, {
-        consoleId: cli.id, homeHostKey: homeKeyOf(cli),
+        consoleId: cli.id, homeHostKey,
         ...(hostKey ? { hostKey } : {}), ...(shell ? { shell } : {}), ...(ifTarget ? { ifTarget } : {})
       }, ignoreIf);
       return r.ok || keptHere() ? null : r.refusal;
@@ -512,12 +555,16 @@ function createConsoleStore() {
      */
     async addMachine(cli: DesktopProcess, other: OtherMachine, opts: MachineConnectHooks = {}):
       Promise<{ hostKey: string } | ConsoleRefusal> {
+      const homeHostKey = seedKeyOf(cli);
+      if (!homeHostKey) return stillConnecting();
       const hostKey = other.kind === 'local'
         ? LOCAL_CONNECTION_KEY
-        : heldKeyOf(cli.id, other) ?? other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
+        : heldKeyOf(cli.id, other) ?? other.hostKey ?? tabHostKey({ source: { kind: other.kind, uri: other.uri } });
+      // Asked for under `local`, the daemon would answer with this computer, and the commands would run here.
+      if (!hostKey) return { message: 'Open it on a desktop of its own first: its first connect tells how to name it here.', reason: KEY_UNKNOWN };
       const processId = crypto.randomUUID();
       const r = await op('addMachineShell', cli.id, {
-        consoleId: cli.id, homeHostKey: homeKeyOf(cli), hostKey,
+        consoleId: cli.id, homeHostKey, hostKey,
         process: {
           id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri }),
           ...(other.sessionKey ? { sessionKey: other.sessionKey } : {})
@@ -564,12 +611,14 @@ function createConsoleStore() {
     async adoptExtra(cli: DesktopProcess, row: ShellRow): Promise<void> {
       if (shells.has(row.id)) return;
       const hostKey = processConnectionKey({ source: { kind: (row.sourceKind ?? 'local') as ConnectionKind, uri: row.sourceUri ?? undefined } });
-      const r = await op('foldIntoCli', cli.id, { processId: row.id, homeHostKey: homeKeyOf(cli), hostKey });
-      if (!r.ok) {
-        const s = settings.get(cli.id) ?? { hosts: [{ hostKey: homeKeyOf(cli), number: 1 }], target: null, shell: null };
+      const homeHostKey = seedKeyOf(cli);
+      const folded = !!homeHostKey && (await op('foldIntoCli', cli.id, { processId: row.id, homeHostKey, hostKey })).ok;
+      if (!folded) {
+        const s = settings.get(cli.id) ?? (homeHostKey ? { hosts: [{ hostKey: homeHostKey, number: 1 }], target: null, shell: null } : undefined);
         const here = sparesHere.get(cli.id) ?? [];
         sparesHere.set(cli.id, [...here, { processId: row.id, hostKey }]);
-        apply(cli.id, { ...s, hosts: s.hosts.filter((h) => !here.some((x) => x.processId === h.processId)) });
+        // Without a home yet, the spare joins the settings when they come (`apply`).
+        if (s) apply(cli.id, { ...s, hosts: s.hosts.filter((h) => !here.some((x) => x.processId === h.processId)) });
       }
       this.restoreShells([row]);
     },
@@ -586,8 +635,8 @@ function createConsoleStore() {
 
     /** Whether the CLI has a shell on the machine of this address already. */
     holdsMachine(cli: DesktopProcess, other: OtherMachine): boolean {
-      const key = other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
-      return this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
+      const key = other.hostKey ?? tabHostKey({ source: { kind: other.kind, uri: other.uri } });
+      return !!key && this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
     },
 
     /** Restores the machine shells a desktop's rows named (they are never tabs). */
@@ -628,13 +677,15 @@ function createConsoleStore() {
 
     /**
      * Accepts a command with the CLI's owner: its place in the one cross-machine order. Null when the daemon has no
-     * console ops (the command then runs with a window-local order, as before); a refusal otherwise.
+     * console ops or the CLI's own machine is not known yet (the command then runs with a window-local order); a
+     * refusal otherwise.
      */
     async accept(cli: DesktopProcess, hostKey: string, command: string, place: 'inline' | 'pane-right' = 'inline'):
       Promise<{ seq: number; acceptId: string } | ConsoleRefusal | null> {
-      if (unsupported.has(cli.id)) return null;
+      const homeHostKey = seedKeyOf(cli);
+      if (unsupported.has(cli.id) || !homeHostKey) return null;
       const acceptId = crypto.randomUUID();
-      const r = await op('consoleAccept', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), acceptId, hostKey, command, place });
+      const r = await op('consoleAccept', cli.id, { consoleId: cli.id, homeHostKey, acceptId, hostKey, command, place });
       if (!r.ok && r.refusal.reason === NO_ANSWER) withdrawWhenBack(cli.id, acceptId);
       if (!r.ok) return r.refusal.reason === 'unsupported' ? null : r.refusal;
       const seq = Number(r.value?.entry?.seq);

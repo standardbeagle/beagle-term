@@ -4,6 +4,7 @@
  * machine added to the console, is not.
  */
 import type { DesktopProcess } from '$lib/types/desktop';
+import type { ConsoleMachine } from '$lib/utils/console-target';
 import { consoleStore, type ShellStatus } from './console.svelte';
 
 export function isConsole(process: DesktopProcess | undefined | null): boolean {
@@ -11,7 +12,7 @@ export function isConsole(process: DesktopProcess | undefined | null): boolean {
 }
 
 /** The machine a console points at: its connection key and the name the window shows for it. */
-export function consoleMachine(process: DesktopProcess): { hostKey: string; label: string } | undefined {
+export function consoleMachine(process: DesktopProcess): ConsoleMachine | undefined {
   return consoleStore.targetOf(process);
 }
 

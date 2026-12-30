@@ -89,6 +89,17 @@ describe('opening a process session is this window\'s request', () => {
     expect(proc('p1')!.sessionId).toBe('sess-1');
   });
 
+  it('binding the session ends the status the open\'s progress set', async () => {
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl', 'p1');
+    const [request] = sent('workspace:openTab');
+    emit('workspace:progress', { host: 'wsl://Ubuntu', stage: 'bridge:verify', message: 'Verifying connection...' });
+    expect(proc('p1')!.connectionStatus).toBe('Verifying connection...');
+    emit('session:created', { correlationId: request.correlationId, sessionId: 'sess-1', processId: 'p1' });
+    await flush();
+    expect(proc('p1')!.sessionId).toBe('sess-1');
+    expect(proc('p1')!.connectionStatus).toBeUndefined();
+  });
+
   it('ignores another window\'s session:created for the same process id', async () => {
     desktopStore.createPowerShellProcess('d1', 'sm-local', 'p1');
     const [mine] = sent('createSession');
