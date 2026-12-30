@@ -38,7 +38,7 @@ structured `error` (`code: "unknown_type"`, see [Global Error](#global-error)):
 | `pty:list` | `sm:list-processes` |
 | `pty:closeAll` | `closeAllSessions` |
 | `pty:analyzeCommand` | `pty:resolveCommand` |
-| `session:list` | `sm:list-active` (session managers) / `connection:listSessions` (remote sessions) |
+| `session:list` | `sm:list-active` (session managers) |
 | `desktop:layout-changed` (bulk replace) | granular `desktop:*` commands; `desktop:reattach` is answered by `desktop:reattached` |
 | `claude:create` / `claude:input` / `claude:close` | `process:spawn` with `usePty: false` (a pipes process), `process:input`, `process:kill` |
 | `watchRule:list` / `watchRule:toggle` | none — watch rules have no frontend surface |
