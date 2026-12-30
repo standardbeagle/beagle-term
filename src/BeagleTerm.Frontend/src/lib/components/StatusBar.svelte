@@ -8,7 +8,7 @@
    *  - middle: the user's own status items (StatusItems), tone as a dot;
    *  - right: the global summary (`! N need you · N working`), the build, and `⋯` (the caller's `rightSlot`).
    * What it used to show for the foreground — its host, its name and process count, `PTY: cmd [pid]`, `Running` — is
-   * gone; Switch process (Ctrl+Shift+P), the ports, the rail lenses and New session are in `⋯`.
+   * gone; the ports, the rail lenses and New session are in `⋯`.
    */
   import type { Snippet } from 'svelte';
   import { connectionStore } from '$lib/stores/connection.svelte';

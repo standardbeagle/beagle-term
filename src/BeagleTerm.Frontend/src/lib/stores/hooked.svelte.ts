@@ -5,7 +5,6 @@
  * status-bar commands of a host that is not connected. Read while the page is open, never kept.
  */
 import { tryRequest } from './rpc';
-import { send } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { statusCommands } from './status-commands.svelte';
 import { statusItemsStore } from './status-items.svelte';
@@ -22,6 +21,9 @@ export interface PlacedItem extends HookedItem {
   label: string | null;
   /** The host is not connected: shown as last seen, nothing can be done with it. */
   away: boolean;
+  /** A plugin's own version, and the widgets it brings. */
+  version?: string | null;
+  widgets?: { kind: string; title: string; description: string }[];
 }
 
 export interface HookedHost {
@@ -36,6 +38,9 @@ export interface HookedHost {
 }
 
 export const LOCAL_HOST = 'local';
+
+/** How long the window's backend may say nothing about a plugin request before the page says so. */
+const PLUGIN_SILENCE_MS = 20_000;
 
 function createHooked() {
   let hosts = $state.raw<HookedHost[]>([]);
@@ -111,6 +116,7 @@ function createHooked() {
     for (const p of pluginRegistry.plugins.values()) out.push(own({
       id: `plugin:${p.name}`, kind: 'plugin', name: p.name, about: p.description || null, addedBy: p.author || null,
       shows: Object.keys(p.widgets).length ? ['Widgets'] : [], on: p.enabled, state: p.enabled ? 'ready' : 'disabled',
+      version: p.version || null, widgets: Object.entries(p.widgets).map(([kind, w]) => ({ kind, title: w.title, description: w.description })),
       can: { ...NOTHING_TO_DO, switch: true },
     }));
     return sortHooked(out);
@@ -127,10 +133,15 @@ function createHooked() {
       return acpMcpServers.save(list);
     }
     if (item.kind === 'plugin') {
-      send(on ? 'plugins:enable' : 'plugins:disable', { name: item.name });
-      return null;
+      return askWindow(on ? 'plugins:enable' : 'plugins:disable', { name: item.name });
     }
     return ask(item.host!, 'addon:switch', { id: item.id, on });
+  }
+
+  /** A plugin request to the window's own backend. The registry follows the answer, and the page follows the registry. */
+  async function askWindow(type: string, args: Record<string, unknown>): Promise<string | null> {
+    const r = await tryRequest(type, args, { timeoutMs: PLUGIN_SILENCE_MS });
+    return r.ok ? null : r.error.message;
   }
 
   /** A request to a host's daemon, and the list read again whatever it answered: another window may have changed it. */
@@ -147,6 +158,8 @@ function createHooked() {
     get loaded() { return loaded; },
     refresh,
     setOn,
+    /** Looks in the plugin folder again. Null when done; else why not. */
+    rescanPlugins: () => askWindow('plugins:refresh', {}),
     restart: (item: PlacedItem) => ask(item.host!, 'addon:switch', { id: item.id, restart: true }),
     /** Adds, or replaces, an add-on. */
     addProgram: (host: string, request: Record<string, unknown>) => ask(host, 'addon:add', request),

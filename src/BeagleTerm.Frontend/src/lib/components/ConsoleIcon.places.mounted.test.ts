@@ -29,7 +29,6 @@ import DockCard from './DockCard.svelte';
 import DockHoverCard from './DockHoverCard.svelte';
 import TileHeader from './TileHeader.svelte';
 import GotoOverlay from './GotoOverlay.svelte';
-import ProcessPicker from './ProcessPicker.svelte';
 import CardHeader from '../../mobile/components/CardHeader.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
 import { paneHeaderFacts } from '$lib/stores/pane-header';
@@ -86,7 +85,6 @@ const places: Array<[string, (p: DesktopProcess) => void]> = [
   ['the hover card', (p) => show(DockHoverCard, { id: 'h', identity: processIdentity(p), activity: 'ready', rows: [], anchor: { top: 0, left: 0, right: 0, bottom: 0 } })],
   ['the panel header', (p) => { const f = paneHeaderFacts({ process: p, state: 'ready', homeHost: null }); show(TileHeader, { title: f.title, headerState: f.state, console: f.console }); }],
   ['the Go to list', (p) => { h.nodes = [nodeOf(p)]; show(GotoOverlay, { desktops: [desktopOf(p)], activeDesktopId: 'd1', onGoto: () => {}, onClose: () => {} }); }],
-  ['the window picker', (p) => show(ProcessPicker, { desktop: desktopOf(p), onSelect: () => {}, onKill: () => {}, onClose: () => {} })],
   ['the phone\'s card', (p) => show(CardHeader, { identity: phoneIdentity(p), hideHost: true })]
 ];
 
@@ -159,20 +157,14 @@ describe('a state keeps the icon', () => {
 
 describe('what a screen reader says', () => {
   it('names the console and its machine', async () => {
-    for (const name of ['the rail row', 'the dock\'s icon', 'the dock card', 'the window picker']) {
+    for (const name of ['the rail row', 'the dock\'s icon', 'the dock card']) {
       places.find(([n]) => n === name)![1](cli());
       await settle();
-      const said = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join('|') + (name === 'the window picker' ? host.textContent : '');
+      const said = [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join('|');
       expect([name, said.includes('Console'), said.includes(MACHINE)]).toEqual([name, true, true]);
       await unmount(mounted.pop()!);
     }
     expect(paneHeaderFacts({ process: cli(), homeHost: null }).label).toMatch(new RegExp(`Console.*${MACHINE}`));
     expect(cardAccessibleName(phoneIdentity(cli()), 'idle', null)).toMatch(new RegExp(`Console.*${MACHINE}`));
   });
-});
-
-it('the window picker lists the console first', async () => {
-  show(ProcessPicker, { desktop: desktopOf(make({ id: 'x', type: 'pty', name: 'htop', command: 'htop' }), cli()), onSelect: () => {}, onKill: () => {}, onClose: () => {} });
-  await settle();
-  expect(host.textContent!.indexOf('Console')).toBeLessThan(host.textContent!.indexOf('htop'));
 });

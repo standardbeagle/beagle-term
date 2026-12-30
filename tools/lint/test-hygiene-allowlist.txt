@@ -114,7 +114,6 @@ R9-playwright::tests/playwright/tests/acp-permission-level.spec.ts::file  # debt
 R9-playwright::tests/playwright/tests/acp-signin.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/agent-detail.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/answer-away-host.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
-R9-playwright::tests/playwright/tests/attach-session-adopt.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/bash-path-completion.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/bctl-operations.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/chat-open-agent.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)

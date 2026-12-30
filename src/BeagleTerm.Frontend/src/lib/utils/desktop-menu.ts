@@ -31,12 +31,6 @@ export interface DesktopMenuFacts {
   desktops: readonly DesktopMenuDesktop[];
   /** The desktop the menu was opened on. */
   desktopId: string;
-  /**
-   * Some session manager is connected (`sessionManagerStore.getConnectedSessionManagerIds()`).
-   * Despite the sidebar's name for it (`hasConnectedRemotes`) this counts a connected LOCAL
-   * manager too; that is today's behaviour, kept as it is.
-   */
-  hasConnectedRemotes: boolean;
   /** The remote hosts this desktop's processes run on, first-seen order. */
   hosts: readonly DesktopMenuHost[];
   /**
@@ -60,7 +54,6 @@ export interface DesktopMenuActs {
   create(name: string): void;
   close(desktopId: string): void;
   reorder(fromIndex: number, toIndex: number): void;
-  attachSession(desktopId: string): void;
   /**
    * Shuts the desktop down — ends its work and forgets it — asking first
    * (`confirmShutdownDesktop`). Offered beside Close so ending a tab is one act, not a close
@@ -83,8 +76,7 @@ export interface DesktopMenuActs {
  * no menu at all).
  *
  * Six items are always present: Rename, Duplicate, Close, Close All Others, Move to Top, Move to
- * Bottom. "Attach Session" follows while any session manager is connected, then one
- * "Disconnect <host>…" per remote host the desktop runs on (spec v11 §4.2), disabled while that
+ * Bottom. Then one "Disconnect <host>…" per remote host the desktop runs on (spec v11 §4.2), disabled while that
  * host is already down. Disconnect is the host's act, not the desktop's: it leaves every desktop
  * on the host, and the host's sessions keep running there.
  */
@@ -152,10 +144,6 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
     disabled: idx === desktops.length - 1,
     action: () => acts.reorder(idx, desktops.length - 1)
   });
-
-  if (facts.hasConnectedRemotes) {
-    items.push({ label: 'Attach Session', action: () => acts.attachSession(desktopId) });
-  }
 
   // Home machine (Decision 3): offered only when there is a choice — a terminal on a machine that is not the home.
   const choices = facts.homeChoices ?? [];

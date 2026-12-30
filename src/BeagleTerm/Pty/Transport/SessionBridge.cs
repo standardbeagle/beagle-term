@@ -222,7 +222,7 @@ internal sealed class SessionBridge : ISessionBridge
     /// <summary>
     /// Per-request deadline, ALWAYS applied — linked alongside the caller's token regardless of
     /// whether that token can be cancelled. Without it, a caller passing a
-    /// long-lived-but-never-fired token (e.g. ListRemoteSessionsAsync) against a half-dead
+    /// long-lived-but-never-fired token against a half-dead
     /// daemon (socket open but never responding) would await its response forever.
     /// Overridable so tests can drive the deadline without sleeping the full duration.
     ///
@@ -242,7 +242,7 @@ internal sealed class SessionBridge : ISessionBridge
         CancellationToken ct = default)
     {
         // ALWAYS apply the default deadline, linked alongside the caller's token — even a
-        // cancellable-but-never-fired token (e.g. ListRemoteSessionsAsync) must not await a
+        // cancellable-but-never-fired token must not await a
         // silent-but-open bridge forever. The caller still cancels early via its own token.
         using var timeoutCts = new CancellationTokenSource(RequestTimeout, _time);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);

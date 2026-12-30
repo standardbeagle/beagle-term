@@ -70,8 +70,6 @@ export interface OtherMachine {
   hostKey?: string;
   /** A saved connection: the machine shell connects through the profile. */
   profileId?: string;
-  /** A session that runs there already (Attach): the machine's shell is that one, not a new one. */
-  sessionKey?: string;
 }
 
 /** A machine shell's row as its daemon lists it. */
@@ -566,8 +564,7 @@ function createConsoleStore() {
       const r = await op('addMachineShell', cli.id, {
         consoleId: cli.id, homeHostKey, hostKey,
         process: {
-          id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri }),
-          ...(other.sessionKey ? { sessionKey: other.sessionKey } : {})
+          id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri })
         }
       });
       if (!r.ok) return r.refusal;
@@ -575,7 +572,6 @@ function createConsoleStore() {
       if (host?.processId && !shells.has(host.processId)) {
         void connect({
           processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
-          ...(other.sessionKey ? { sessionKey: other.sessionKey } : {}),
           ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
         }, true);
       } else if (host?.processId) {

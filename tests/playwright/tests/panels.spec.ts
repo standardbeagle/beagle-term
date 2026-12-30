@@ -2,7 +2,7 @@
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
-  sidebarToggleBtn, sidebar, envBtn, envPanel, modBtn, modulesPanel, plgBtn, pluginsPanel,
+  sidebarToggleBtn, sidebar, envBtn, envPanel, modBtn, modulesPanel,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -50,17 +50,4 @@ test('MOD button toggles modules panel', async ({ localPage: page }) => {
   // Click again — panel closes
   await modBtn(page).click();
   await expect(modulesPanel(page)).not.toBeVisible();
-});
-
-test('PLG button toggles plugins panel', async ({ localPage: page }) => {
-  // Initially hidden
-  await expect(pluginsPanel(page)).not.toBeVisible();
-
-  // Click once — panel opens
-  await plgBtn(page).click();
-  await expect(pluginsPanel(page)).toBeVisible();
-
-  // Click again — panel closes
-  await plgBtn(page).click();
-  await expect(pluginsPanel(page)).not.toBeVisible();
 });
