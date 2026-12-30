@@ -19,7 +19,7 @@
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
-import { remoteConnectionKey, processConnectionKey } from '$lib/stores/connection.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
@@ -27,8 +27,6 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
-import { connectionKindFromUri } from '$lib/utils/connection';
-import { cliOf, consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopContext } from './desktop-shared';
 
 /**
@@ -54,14 +52,6 @@ export interface SessionCreatedPayload {
   type?: string;
   cwd?: string;
   processId?: string;
-  /**
-   * An attach reply only (`connection:attach` for a PowerShell session): the key the daemon has
-   * the adopted session manager published under — its canonical identity, the one a connect must
-   * present to reach that manager rather than build a new one.
-   */
-  sessionKey?: string;
-  /** An attach reply only: the adopted manager's id (for a remote session, also its sessionId). */
-  sessionManagerId?: string;
 }
 
 export interface ProcessSessionDeps {
@@ -284,80 +274,6 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     });
   }
 
-  /**
-   * The source of a session attached from another connection (`connection:attach` →
-   * `session:created { desktopId, host }`).
-   *
-   * `host` there is the backend's CONNECTION KEY (`user@host:22`, a distro name), not a URI, so it
-   * cannot be persisted as one or parsed for a scheme: stored as `source.uri` it named no host a
-   * restore could reconnect to. The source is the session manager the backend reports under that
-   * key — its own kind and URI. A key no connected manager answers to (nothing to reconnect with)
-   * leaves the process without a source; a URI from an older backend is still read as one.
-   */
-  function attachedSource(host: string, cwd?: string): Pick<DesktopProcess, 'source'> {
-    for (const [id, sm] of sessionManagerStore.sessionManagers) {
-      if (sm.connectionKind === 'local' || !sm.connectionUri) continue;
-      if (remoteConnectionKey(id) !== host) continue;
-      return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
-    }
-    if (!host.includes('://')) return {};
-    return { source: { kind: connectionKindFromUri(host), uri: host, cwd } };
-  }
-
-  /**
-   * A PowerShell session attached from another connection becomes the console of the desktop the
-   * attach named, or, where that desktop has its console, the console's shell on the session's machine.
-   * A console that has a shell there already refuses it: neither shell may be ended to make room. Called by the window that asked (AttachSessionDialog, with its own request's
-   * reply), never from the broadcast — every window would otherwise open the same tab.
-   *
-   * The tab is a NEW process on this desktop bound to the EXISTING session manager: it carries
-   * the key the daemon published that manager under (`sessionKey`, from `sm.attach`), and every
-   * connect for it — the one below, a reconnect, the next reload's restore — presents that key, so
-   * the daemon reattaches the shell the user picked. It used to connect under the new process id,
-   * and the daemon, which indexes managers by key, built a fresh runspace: a usable prompt with
-   * none of the variables, functions or cwd the user attached for. A reply without the key (a
-   * backend that predates `sm.attach`) opens nothing, for the same reason.
-   */
-  async function adoptAttachedSession(payload: SessionCreatedPayload): Promise<{ processId: string } | { refused: string }> {
-    const unnamed = { refused: 'The host did not identify the session to attach.' };
-    if (!payload.desktopId || !payload.host || !payload.sessionId || !payload.sessionKey) return unnamed;
-    const targetDesktopId = payload.desktopId;
-    const desktop = ctx.getDesktops().find((d) => d.id === targetDesktopId);
-    if (!desktop) return unnamed;
-    const source = attachedSource(payload.host, payload.cwd);
-    // No connected manager answers to the host's key: nothing to connect the tab with.
-    if (!source.source) return unnamed;
-    const cli = cliOf(desktop);
-    if (cli) {
-      const { kind, uri } = source.source;
-      const machine: OtherMachine = {
-        kind: kind as OtherMachine['kind'], uri: uri ?? '', label: payload.name || 'Attached session', detail: '', sessionKey: payload.sessionKey
-      };
-      if (consoleStore.holdsMachine(cli, machine)) {
-        return { refused: 'This desktop\'s console already has a shell on that machine. Attach the session on a new desktop.' };
-      }
-      const added = await consoleStore.addMachine(cli, machine);
-      return 'message' in added ? { refused: added.message } : { processId: cli.id };
-    }
-    const processId = crypto.randomUUID();
-    const process: DesktopProcess = {
-      id: processId, type: 'powershell',
-      name: payload.name || 'Attached Session',
-      command: payload.name || 'Attached Session',
-      state: 'running',
-      sessionKey: payload.sessionKey,
-      ...source,
-      startedAt: new Date().toISOString()
-    };
-    // Persisted with its sessionKey (backendProcessPayload), which is what the restore reconnects by.
-    ctx.addProcess(targetDesktopId, process);
-    flushSync();
-    // Connected exactly as a restored tab is (desktop-restore.ts connectProcess): the session
-    // manager under the adopted key, then the session open, the transcript and the environment.
-    void deps.rebindProcess(processId);
-    return { processId };
-  }
-
   /** The pending tabs a host's uncorrelated failure could belong to. */
   function pendingCandidates(matches: (sm: ReturnType<typeof sessionManagerStore.getSessionManager>) => boolean) {
     const candidates: { desktopId: string; processId: string }[] = [];
@@ -403,8 +319,8 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       }),
 
       // No `session:created` subscription. Every backend sender answers with the request's ids
-      // (ReplyAs), and every open this page sends is a correlated request (`openSession`,
-      // AttachSessionDialog) that takes its own answer. An uncorrelated one is therefore some
+      // (ReplyAs), and every open this page sends is a correlated request (`openSession`)
+      // that takes its own answer. An uncorrelated one is therefore some
       // other client's — another window restoring the same layout shares this page's process
       // ids — and binding it, by process id or by "the one pending tab on that host", gave this
       // window that client's session: every command typed in the tab then ran in a runspace the
@@ -435,7 +351,6 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
 
   return {
     openSession,
-    adoptAttachedSession,
     failPendingConnect,
     subscribe,
     /** A process this page created (addProcess) — the only kind a failed connect may remove. */

@@ -14,8 +14,7 @@ namespace BeagleTerm.App.Handlers;
 /// <c>pty:create</c>, <c>pty:resize</c>, <c>pty:list</c>, <c>pty:closeAll</c> and
 /// <c>session:list</c> are gone: no frontend sent them. Terminals are spawned and resized through
 /// the daemon's <c>process:*</c> id-space (<see cref="ProcessHandler"/>); remote PTY sessions in
-/// this id-space still arrive via <c>workspace:openTab</c> and <c>connection:attach</c>, which
-/// emit <c>pty:created</c> themselves.
+/// this id-space still arrive via <c>workspace:openTab</c>.
 /// </para>
 /// </summary>
 internal sealed class PtyMessageHandler : IMessageHandler

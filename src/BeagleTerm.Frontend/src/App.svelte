@@ -98,7 +98,6 @@
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
-  import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
   import QuestionsPill from '$lib/components/QuestionsPill.svelte';
@@ -357,8 +356,6 @@
   }
   let showDesktopOverview = $state(false);
   let showConnectionPopup = $state(false);
-
-  let showAttachSessionDialog = $state(false);
 
   // --- Terminal ref for focus management ---
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
@@ -1205,7 +1202,6 @@
     <IsolatedRegion name="rail">
     <DesktopSidebar
       bind:this={sidebarRef}
-      onAttachSession={() => { showAttachSessionDialog = true; }}
       onNewProcess={pickConnection}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
@@ -1602,11 +1598,6 @@
   <!-- What only the user may allow a program, wherever the program runs. -->
   <ConsentDialog />
   <WebDeviceApprovalDialog />
-  {#if showAttachSessionDialog}
-    <AttachSessionDialog
-      onClose={() => { showAttachSessionDialog = false; }}
-    />
-  {/if}
   <!-- A terminal's unread messages, from any view's mark. -->
   <MessagesPopover />
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->

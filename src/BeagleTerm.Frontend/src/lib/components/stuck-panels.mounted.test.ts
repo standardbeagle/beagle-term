@@ -42,7 +42,6 @@ vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { enablePlugin: v
 
 import { mount, unmount, tick } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
-import AttachSessionDialog from './AttachSessionDialog.svelte';
 import PluginsPanel from './PluginsPanel.svelte';
 import WorkOutputPanel from './WorkOutputPanel.svelte';
 import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
@@ -84,28 +83,6 @@ afterEach(async () => {
 // Every one of these waited on a reply with no deadline: a backend that did not answer left the
 // panel on its "Loading..." for as long as it stayed open.
 describe('a panel waiting on a reply that never comes ends in an error with a retry', () => {
-  it('attach dialog: listing a host\'s sessions', async () => {
-    const el = render(AttachSessionDialog, { onClose: vi.fn() });
-    await settle();
-    (el.querySelector('.item-btn') as HTMLButtonElement).click();
-    await settle();
-    expect(el.textContent).toContain('Fetching sessions');
-    expect(sentOf('connection:listSessions')[0]).toMatchObject({ connectionKey: 'u@box:22' });
-    expect(typeof sentOf('connection:listSessions')[0].correlationId).toBe('string');
-
-    vi.advanceTimersByTime(30_000);
-    await settle();
-    expect(el.textContent).not.toContain('Fetching sessions');
-    expect(el.textContent).toContain('did not answer');
-
-    (el.querySelector('[data-testid="attach-list-retry"]') as HTMLButtonElement).click();
-    await settle();
-    expect(sentOf('connection:listSessions')).toHaveLength(2);
-    deliver('connection:sessions', { connectionKey: 'u@box:22', sessions: [] });
-    await settle();
-    expect(el.textContent).toContain('No sessions available');
-  });
-
   it('plugins panel: the plugin list', async () => {
     const el = render(PluginsPanel, { onClose: vi.fn() });
     await settle();

@@ -731,9 +731,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // Where the tile was started (persisted as the row's cwd), for a restart to spawn in.
               ...(isPty && typeof p.cwd === 'string' && p.cwd ? { startCwd: p.cwd as string } : {}),
               // The session-manager key the process connects under, when it is not the process's
-              // own id: a PTY tile's spawn key, or the adopted manager of an attached PowerShell
-              // tab (`adoptAttachedSession`) — without it a reload reconnects that tab under its
-              // own id and the daemon builds a fresh runspace in place of the adopted one.
+              // own id: a PTY tile's spawn key, or the manager a PowerShell tab was attached to by an
+              // earlier version — without it a reload reconnects that tab under its own id and the
+              // daemon builds a fresh runspace in place of the one it had.
               ...(p.sessionKey ? { sessionKey: p.sessionKey as string } : {}),
               ...(isPty && p.daemonProcessId
                 ? {

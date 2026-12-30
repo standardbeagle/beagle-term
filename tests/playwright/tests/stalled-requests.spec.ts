@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, workItems, statusMenu } from '../fixtures';
+import { resetAppState, textarea, runCommand, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, workItems, statusMenu } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -399,7 +399,7 @@ async function clearBlocks(page: Page): Promise<void> {
 // with its own browser context, closeAllSessions and cold connect; the scenarios are independent
 // (each leaves the page as it found it), so they share the connection and run as steps. The one
 // that closes the page's socket runs LAST.
-test('on an SSH host: the attach dialog, a named pipe, real downloads and silent-host downloads all end cleanly', async ({ browser }) => {
+test('on an SSH host: a named pipe, real downloads and silent-host downloads all end cleanly', async ({ browser }) => {
   test.setTimeout(420_000);
   test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
   // From an empty layout: the E2E instance keeps its desktops, and an earlier test's panel would
@@ -413,35 +413,6 @@ test('on an SSH host: the attach dialog, a named pipe, real downloads and silent
   await installGitSocketCapture(page);
   try {
     await gotoAppWithConnection(page, SSH_URI);
-
-    await test.step('the attach dialog ends an unanswered session list in an error, and Retry recovers it', async () => {
-      await tabs(page).first().click({ button: 'right' });
-      await page.locator('.context-menu .context-menu-item', { hasText: 'Attach Session' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Attach remote session' });
-      await expect(dialog).toBeVisible({ timeout: 5_000 });
-
-      await dropOutbound(page, ['connection:listSessions']);
-      await scaleSilence(page);
-      try {
-        await dialog.locator('.item-btn').first().click();
-        await expect.soft(dialog, 'fetching state shown').toContainText('Fetching sessions', { timeout: 5_000 });
-        await expect.soft(dialog.getByTestId('attach-list-retry'), 'the dialog stayed on "Fetching sessions..."')
-          .toBeVisible({ timeout: 45_000 });
-      } finally {
-        await clearSilenceScale(page);
-        await dropOutbound(page, []);
-      }
-
-      await dialog.getByTestId('attach-list-retry').click();
-      await expect.soft(dialog, 'Retry recovered the list').not.toContainText('Fetching sessions', { timeout: 30_000 });
-      await expect.soft(dialog.getByTestId('attach-list-retry'),
-        `Retry did not recover the list; dialog says: ${(await dialog.innerText().catch(() => '?')).replace(/\s+/g, ' ').slice(0, 200)}`)
-        .toHaveCount(0);
-      // Escape is handled by the dialog's own keydown, so it needs focus inside; Cancel is the
-      // user's other way out.
-      await dialog.getByRole('button', { name: 'Cancel' }).click();
-      await expect(dialog).toHaveCount(0, { timeout: 5_000 });
-    });
 
     await test.step('viewing a named pipe is refused, and file viewing still works after', async () => {
       const viewer = page.locator('.desktop-content:not(.hidden) .overlay-layer.viewer-layer');

@@ -2103,8 +2103,8 @@ function createDesktopStore() {
   });
 
   /**
-   * Adds a tile for a PTY the backend created that no pending tile was waiting for — an
-   * uncorrelated `pty:created`, or the attach dialog handing over its own correlated reply.
+   * Adds a tile for a PTY the backend created that no pending tile was waiting for: an
+   * uncorrelated `pty:created`.
    */
   function adoptCreatedPty(payload: PtyCreatedPayload): string | null {
     const targetDesktopId = payload.desktopId || activeDesktopId;
@@ -2376,8 +2376,8 @@ function createDesktopStore() {
           }
         }
 
-        // A reply to a correlated request that no pending tile here claimed is another window's
-        // (or this window's attach dialog's, which adopts its own reply). The reply is a
+        // A reply to a correlated request that no pending tile here claimed is another window's.
+        // The reply is a
         // broadcast; adopting it from the bus added the same terminal as a tile in EVERY window.
         if (payload.correlationId) return;
 
@@ -3030,9 +3030,6 @@ function createDesktopStore() {
     },
     mergeTerminal: ptyDock.mergeTile,
     canMergeTerminal: ptyDock.canMerge,
-    /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
-    adoptAttachedSession: sessions.adoptAttachedSession,
-    adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
     locateDaemonProcessPane,
     detachedDesktopShowing,
