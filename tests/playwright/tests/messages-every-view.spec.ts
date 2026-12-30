@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows, desktopSidebar, addDesktop, tabs, selectSessionsLens, sidebar as dock, unfoldActiveDesktop } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { putAllAway } from '../fixtures/questions';
 import { dockOpen } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
@@ -298,6 +299,8 @@ test.describe('messages in every view', () => {
       throw error;
     } finally {
       await context.close();
+      // The window remembers its open panel, a withdrawn question in it too: the next spec's terminals would be narrow.
+      await putAllAway(page).catch((e) => console.log(`[messages-every-view] the panel stays: ${e}`));
       await closeAllSessions().catch(() => {});
     }
   });

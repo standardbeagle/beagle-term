@@ -59,15 +59,17 @@ test('a terminal started in a repository on this computer shows its project, and
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   try {
     await runCommand(page, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
-    await runCommand(page, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
+    // The console alone: its own row says its machine (processLine), the desktop's row the project it is in (its
+    // runspace location, from sm:complete's place).
     await openSessions(page);
+    const desktop = desktopSidebar(page).locator('[role="treeitem"][aria-level="1"]').filter({ hasText: project });
+    await expect(desktop, 'the desktop does not show the project its console is in').toHaveCount(1, { timeout: 60_000 });
+    await runCommand(page, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
     await expandAll(page);
     const row = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project });
     await expect(row.first(), 'the Desktops rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
-    // Both rows: the tab's own PowerShell (its runspace location, from sm:complete's place) and the silent `/x pwsh`
-    // it started (announced by the daemon for its place, though it never prints).
-    await expect.poll(() => row.count(), { message: 'the tab and its terminal should both show the project', timeout: 60_000 })
-      .toBeGreaterThanOrEqual(2);
+    // The silent `/x pwsh`, announced by the daemon for its place though it never prints.
+    await expect(row).toHaveCount(1);
     await expect(row.first().locator('.connection-badge')).toHaveCount(0);
     const system = await page.evaluate(async () => {
       const m = (await import('/src/lib/stores/host-identity.svelte.ts' as string)) as { computerNameOf(k: string): string | undefined };

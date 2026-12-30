@@ -47,11 +47,16 @@ test('parameter hints appear while typing and add the parameter on click', async
   // An empty folder has no files to list, and `Unblock-File` is a command no other test types: the history's
   // arguments for a command are offered in every folder.
   await run(page, 'Set-Location (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("hints-" + [guid]::NewGuid())))');
-  await textarea(page).fill('Unblock-File ');
-  const hints = page.getByTestId('parameter-hints');
-  await expect(hints).toBeVisible({ timeout: 10_000 });
-  await hints.getByRole('button', { name: /-Path/ }).first().click();
-  await expect(textarea(page)).toHaveValue(/Unblock-File -Path $/);
+  try {
+    await textarea(page).fill('Unblock-File ');
+    const hints = page.getByTestId('parameter-hints');
+    await expect(hints).toBeVisible({ timeout: 10_000 });
+    await hints.getByRole('button', { name: /-Path/ }).first().click();
+    await expect(textarea(page)).toHaveValue(/Unblock-File -Path $/);
+  } finally {
+    // The page is the next spec's too: in a folder with so long a name, a program's prompt takes two lines.
+    await run(page, 'Set-Location ~');
+  }
 });
 
 test('turning help and assists off hides the result actions', async ({ localPage: page }) => {
