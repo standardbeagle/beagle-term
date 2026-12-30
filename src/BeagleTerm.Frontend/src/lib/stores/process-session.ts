@@ -134,7 +134,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       detail: error,
       ownerProcessId: processId,
       // No `retire`: nothing here proves the session is gone, so dismissing hides the marker
-      // and leaves the record (same rule as pty-unverified.ts).
+      // and leaves the record.
       retry,
       recoverQuietly: true,
       onSurface: showFailure

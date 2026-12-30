@@ -13,10 +13,9 @@
    * act left is to acknowledge it, which retires the layout record so the tombstone does not come
    * back on the next reload.
    *
-   * `unverified` (`pty:unverified`) is the third: the session was NOT proven gone — a re-attach
+   * `unverified` is the third: the session was NOT proven gone — a re-attach
    * was refused or reconnect ran out — so the only honest acts are to retry the attach and to
-   * dismiss the notice. Its retry is not `process:attach`: it belongs to the pty id-space and the
-   * reporter supplies its own, on the entry.
+   * dismiss the notice. The reporter supplies its own retry, on the entry.
    */
   import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
   import { describeGone, reopenedNote } from '$lib/utils/gone-work';
@@ -57,8 +56,8 @@
   }
 
   function retry() {
-    // The reporter's own attach when it has one (the pty id-space answers `pty:foreground`, not
-    // `process:attach`); otherwise the process-space path every earlier reporter used.
+    // The reporter's own way back when it has one (a failed connect connects again); otherwise
+    // the terminal's attach.
     if (entry?.retry) {
       entry.retry(true);
       return;

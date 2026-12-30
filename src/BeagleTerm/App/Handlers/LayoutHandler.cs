@@ -622,7 +622,7 @@ internal sealed class LayoutHandler : IMessageHandler
             {
                 // The owner's daemon ends its own host's work (DesktopWorkStop). This window ends
                 // only what that daemon cannot reach — records on other hosts, a live binding to
-                // a legacy URI-keyed manager, its own raw PTYs — and tells the daemon exactly
+                // a legacy URI-keyed manager — and tells the daemon exactly
                 // that (`stopped`), plus which records it routed to the daemon's own host
                 // (`onOwnerHost`). The daemon is the one that decides to forget: it refuses while
                 // anything it can see, or cannot place, is still running. A failure here throws

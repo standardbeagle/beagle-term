@@ -2,7 +2,6 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
-using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.PowerShell;
 using BeagleTerm.Tests.Helpers;
@@ -15,24 +14,18 @@ namespace BeagleTerm.Tests.App;
 /// each one answers. They used to return silently on success, so a cancel could not be told from
 /// a cancel that never arrived.
 /// </summary>
-public sealed class ConnectionControlReplyTests : IDisposable
+public sealed class ConnectionControlReplyTests
 {
     private readonly List<string> _messages = new();
     private readonly FakeBridgeManager _bridgeManager = new();
-    private readonly PtySessionManager _ptySessionManager = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
     public ConnectionControlReplyTests()
     {
         var sender = new MessageSender(new Transport(_messages),
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        new ConnectionHandler(sender, _ptySessionManager, transportResolver: new Resolver(_bridgeManager))
+        new ConnectionHandler(sender, transportResolver: new Resolver(_bridgeManager))
             .Register((type, h) => _routes[type] = h);
-    }
-
-    public void Dispose()
-    {
-        _ptySessionManager.Dispose();
     }
 
     [Theory]
@@ -60,7 +53,7 @@ public sealed class ConnectionControlReplyTests : IDisposable
         await manager.GetOrCreateAsync(new FakeHostConfig("box"));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         new ConnectionHandler(new MessageSender(new Transport(_messages), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-                _ptySessionManager, transportResolver: new OneManager(manager))
+                transportResolver: new OneManager(manager))
             .Register((type, h) => routes[type] = h);
         async Task<JsonElement> AskAsync(string type, string payload)
         {

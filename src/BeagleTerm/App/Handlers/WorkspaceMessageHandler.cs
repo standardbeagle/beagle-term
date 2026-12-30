@@ -670,13 +670,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             failure = ex.Message;
         }
 
-        // Each registration is asked about under the id the DAEMON lists it by. Those are not the
-        // registration ids for an attached PTY: it is registered under the GUI's local PTY id,
-        // which no session.list can name, so asking about that id reported a PTY the daemon was
-        // listing running as unverified — or, against the same daemon, as LOST. The verdict is
-        // reported back under the registration id, the one the frontend knows the session by.
-        string ListedId(BridgeSessionContext s) => string.IsNullOrEmpty(s.DaemonListedId) ? s.Id : s.DaemonListedId;
-        var ids = knownSessions.Select(ListedId).Distinct(StringComparer.Ordinal).ToList();
+        var ids = knownSessions.Select(s => s.Id).Distinct(StringComparer.Ordinal).ToList();
         var reconcile = SessionReconciler.FromSessionList(response, ids, recordedDaemon, failure);
         _registry.Daemons.Note(connectionKey, reconcile.DaemonInstanceId);
 
@@ -692,21 +686,17 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         var exited = new List<object>();
         var restarted = new List<string>();
         var unverified = new List<string>();
-        var exitedPtySessions = new List<(string SessionId, int? ExitCode)>();
 
         foreach (var session in knownSessions)
         {
-            var listedId = ListedId(session);
-            reconcile.Listed.TryGetValue(listedId, out var remoteInfo);
-            switch (reconcile.Verdicts[listedId])
+            reconcile.Listed.TryGetValue(session.Id, out var remoteInfo);
+            switch (reconcile.Verdicts[session.Id])
             {
                 case ReconcileVerdict.Alive:
                     alive.Add(new { sessionId = session.Id, host = session.Host, type = remoteInfo?.Type ?? "pty" });
                     break;
                 case ReconcileVerdict.Exited e when remoteInfo is not null:
                     exited.Add(new { sessionId = session.Id, exitCode = e.ExitCode, type = remoteInfo.Type });
-                    if (remoteInfo.Type == "pty")
-                        exitedPtySessions.Add((session.Id, e.ExitCode));
                     break;
                 case ReconcileVerdict.Exited:
                     // Not listed by the very daemon that owned it: gone, code unknown.
@@ -726,9 +716,6 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         DiagnosticLog.Log($"[WorkspaceMessageHandler] Session reconciliation for {connectionKey}: " +
             $"{alive.Count} alive, {exited.Count} exited, {lost.Count} lost, {restarted.Count} lost to a daemon restart, " +
             $"{unverified.Count} unverified");
-
-        foreach (var (sessionId, exitCode) in exitedPtySessions)
-            _sender.Send("pty:exited", new { sessionId, exitCode });
 
         _sender.Send("session:reconciled", new
         {

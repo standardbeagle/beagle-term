@@ -197,24 +197,21 @@ internal sealed class MessageDispatcher : IDisposable
         RequestIds ids)
     {
         // Deadline-on-silence for the GUI->frontend hop. Null for fire-and-forget messages, so
-        // the per-keystroke pty:input path allocates nothing. See GuiRequestProgress.
+        // the per-keystroke process:input path allocates nothing. See GuiRequestProgress.
         await using var progress = GuiRequestProgress.Begin(Send, ids.CorrelationId, type);
         // Registered before the first await, so an rpc:cancel read right after this message finds
         // it; ambient from here for the handler (GuiRequestCancellation.Token).
         using var cancellation = _cancellations.Begin(ids.CorrelationId);
 
         // Backend-side service time for this message, keyed by type. This is the single
-        // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
+        // inbound chokepoint, so one site covers every journey (process:input keystrokes,
         // execute, workspace:openTab) on every transport.
         using var _perf = PerfTrace.Span("msg.in", PerfKey(type));
         try
         {
-            // Log execution-related messages for diagnostics. Exclude pty:input: it fires
-            // per keystroke and would flood the log (and, pre-buffering, cost a sync file
-            // round-trip on every key). The session's execution queue and PtyMessageHandler
-            // already trace input where it matters.
-            if (type != "pty:input" &&
-                (type.StartsWith("pty:") || type.StartsWith("workspace:") || type == "createSession"))
+            // Log execution-related messages for diagnostics. Never process:input: it
+            // fires per keystroke and would flood the log.
+            if (type.StartsWith("pty:") || type.StartsWith("workspace:") || type == "createSession")
                 DiagnosticLog.Log($">> {type}: {PayloadLog.Shape(payload)}");
 
             if (_handlers.TryGetValue(type, out var handler))

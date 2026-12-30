@@ -4,7 +4,7 @@ import { refusalOf, refusalReply, safeToDeliverLate } from './late-delivery';
 describe('what may reach the backend late', () => {
   // The acts that must never be replayed: adding one of them to the safe list is the bug this guards.
   it.each([
-    'process:input', 'process:kill', 'process:spawn', 'pty:input', 'pty:close', 'screen:input',
+    'process:input', 'process:kill', 'process:spawn', 'screen:input',
     'sm:exec', 'sm:cancel', 'sm:disconnect', 'sm:prompt-answer', 'desktop:shutdown',
     'acp:input', 'acp:create', 'acp:abort', 'acp:permissionResponse', 'chat:answer',
     'auth:response', 'secret:consent', 'file:write', 'db:query', 'update:apply',

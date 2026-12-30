@@ -385,7 +385,7 @@ describe('shutting a desktop down ends its work', () => {
     expect(attentionStore.urgencyFor('d-two')).toBeNull();
   });
 
-  it('forwards a raw PTY binding kept by a same-page detach', async () => {
+  it('forwards a session binding kept by a same-page detach', async () => {
     restore([attachedDesktop()]);
     const process = desktopStore.desktops[0].processes[0];
     process.type = 'pty';

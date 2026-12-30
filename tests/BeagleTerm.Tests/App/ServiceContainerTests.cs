@@ -13,7 +13,6 @@ public class ServiceContainerTests
         using var sessionManager = new SessionManager();
         using var container = new ServiceContainer(sessionManager, TempStore.Create(), paths: PrivatePaths.Scratch());
 
-        Assert.NotNull(container.PtySessionManager);
         Assert.NotNull(container.NotificationService);
         Assert.NotNull(container.PluginService);
         Assert.NotNull(container.ControlSocket);

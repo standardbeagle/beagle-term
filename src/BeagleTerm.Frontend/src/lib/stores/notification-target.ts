@@ -9,8 +9,8 @@
  * Two inputs, in this order:
  *   - `origin` — set by a frontend raiser that knows what it is reporting on (an interruption's
  *     owner process, the desktop a shutdown failed for, a daemon process asking for input).
- *   - `sourceId` — a backend notification's source: a PTY session id or a background process id
- *     (watch rules see both id-spaces). `'frontend'` names nothing.
+ *   - `sourceId` — a backend notification's source: a PTY session id or a background process id.
+ *     `'frontend'` names nothing.
  *
  * Resolved when SHOWN, never when raised: the desktop may have been switched away from, detached
  * or shut down since, and a target captured at raise time would send the user to a tab that is no

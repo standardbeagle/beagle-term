@@ -99,7 +99,7 @@ await textarea(page).press('Enter');
 await expect(page.locator('.xterm')).toContainText('$', { timeout: 15_000 });
 
 // Each Docker PTY test should use its own browser context
-// pty:exited never fires for Docker+ConPTY
+// the shell's end is not reported for Docker+ConPTY
 ```
 
 ## 選擇器之典

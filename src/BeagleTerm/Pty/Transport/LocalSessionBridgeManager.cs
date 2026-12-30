@@ -447,8 +447,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     ///
     /// <para>This used to drop the bridge and fire <see cref="BridgeReconnectFailed"/> immediately
     /// — reporting exhaustion without ever attempting anything, so <see cref="BridgeReconnected"/>
-    /// could not fire and the WorkspacePtyTransport reattach path (and the EventBridge "connected"
-    /// state) had no trigger. Every local session was declared unrecoverable the instant the
+    /// could not fire and the EventBridge "connected" state had no trigger. Every local session was declared unrecoverable the instant the
     /// daemon blinked, while the very next RPC quietly spawned a fresh daemon behind the user's
     /// back.</para>
     /// </summary>

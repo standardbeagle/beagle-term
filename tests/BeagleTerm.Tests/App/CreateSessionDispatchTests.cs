@@ -40,7 +40,7 @@ public sealed class CreateSessionDispatchTests : IDisposable
         _container.LocalBridgeManager.BridgeFactory = _ => Task.FromResult<ISessionBridge?>(_bridge);
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new TerminalExecutionHandler(sender, _sm, _container.SessionContextManager,
-            _container.PtySessionManager, _container.NotificationService,
+            _container.NotificationService,
             _container.LayoutService, retireManager: _registry.Unregister,
             connectedManagers: () => _registry.GetAll().Select(m => (m.SessionManagerId,
                 m.Config is LocalTransportConfig ? _container.LocalBridgeManager.TryGetConnectedBridge(m.Config) : null)));

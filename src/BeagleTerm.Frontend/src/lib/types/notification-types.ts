@@ -1,5 +1,3 @@
-// Notification and watch rule types
-
 // Notification types
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'error' | 'inputRequired';
 export type NotificationSourceType =
@@ -7,16 +5,11 @@ export type NotificationSourceType =
   | 'ptySession'
   | 'powerShellJob'
   | 'claudeSession'
-  | 'watchRule'
   | 'pipeRoute'
   | 'frontend';
 
-export type NotificationPayload =
-  | { $type: 'serverReady'; url: string; port?: number; framework?: string }
-  | { $type: 'testResult'; passed: number; failed: number; skipped?: number; duration?: string; file?: string }
-  | { $type: 'compilationError'; file?: string; line?: number; column?: number; code?: string; errorMessage: string }
-  | { $type: 'buildResult'; success: boolean; tool?: string; duration?: string }
-  | { $type: 'stdinRequest'; processId: string; promptText: string };
+/** What the window's own toast offers an action for. */
+export type NotificationPayload = { $type: 'serverReady'; url: string; port?: number };
 
 /**
  * What a notification asks of the user — see NotificationDemand on the backend. Severity says
@@ -40,7 +33,6 @@ export interface FrontendNotification {
   message: string;
   timestamp: string;
   payload?: NotificationPayload;
-  triggeredByRuleId?: string;
   autoDismissAfter?: string; // TimeSpan serialized as string
   read?: boolean;
   demand?: NotificationDemand;

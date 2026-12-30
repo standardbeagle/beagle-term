@@ -41,7 +41,7 @@ structured `error` (`code: "unknown_type"`, see [Global Error](#global-error)):
 | `session:list` | `sm:list-active` (session managers) |
 | `desktop:layout-changed` (bulk replace) | granular `desktop:*` commands; `desktop:reattach` is answered by `desktop:reattached` |
 | `claude:create` / `claude:input` / `claude:close` | `process:spawn` with `usePty: false` (a pipes process), `process:input`, `process:kill` |
-| `watchRule:list` / `watchRule:toggle` | none — watch rules have no frontend surface |
+| `watchRule:list` / `watchRule:toggle` | none — watch rules are gone; [checks](../features/checks.md) replace them |
 | `pipeRoute:list` / `pipeRoute:create` / `pipeRoute:remove` | none — pipe routes have no frontend surface |
 
 ## Session Manager / Command Execution
@@ -248,39 +248,28 @@ its own process when several spawn at once.
 | `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere' \| 'not-found' \| 'daemon-restarted' \| 'resting', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
 | `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |
 
-## PTY Sessions (legacy id-space)
+## Terminal questions (`pty:*`)
 
-The GUI-side PTY id-space (`pty:*`) still carries the per-session input and mode events that
-inline terminals render. Creation, resize and listing moved to `process:*` above.
+A terminal runs in the session server and is reached through `process:*` above. What is left under
+`pty:*` are questions about a command or a terminal.
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `pty:input` | `{ sessionId: string, input: string, correlationId?: string }` | Send input to a PTY session |
-| `pty:background` | `{ sessionId: string }` | Background a PTY session |
-| `pty:foreground` | `{ sessionId: string }` | Foreground a PTY session |
-| `pty:reattach` | `{ sessionId: string, correlationId: string }` | Retry for a pane frozen by `pty:unverified`. Makes the transport re-run its `session.attach` against the manager's CURRENT bridge (reconnecting first if none is up, bounded at 30 s), naming the lost holder in `takeover`. Not `pty:foreground`, which only resolves an already-live session and cannot re-attach anything. Handled by `ConnectionHandler` — this is connection lifecycle, not terminal I/O |
-| `pty:close` | `{ sessionId: string }` | Close a PTY session |
 | `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list). Command submit no longer sends it: `sm:exec { routePty: true }` decides the route in the same request |
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `pty:created` | `{ sessionId: string, command: string, pid: number, cols: number, rows: number, cwd: string, correlationId?: string }` | PTY session created |
-| `pty:output` | `{ sessionId: string, data: string }` | Raw PTY output data |
-| `pty:richOutput` | `{ sessionId: string, data: string }` | ANSI-stripped output for hybrid rendering |
-| `pty:exited` | `{ sessionId: string, exitCode: number }` | PTY session exited — the daemon reported the process gone. The session record is REAPED |
-| `pty:unverified` | `{ sessionId: string, reason: string }` | The session could not be VERIFIED (refused/errored re-attach, or reconnect exhausted). NOT an exit: the session record is KEPT and the process may still be running on the daemon. Render as an interruption/tombstone with a retry, never as a close |
-| `pty:backgrounded` | `{ sessionId: string, command: string, pid: number, isRunning: boolean }` | PTY session backgrounded |
-| `pty:foregrounded` | `{ sessionId: string, command: string, pid: number, isRunning: boolean }` | PTY session foregrounded |
-| `pty:reattached` | `{ sessionId: string, pid: number, host: string, transport: string, isRunning: boolean, correlationId: string }` | The daemon handed the session back — the only proof that thaws a frozen pane. A distinct name from `pty:foregrounded` on purpose, so the frontend can tell a RECOVERED session from a merely foregrounded one |
-| `pty:reattach:error` | `{ error: string, sessionId?: string, correlationId: string }` | The re-attach did not happen (refused, held elsewhere, exited, unknown session, or a transport that cannot re-attach). `error` is allowlisted. A refusal also re-emits `pty:unverified`, so the pane stays frozen — never treat this as an exit |
-| `pty:modeChanged` | `{ sessionId: string, mode: string, reason: string }` | Terminal mode changed (e.g., "raw", "hybrid") |
-| `pty:input:error` | `{ error: string, sessionId: string, correlationId?: string }` | Input could not be written |
 | `pty:resolveCommand:progress` | `{ requestId: string, ... }` | Heartbeat while the resolve is in flight |
 | `pty:resolveCommand:result` | `{ requestId: string, command: string, recommendPty: boolean, resolvedCommand?: string, error?: string }` | Resolve result |
+
+**Removed:** the messages of the terminals the window ran itself: `pty:input`, `pty:close`,
+`pty:background`, `pty:foreground`, `pty:reattach`, and `pty:created`, `pty:output`,
+`pty:richOutput`, `pty:exited`, `pty:unverified`, `pty:backgrounded`, `pty:foregrounded`,
+`pty:reattached`, `pty:modeChanged` with their errors. Use the `process:*` message of the same purpose.
 
 ## Claude CLI
 
@@ -496,7 +485,7 @@ question; a dismissal and a timeout are treated identically.
 
 ## Notifications
 
-Toast notifications and watch rule engine.
+Toast notifications.
 
 ### Frontend to Backend
 
@@ -510,13 +499,11 @@ Toast notifications and watch rule engine.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `notification:new` | `Notification` | New notification from watch rules |
+| `notification:new` | `Notification` | New notification |
 | `notification:list` | `{ notifications: Notification[] }` | Recent notifications |
 
-**Removed:** `watchRule:list` / `watchRule:toggle` (and their replies) — watch rules are persisted
-and evaluated on the backend (`WatchRuleHandler` is a persistence service, not a message handler)
-and have no frontend surface. The `pipeRoute:*` family (`list` / `create` / `remove`) is gone for
-the same reason.
+**Removed:** `watchRule:list` / `watchRule:toggle` (and their replies), with the watch rules
+themselves. The `pipeRoute:*` family (`list` / `create` / `remove`) has no frontend surface.
 
 ## Plugins
 

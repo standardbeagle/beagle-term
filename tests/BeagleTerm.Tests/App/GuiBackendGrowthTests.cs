@@ -420,45 +420,6 @@ public sealed class GuiBackendGrowthTests
         Assert.Equal("new", JsonSerializer.SerializeToElement(entry).GetProperty("id").GetString());
     }
 
-    // ── PTY markers go with a closed session ────────────────────────────────────
-
-    [Fact]
-    public void PtyEventCoordinator_ClosingASession_ForgetsItsMarkers()
-    {
-        using var ptyManager = new PtySessionManager();
-        using var coordinator = new PtyEventCoordinator(ptyManager, (_, _) => { }, _ => { });
-        ptyManager.AdoptForTest(new PtySession("s1"));
-        coordinator.MarkPtyCreatedSent("s1");
-        coordinator.BackgroundedPtySessions["s1"] = true;
-
-        Assert.True(ptyManager.CloseSession("s1"));
-
-        Assert.Empty(coordinator.PtyCreatedSent);
-        Assert.Empty(coordinator.BackgroundedPtySessions);
-    }
-
-    // ── A line that never ends is not held forever ──────────────────────────────
-
-    [Fact]
-    public void PtyStreamMonitor_ALineWithNoEnd_IsBoundedAndNothingIsLost()
-    {
-        var monitor = new PtyStreamMonitor();
-        var emitted = 0;
-        monitor.RichOutput += s => emitted += s.Length;
-
-        const int chunks = 100, chunk = 1000;
-        var dots = new string('x', chunk);
-        for (var i = 0; i < chunks; i++)
-        {
-            monitor.ProcessOutput(dots);
-            Assert.True(monitor.PendingLength <= PtyStreamMonitor.MaxPendingChars,
-                $"pending {monitor.PendingLength} after chunk {i}");
-        }
-
-        Assert.Equal(TerminalMode.Rich, monitor.CurrentMode);
-        Assert.Equal(chunks * chunk, emitted + monitor.PendingLength);
-    }
-
     // ── Browser proxies are capped, least recently used goes first ──────────────
 
     [Fact]

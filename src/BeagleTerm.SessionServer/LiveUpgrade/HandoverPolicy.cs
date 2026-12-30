@@ -85,7 +85,7 @@ internal static class HandoverPolicy
         "process.rename", "process.tag", "process.reportActivity", "process.reportWaits", "process.settleOutcome", "process.setAttention", "process.look",
         "process.pressBadge", "process.place", "process.queue", "process.kill",
         "pane.kill", "pane.setTitle", "pane.break", "pane.join", "pane.layout", "pane.renameWindow",
-        "session.close", "session.rename", "operation.cancel",
+        "session.close", "operation.cancel",
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:

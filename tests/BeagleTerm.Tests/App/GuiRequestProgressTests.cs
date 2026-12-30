@@ -40,7 +40,7 @@ public sealed class GuiRequestProgressTests
     /// </summary>
     [Fact]
     public void Begin_ReturnsNull_ForAnUncorrelatedMessage()
-        => Assert.Null(GuiRequestProgress.Begin((_, _) => { }, correlationId: null, type: "pty:input"));
+        => Assert.Null(GuiRequestProgress.Begin((_, _) => { }, correlationId: null, type: "process:input"));
 
     /// <summary>
     /// The first tick is deliberately delayed a full second so the overwhelming majority of

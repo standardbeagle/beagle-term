@@ -39,7 +39,7 @@ export interface TelemetryLogEntry {
   payload: unknown;
 }
 
-/** Widget kinds the schema lists (`widget.<kind>`); any other kind is counted as plugin or other. */
+/** Widget kinds the schema lists (`widget.<kind>`; `stdinPrompt` only from older windows); any other kind is counted as plugin or other. */
 export const KNOWN_WIDGET_KINDS: ReadonlySet<string> = new Set([
   'serverReady', 'testResult', 'compilationError', 'buildResult', 'stdinPrompt', 'progress', 'serviceStatus',
   'apiResponse', 'dbResultGrid', 'fileGrid', 'processGrid', 'serviceGrid', 'networkGrid', 'codeGrid',

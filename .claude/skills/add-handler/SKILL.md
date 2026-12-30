@@ -18,7 +18,7 @@ paths:
 internal sealed class MyFeatureHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    // Inject other dependencies as needed (DesktopRegistry, PtySessionManager, etc.)
+    // Inject other dependencies as needed (DesktopRegistry, SessionContextManager, etc.)
 
     public MyFeatureHandler(MessageSender sender)
     {

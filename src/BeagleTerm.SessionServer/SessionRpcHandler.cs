@@ -34,12 +34,13 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         _sessionManagers = sessionManagers;
         _psHandler = psHandler;
 
+        // For windows of 1.1.0 and the 1.2.0 betas, and session.list for the connection checks and bctl. Newer windows run
+        // terminals through process.*; the rest goes after the next stable release.
         Register("session.create", RpcWork.NewWork, HandleSessionCreate);
         Register("session.attach", RpcWork.Plumbing, HandleSessionAttach);
         Register("session.detach", RpcWork.Plumbing, HandleSessionDetach);
         Register("session.close", RpcWork.Plumbing, HandleSessionClose);
         Register("session.list", RpcWork.Plumbing, HandleSessionList);
-        Register("session.rename", RpcWork.Plumbing, HandleSessionRename);
         Register("session.resize", RpcWork.Plumbing, HandleSessionResize);
         Register("session.input", RpcWork.Plumbing, HandleSessionInput);
     }
@@ -503,47 +504,6 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // See ProcessRpcHandler.HandleProcessList for why the instance id rides on the LIST.
         await client.WriteResponseAsync(request.Id,
             new { sessions, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds }, cancellationToken);
-    }
-
-    private async Task HandleSessionRename(ServerClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
-    {
-        var sessionId = request.GetStringParam("sessionId");
-        var name = request.GetStringParam("name");
-
-        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(name))
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "Missing required 'sessionId' and/or 'name' parameter", cancellationToken);
-            return;
-        }
-
-        if (!_sessions.TryGetValue(sessionId, out var session))
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Session '{sessionId}' not found", cancellationToken);
-            return;
-        }
-
-        // Owner-checked like process.*: on the shared default instance a second window must not
-        // rename, resize or type into a terminal another window holds. A session with no holder
-        // is fair game (the reattach contract). See OwnershipGuard.
-        if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, session.GuardedBy, cancellationToken))
-        {
-            return;
-        }
-
-        session.Name = name;
-
-        if (!request.IsNotification)
-        {
-            await client.WriteResponseAsync(request.Id, new
-            {
-                sessionId,
-                name
-            }, cancellationToken);
-        }
     }
 
     private async Task HandleSessionResize(ServerClient client, JsonRpcRequest request,

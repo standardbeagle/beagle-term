@@ -47,11 +47,6 @@ import { e2eTmpdir } from '../fixtures/temp';
  *   - port forwards: user-started forward re-established after reload (opt-in, SSH fixture —
  *     rides the same not-yet-passing remote listener detection as ports-drawer.spec.ts)
  *
- * NOT covered here: watch-rule toggle persistence. Its surface is backend-only today (no
- * frontend consumes watchRule:list), and the state it protects survives a page reload trivially
- * because the engine lives in the GUI backend process — the restart case is pinned by
- * WatchRulePersistenceTests instead.
- *
  * Follows the desktop-persistence pattern: set up with ?auto-session, wait until the backend
  * holds the layout (waitForLayoutPersisted), reload to "/" so restoration runs, assert the DOM. Fresh BrowserContext per test
  * because a worker-scoped page cannot be reloaded independently.

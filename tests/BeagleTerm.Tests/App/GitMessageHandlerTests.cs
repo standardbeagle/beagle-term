@@ -47,9 +47,8 @@ public sealed class GitMessageHandlerTests
     {
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        // `ls` resolves on the static fast path, which touches neither manager.
-        var handler = new PtyMessageHandler(sender, null!, null!,
-            new System.Collections.Concurrent.ConcurrentDictionary<string, bool>());
+        // `ls` resolves on the static fast path, which touches no session.
+        var handler = new PtyMessageHandler(sender, null!);
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
 

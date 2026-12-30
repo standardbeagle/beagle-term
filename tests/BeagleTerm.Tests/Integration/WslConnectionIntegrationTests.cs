@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -318,6 +320,51 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
         // Clean up the session
         await bridge.SendRequestAsync("session.close", new { sessionId }, rpcCts.Token);
+    }
+
+    /// <summary>
+    /// A terminal asked for without a directory starts in the Linux home, never in a Windows path the
+    /// client happened to run in: htop and others fail when they cannot enter their directory.
+    /// </summary>
+    [SkippableFact]
+    public async Task WslSession_WithNoDirectory_StartsInTheLinuxHome()
+    {
+        GuardEnvironment();
+
+        using var connectCts = new CancellationTokenSource(WslConnectBudget);
+        var bridge = await _manager!.GetOrCreateBridgeAsync(new WslTransportConfig(), connectCts.Token);
+        using var rpcCts = new CancellationTokenSource(RpcBudget);
+
+        // Its output can arrive before the reply that names the session.
+        var marker = $"home-{Guid.NewGuid():N}";
+        var said = new StringBuilder();
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Method != "output" || e.Params?.TryGetProperty("data", out var data) != true) return;
+            lock (said) said.Append(Encoding.UTF8.GetString(Convert.FromBase64String(data.GetString()!)));
+        }
+
+        bridge.NotificationReceived += OnNotification;
+        try
+        {
+            var response = await bridge.SendRequestAsync("session.create", new
+            {
+                command = "sh", args = new[] { "-c", $"echo \"{marker}:$(pwd)\"" }, cols = 200, rows = 24
+            }, rpcCts.Token);
+            Assert.False(response.IsError, $"session.create failed: {response.Error?.Message}");
+
+            var line = new Regex(marker + @":(/[^\r\n]*)\r?\n");
+            await EventWaiters.WaitForConditionAsync(
+                () => { lock (said) return line.IsMatch(said.ToString()); }, TestTimeouts.Hang, "the terminal's directory");
+            string directory;
+            lock (said) directory = line.Match(said.ToString()).Groups[1].Value;
+            Assert.True(directory.StartsWith("/home/") || directory.StartsWith("/root"),
+                $"Expected the home directory (/home/... or /root), got '{directory}'");
+        }
+        finally
+        {
+            bridge.NotificationReceived -= OnNotification;
+        }
     }
 
     [SkippableFact]

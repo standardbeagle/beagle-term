@@ -188,14 +188,6 @@ public sealed class BridgeSessionContext : ISessionContext
     public string SessionManagerId { get; internal set; } = string.Empty;
 
     /// <summary>
-    /// The id the host's daemon lists this registration under in <c>session.list</c> — what a
-    /// reconcile must ask about. The session-manager id for a PowerShell session (listed as
-    /// <c>type: "ps"</c>); for an attached PTY, the daemon's own <c>session.*</c> id, because the
-    /// context is registered under the GUI's local PTY id, which no daemon list can ever name.
-    /// </summary>
-    internal string DaemonListedId { get; init; } = string.Empty;
-
-    /// <summary>
     /// Made only because a request named its connected session manager (a terminal tile's), not by a tab that opened a
     /// session here. It serves requests that name it, and nothing else: it is never "the local session" of a request that
     /// names none, and a reconnect does not report on it.

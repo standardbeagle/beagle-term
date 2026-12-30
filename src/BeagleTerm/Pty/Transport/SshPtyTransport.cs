@@ -32,7 +32,7 @@ internal static class SshHostKeyPolicy
 /// Auth is resolved natively by Tmds.Ssh via ~/.ssh/config (including ProxyJump/Include).
 /// Explicit credentials (key file, password) can be supplied via config overrides.
 /// </summary>
-public sealed class SshPtyTransport : IPtyTransport
+public sealed class SshPtyTransport : IDisposable
 {
     private readonly SshTransportConfig _config;
     private SshClient? _client;
@@ -71,12 +71,10 @@ public sealed class SshPtyTransport : IPtyTransport
     /// (<c>MessageRouter.RegisterCredentialHandlers</c>).
     ///
     /// <para>
-    /// A bare <c>ssh://</c> PTY is built by <see cref="TransportFactory"/> with no connection
-    /// manager behind it, so nothing was in a position to hand it the GUI's dialog the way
-    /// <c>WorkspaceConnectionManager.Default</c> does for <c>workspace://</c>. Password and
-    /// encrypted-key auth therefore failed on that path with no prompt ever shown. A static is
-    /// the honest shape for a single-GUI desktop process: the dialog belongs to the window, not
-    /// to a connection. An explicit per-instance assignment still wins.
+    /// An SSH login that no connection manager stands behind (<see cref="Mosh.MoshStarter"/>) has nobody
+    /// to hand it the GUI's dialog the way <c>WorkspaceConnectionManager.Default</c> does for
+    /// <c>workspace://</c>. A static is the honest shape for a single-GUI desktop process: the dialog
+    /// belongs to the window, not to a connection. An explicit per-instance assignment still wins.
     /// </para>
     /// <para>
     /// A factory, not a provider: each transport gets one that names ITS host on every question
@@ -93,9 +91,6 @@ public sealed class SshPtyTransport : IPtyTransport
 
     public int Pid => -1; // Remote PID not available through SSH channel
     private Stream? _readerStream;
-
-    /// <summary>The exit is only asked for once the output has ended.</summary>
-    public bool OutputEndsWithProgram => true;
 
     public Stream ReaderStream => _readerStream
         ?? throw new InvalidOperationException("Transport not started");
@@ -214,7 +209,7 @@ public sealed class SshPtyTransport : IPtyTransport
     }
 
     // Serialize resizes so concurrent fire-and-forget calls apply in call order
-    // (last-write-wins). Mirrors DockerPtyTransport — a rapid window drag must not
+    // (last-write-wins) — a rapid window drag must not
     // leave the remote TTY at a stale size.
     private readonly SemaphoreSlim _resizeLock = new(1, 1);
 
@@ -893,7 +888,7 @@ internal static class SshSettingsBuilder
 /// <summary>
 /// The destination (<c>[user@]host[:port]</c>) the SSH client is asked to connect to, beside the
 /// <c>~/.ssh/config</c> files <see cref="SshSettingsBuilder"/> hands it. This is where the
-/// connect's port is decided — for the session-server connect, the raw PTY transport and the
+/// connect's port is decided — for the session-server connect, every other SSH connection and the
 /// connection doctor alike.
 ///
 /// <para>

@@ -1179,9 +1179,8 @@ public class RemoteConnectionGuardTests
     [Fact]
     public void SendNotificationAsync_WhenDisconnected_ReturnsFaultedTaskInsteadOfThrowing()
     {
-        // `_ = SendNotificationAsync(...)` in WorkspacePtyTransport.Dispose cannot catch a
-        // synchronous throw; it aborted Dispose before the exit TCS / pipe / write stream were
-        // released and the owning PtySession stayed "running" forever.
+        // `_ = SendNotificationAsync(...)` in a Dispose cannot catch a synchronous throw; it once
+        // aborted a Dispose before its streams were released.
         using var connection = new WorkspaceConnection(new WorkspaceTransportConfig { Hostname = "devbox" });
 
         Task? task = null;

@@ -18,8 +18,8 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// <para>
 /// This is the ONE place a terminal's own output is read for "is it blocked on the user?". The GUI
-/// used to run a second reading over raw PTY bytes (the <c>builtin:stdin-prompt</c> watch rule, any
-/// line containing "y/n") and raise attention from it; that is gone, and nothing should bring it back.
+/// used to run a second reading over raw PTY bytes (any line containing
+/// "y/n") and raise attention from it; that is gone, and nothing should bring it back.
 /// </para>
 /// <para>
 /// The rules are a table keyed by executable name, not logic: adding an agent CLI is one row. They

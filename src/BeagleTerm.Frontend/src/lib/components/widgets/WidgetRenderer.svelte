@@ -25,7 +25,6 @@
     testResult: () => import('./TestResultWidget.svelte'),
     compilationError: () => import('./CompilationErrorWidget.svelte'),
     buildResult: () => import('./BuildResultWidget.svelte'),
-    stdinPrompt: () => import('./StdinPromptWidget.svelte'),
     progress: () => import('./ProgressWidget.svelte'),
     serviceStatus: () => import('./ServiceStatusWidget.svelte'),
     apiResponse: () => import('./ApiResponseWidget.svelte'),

@@ -38,7 +38,6 @@
 1 BeagleTerm.Tests.Shutdown.ShutdownLedgerTests.  # 4s
 1 BeagleTerm.Tests.Hygiene.TestHygieneInvariantTests.  # 4s
 1 BeagleTerm.Tests.Backlog.BacklogServiceTests.  # 4s
-1 BeagleTerm.Tests.Pty.PtyReattachTests.  # 4s
 1 BeagleTerm.Tests.Sessions.ConsolePromptDaemonTests.  # 4s
 1 BeagleTerm.Tests.Backlog.  # 3s of small classes
 1 BeagleTerm.Tests.PsBashRuntimeLoadTests.  # 4s
@@ -116,7 +115,6 @@
 1 BeagleTerm.Tests.GitParsing.GitPathFidelityTests.  # 4s
 1 BeagleTerm.Tests.Integration.SessionRobustnessTests.  # 6s
 1 BeagleTerm.Tests.ActivityPush.  # 6s of small classes
-1 BeagleTerm.Tests.Pty.LocalTerminalExitTests.  # 6s
 1 BeagleTerm.Tests.ProjectWork.  # 6s of small classes
 1 BeagleTerm.Tests.Pty.TreeDownloadTests.  # 6s
 1 BeagleTerm.Tests.PsRemote.RemoteTerminalStartTests.  # 6s
@@ -139,7 +137,6 @@
 1 BeagleTerm.Tests.Capabilities.FileTreeWatchTests.  # 6s
 1 BeagleTerm.Tests.Cli.  # 0s of small classes
 1 BeagleTerm.Tests.Surfaces.SurfaceRpcTests.  # 5s
-1 BeagleTerm.Tests.Integration.WorkspacePtyTransportStartupTests.  # 4s
 1 BeagleTerm.Tests.Services.ProcessRunnerSecurityTests+Parallel.  # 4s
 1 BeagleTerm.Tests.Pty.StagedDeployShellTests.  # 4s
 1 BeagleTerm.Tests.App.Web.WebHostHttpTests.  # 5s

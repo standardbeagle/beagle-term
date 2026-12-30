@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
@@ -8,135 +7,29 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// Frontend messages for PTY sessions in the <c>pty:*</c> id-space (<see cref="PtySessionManager"/>).
-///
-/// <para>
-/// <c>pty:create</c>, <c>pty:resize</c>, <c>pty:list</c>, <c>pty:closeAll</c> and
-/// <c>session:list</c> are gone: no frontend sent them. Terminals are spawned and resized through
-/// the daemon's <c>process:*</c> id-space (<see cref="ProcessHandler"/>); remote PTY sessions in
-/// this id-space still arrive via <c>workspace:openTab</c>.
-/// </para>
+/// What the frontend asks before it starts a terminal: whether a command needs one, how it is launched,
+/// and which directory a lost one was in. The terminal itself runs in the session server and is driven
+/// through <c>process:*</c> (<see cref="ProcessHandler"/>).
 /// </summary>
 internal sealed class PtyMessageHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    private readonly PtySessionManager _ptySessionManager;
     private readonly SessionContextManager _sessionContextManager;
-    private readonly ConcurrentDictionary<string, bool> _backgroundedPtySessions;
 
     public PtyMessageHandler(
         MessageSender sender,
-        PtySessionManager ptySessionManager,
-        SessionContextManager sessionContextManager,
-        ConcurrentDictionary<string, bool> backgroundedPtySessions)
+        SessionContextManager sessionContextManager)
     {
         _sender = sender;
-        _ptySessionManager = ptySessionManager;
         _sessionContextManager = sessionContextManager;
-        _backgroundedPtySessions = backgroundedPtySessions;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("pty:input", p => { HandlePtyInput(p); return Task.CompletedTask; });
-        register("pty:background", p => { HandlePtyBackground(p); return Task.CompletedTask; });
-        register("pty:foreground", p => { HandlePtyForeground(p); return Task.CompletedTask; });
-        register("pty:close", p => { HandlePtyClose(p); return Task.CompletedTask; });
         register("pty:resolveCommand", HandlePtyResolveCommandAsync);
         register("pty:resolveLaunch", HandlePtyResolveLaunchAsync);
         register("pty:recoverCwd", HandlePtyRecoverCwdAsync);
     }
-
-
-    private void HandlePtyInput(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var input = payload.GetProperty("input").GetString() ?? "";
-
-        DiagnosticLog.Log($"[PTY] Input received - sessionId: {sessionId}, inputLength: {input.Length}");
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session == null)
-        {
-            DiagnosticLog.Log($"[PTY] Session not found: {sessionId}");
-            _sender.ReplyError("pty:input", ids, $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        DiagnosticLog.Log($"[PTY] Session found - command: {CommandLog.Program(session.Command)}, pid: {session.Pid}, isRunning: {session.IsRunning}");
-
-        try
-        {
-            session.Write(input);
-            DiagnosticLog.Log("[PTY] Write successful");
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[PTY] Write failed: {ex.Message}");
-            _sender.ReplyError("pty:input", ids, $"Failed to write to PTY session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
-        }
-    }
-
-
-    private void HandlePtyBackground(JsonElement payload)
-    {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session == null)
-        {
-            _sender.ReplyError("pty:background", RequestIds.From(payload), $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        _backgroundedPtySessions[sessionId] = true;
-
-        _sender.Send("pty:backgrounded", new
-        {
-            sessionId,
-            command = session.Command,
-            pid = session.Pid,
-            isRunning = session.IsRunning
-        });
-    }
-
-    private void HandlePtyForeground(JsonElement payload)
-    {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session == null)
-        {
-            _sender.ReplyError("pty:foreground", RequestIds.From(payload), $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        _backgroundedPtySessions.TryRemove(sessionId, out _);
-
-        _sender.Send("pty:foregrounded", new
-        {
-            sessionId,
-            command = session.Command,
-            pid = session.Pid,
-            isRunning = session.IsRunning
-        });
-    }
-
-    private void HandlePtyClose(JsonElement payload)
-    {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-
-        _backgroundedPtySessions.TryRemove(sessionId, out _);
-
-        _sessionContextManager.UnregisterSession(sessionId);
-
-        if (!_ptySessionManager.CloseSession(sessionId))
-        {
-            _sender.ReplyError("pty:close", RequestIds.From(payload), $"PTY session not found: {sessionId}");
-        }
-    }
-
 
     /// <summary>
     /// Spacing of <c>pty:resolveCommand:progress</c> heartbeats. Comfortably inside the frontend's

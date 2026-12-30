@@ -51,7 +51,6 @@ internal sealed class EventBridge : IDisposable
         // MessageRouter recreation regressions (Fix-4 scope).
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_start");
 
-        WirePtySessionEvents();
         // ACP events are NOT wired here. LocalAcpChannel owns that forwarding, so that one
         // implementation serves both a local agent and one running inside the session server
         // (see IAcpChannel). Wiring it here as well delivered every acp:delta twice, which
@@ -63,40 +62,6 @@ internal sealed class EventBridge : IDisposable
         // No layout wiring: the `desktop:layout` broadcast had no consumer (see LayoutService).
 
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_complete");
-    }
-
-    private void WirePtySessionEvents()
-    {
-        var mgr = _services.PtySessionManager;
-
-        EventHandler<PtyOutputEventArgs> onOutput = (_, e) =>
-        {
-            try { _sender.Send("pty:output", new { sessionId = e.SessionId, data = e.Data }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:output for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.OutputReceived += onOutput, () => mgr.OutputReceived -= onOutput);
-
-        EventHandler<PtyRichOutputEventArgs> onRich = (_, e) =>
-        {
-            try { _sender.Send("pty:richOutput", new { sessionId = e.SessionId, data = e.Data }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:richOutput for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.RichOutputReceived += onRich, () => mgr.RichOutputReceived -= onRich);
-
-        EventHandler<PtyModeChangedEventArgs> onMode = (_, e) =>
-        {
-            try
-            {
-                _sender.Send("pty:modeChanged", new
-                {
-                    sessionId = e.SessionId,
-                    mode = e.Mode.ToString().ToLowerInvariant(),
-                    reason = e.Reason.ToString()
-                });
-            }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:modeChanged for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.ModeChanged += onMode, () => mgr.ModeChanged -= onMode);
     }
 
     /// <summary>

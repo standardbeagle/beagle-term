@@ -138,7 +138,7 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         // A URI that explicitly names a remote host must never end up local. Two ways it used
         // to: the URI failed to parse and fell through to the LocalTransportConfig default
         // above, or it parsed to a transport with no bridge manager (SshTransportConfig — the
-        // `ssh://` scheme is raw-PTY-only, unlike `workspace://`). Either way the user asked
+        // `ssh://` scheme has no session server, unlike `workspace://`). Either way the user asked
         // for another machine and silently got their own, with the UI still showing connected.
         // Everything downstream then runs in the wrong place: /acp and /claude spawn agents
         // locally, tool calls touch the local filesystem. (A profile-served connect was checked
@@ -151,7 +151,7 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         {
             var reason = _transportResolver.TryParse(connectionUri, out _)
                 ? $"'{connectionUri}' names a transport with no session server. " +
-                  "Use workspace:// (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only."
+                  "Use workspace:// (SSH + session server) or wsl:// — ssh:// and docker:// have none."
                 : $"'{connectionUri}' is not a recognized connection URI.";
 
             scope.Error(reason);

@@ -46,7 +46,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     internal bool ReadEnded => _exit.ReadEnded;
 
     public string Id { get; }
-    public string Name { get; set; }
+    public string Name { get; }
     public string Command { get; }
     public string Cwd { get; }
     public int Pid => _connection.Pid;

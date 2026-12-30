@@ -12,25 +12,21 @@ namespace BeagleTerm.Tests.App;
 
 /// <summary>
 /// The workspace reconcile asks the host's <c>session.list</c> about every session registered
-/// against the connection. An attached PTY is registered under the GUI's own PTY id, which no
-/// daemon list can name — so it was asked about in the wrong id-space: unverified when the
-/// recording daemon was unknown, and LOST (a proven exit) when it was the same daemon, though the
-/// daemon was listing it running the whole time under the id it was attached from.
+/// against the connection, and says of each what the answer proves: running, exited, or lost.
 /// </summary>
-public sealed class WorkspaceReconcileIdSpaceTests
+public sealed class WorkspaceReconcileTests
 {
     private static readonly WorkspaceTransportConfig Host = new() { Hostname = "devbox", Username = "dev", Port = 22 };
 
     private const string SessionList =
         """
         { "daemonInstanceId": "d1", "sessions": [
-            { "sessionId": "remote-pty-1", "type": "pty", "running": true },
-            { "sessionId": "remote-pty-2", "type": "pty", "running": false, "exitCode": 4 },
+            { "sessionId": "sm-ended", "type": "ps", "running": false, "exitCode": 4 },
             { "sessionId": "sm-ps", "type": "ps", "running": true } ] }
         """;
 
     [Fact]
-    public async Task AttachedPty_IsReconciledUnderTheIdTheDaemonListsIt_ReportedUnderTheLocalId()
+    public async Task EachSession_IsReportedAsTheHostListsIt()
     {
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -43,25 +39,21 @@ public sealed class WorkspaceReconcileIdSpaceTests
 
         var key = BridgeSessionContext.ComputeConnectionKey(Host);
         contexts.RegisterBridgeSession("sm-ps", Host);
-        contexts.RegisterBridgeSession("local-pty-1", Host, daemonListedId: "remote-pty-1");
-        contexts.RegisterBridgeSession("local-pty-2", Host, daemonListedId: "remote-pty-2");
+        contexts.RegisterBridgeSession("sm-ended", Host);
+        contexts.RegisterBridgeSession("sm-unlisted", Host);
         registry.Daemons.Note(key, "d1"); // the same daemon answers: an unlisted id would be an exit
 
         await handler.ReconcileSessionsAsync(key, new ListBridge(SessionList)).WaitAsync(TestTimeouts.Hang);
 
         var reconciled = Assert.Single(transport.Payloads("session:reconciled"));
-        var alive = reconciled.GetProperty("alive").EnumerateArray()
-            .Select(a => a.GetProperty("sessionId").GetString()).ToHashSet();
-        Assert.Equal(new HashSet<string?> { "sm-ps", "local-pty-1" }, alive);
-        Assert.Empty(reconciled.GetProperty("lost").EnumerateArray());
+        var alive = Assert.Single(reconciled.GetProperty("alive").EnumerateArray());
+        Assert.Equal("sm-ps", alive.GetProperty("sessionId").GetString());
+        Assert.Equal("sm-unlisted", Assert.Single(reconciled.GetProperty("lost").EnumerateArray()).GetString());
         Assert.Empty(reconciled.GetProperty("unverified").EnumerateArray());
 
-        // The exit is reported under the id the FRONTEND knows the terminal by.
         var exited = Assert.Single(reconciled.GetProperty("exited").EnumerateArray());
-        Assert.Equal("local-pty-2", exited.GetProperty("sessionId").GetString());
+        Assert.Equal("sm-ended", exited.GetProperty("sessionId").GetString());
         Assert.Equal(4, exited.GetProperty("exitCode").GetInt32());
-        var ptyExited = Assert.Single(transport.Payloads("pty:exited"));
-        Assert.Equal("local-pty-2", ptyExited.GetProperty("sessionId").GetString());
     }
 
     /// <summary>

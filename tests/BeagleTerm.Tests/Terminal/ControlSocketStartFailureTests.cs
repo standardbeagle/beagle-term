@@ -11,8 +11,8 @@ namespace BeagleTerm.Tests.Terminal;
 /// <c>BEAGLE_CONTROL_SOCKET</c> / <c>BEAGLE_CONTROL_KEY</c>. <c>StartAsync</c> had no guard at all
 /// around its directory-create / socket-bind / info-file steps, so any failure (stale socket file,
 /// permissions, an unwritable runtime dir) faulted the task unobserved — and the env vars were
-/// still published, pointing at a socket that would never accept. <c>PtySession</c> propagates
-/// those vars into every PTY it spawns, so every `bctl` call in every terminal then failed against
+/// still published, pointing at a socket that would never accept. What the
+/// window starts inherits them, so every `bctl` call in every terminal then failed against
 /// a dead path with no diagnostic anywhere.
 ///
 /// The sibling <c>SessionServer.StartAsync</c> already logs the failing step before rethrowing;

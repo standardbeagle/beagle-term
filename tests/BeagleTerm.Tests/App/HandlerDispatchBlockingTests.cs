@@ -65,9 +65,7 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         new HistoryHandler(_dispatcher.Sender, _contextManager)
             .Register((type, h) => _routes[type] = h);
 
-        // pty:resolveCommand touches no PTY session, so the PTY manager is not needed here.
-        new PtyMessageHandler(_dispatcher.Sender, null!, _contextManager,
-                new System.Collections.Concurrent.ConcurrentDictionary<string, bool>())
+        new PtyMessageHandler(_dispatcher.Sender, _contextManager)
             .Register((type, h) => _routes[type] = h);
     }
 

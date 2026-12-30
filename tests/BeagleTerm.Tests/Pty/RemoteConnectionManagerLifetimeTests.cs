@@ -15,7 +15,6 @@ namespace BeagleTerm.Tests.Pty;
 /// a live pipe), and a reconnect attempt that leaks its half-built connection — plus its live
 /// <c>Disconnected</c> subscription — once per attempt of a 30-attempt ramp.</para>
 /// </summary>
-[Collection(PtyTransportOverrideCollection.Name)]
 public class RemoteConnectionManagerLifetimeTests
 {
     private sealed record FakeConfig(string Key) : TransportConfig

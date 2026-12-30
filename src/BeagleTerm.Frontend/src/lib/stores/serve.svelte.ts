@@ -5,8 +5,8 @@
  * a terminal on the same host, in that folder, on the current desktop beside the explorer.
  *
  * Once started, the host is asked to say when the terminal listens (`serve:waitListening`, the daemon's own
- * process-tree port reading). A static server's page then opens in a browser panel; a dev server is offered the
- * way any dev server that says it is ready is offered today: a "Server Ready" toast with Open.
+ * process-tree port reading). A static server's page then opens in a browser panel; a dev server is offered
+ * in a "Server Ready" toast with Open.
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from '$lib/stores/rpc';
@@ -228,10 +228,6 @@ async function offerWhenListening(sessionManagerId: string, detection: ServeDete
     return;
   }
   if (port === undefined) return;
-  // The dev server may have said so itself ("Local: http://…", the built-in watch rule): one offer per port.
-  const offered = notificationStore.toasts.some((t) => t.notification.payload?.$type === 'serverReady'
-    && (t.notification.payload.port === port || t.notification.payload.url.includes(`:${port}`)));
-  if (offered) return;
   const url = `http://localhost:${port}/`;
   notificationStore.showToast('Server Ready', `${entry.title} is listening on :${port}`, 'success', {
     payload: { $type: 'serverReady', url, port },

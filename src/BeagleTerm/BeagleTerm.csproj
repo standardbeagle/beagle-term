@@ -67,7 +67,6 @@
     <PackageReference Include="Velopack" Version="1.2.161" />
     <PackageReference Include="Porta.Pty" Version="2.2.6" />
     <PackageReference Include="Tmds.Ssh" Version="0.90.2" />
-    <PackageReference Include="Docker.DotNet" Version="3.*" />
   </ItemGroup>
 
   <!-- Photino.Native 4.0.22 leaks a UTF-16 copy of every message the window posts to the page; the

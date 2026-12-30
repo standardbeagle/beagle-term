@@ -7,7 +7,6 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class ConnectionHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    private readonly PtySessionManager _ptySessionManager;
 
     /// <summary>
     /// The by-key connection controls (reconnect, cancel, disconnect). They are addressed to the
@@ -19,12 +18,10 @@ internal sealed class ConnectionHandler : IMessageHandler
 
     public ConnectionHandler(
         MessageSender sender,
-        PtySessionManager ptySessionManager,
         ITransportResolver? transportResolver = null)
     {
         _transportResolver = transportResolver;
         _sender = sender;
-        _ptySessionManager = ptySessionManager;
     }
 
     /// <summary>The most URIs one <c>connection:resolve</c> answers for.</summary>
@@ -116,88 +113,6 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("workspace:cancel", p => { HandleWorkspaceCancel(p); return Task.CompletedTask; });
         register("connection:allowInstall", p => { HandleAllowInstall(p); return Task.CompletedTask; });
         register("connection:plainSsh", p => { HandlePlainSsh(p); return Task.CompletedTask; });
-        // pty:reattach lives HERE rather than in PtyMessageHandler because what it drives is
-        // connection lifecycle, not terminal I/O: it re-runs the bridge-level session.attach that
-        // a link loss interrupted. Everything in PtyMessageHandler talks to a session that is
-        // already reachable; this one is the way back when it is not.
-        register("pty:reattach", HandlePtyReattachAsync);
-    }
-
-    /// <summary>
-    /// How long a Retry may spend getting a bridge and completing <c>session.attach</c> before it
-    /// is reported as failed. Bounded on purpose: <c>GetOrCreateBridgeAsync</c> will sit through a
-    /// full connect (SSH 120 s / WSL 180 s) and the user is staring at a frozen pane meanwhile.
-    /// Generous enough for a warm reconnect, short enough to answer.
-    /// </summary>
-    private static readonly TimeSpan ReattachDeadline = TimeSpan.FromSeconds(30);
-
-    /// <summary>
-    /// User-driven Retry for a pane frozen by <c>pty:unverified</c>.
-    ///
-    /// <para>The frontend could previously only send <c>pty:foreground</c>, which resolves an
-    /// already-live session and cannot make a transport re-run its attach — so Retry on the one
-    /// state it exists for did nothing. This asks the transport itself.</para>
-    ///
-    /// <para>Answers <c>pty:reattached</c> (its own name, not <c>pty:foregrounded</c>, so the
-    /// frontend can tell a recovered session from a foregrounded one) or
-    /// <c>pty:reattach:error</c>. A refusal is NOT an exit: the transport raises
-    /// <c>SessionUnverified</c> again — arriving at the frontend as a fresh <c>pty:unverified</c>
-    /// — and the session record stays exactly where it was.</para>
-    /// </summary>
-    private async Task HandlePtyReattachAsync(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
-
-        if (string.IsNullOrEmpty(sessionId))
-        {
-            _sender.ReplyError("pty:reattach", ids, "pty:reattach requires sessionId");
-            return;
-        }
-
-        var session = _ptySessionManager.GetSession(sessionId);
-        if (session is null)
-        {
-            _sender.ReplyError("pty:reattach", ids, $"PTY session not found: {sessionId}");
-            return;
-        }
-
-        if (!session.SupportsReattach)
-        {
-            // A local PTY owns its child directly; there is no daemon to re-attach to, and
-            // pretending otherwise would answer success for a no-op.
-            _sender.ReplyError("pty:reattach", ids, "This session's transport cannot be re-attached");
-            return;
-        }
-
-        try
-        {
-            using var cts = new CancellationTokenSource(ReattachDeadline);
-            var reattached = await session.TryReattachAsync(cts.Token);
-
-            if (!reattached)
-            {
-                DiagnosticLog.Log($"[ConnectionHandler] pty:reattach refused for {sessionId}");
-                _sender.ReplyError("pty:reattach", ids,
-                    "The host would not hand this session back. It may have been taken over, or have exited.");
-                return;
-            }
-
-            DiagnosticLog.Log($"[ConnectionHandler] pty:reattach succeeded for {sessionId}");
-            _sender.ReplyAs("pty:reattached", ids, new Dictionary<string, object?>
-            {
-                ["sessionId"] = session.Id,
-                ["pid"] = session.Pid,
-                ["host"] = session.Host,
-                ["transport"] = session.TransportKind,
-                ["isRunning"] = session.IsRunning
-            });
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[ConnectionHandler] pty:reattach failed for {sessionId}: {ex.Message}");
-            _sender.ReplyError("pty:reattach", ids, ErrorSanitizer.ForClient(ex));
-        }
     }
 
     private void HandleConnectionReconnect(JsonElement payload)

@@ -28,7 +28,7 @@ public sealed class PtyResolveLaunchSessionEndedTests : IDisposable
         _dispatcher = new MessageDispatcher(_transport);
         _contexts = new SessionContextManager(_bridges, _bridges);
         _contexts.RegisterBridgeSession("sm-known", new WslTransportConfig { Distro = "Ubuntu" });
-        new PtyMessageHandler(_dispatcher.Sender, null!, _contexts, new ConcurrentDictionary<string, bool>())
+        new PtyMessageHandler(_dispatcher.Sender, _contexts)
             .Register((type, h) => _routes[type] = h);
     }
 

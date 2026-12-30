@@ -220,7 +220,7 @@ test.describe("connection performance", () => {
   /**
    * `docker://` is a RAW PTY transport — it has no session-server bridge, so it can never
    * produce the session this profile measures. SmHandler says so outright: "Use workspace://
-   * (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only", and sm:connect
+   * (SSH + session server) or wsl:// — ssh:// and docker:// have none", and sm:connect
    * rejects it in 9ms with "No bridge manager available for docker connections".
    *
    * This profiled it anyway and waited for a session that cannot arrive, so it consumed its
@@ -235,7 +235,7 @@ test.describe("connection performance", () => {
       return;
     }
     results.push(emptyResult("docker", "raw PTY transport — no session-server bridge to profile"));
-    test.skip(true, "docker:// is raw PTY only; it has no session bridge to connect through");
+    test.skip(true, "docker:// has no session server to connect to");
   });
 
   test.afterAll(() => {

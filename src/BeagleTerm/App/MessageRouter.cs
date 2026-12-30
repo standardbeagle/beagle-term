@@ -28,7 +28,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private PortLeases? _portLeases;
     private ClaudeAccounts.ClaudeAccountSwitcher? _claudeAccounts;
     private Telemetry.TelemetryMessageHandler? _telemetryHandler;
-    private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
     private readonly ControlSocketHandler? _controlSocketHandler;
     private readonly MessageRouterOptions _options;
@@ -76,11 +75,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _services = new ServiceContainer(sessionManager, seams?.Store, controlSocket: _options.ControlSocket,
             localDaemonAttachOnly: !_options.StartsLocalDaemon);
         if (seams is not null) _services.LocalBridgeManager.BridgeFactory = seams.LocalBridge;
-
-        _ptyCoordinator = new PtyEventCoordinator(
-            _services.PtySessionManager,
-            (type, payload) => _dispatcher.Send(type, payload),
-            sessionId => _services.SessionContextManager.UnregisterSession(sessionId));
 
         // Registry is created here so EventBridge can fan-out sm:state-changed
         // when a connection transitions. Shared with RegisterDomainHandlers below.
@@ -134,7 +128,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         ["sessionManagers"] = _sessionTransportRegistry.Count,
         ["sessionContexts"] = _services.SessionContextManager.Count,
         ["sessionAliases"] = _services.SessionContextManager.AliasCount,
-        ["ptySessions"] = _services.PtySessionManager.SessionCount,
         ["smWiredBridges"] = _smHandler?.WiredBridgeCount ?? 0,
         ["processWiredBridges"] = _processHandler?.WiredBridgeCount ?? 0,
         ["perfBuckets"] = BeagleTerm.Services.Diagnostics.PerfTrace.BucketCount,
@@ -148,7 +141,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     /// <summary>
     /// Starts the control socket and advertises it ONLY if it actually came up.
     ///
-    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the bctl CLI
+    /// These env vars are inherited by what this process starts and are how the bctl CLI
     /// finds us. Publishing them unconditionally — as this did while StartAsync was fired
     /// fire-and-forget — meant a failed bind handed every terminal a socket path that never
     /// accepts, with the start exception lost on an unobserved task.
@@ -406,7 +399,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _smHandler.FindDesktop = id => desktopBackend.FindDesktopAsync(id);
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
-            _services.PtySessionManager, _services.NotificationService,
+            _services.NotificationService,
             desktopBackend,
             bridge =>
             {
@@ -421,8 +414,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
         var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
             stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
-                _sessionTransportRegistry,
-                id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync);
+                _sessionTransportRegistry).StopAsync);
         // A shutdown a CLI asked its own daemon for, whose desktop has work on hosts only this window reaches.
         desktopBackend.ShutdownForwarded = layoutHandler.ShutdownForwardedAsync;
 
@@ -519,9 +511,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub, profile: new(
                 () => _services.SessionStore.GetUiPreference(Browser.LinkBrowserProfile.PreferenceKey), new ClaudeAccounts.ProfileBrowsers())),
 
-            new PtyMessageHandler(
-                _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
-                _ptyCoordinator.BackgroundedPtySessions),
+            new PtyMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager) { Window = _window },
 
@@ -576,7 +566,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             _pluginsHandler,
 
-            new ConnectionHandler(_dispatcher.Sender, _services.PtySessionManager, transportResolver),
+            new ConnectionHandler(_dispatcher.Sender, transportResolver),
 
             new ConfigHandler(_dispatcher.Sender),
 
@@ -695,9 +685,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             SshLoginPasswords.Vault = VaultBridgeAsync;
         }
 
-        // A bare ssh:// PTY builds its transport straight from TransportFactory, outside any
-        // connection manager, so it had no provider at all: password and encrypted-key auth
-        // failed with no dialog ever shown. Same service, same dialog, same budgets.
+        // A Mosh start signs in over SSH outside any connection manager, so nothing else gives it
+        // the dialog for a password or a key's passphrase. Same service, same dialog, same budgets.
         SshPtyTransport.DefaultPasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
 
         // Without this the replace-a-serving-daemon question had nobody to ask, so it was
@@ -848,7 +837,6 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _claudeAccounts?.Dispose();
         _telemetryHandler?.Dispose();
         _dispatcher?.Dispose();
-        _ptyCoordinator?.Dispose();
         // Detach bridge notification subscriptions — the bridge survives this MessageRouter
         // across GUI reconnects, so the routers must unsubscribe to avoid N-fold broadcast.
         _smHandler?.Dispose();

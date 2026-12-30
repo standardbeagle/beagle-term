@@ -795,9 +795,8 @@
         } else {
           // Derive the kind from the URI's own scheme through the shared helper, rather than
           // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so
-          // `workspace://` and `docker://` both arrived labelled ssh — and `docker://` is raw
-          // PTY only (see SmHandler: "ssh:// and docker:// are raw PTY only"), so it can never
-          // produce a session at all.
+          // `workspace://` and `docker://` both arrived labelled ssh — and `docker://` has
+          // no session server (SmConnectHandler refuses it), so it can never produce a session at all.
           const scheme = /^([a-z]+):\/\//i.exec(autoSessionUri)?.[1]?.toLowerCase() ?? 'local';
 
           // An UNRECOGNISED scheme is refused, not quietly turned into a local shell.

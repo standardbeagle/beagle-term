@@ -10,11 +10,10 @@
 #
 # The number of entries below. The check fails when there are more, and when there are fewer it asks to lower this
 # line, so a cleared entry stays cleared. Raising it takes a reason a reviewer accepts: a user outside this repository.
-# max-entries: 99
+# max-entries: 102
 
 message-unheard filetree:unwatchResult  # the answer to filetree:unwatch, which the page does not wait for
 message-unheard process:resized  # old, nothing waits for it; delete it with its test
-message-unheard pty:modeChanged  # the window's own terminals, removed with them (old-code-audit.md, A5)
 message-unheard sessions:allClosed  # the browser tests wait for it (fixtures/index.ts)
 message-unheard ui:pref:saved  # the answer to ui:pref:set, which the page does not wait for
 message-unsent addon:list  # a browser test sends it (addon-startup.spec.ts)
@@ -45,7 +44,11 @@ request-uncalled ps.getCompletions  # the window of 1.1.0 contains it; look agai
 request-uncalled ps.resolveEditor  # the window of 1.1.0 contains it; look again after the next stable release
 request-uncalled secret.revoke  # an outside program may use it; documented
 request-uncalled sm.modules.addPath  # windows of the 1.2.0 betas contain it
-request-uncalled session.rename  # the window does not pass a new name on yet (PtyMessageHandler.cs, "Known gap")
+request-uncalled session.attach  # the windows of 1.1.0 and the 1.2.0 betas send it; look again after the next stable release
+request-uncalled session.close  # the windows of 1.1.0 and the 1.2.0 betas send it; look again after the next stable release
+request-uncalled session.detach  # the windows of 1.1.0 and the 1.2.0 betas send it; look again after the next stable release
+request-uncalled session.input  # the windows of 1.1.0 and the 1.2.0 betas send it; look again after the next stable release
+request-uncalled session.resize  # the windows of 1.1.0 and the 1.2.0 betas send it; look again after the next stable release
 request-uncalled sm.attach  # older windows send it, from their Attach Session dialog
 setting-unread noticeColumn.shown  # read: the last else of load() in notice-column.svelte.ts
 setting-unwritten BEAGLE_TRACE  # a developer sets it by hand in the browser console (messages.ts)

@@ -79,10 +79,6 @@ export interface DesktopProcess {
   console?: import('../utils/console-target').ConsoleSettings;
   sessionId?: string;
   sessionManagerId?: string;
-  // Correlation id for a PTY process created before its sessionId is known, so the pty:created
-  // event binds to the exact pending process rather than "the first pending one" (see the
-  // pty:created handler in desktop.svelte.ts and .claude/rules/correlation-ids.md).
-  correlationId?: string;
   type: ProcessType;
   name: string;
   /**
@@ -104,7 +100,7 @@ export interface DesktopProcess {
   connectionStatus?: string;
   /**
    * Desktop-level PTY only: the daemon's `process.*` id the terminal runs under — the same
-   * id-space an inline PTY attachment is keyed by, NOT the legacy `pty:*` `sessionId`. Persisted
+   * id-space an inline PTY attachment is keyed by, not the `sessionId`. Persisted
    * (with the two fields below) so a reload can ask the daemon whether the PTY still lives.
    */
   daemonProcessId?: string;
