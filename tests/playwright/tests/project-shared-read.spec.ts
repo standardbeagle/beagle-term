@@ -21,6 +21,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows, desktopSidebar, runCommand, addDesktop, tabs, selectSessionsLens } from '../fixtures';
+import { putAllAway } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -205,6 +206,8 @@ test.describe('project messages read once', () => {
     } finally {
       await phone.context().close();
       await windowB.context().close();
+      // The notices outlive their terminal, and would open over the next spec's page.
+      await putAllAway(page).catch((e) => console.log(`[project-shared-read] notices stay: ${e}`));
       await closeAllSessions();
     }
   });
