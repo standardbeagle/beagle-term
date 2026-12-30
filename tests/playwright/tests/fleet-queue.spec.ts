@@ -65,7 +65,13 @@ test.describe('fleet queue controls (fake tman)', () => {
   });
 
   // The notice outlives its tile: left unread, it would open in place of the next spec's "All caught up".
-  test.afterEach(async ({ localPage }) => { await putAllAway(localPage); });
+  test.afterEach(async ({ localPage: page }) => {
+    // The Fleet panel lies over the panel with the notices, and would take the press on its ×.
+    const close = page.getByRole('button', { name: 'Close fleet panel' });
+    if (await close.isVisible()) await close.click();
+    await expect(page.getByTestId('fleet-panel')).toBeHidden();
+    await putAllAway(page);
+  });
 
   test.afterAll(async () => {
     // The tile the notice was posted from: left in its tab, the next spec's reset cannot clear it.
@@ -134,8 +140,6 @@ test.describe('fleet queue controls (fake tman)', () => {
     const args = ['notice', 'post', '--scope', 'host', '--kind', 'update', '--category', 'state-review.alert',
       '--key', 'state-review-false-bottleneck-e2e-box', '--severity', 'warning', '--title', title];
     const script = `& ${[bc, ...args].map((a) => `'${a}'`).join(' ')}`;
-    await page.keyboard.press('Escape'); // the panel the test before left open
-    await expect(page.getByTestId('fleet-panel')).toBeHidden();
     const tiles = page.locator('.children[data-active] [data-testid="process-row"]');
     const tilesBefore = await tiles.count();
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);

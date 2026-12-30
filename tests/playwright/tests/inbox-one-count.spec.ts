@@ -142,7 +142,11 @@ test('a question in a plan is put away here only: nothing is sent, it stays open
     await expect(titles(page).last()).toHaveText('Ship the billing migration', { timeout: 30_000 });
     const sent = () => host.seen.filter((t) => /answer|respond|dismiss|post:read|clear/.test(t));
     const before = sent().length;
-    for (const said of ['Keep the old price columns', 'Import the November orders']) await rows(page).filter({ hasText: said }).getByTestId('inbox-clear').click({ force: true });
+    for (const said of ['Keep the old price columns', 'Import the November orders']) {
+      await rows(page).filter({ hasText: said }).getByTestId('inbox-clear').click({ force: true });
+      // The rows below slide up as it goes: a press on one of them meanwhile can miss its ×.
+      await expect(titles(page).filter({ hasText: said })).toHaveCount(0);
+    }
     await expect(tab.getByTestId('lens-count')).toHaveText('2');
     await expect(page.getByTestId('questions-pill')).toContainText('2 need you');
     await expect(page.getByTestId('inbox-hidden')).toContainText('2 hidden here, still open.');
