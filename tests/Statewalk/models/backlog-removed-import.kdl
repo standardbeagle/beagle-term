@@ -1,7 +1,3 @@
-// Checked only: BacklogSourcesTests (RemovingAQueuedImport, RemovingAStartedImport, RemovingAnImportThatFinishedWell,
-// AFailedImportThatIsForgotten, ARemovedImport_IsNotBroughtBackByAnotherSource and _ByASourceAddedLater,
-// AnImportRemovedWhileAPullIsUnderWay, RemovingAnImportWhoseTaskIsNotClosedYet) drives the cases.
-//
 // A task of an outside tracker is imported into the backlog, runs under a lease and ends. When its item leaves the backlog
 // unfinished (removed, cleared, or over the limit on ended items), the lease is given back and the task is ready again in
 // the tracker. The next pull must not import it once more, for a second agent would start on work that was taken out. So the
@@ -11,6 +7,8 @@
 // Retry (the item stays, so nothing is imported), several sources (they share the list), the last source of a kind being
 // removed (the list goes with it), and a good end the tracker was not told of: that one is noted too, which is the safe side.
 // The unprotected variant notes only an item that never started, as before.
+//
+// Driven over a real BacklogService and BacklogSources; the tracker is the driver.
 model "backlog-removed-import"
 fixture "one-ready-task"
 
@@ -27,13 +25,18 @@ machine "Item" {
     state "Left" terminal=#true observe="it left the backlog"
     instance "item"
 
-    action "pull" description="the source is asked what is ready" {
+    action "pull" environment=#true description="the source is asked what is ready" {
         move from="Absent" to="Queued"
         move from="Left" to="Queued"
         roles "server"
         requires "task is Ready and noted is No" bound=#true
     }
-    action "start" description="claimed, then started" {
+    action "pull-leaves-it-out" environment=#true description="the source says that the task is ready, and its ref is noted" {
+        move from="Left" to="Left"
+        roles "server"
+        requires "task is Ready and noted is Yes" bound=#true
+    }
+    action "start" environment=#true description="claimed, then started" {
         move from="Queued" to="Running"
         roles "server"
         requires "task is Ready" bound=#true
@@ -49,14 +52,14 @@ machine "Item" {
         roles "server"
         effect instance="task" from="Held" to="Closed"
     }
-    action "remove-queued" {
+    action "remove-queued" environment=#true {
         move from="Queued" to="Left"
         roles "user"
         requires "noted is No" bound=#true
         effect instance="noted" from="No" to="Yes"
         effect instance="out" from="No" to="Yes"
     }
-    action "remove-running" description="its lease is given back" {
+    action "remove-running" environment=#true description="its lease is given back" {
         move from="Running" to="Left"
         roles "user"
         requires "noted is No" bound=#true
@@ -64,14 +67,28 @@ machine "Item" {
         effect instance="noted" from="No" to="Yes"
         effect instance="out" from="No" to="Yes"
     }
-    action "forget-failed" description="removed, cleared, or over the limit" {
+    action "remove-failed" environment=#true description="the user takes it out" {
         move from="Failed" to="Left"
-        roles "user" "server"
+        roles "user"
         requires "noted is No" bound=#true
         effect instance="noted" from="No" to="Yes"
         effect instance="out" from="No" to="Yes"
     }
-    action "forget-finished" {
+    action "clear-failed" environment=#true description="the user clears what ended" {
+        move from="Failed" to="Left"
+        roles "user"
+        requires "noted is No" bound=#true
+        effect instance="noted" from="No" to="Yes"
+        effect instance="out" from="No" to="Yes"
+    }
+    action "drop-failed" environment=#true description="it is over the limit on ended items" {
+        move from="Failed" to="Left"
+        roles "server"
+        requires "noted is No" bound=#true
+        effect instance="noted" from="No" to="Yes"
+        effect instance="out" from="No" to="Yes"
+    }
+    action "forget-finished" environment=#true {
         move from="Finished" to="Left"
         roles "user" "server"
     }
@@ -105,5 +122,7 @@ invariant "taken-out-stays-out" "out is Yes => not (item is Queued or item is Ru
 
 variant "unprotected" expect="taken-out-stays-out" description="only an item that never started is noted" {
     remove "Item.remove-running" "effect" instance="noted" from="No"
-    remove "Item.forget-failed" "effect" instance="noted" from="No"
+    remove "Item.remove-failed" "effect" instance="noted" from="No"
+    remove "Item.clear-failed" "effect" instance="noted" from="No"
+    remove "Item.drop-failed" "effect" instance="noted" from="No"
 }
