@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
-import { openFromMarker } from '../fixtures/questions';
+import { openFromMarker, putAllAway } from '../fixtures/questions';
 import { testTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -182,6 +182,8 @@ test('a question ends with a field for the user\'s own words, in the window and 
   } finally {
     await context.close();
     await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});
+    // What was answered stays to be read, and the panel with it would take its room from the next spec's terminals.
+    await putAllAway(page).catch(() => {});
     await closeAllSessions().catch(() => {});
     dir.dispose();
   }
