@@ -87,6 +87,12 @@ That holds at once for plans already marked: whoever asks what changed since a p
 (`SharedFileProposals`). It counts changes over time, not the share of commits, because a plan that names a document is out of date after its next
 change. Only documents are proposed, and nothing is shared by itself. A list given with `--shared` replaces the project's own.
 
+**A base branch.** Work starts from the repository's default branch and ends there, unless the item names another (`bctl backlog add --branch`) or its
+project does (`bctl backlog plans --project P --branch B`); the item's own wins. Then that branch takes main's place in all of this page: it is planned from, plans are
+compared with it, the worktree is made from it, and work has landed once it is there (`BacklogService.BaseBranchOf`). The plan records it, so for another branch
+the whole plan is out of date. Once an item runs, its worktree's record says which it is, whatever the project says later. A branch that is not there is an error that names it: the default never
+takes its place. A move to another host takes the branch along, the project's too. The upstream of a `cwd` checkout is never taken for it. When a plan can't be written, the reason names the branch and the commit that was read.
+
 **Without git** there is no main to compare with and no copy to work on, so the whole folder is one area and items run one
 after the other.
 

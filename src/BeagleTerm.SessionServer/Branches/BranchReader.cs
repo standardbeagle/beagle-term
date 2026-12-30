@@ -4,6 +4,16 @@ using BeagleTerm.SessionServer.Backlog;
 
 namespace BeagleTerm.SessionServer.Branches;
 
+/// <summary>The branches other than main that work of a project ends on (<see cref="BacklogItem.BaseBranch"/>).</summary>
+/// <param name="All">Each of them, by name.</param>
+/// <param name="For">Which of them the work on one branch may be on to be merged: its owner's, or all where nobody knows whose it is.</param>
+internal sealed record BaseBranches(IReadOnlyCollection<string> All, Func<string, IReadOnlyCollection<string>> For)
+{
+    public static readonly BaseBranches None = new([], _ => []);
+
+    public BaseBranches Without(IReadOnlyCollection<string> gone) => gone.Count == 0 ? this : new([.. All.Except(gone)], branch => [.. For(branch).Except(gone)]);
+}
+
 /// <summary>
 /// Reads from git which branches and worktrees of a repository hold work that is not on main: every local branch, every worktree
 /// (one made by hand, or on no branch, too), and the remote's branches that were pushed from here. It changes nothing.
@@ -26,6 +36,10 @@ internal sealed class BranchReader(BacklogMain main)
 
     /// <summary>Every branch but main, or why they could not be read.</summary>
     internal sealed record Read(IReadOnlyList<BranchFacts> Branches, string? Main, bool Cut = false, string? Error = null);
+
+    /// <summary>A branch that work ends on: main, or one that an item or its project names (<paramref name="Name"/>).</summary>
+    /// <param name="Outside">The branches with a commit that it does not have.</param>
+    private sealed record End(string? Name, string Reference, string Head, HashSet<string> Outside);
 
     private sealed record Ref(string Name, string Tip, DateTime At, string By);
 
@@ -92,22 +106,36 @@ internal sealed class BranchReader(BacklogMain main)
     }
 
     /// <param name="only">Those to read, by name; null: all of them.</param>
-    public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null)
+    /// <param name="bases">Other branches than main that work ends on: they are no leftovers, and neither is work that is on the one it ends on.</param>
+    public async Task<Read> ReadAsync(string folder, CancellationToken ct, Func<string, bool>? only = null, BaseBranches? bases = null)
     {
+        bases ??= BaseBranches.None;
         var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null || reference == "HEAD") return new([], null, Error: NoMain);
         var (head, _) = await RepositoryGit.CommitAsync(folder, reference, ct).ConfigureAwait(false);
-        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await RepositoryGit.WorktreesAsync(folder, ct).ConfigureAwait(false) is not { } trees
-            || await OutsideAsync(folder, head, ct).ConfigureAwait(false) is not { } outside)
+        if (head is null || await RefsAsync(folder, ct).ConfigureAwait(false) is not { } refs || await RepositoryGit.WorktreesAsync(folder, ct).ConfigureAwait(false) is not { } trees)
             return new([], null, Error: "The repository's branches can't be read");
 
+        if (await OutsideAsync(folder, head, ct).ConfigureAwait(false) is not { } notOnMain) return new([], null, Error: "The repository's branches can't be read");
+        List<End> ends = [new(null, reference, head, notOnMain)];
+        foreach (var name in bases.All)
+        {
+            // Whoever names them left out those that are not there (BranchLedger): without this one, merged work would look unmerged.
+            if ((await RepositoryGit.MainOfAsync(folder, ct, name).ConfigureAwait(false)).Reference is not { } at || (await RepositoryGit.CommitAsync(folder, at, ct).ConfigureAwait(false)).Sha is not { } tip
+                || await OutsideAsync(folder, tip, ct).ConfigureAwait(false) is not { } outside) return new([], null, Error: $"The branch {name} can't be read");
+            ends.Add(new(name, at, tip, outside));
+        }
+        IReadOnlyList<End> EndsOf(string branch) => bases.For(branch) is { Count: > 0 } its ? [.. ends.Where(e => e.Name is null || its.Contains(e.Name))] : [ends[0]];
+
         var mainName = reference.StartsWith(Heads, StringComparison.Ordinal) ? reference[Heads.Length..] : reference[(Remotes + "origin/").Length..];
+        // One that holds an item's work is that first, though another item starts from it.
+        bool IsEnd(string name) => name == mainName || bases.All.Contains(name) && bases.For(name).Contains(name);
         var found = new List<(string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree)>();
         var pushed = new Dictionary<string, (string Remote, Ref At)>(StringComparer.Ordinal);
         foreach (var r in refs.Where(r => r.Name.StartsWith(Remotes, StringComparison.Ordinal)))
         {
             var slash = r.Name.IndexOf('/', Remotes.Length);
-            if (slash < 0 || r.Name[(slash + 1)..] is var name && (name == mainName || name == "HEAD")) continue;
+            if (slash < 0 || r.Name[(slash + 1)..] is var name && (IsEnd(name) || name == "HEAD")) continue;
             if (await PushedFromHereAsync(folder, r, ct).ConfigureAwait(false)) pushed.TryAdd(r.Name[(slash + 1)..], (r.Name[Remotes.Length..slash], r));
         }
         foreach (var r in refs.Where(r => r.Name.StartsWith(Heads, StringComparison.Ordinal)))
@@ -126,16 +154,19 @@ internal sealed class BranchReader(BacklogMain main)
 
         if (only is not null) found.RemoveAll(f => !only(f.Name));
 
-        bool Contained(Ref at) => at.Name.Length > 0 && !outside.Contains(at.Name);
-        var plain = found.Where(f => f.Tree is null && Contained(f.At)).Select(f => new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, null, 0, 0, f.At.At, f.At.By));
-        var open = found.Where(f => f.Tree is not null || !Contained(f.At)).ToList();
+        static string NameThere(string name, bool local, string? remote) => !local && remote is not null && name.StartsWith(remote + "/", StringComparison.Ordinal) ? name[(remote.Length + 1)..] : name;
+        var endsOf = found.Select(f => NameThere(f.Name, f.Local, f.Remote)).Distinct(StringComparer.Ordinal).ToDictionary(n => n, EndsOf, StringComparer.Ordinal);
+        IReadOnlyList<End> Ends((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => endsOf[NameThere(f.Name, f.Local, f.Remote)];
+        bool Contained((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => f.At.Name.Length > 0 && Ends(f).Any(e => !e.Outside.Contains(f.At.Name));
+        var plain = found.Where(f => f.Tree is null && Contained(f)).Select(f => new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, null, 0, 0, f.At.At, f.At.By));
+        var open = found.Where(f => f.Tree is not null || !Contained(f)).ToList();
         using var room = new SemaphoreSlim(AtOnce);
         var read = await Task.WhenAll(open.Take(MaxBranches).Select(async f =>
         {
             await room.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var commits = Contained(f.At) ? 0 : await NotOnMainAsync(folder, f.At.Tip, reference, head, ct).ConfigureAwait(false);
+                var commits = Contained(f) ? 0 : await NotOnAnyAsync(folder, f.At.Tip, Ends(f), ct).ConfigureAwait(false);
                 var (files, changed) = f.Tree is { } t ? await UncommittedAsync(t.Path, ct).ConfigureAwait(false) : (0, null);
                 // Commits on no branch stay listed whatever they hold: nothing else names them.
                 if (commits > 0 && files == 0 && f.Tree is not { Branch: null } && await KeepsPicturesAsync(folder, f.At.Tip, head, ct).ConfigureAwait(false)) return null;
@@ -145,17 +176,31 @@ internal sealed class BranchReader(BacklogMain main)
             finally { room.Release(); }
         })).ConfigureAwait(false);
         // Main where nothing was left on it is no branch to list.
-        return new([.. read.OfType<BranchFacts>().Concat(plain).Where(b => b.Name != mainName || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
+        return new([.. read.OfType<BranchFacts>().Concat(plain).Where(b => !IsEnd(b.Name) || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
     }
 
-    /// <summary>The commits up to <paramref name="tip"/> whose work is not on main; null when that cannot be told.</summary>
-    private async Task<int?> NotOnMainAsync(string folder, string tip, string reference, string head, CancellationToken ct)
+    /// <summary>The commits whose work is on none of the branches it may end on, counted from the nearest; null when that cannot be told.</summary>
+    private async Task<int?> NotOnAnyAsync(string folder, string tip, IReadOnlyList<End> ends, CancellationToken ct)
     {
+        int? least = int.MaxValue;
+        foreach (var end in ends)
+        {
+            var count = await NotOnAsync(folder, tip, end, ct).ConfigureAwait(false);
+            if (count == 0) return 0;
+            least = count is null || least is null ? null : Math.Min(least.Value, count.Value);
+        }
+        return least;
+    }
+
+    /// <summary>The commits up to <paramref name="tip"/> whose work is not on <paramref name="end"/>; null when that cannot be told.</summary>
+    private async Task<int?> NotOnAsync(string folder, string tip, End end, CancellationToken ct)
+    {
+        var (name, reference, head, _) = end;
         if (_counted.TryGetValue((tip, head), out var known)) return known;
         var own = await RepositoryGit.ReadAsync(folder, ["log", "--no-merges", "--format=%an%x00%at%x00%ct%x00%s", $"{head}..{tip}", "--"], ct).ConfigureAwait(false);
         var all = await RepositoryGit.ReadAsync(folder, ["rev-list", "--count", $"{head}..{tip}", "--"], ct).ConfigureAwait(false);
         if (!Whole(own) || !Whole(all) || !int.TryParse(all.Stdout.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count)) return null;
-        if (count > 0 && await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false)) count = 0;
+        if (count > 0 && await main.HasLandedAsync(folder, tip, ct, name).ConfigureAwait(false)) count = 0;
         // A merge of its own may hold a resolution no other commit has, so only a line without merges is compared by its commits.
         else if (count > 0 && Lines(own.Stdout) is var commits && commits.Count == count
             && await RepositoryGit.ForkAsync(folder, tip, reference, ct).ConfigureAwait(false) is { } fork)

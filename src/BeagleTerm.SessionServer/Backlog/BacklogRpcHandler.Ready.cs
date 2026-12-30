@@ -41,6 +41,8 @@ internal sealed partial class BacklogRpcHandler
                 changedSince = changed.Take(MaxWirePaths).ToArray(),
                 changedSinceTotal = changed.Count,
                 commit = p.CheckedCommit == BacklogMain.NoGit ? null : p.CheckedCommit,
+                // Of the branch the commit was read from; null: the repository's default.
+                baseBranch = p.BaseBranch,
                 checkedAt = Ms(p.CheckedAt),
                 testedBy = p.TestedBy,
                 needs = p.Needs is { } n ? new { cores = n.Cores, memMb = n.MemMb, kind = n.Kind } : null,
@@ -139,7 +141,7 @@ internal sealed partial class BacklogRpcHandler
             && !asks.MayReplaceQuestion(CallerIdentity.Of(client, request)))
             await RefuseAsync(client, request, asks.PlanAnswered ? "The user has answered, and this host writes the next plan itself"
                 : "Its plan has a question for the user, who answers it in the window", "question", ct);
-        else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
+        else await AnswerAsync(client, request, () => Service.SetPlan(id, Service.Store.Get(id) is { } its ? plan with { BaseBranch = Service.BaseBranchOf(its) } : plan, revision), ct);
     }
 
     private async Task HandlePlanNow(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -171,11 +173,11 @@ internal sealed partial class BacklogRpcHandler
         }
         var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)
             : held.GetBoolean() ? Service.HoldForMove(id, move, request.GetParam("ifUnassigned") is { ValueKind: JsonValueKind.True },
-                request.GetParam("files") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
+                request.GetParam("files") is { ValueKind: JsonValueKind.True }, request.GetParam("baseBranch") is { ValueKind: JsonValueKind.True }) : Service.EndMove(id, move);
         if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "Somebody chose a host for it or holds it back", "changed", ct);
         else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
-        // For a move: how it was held before.
-        else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser }, ct);
+        // For a move: how it was held before, and the branch its work starts from here: the other host may say another for the project.
+        else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser, baseBranch = Service.BaseBranchOf(item) }, ct);
         else await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
@@ -222,10 +224,17 @@ internal sealed partial class BacklogRpcHandler
                 return;
             }
         }
-        var changes = onItsOwn is not null || shared is not null;
+        var (readable, baseBranch) = await BaseBranchAsync(client, request, ct);
+        if (!readable) return;
+        if (baseBranch is not null && project is null)
+        {
+            await RefuseAsync(client, request, "Name the project whose work starts from that branch", "bad-request", ct);
+            return;
+        }
+        var changes = onItsOwn is not null || shared is not null || baseBranch is not null;
         if (changes)
         {
-            var outcome = Service.SetPlanSettings(onItsOwn, project, shared);
+            var outcome = Service.SetPlanSettings(onItsOwn, project, shared, baseBranch);
             if (outcome != BacklogService.Outcome.Done)
             {
                 await RefuseOutcomeAsync(client, request, outcome, ct);
@@ -234,7 +243,7 @@ internal sealed partial class BacklogRpcHandler
         }
         // Reads git, so a change is answered without it.
         var proposed = project is null || changes || !Service.PlansFirst ? null : await Service.ProposeSharedAsync(project, ct);
-        await client.ReplyAsync(request, new { plans = PlansWire(project, proposed) }, ct);
+        await client.ReplyAsync(request, new { plans = PlansWire(project, proposed), baseBranch = project is null ? null : Service.PlanSettings.BranchOf(project) }, ct);
     }
 
     private static (BacklogService.Outcome, BacklogItem?, string?) With((BacklogService.Outcome Outcome, BacklogItem? Item) answer) => (answer.Outcome, answer.Item, null);

@@ -46,14 +46,23 @@ internal static class RepositoryGit
         await ReadAsync(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct).ConfigureAwait(false)
             is { ExitCode: 0, TimedOut: false } r ? r.Stdout.Trim() : null;
 
-    /// <summary>The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.</summary>
-    public static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct)
+    /// <summary>
+    /// The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.
+    /// With a <paramref name="baseBranch"/> it is that one, on <c>origin</c> or else here, and no other when there is none of that name.
+    /// </summary>
+    public static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct, string? baseBranch = null)
     {
+        if (baseBranch is not null) return await FirstOfAsync(folder, ["refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch], ct).ConfigureAwait(false);
         var named = await ReadAsync(folder, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], ct).ConfigureAwait(false);
         if (named.TimedOut) return (null, false);
         var target = named.Stdout.Trim();
         if (named.ExitCode == 0 && target.StartsWith("refs/remotes/origin/", StringComparison.Ordinal)) return (target, true);
-        foreach (var candidate in new[] { "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master", "HEAD" })
+        return await FirstOfAsync(folder, ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master", "HEAD"], ct).ConfigureAwait(false);
+    }
+
+    private static async Task<(string? Reference, bool Remote)> FirstOfAsync(string folder, string[] candidates, CancellationToken ct)
+    {
+        foreach (var candidate in candidates)
         {
             var (sha, told) = await CommitAsync(folder, candidate, ct).ConfigureAwait(false);
             // The next one would be another branch, and work could count as merged into it.

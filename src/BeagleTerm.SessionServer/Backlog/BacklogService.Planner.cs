@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.SessionServer.Branches;
 using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -132,8 +133,8 @@ internal sealed partial class BacklogService
 
     public PlanSettings PlanSettings => _store.Plans;
 
-    /// <summary>Changes what is given; null keeps it. An empty list of shared files leaves the usual ones.</summary>
-    public Outcome SetPlanSettings(bool? onItsOwn, string? repository = null, IReadOnlyList<SharedPath>? shared = null)
+    /// <summary>Changes what is given; null keeps it. An empty list of shared files leaves the usual ones, an empty base branch the repository's default.</summary>
+    public Outcome SetPlanSettings(bool? onItsOwn, string? repository = null, IReadOnlyList<SharedPath>? shared = null, string? baseBranch = null)
     {
         lock (_gate)
         {
@@ -145,12 +146,30 @@ internal sealed partial class BacklogService
                 if (shared.Count == 0) all.Remove(repository); else all[repository] = shared;
                 now = now with { Shared = all };
             }
+            if (repository is not null && baseBranch is not null) now = now.WithBranch(repository, baseBranch);
             if (!_store.Commit(plans: now)) return Outcome.NotSaved;
         }
         StateChanged?.Invoke();
         Settle();
         LookSoon();
+        // What is merged into that branch is no leftover from now on.
+        if (baseBranch is not null) FollowSoon();
         return Outcome.Done;
+    }
+
+    /// <summary>Where the work of an item with a base branch begins and ends; its agent would go by the repository's default.</summary>
+    private string BaseBranchNote(BacklogItem item) => BaseBranchOf(item) is not { } branch ? ""
+        : item.Settles is { } one ? $"\n\nThe work on {one.Branch} ends on the branch {branch}, not on the repository's default branch: open its pull request into {branch}, or merge it there. Where this text says main, that is {branch}."
+        : item.IsBranchSettler ? $"\n\nWork of this project ends on the branch {branch}, not on the repository's default branch. Where this text says main, that is {branch}."
+        : $"\n\nThis work starts from the branch {branch} and ends on it, not on the repository's default branch: open its pull request into {branch}, or merge it there. Where this text says main, that is {branch}.";
+
+    /// <summary>For one that settles all old branches: those that end elsewhere than the rest.</summary>
+    private string OtherBasesNote(BacklogItem item)
+    {
+        if (!item.SettlesBranches || Branches?.Last(item.Project) is not { } seen) return "";
+        var other = seen.Leftovers.Select(b => (b.Facts.Name, Base: OwnersBase(item.Project, BranchLedger.NameThere(b.Facts)))).Where(b => b.Base is not null && b.Base != BaseBranchOf(item))
+            .Select(b => $"{b.Name} into {b.Base}").Take(20).ToList();
+        return other.Count == 0 ? "" : $"\n\nNot all of them end on the same branch. Merge {string.Join(", ", other)}.";
     }
 
     /// <summary>What an agent is told beside its task: what was planned, what the user answered, and how to merge what everybody changes.</summary>
@@ -352,7 +371,7 @@ internal sealed partial class BacklogService
         var ended = false;
         try
         {
-            problem = await InCopyAsync(item, async (folder, _) =>
+            problem = await InCopyAsync(item, async (folder, _, _) =>
             {
                 var others = InRepositoryOf(item, _store.List());
                 var unplanned = BacklogOrder.WithinProject(others.Where(i => i is { State: BacklogStates.Entered, Plan: null, Overview: null })).Take(BacklogOverview.MaxItems - 1).ToList();
@@ -409,7 +428,7 @@ internal sealed partial class BacklogService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ("The attached pictures can't be read on this host", null); }
         using var pictures = copied;
         PlanUse? used = null;
-        var said = await InCopyAsync(item, async (folder, main) =>
+        var said = await InCopyAsync(item, async (folder, main, baseBranch) =>
         {
             var shared = SharedIn(RepositoryOf(item));
             var asked = item.Plan is { } old ? item with { Plan = old with { ChangedSince = [.. shared.Without(old.ChangedSince.Union(main.Changed))] } } : item;
@@ -418,7 +437,7 @@ internal sealed partial class BacklogService
             begins(begun);
             used = use;
             if (plan is null) return problem ?? "The plan could not be written";
-            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head! }, item.PlanRevision);
+            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = main.Head!, BaseBranch = baseBranch }, item.PlanRevision);
             return outcome switch
             {
                 Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
@@ -429,20 +448,27 @@ internal sealed partial class BacklogService
         return (said, used);
     }
 
-    /// <summary>Has <paramref name="read"/> work in a copy of main that is there for <paramref name="item"/> as long as it takes. What went wrong, in the user's words; null: nothing.</summary>
-    private async Task<string?> InCopyAsync(BacklogItem item, Func<string, MainNow, Task<string?>> read, CancellationToken ct)
+    /// <summary>
+    /// Has <paramref name="read"/> work in a copy of main that is there for <paramref name="item"/> as long as it takes. What went wrong, in the
+    /// user's words, and which code was looked at; null: nothing.
+    /// </summary>
+    /// <param name="read">Given the copy, main, and the base branch that was read: the project's may be changed meanwhile.</param>
+    private async Task<string?> InCopyAsync(BacklogItem item, Func<string, MainNow, string?, Task<string?>> read, CancellationToken ct)
     {
-        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return "The project's code can't be read";
+        var baseBranch = BaseBranchOf(item);
+        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, baseBranch, ct) is not { } reading) return "The project's code can't be read";
         var main = await reading.ConfigureAwait(false);
         if (main.Head is not { } head) return main.Error ?? "The project's main branch can't be read";
         if (FolderOf(item) is not { } folder) return "The project's folder isn't known on this host";
         BacklogWorktree? copy = null;
+        string? LookedAt(string? problem) => problem is null || main.Branch is not { } branch ? problem : $"{problem.TrimEnd('.')}. Looked at the branch {branch}, commit {head[..8]}";
         try
         {
             if (head != BacklogMain.NoGit)
             {
-                bool Record(BacklogWorktree planned)
+                bool Record(BacklogWorktree made)
                 {
+                    var planned = made with { BaseBranch = baseBranch };
                     lock (_gate)
                     {
                         if (_store.Get(item.Id) is not { } i || !_store.Commit(put: [i with { PlanWorktree = planned }])) return false;
@@ -451,10 +477,15 @@ internal sealed partial class BacklogService
                     }
                 }
                 if (PlanFolders is not { } folders || await folders.CreateAsync(folder, item.Id, ct, Record, head).ConfigureAwait(false) is not { } made)
-                    return "A copy of the project to plan in could not be made";
+                    return LookedAt("A copy of the project to plan in could not be made");
                 folder = made.Path;
             }
-            return await read(folder, main).ConfigureAwait(false);
+            return LookedAt(await read(folder, main, baseBranch).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"backlog: planning {item.Id} failed ({ex.GetType().Name})");
+            return LookedAt("The plan could not be written");
         }
         finally
         {
