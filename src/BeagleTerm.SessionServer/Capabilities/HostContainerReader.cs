@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Containers;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
@@ -29,7 +30,8 @@ internal sealed class HostContainerReader
     private (DateTimeOffset At, HostContainers? Value)? _cached;
 
     /// <summary>Test seam: how a runtime command runs (program, args) → (exit code, stdout), null when it could not start or timed out.</summary>
-    internal Func<string, IReadOnlyList<string>, CancellationToken, Task<(int Exit, string Stdout)?>> Run { get; init; } = RunAsync;
+    internal Func<string, IReadOnlyList<string>, CancellationToken, Task<(int Exit, string Stdout)?>> Run { get; init; } =
+        (program, args, ct) => RunAsync(program, args, CallTimeout, ct);
 
     public HostContainerReader(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
@@ -72,6 +74,64 @@ internal sealed class HostContainerReader
         }).ToList();
         return new HostContainers(runtime, _time.GetUtcNow().ToUnixTimeMilliseconds(), items);
     }
+
+    /// <summary>
+    /// One line per container, each a JSON object, with what <see cref="ContainerRules"/> needs to know of it.
+    /// </summary>
+    internal const string FactsFormat =
+        """{"id":{{json .Id}},"name":{{json .Name}},"pid":{{json .State.Pid}},"started":{{json .State.StartedAt}},"labels":{{json .Config.Labels}},"restart":{{json .HostConfig.RestartPolicy.Name}},"network":{{json .HostConfig.NetworkMode}},"attached":{{json .Config.AttachStdout}},"mounts":{{json .Mounts}}}""";
+
+    /// <summary>
+    /// The running containers with their labels, restart policy, main process and named volumes, and the runtime that has them.
+    /// Runtime null: there is none here. Running null: it is there and did not say, or not of all — which is not "none".
+    /// </summary>
+    public async Task<(string? Runtime, IReadOnlyList<ContainerFacts>? Running)> RunningAsync(CancellationToken ct)
+    {
+        foreach (var runtime in Runtimes)
+        {
+            if (await Run(runtime, ["ps", "-q", "--no-trunc"], ct).ConfigureAwait(false) is not { } ps) continue;
+            if (ps.Exit != 0) return (runtime, null);
+            var ids = ps.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0) return (runtime, []);
+            var facts = await Run(runtime, ["inspect", "--type", "container", "--format", FactsFormat, .. ids], ct).ConfigureAwait(false) is { } inspect
+                ? ParseFacts(inspect.Stdout) : [];
+            return (runtime, facts.Count == ids.Length ? facts : null);
+        }
+        return (null, null);
+    }
+
+    internal static List<ContainerFacts> ParseFacts(string text)
+    {
+        var all = new List<ContainerFacts>();
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var o = doc.RootElement;
+                if (o.ValueKind != JsonValueKind.Object || Str(o, "id") is not { Length: > 0 } id || Str(o, "name")?.TrimStart('/') is not { Length: > 0 } name) continue;
+                var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (o.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Object)
+                    foreach (var p in l.EnumerateObject())
+                        if (p.Value.ValueKind == JsonValueKind.String) labels[p.Name] = p.Value.GetString()!;
+                var volumes = o.TryGetProperty("mounts", out var m) && m.ValueKind == JsonValueKind.Array
+                    ? m.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.Object && Str(v, "Type") == "volume").Select(v => Str(v, "Name")).OfType<string>()
+                        .Where(v => !IsMadeUpName(v)).ToList()
+                    : [];
+                all.Add(new ContainerFacts(id, name,
+                    o.TryGetProperty("pid", out var pid) && pid.ValueKind == JsonValueKind.Number && pid.TryGetInt32(out var n) ? n : 0,
+                    // A year 1 stands for "never" in both runtimes.
+                    DateTimeOffset.TryParse(Str(o, "started"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) && at.Year > 1 ? at : null,
+                    labels, Str(o, "restart") is { Length: > 0 } restart ? restart : "no", Str(o, "network") == "host",
+                    o.TryGetProperty("attached", out var a) && a.ValueKind == JsonValueKind.True, volumes));
+            }
+            catch (JsonException) { }
+        }
+        return all;
+    }
+
+    /// <summary>A volume nobody named has 64 hex digits for a name.</summary>
+    private static bool IsMadeUpName(string volume) => volume.Length == 64 && volume.All(char.IsAsciiHexDigit);
 
     internal readonly record struct StatsRow(string Id, string Name, double? CpuCores, long? MemMb);
 
@@ -162,7 +222,7 @@ internal sealed class HostContainerReader
         return double.IsNaN(mb) ? null : (long)Math.Round(mb);
     }
 
-    private static async Task<(int Exit, string Stdout)?> RunAsync(string program, IReadOnlyList<string> args, CancellationToken ct)
+    internal static async Task<(int Exit, string Stdout)?> RunAsync(string program, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
     {
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
@@ -185,7 +245,7 @@ internal sealed class HostContainerReader
             var stdout = ReadBoundedAsync(p.StandardOutput);
             _ = p.StandardError.ReadToEndAsync(CancellationToken.None);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(CallTimeout);
+            cts.CancelAfter(timeout);
             try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
