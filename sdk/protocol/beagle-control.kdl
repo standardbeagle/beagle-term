@@ -65,18 +65,6 @@ protocol "beagle-control" version="1.0" {
         }
     }
 
-    // List background processes
-    method "bg.list" {
-        result {
-            processes type="object[]" {
-                id type="string"
-                command type="string"
-                isRunning type="boolean"
-                exitCode type="int?"
-            }
-        }
-    }
-
     // List PowerShell jobs
     method "job.list" {
         result {

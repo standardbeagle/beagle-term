@@ -36,7 +36,6 @@ The protocol specification is defined in [`sdk/protocol/beagle-control.kdl`](htt
 | `exec` | Execute a PowerShell command |
 | `var.get` | Read a PowerShell variable |
 | `session.list` | List active PowerShell sessions |
-| `bg.list` | List background processes |
 | `job.list` | List PowerShell jobs |
 | `status` | Get terminal status (cwd, git branch, etc.) |
 | `widget.get` | Get a widget by ID from the screen registry |

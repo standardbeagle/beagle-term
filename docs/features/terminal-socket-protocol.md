@@ -94,7 +94,6 @@ Messages the iframe posts back are delivered to connected clients.
 | `exec` | Execute a PowerShell command |
 | `var.get` | Read a PowerShell variable |
 | `session.list` | List active sessions |
-| `bg.list` | List background processes |
 | `job.list` | List PowerShell jobs |
 | `status` | Terminal status such as the working directory |
 | `widget.get` | Get a widget from the screen registry |

@@ -9,7 +9,7 @@ namespace BeagleTerm.Terminal;
 /// <summary>
 /// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (bctl).
 /// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
-/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send, browser, window
+/// Methods: auth, exec, var.get, session.list, job.list, status, widget.get, send, browser, window
 /// </summary>
 public sealed class ControlSocket : IAsyncDisposable
 {
@@ -24,7 +24,6 @@ public sealed class ControlSocket : IAsyncDisposable
     public Func<string, string?, Task<ControlExecResult>>? ExecHandler { get; set; }
     public Func<string, string?, Task<object?>>? VarGetHandler { get; set; }
     public Func<IReadOnlyList<ControlSessionInfo>>? SessionListHandler { get; set; }
-    public Func<IReadOnlyList<object>>? BgListHandler { get; set; }
     public Func<string?, Task<IReadOnlyList<object>>>? JobListHandler { get; set; }
     /// <summary>
     /// Async because the status it reports includes the session's working directory, and only the
@@ -225,10 +224,6 @@ public sealed class ControlSocket : IAsyncDisposable
                 await HandleSessionList(client, request, cancellationToken);
                 break;
 
-            case "bg.list":
-                await HandleBgList(client, request, cancellationToken);
-                break;
-
             case "job.list":
                 await HandleJobList(client, request, cancellationToken);
                 break;
@@ -370,16 +365,6 @@ public sealed class ControlSocket : IAsyncDisposable
         {
             var sessions = SessionListHandler?.Invoke() ?? [];
             await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
-        }
-    }
-
-    private async Task HandleBgList(TerminalSocketClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!request.IsNotification)
-        {
-            var processes = BgListHandler?.Invoke() ?? [];
-            await client.WriteResponseAsync(request.Id, new { processes }, cancellationToken);
         }
     }
 
