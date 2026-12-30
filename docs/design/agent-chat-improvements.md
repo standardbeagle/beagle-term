@@ -597,8 +597,11 @@ test with the real copilot, agy and opencode.
   event.
 - **Restarts**: a queue read back after a restart waits for its chat ("Restored after a restart"), and an
   item found `dispatching` becomes `uncertain`. `acp.create {adoptQueueOf}` moves a recovered chat's
-  queue to its restart. Only a chat whose agent is gone gives up its queue. The rule is the same for a
-  restart and a live upgrade, and for both surfaces:
+  queue to its restart. Only a chat whose agent is gone gives up its queue. When Retry asks for another
+  agent after the first one was up and had taken the queue, the first gives it back to the old chat and is
+  stopped before the second loads the conversation. Its continuation goes back too, unless that turn had
+  ended. An agent another window holds keeps what it has ([states](../states/chat-queue-retry.md)). The
+  rule is the same for a restart and a live upgrade, and for both surfaces:
   - A queue that was running goes on by itself when the chat provably kept its conversation
     (`session/load`, `AcpService.ContextRestoredOf`; a resumed CLI; a CLI that came across the upgrade).
   - It waits with "N prompts waiting", the reason and **Continue** when it had been stopped or paused
