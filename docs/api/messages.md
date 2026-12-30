@@ -243,7 +243,6 @@ Native PowerShell job management.
 | `job:removed` | `{ instanceId: string }` | Job removed |
 | `job:outputAvailable` | `{ id: number, instanceId: string }` | New output available |
 | `job:output` | `{ instanceId: string, output: unknown[], errors: string[], warnings: string[], hasMoreData: boolean, droppedCount: number, next?: { output, errors, warnings }, droppedTotal?: number, correlationId }` | Reply to `getJobOutput`. On a cursor read `next` is the cursor to send back and `droppedTotal` the job's total discarded entries (replace, do not add) |
-| `job:stopped` | `{ instanceId: string, success: boolean }` | Job stop acknowledged |
 
 ## Processes (PTY and pipes)
 
@@ -274,7 +273,7 @@ its own process when several spawn at once.
 | Type | Payload | Description |
 |------|---------|-------------|
 | `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string, existing?: boolean, ended?: { exitCode?: number, lostWith?: string } }` | Spawn succeeded. `existing`: the tile was already started, and this is its process (attach to it); with `ended`, it is over, and with `lostWith` it went with that daemon before anybody saw it end |
-| `process:resized` / `process:killed` / `process:backgrounded` / `process:foregrounded` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
+| `process:resized` / `process:killed` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
 | *(field)* `process:attached.projectBrief` | `string` | What the program was told about its project when Plan work started it: the brief in its arguments (`docs/features/project-view.md`). Absent for every other process |
 | `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere' \| 'not-found' \| 'daemon-restarted' \| 'resting', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
 | `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |
@@ -302,8 +301,7 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `pty:created` | `{ sessionId: string, command: string, pid: number, cols: number, rows: number, cwd: string, correlationId?: string }` | PTY session created (also the reply to `workspace:attach` — see the note below that table) |
-| `pty:sessionCreated` | `{ sessionId: string, command: string, pid: number }` | PTY session created (event-driven) |
+| `pty:created` | `{ sessionId: string, command: string, pid: number, cols: number, rows: number, cwd: string, correlationId?: string }` | PTY session created |
 | `pty:output` | `{ sessionId: string, data: string }` | Raw PTY output data |
 | `pty:richOutput` | `{ sessionId: string, data: string }` | ANSI-stripped output for hybrid rendering |
 | `pty:exited` | `{ sessionId: string, exitCode: number }` | PTY session exited — the daemon reported the process gone. The session record is REAPED |
@@ -312,8 +310,6 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:foregrounded` | `{ sessionId: string, command: string, pid: number, isRunning: boolean }` | PTY session foregrounded |
 | `pty:reattached` | `{ sessionId: string, pid: number, host: string, transport: string, isRunning: boolean, correlationId: string }` | The daemon handed the session back — the only proof that thaws a frozen pane. A distinct name from `pty:foregrounded` on purpose, so the frontend can tell a RECOVERED session from a merely foregrounded one |
 | `pty:reattach:error` | `{ error: string, sessionId?: string, correlationId: string }` | The re-attach did not happen (refused, held elsewhere, exited, unknown session, or a transport that cannot re-attach). `error` is allowlisted. A refusal also re-emits `pty:unverified`, so the pane stays frozen — never treat this as an exit |
-| `pty:detached` | `{ sessionId: string }` | Client detached |
-| `pty:closed` | `{ sessionId: string }` | PTY session closed |
 | `pty:modeChanged` | `{ sessionId: string, mode: string, reason: string }` | Terminal mode changed (e.g., "raw", "hybrid") |
 | `pty:input:error` | `{ error: string, sessionId: string, correlationId?: string }` | Input could not be written |
 | `pty:resolveCommand:progress` | `{ requestId: string, ... }` | Heartbeat while the resolve is in flight |
@@ -321,12 +317,6 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:iframe:request` | `{ sessionId: string, mode: string, content?: string, url?: string, title?: string }` | Terminal socket client requests iframe |
 | `pty:iframe:release` | `{ sessionId: string }` | Iframe released |
 | `pty:iframe:message` | `{ sessionId: string, data: any }` | PostMessage from terminal socket client |
-
-**`workspace:attach` names the remote session `remoteSessionId`, and also accepts `sessionId`.**
-Payload: `{ host: string, remoteSessionId?: string, sessionId?: string, cols?: number, rows?: number }`,
-answered with `pty:created` or `workspace:error`. `remoteSessionId` is the documented spelling —
-it names an id in the DAEMON's space, not the GUI's. `WorkspaceMessageHandler` reads it first and
-falls back to `sessionId`. The page does not send this message.
 
 ## Claude CLI
 
@@ -487,7 +477,6 @@ Live metrics for the process rows of a listing. A watch belongs to the one table
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `process:watching` | `{ watchId: string, sessionManagerId?: string, pids: number[] }` | Watch accepted |
 | `process:updated` | `{ watchId: string, pid: number, processName: string, cpuPercent: number \| null, workingSet: number, threadCount: number, handleCount: number }` | Metrics moved. `cpuPercent` is a share of one core over the host's own sampling interval; `null` when the host withholds the process's CPU time |
 | `process:exited` | `{ watchId: string, pid: number }` | A watched process is gone. Shares its name with the PTY exit (`{ processId, exitCode }`); tell them apart by `watchId` |
 | `process:watchError` | `{ watchId: string, error: string }` | The watch ended: it was refused, or the session's host could not be sampled |
@@ -558,7 +547,6 @@ Toast notifications and watch rule engine.
 | Type | Payload | Description |
 |------|---------|-------------|
 | `notification:new` | `Notification` | New notification from watch rules |
-| `notification:dismissed` | `{ id: string }` | Dismiss acknowledged |
 | `notification:list` | `{ notifications: Notification[] }` | Recent notifications |
 
 **Removed:** `watchRule:list` / `watchRule:toggle` (and their replies) — watch rules are persisted
