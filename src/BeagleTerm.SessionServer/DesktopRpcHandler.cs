@@ -992,6 +992,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
     // -- Attachment mutations -------------------------------------------------
 
+    /// <summary>Told of every attachment once a desktop records it (<see cref="TileStarts.Recorded"/>).</summary>
+    internal Action<string>? TerminalRecorded { get; set; }
+
     /// <summary><c>kind</c> is required and never inferred: a row whose kind was guessed restores through the wrong path.</summary>
     private Outcome HandleRecordAttachment(JsonRpcRequest r)
     {
@@ -1029,6 +1032,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             sourceUri: Text(r, "sourceUri", MaxFieldChars),
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             payload: payload);
+        TerminalRecorded?.Invoke(id);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }
 

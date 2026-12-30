@@ -73,6 +73,18 @@ public sealed class RemoteTerminalSpawnRelayTests : IDisposable
         Assert.False(there.ContainsKey("launch"));
     }
 
+    /// <summary>The daemon ends an inline terminal with the desktop of its console, so it is told which console that is.</summary>
+    [Fact]
+    public async Task AnInlineTerminal_NamesTheConsoleItIsFor()
+    {
+        Assert.False((await SentForAsync("sm-here")).ContainsKey("ownerProcessId"));
+        await _routes["process:spawn"](JsonSerializer.SerializeToElement(new
+        {
+            sessionManagerId = "sm-here", command = "vim", correlationId = "c-1", placement = new { desktopId = "d1", ownerProcessId = "tab-1", executionId = "e1" },
+        })).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("tab-1", _bridge.Sent.Last()["ownerProcessId"]);
+    }
+
     [Fact]
     public async Task TheQuestion_IsNamedToTheWindow_AndTheYesHoldsForThatComputerOnly()
     {

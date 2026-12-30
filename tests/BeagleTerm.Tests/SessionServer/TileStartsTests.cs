@@ -311,6 +311,66 @@ public class TileStartsTests : IDisposable
         Assert.Equal("p1", _starts.Take(Keys(), "a").Current!.ProcessId);
     }
 
+    /// <summary>What a desktop's shutdown ends of a tab's inline terminals: those no window has recorded yet.</summary>
+    [Fact]
+    public void AnInlineTerminal_IsItsConsoles_FromBeforeItRunsUntilItIsRecordedOrOver()
+    {
+        Assert.Null(_starts.StartingInline(null));
+        Assert.Null(_starts.StartingInline(new string('x', 129)));
+        foreach (var id in new[] { "p1", "p2" })
+        {
+            using var start = _starts.StartingInline("tab")!;
+            Assert.True(_starts.InlineOf("tab").UnderWay);
+            start.Begin(id);
+            Assert.Contains(id, _starts.InlineOf("tab").ProcessIds);
+            start.Keep();
+        }
+        Assert.Equal(["p1", "p2"], _starts.InlineOf("tab").ProcessIds);
+        Assert.False(_starts.InlineOf("tab").UnderWay);
+        Assert.Empty(_starts.InlineOf("other").ProcessIds);
+        Assert.Null(_starts.TileOf("p1"));
+
+        _starts.Recorded("p1");
+        Assert.Equal(["p2"], _starts.InlineOf("tab").ProcessIds);
+        _starts.Ended("p2", 0);
+        Assert.Empty(_starts.InlineOf("tab").ProcessIds);
+    }
+
+    [Fact]
+    public void AnInlineTerminalThatDidNotStart_LeavesNoNote()
+    {
+        var daemon = Daemon("A");
+        using (var beside = daemon.StartingInline("tab"))
+        {
+            using (var failed = daemon.StartingInline("tab")!) failed.Begin("p1");
+            Assert.Empty(daemon.InlineOf("tab").ProcessIds);
+            Assert.True(daemon.InlineOf("tab").UnderWay);
+        }
+        Assert.False(daemon.InlineOf("tab").UnderWay);
+        var next = Daemon("B");
+        next.Load();
+        Assert.Empty(next.InlineOf("tab").ProcessIds);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnInlineTerminalsNote_IsKnownToTheNextDaemon(bool liveUpgrade)
+    {
+        var first = Daemon("A");
+        using (var start = first.StartingInline("tab")!)
+        {
+            start.Begin("p1");
+            start.Keep();
+        }
+        var next = liveUpgrade ? On(new TileStarts()) : Daemon("B");
+        if (liveUpgrade)
+            next.Import(JsonSerializer.Deserialize<HandoverManifest>(
+                JsonSerializer.Serialize(new HandoverManifest { Starts = first.Export() }, HandoverManifest.Json), HandoverManifest.Json)!.Starts);
+        else next.Load();
+        Assert.Equal(["p1"], next.InlineOf("tab").ProcessIds);
+    }
+
     [Fact]
     public void ATileRunOnADaemonThatWent_IsKnownByItsRowAlone()
     {
