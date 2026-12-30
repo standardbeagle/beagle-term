@@ -76,9 +76,10 @@ public sealed class ClaudeTerminalToChatTests
     public void TheChat_NeverDoublesTheProtocol_AndNeverResendsAPrompt()
     {
         var argv = ClaudeTerminalToChat.ChatArgv(
-            ["claude", "-p", "--output-format", "text", "--verbose", "fix the build", "--resume", Session], Session)!;
+            ["claude", "-p", "--output-format", "text", "--verbose", "--include-partial-messages", "fix the build", "--resume", Session], Session)!;
         Assert.Single(argv, a => a == "--output-format");
         Assert.Single(argv, a => a == "--verbose");
+        Assert.Single(argv, a => a == "--include-partial-messages");
         Assert.DoesNotContain("text", argv);
         Assert.DoesNotContain("fix the build", argv);
     }

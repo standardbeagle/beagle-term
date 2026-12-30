@@ -301,6 +301,58 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// The note is taken while Claude streams pieces of its text (<see cref="PassingLines"/>), which no transcript keeps, and the turn
+    /// ends before the crash. The next server knows that it ended, and is not in doubt about it.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATurnThatEndedAfterANoteAmongPieces_HasEndedOnTheNextServer()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        const string agent = """
+            pieces() { while :; do echo '{"type":"stream_event","event":{"type":"ping"}}'; sleep 0.03; done; }
+            while IFS= read -r line; do
+              case "$line" in
+                stop) kill $L 2>/dev/null; wait $L 2>/dev/null; echo '{"type":"result","subtype":"success","is_error":false}';;
+                *) for i in 0 1 2 3 4; do echo "{\"type\":\"assistant\",\"n\":$i}"; done; pieces & L=$!;;
+              esac
+            done
+
+            """;
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string smId, chatId, ended;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                (smId, chatId, pid) = await StartChatAsync(client, agent.ReplaceLineEndings("\n"));
+                first.StopCrashNotesForTests();
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Split("stream_event").Length > 5, "pieces of the text");
+                await NoteChatAsync(first, chatId);
+                await TellAsync(client, chatId, "stop");
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the turn's end");
+                await first.FlushTranscriptsForTestsAsync();
+                ended = (await LiveUpgradeHostTests.TurnStateAsync(client, smId, chatId)).GetRawText();
+            }
+
+            await CrashAsync(first);
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var window = await DaemonWireClient.ConnectAsync(next);
+            Assert.Equal(ended, (await LiveUpgradeHostTests.TurnStateAsync(window, smId, chatId)).GetRawText());
+            Assert.DoesNotContain("stream_event", StreamOf(next.ReadAllTranscriptsForTests()));
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat it took over");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
     private static void AssertEachOnce(string text)
     {
         var numbers = LiveUpgradeHostTests.LineNumbers(text);

@@ -64,6 +64,20 @@ describe('renderMarkdown sanitization', () => {
     expect(decodeCode(match![1])).toBe('const x = 1;');
   });
 
+  it.each([
+    'A $55 order with FOLD10 drops to $49.50.',
+    'It costs $20K for the first and $30K for the second.',
+    'Between $5 and $10, or $ 3 $.'
+  ])('leaves prices as they are: %s', (text) => {
+    const out = renderMarkdown(text);
+    expect(out).not.toContain('katex');
+    expect(out).toContain(text);
+  });
+
+  it.each(['$x$', '$5x+3$', '$2 \\times 3$', '$n$-th'])('still sets a formula: %s', (text) => {
+    expect(renderMarkdown(text)).toContain('katex');
+  });
+
   it('renders inline and display math via KaTeX', () => {
     const inline = renderMarkdown('Euler: $e^{i\\pi}+1=0$');
     expect(inline).toContain('katex');
