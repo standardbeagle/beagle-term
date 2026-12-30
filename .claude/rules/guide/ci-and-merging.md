@@ -25,7 +25,11 @@ A new job in `merge-batch.yml` needs `only-specs` and its `if`, as the others ha
 **The rules run first.** `hygiene` (hygiene.yml, hosted, about 3 minutes) runs every test under `Hygiene/` and the tree scans on each
 ready pull request merged with main, and in each merge batch, where a failure stops the whole run. Before you label a pull request, check
 that this is green on its latest commit; if main has moved a lot since, update the branch first.
-**A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
+**Run them before a push: `tman affected -Since origin/main`.** `scripts/ci/checks.txt` is the one table from a path to its checks: that
+command, `hygiene.yml`, `fast-checks.yml` and `event-subscription-lint.yml` read it (`checks-for.ps1`). A new job of a pull request
+needs a `check` line there, with a `run` line when it takes seconds and no build, else a `left` line (`CheckTableTests`).
+**A draft runs the GitHub-hosted lints only.** `hygiene` stays off it: 2 to 4 minutes, median 187 s in 25 runs (2026-12-30).
+`frontend`, `models` and the tree scans start when it is marked ready
 (`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
 skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
