@@ -496,9 +496,11 @@ for hours). Under the same lock and in one write, the daemon also sets there wha
 | Value | Taken over when |
 |---|---|
 | `hasCompletedOnboarding` | it is true there |
-| the folder's `hasTrustDialogAccepted` | it is true there for the folder or one above it, or the daemon made the folder |
+| the folder's `hasTrustDialogAccepted` | it is true there for the folder or one above it, or the daemon made the folder (the item's own worktree, or that of the branch it settles) |
 
-- The file is kept at mode 600, and made when the folder has none. No other file of the folder is opened, its credentials least of all.
+- The folder is looked up by its real path, as Claude names it.
+- The account may also be the daemon's own, when it was started with `CLAUDE_CONFIG_DIR`.
+- The file is kept at mode 600, and made, under the lock, when the folder has none. No other file of the folder is opened, its credentials least of all.
 - Where the user has not said yes, nothing starts: the item fails as `account-not-ready` and says what to do. A file that stays locked is
   a failed try like any other, and is tried again.
 - A chat's thread is prepared the same way. The folder the user works with is not: there Claude asks as before.
@@ -510,7 +512,7 @@ would pass for work.
 
 | Agent | Has begun | Has not | Cannot be told |
 |---|---|---|---|
-| claude (hooks) | a tool call, a subagent, a permission question, the end of a turn | no hook at all; only `SessionStart`; a prompt that ended in `StopFailure` | a prompt was submitted and it thinks |
+| claude (hooks) | a tool call, a subagent, a permission question, the end of a turn; a submitted prompt it has worked on for a minute | no hook at all; only `SessionStart`; a prompt that ended in `StopFailure` | a prompt was submitted less than a minute ago; no hook, and it stands at its own prompt |
 | agy (OSC 7501) | `working` or `done` | it asked what the terminal understands, or said `idle` or `blocked`: its trust question is a `blocked` | it never spoke of these records |
 
 - After 3 minutes (`BacklogBegin.Limit`) without having begun, the item is marked **not begun** and one notice is posted for that start. Both name what
@@ -518,8 +520,10 @@ would pass for work.
 - A used-up limit counts although the prompt was submitted, as long as the screen shows no work.
 - The state stays `running` and the item keeps its slot, also past the time a question gets (§5.2): the next agent would most likely stand at the same page.
 - The mark and the notice go when the agent begins. The notice also goes when it ends.
-- Not judged: a claude whose terminal was not given BeagleTerm's plugin and so sends no hooks, and a reopened item.
-- **Known limit:** the daemon cannot see that the user switched the plugin off within Claude itself. Such an agent is marked although it works.
+- When another page follows, the item and the notice say so; that is no new notice, and one the user dismissed stays away.
+- Not judged: a claude whose terminal was not given BeagleTerm's plugin, and a reopened item.
+- A claude whose hooks do not come although it has the plugin (switched off within Claude, a policy, an old version) is judged no more once its
+  busy marker has been seen without them; a mark it had goes. **Known limit:** if that work was too short for a tick to see and it then asks something, it is marked until it works again.
 
 ## 6. Pause
 

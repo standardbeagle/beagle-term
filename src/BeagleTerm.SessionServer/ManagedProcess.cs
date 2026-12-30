@@ -1204,10 +1204,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // An account handed over by the daemon before this one is of a turn that ended.
             if (_agentWorked || (_stopAccount ?? AgyAccountLocked()) is not null) return true;
-            if (agy) return _askedForStatus || _programStatus.Snapshot.Any(r => AgentStatusApps.IsAgents(r.EffectiveApp)) ? false : null;
+            if (agy)
+            {
+                var said = _programStatus.Snapshot.Where(r => AgentStatusApps.IsAgents(r.EffectiveApp)).Select(r => r.Record.State).ToList();
+                return said.Any(s => s is ProgramStatusProtocol.Working or ProgramStatusProtocol.Done) ? true : _askedForStatus || said.Count > 0 ? false : null;
+            }
             return _lifecycle is { State: not ActivityClassifier.Idle } ? null : false;
         }
     }
+
+    /// <summary>Whether a hook of the agent's was heard at all.</summary>
+    internal bool HasHookReport { get { lock (_activityLock) return _lifecycle is not null || _agentWorked; } }
 
     /// <summary>
     /// One hook of the agent's, as <c>bctl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
@@ -2381,6 +2388,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The visible screen's last <paramref name="lines"/> rows as text, or null; unredacted — the caller redacts.</summary>
     internal string? ScreenTextForSummary(int lines) =>
         _pump.HasScreen ? _pump.TryScreenTailAndCursor(lines, StateSummary.ScreenRedactor.MaxChars * 2).Tail : null;
+
+    /// <summary>The same with each line whole that the terminal wrapped, so that a secret in it can be told; unredacted too.</summary>
+    internal string? ScreenLinesUnwrapped(int lines) => _pump.TryScreenTail(lines, StateSummary.ScreenRedactor.MaxChars * 2, joinWrapped: true);
 
     /// <summary>The status badges the program set, in order; empty when none.</summary>
     internal IReadOnlyList<ProcessBadge> Badges
@@ -4220,6 +4230,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
                 Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.SeenAt) : null,
+                Worked = _agentWorked,
+                AskedForStatus = _askedForStatus,
                 Answer = AnsweredPrompt is { Left: false } answer ? new LiveUpgrade.HandedAnswer(answer.PromptId, answer.Fingerprint, answer.SeenAt) : null,
             };
             return activity.IsEmpty ? null : activity;
@@ -4246,6 +4258,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
+            (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
             _promptHold.Restore(state.NeedsAtPrompt);
             _hasReportedBackground = state.HasReportedBackground;

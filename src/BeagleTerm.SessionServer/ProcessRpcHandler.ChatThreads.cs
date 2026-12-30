@@ -45,7 +45,7 @@ internal sealed partial class ProcessRpcHandler
             var (account, none) = AgentAccounts is { } accounts ? await accounts.PickAsync(ct) : (null, null);
             var reason = "no-account";
             // Its folder is a worktree made here, whatever part of it the thread works in.
-            if (none is null && !string.IsNullOrEmpty(account) && await PrepareClaudeAsync(account, place.Root, own: true, ct) is { } unready)
+            if (none is null && !IsNormalClaude(account) && await PrepareClaudeAsync(account, place.Root, own: true, ct) is { } unready)
                 (none, reason) = (unready.Reason, "account-not-ready");
             if (none is null) await start(AsThread(request, chat, place), managed => started = managed, account);
             else

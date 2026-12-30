@@ -1725,6 +1725,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Quiet = settings.Now.LeftoverAfter,
         };
         var told = new Branches.BranchesTold(Path.Combine(dir, "branches", "told.json"));
+        _processHandler.CheckoutOf = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key));
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), maxRunning: settings.Now.MaxRunning, plansFirst: settings.Now.PlansFirst,
             owner: Backlog.BacklogOwner.ThisProcess())
         {
@@ -1747,7 +1748,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             TellsBeginning = _processHandler.TellsBeginning,
             CloseFactsOf = _processHandler.CloseFactsOf,
             CloseTerminal = _processHandler.CloseFinishedAsync,
-            ProjectRoot = key => Projects.ProjectRegistry.MainCheckoutOf(_projectHandler.Registry.Get(key)),
+            ProjectRoot = _processHandler.CheckoutOf,
             Worktrees = new Backlog.GitBacklogWorktrees { Main = main },
             CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),

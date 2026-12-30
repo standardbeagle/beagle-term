@@ -24,7 +24,7 @@ public sealed class ClaudeAccountSetupTests : IDisposable
     public ClaudeAccountSetupTests()
     {
         _account = Directory.CreateDirectory(Path.Combine(_dir.Path, "account")).FullName;
-        _project = Directory.CreateDirectory(Path.Combine(_dir.Path, "project")).FullName;
+        _project = BeagleTerm.SessionServer.Capabilities.ClaudeAccounts.ClaudeHost.RealPath(Directory.CreateDirectory(Path.Combine(_dir.Path, "project")).FullName);
         WriteNormal();
     }
 
@@ -77,17 +77,50 @@ public sealed class ClaudeAccountSetupTests : IDisposable
         Assert.Equal("{}", File.ReadAllText(Config));
     }
 
-    private async Task<BacklogStartResult> StartAsync(Action starts)
+    /// <summary>An item that settles a branch works in the worktree another agent had, on whichever account that one was.</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task The_worktree_of_a_branch_it_settles_is_trusted_when_it_was_made_here(bool made, bool starts)
+    {
+        var tree = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_project)!, ".worktrees", "project-" + (made ? "bl-1" : "mine"))).FullName;
+        var started = false;
+        var result = await StartAsync(() => started = true, tree, new BacklogSettles("bl/1", "c"));
+        Assert.Equal(starts, started);
+        Assert.Equal(starts, !result.Reason!.StartsWith("account-not-ready"));
+    }
+
+    /// <summary>The user's own folder, named through a link: Claude has it under where it really is.</summary>
+    [Fact]
+    public async Task A_folder_behind_a_link_is_the_folder_it_leads_to()
+    {
+        if (OperatingSystem.IsWindows()) return; // a link needs a right there
+        var link = Path.Combine(_dir.Path, "link");
+        Directory.CreateSymbolicLink(link, _project);
+        Assert.Null(await Prepare(folder: link));
+        Assert.True(Trusted(_project));
+    }
+
+    [Fact]
+    public async Task No_file_is_made_where_nothing_starts()
+    {
+        WriteNormal(onboarded: false);
+        Assert.NotNull(await Prepare());
+        Assert.Empty(Directory.GetFileSystemEntries(_account));
+    }
+
+    private async Task<BacklogStartResult> StartAsync(Action starts, string? cwd = null, BacklogSettles? settles = null)
     {
         var processes = new ProcessRpcHandler(new(), new ConcurrentDictionary<string, ServerClient>())
         {
             NormalClaudeConfigFile = Normal,
+            CheckoutOf = _ => _project,
             AgentAccounts = new(new AiUsageCli(_ => "/x/ai-usage", (_, _) => Task.FromResult<HostToolOutput?>(
                 new(JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = _account }), 0)))),
             SpawnBacklogOverride = (_, _, _, _, _) => { starts(); throw new IOException("enough"); },
         };
-        var item = new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = "claude", ProcessId = "p-bl" };
-        return await processes.StartBacklogItemAsync(item, "a: t", _project, CancellationToken.None);
+        var item = new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = "claude", ProcessId = "p-bl", Settles = settles };
+        return await processes.StartBacklogItemAsync(item, "a: t", cwd ?? _project, CancellationToken.None);
     }
 
     [Fact]

@@ -26,8 +26,14 @@ internal sealed class BacklogBeginNotices(BacklogService service, PostStore post
             if (given.Where(p => !standing.ContainsKey(p.Key!)).Select(p => p.Id).ToList() is { Count: > 0 } over) posts.Dismiss(over, null, reason: Post.Withdrawn);
             foreach (var (key, item) in standing)
             {
+                var notice = NoticeOf(item);
+                // At another page by now: its words change, and it is no new notice.
+                if (given.FirstOrDefault(p => p.Key == key) is { } there)
+                {
+                    if (there.Body != notice.Body) posts.Update(there.Id, p => p with { Body = notice.Body });
+                }
+                else if (!item.NotBegun!.Told) posts.Add(notice);
                 if (item.NotBegun!.Told) continue;
-                if (given.All(p => p.Key != key)) posts.Add(NoticeOf(item));
                 service.BeginNoticeGiven(item.Id, item.ProcessId!);
             }
         }

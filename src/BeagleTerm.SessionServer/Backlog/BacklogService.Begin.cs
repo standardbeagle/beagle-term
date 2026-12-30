@@ -16,7 +16,8 @@ internal enum BacklogBeginStep
 
 /// <summary>What the daemon knows of an agent's beginning (<c>ProcessRpcHandler.BacklogBeginOf</c>).</summary>
 /// <param name="Begun">By its own report; null: it cannot be told now, which changes nothing.</param>
-internal sealed record BacklogBeginFacts(bool? Begun, BacklogStartScreen Screen);
+/// <param name="Reports">False: it works and no report of it comes, so this start is judged no more.</param>
+internal sealed record BacklogBeginFacts(bool? Begun, BacklogStartScreen Screen, bool Reports = true);
 
 /// <summary>
 /// Whether the agent of an item's start has begun. Claude Code and Antigravity can stand at a page of their own before the first
@@ -33,7 +34,9 @@ internal sealed record BacklogBegin(BacklogBeginStep Step, DateTime StartedAt, B
     /// <summary>After a look at the agent. What an unknown page draws anew, a spinner say, is no other page.</summary>
     internal static BacklogBegin? Next(BacklogBegin? was, BacklogBeginFacts? facts, DateTime now) => (was, facts) switch
     {
-        (null or { Step: BacklogBeginStep.Begun }, _) or (_, null or { Begun: null }) => was,
+        (null or { Step: BacklogBeginStep.Begun }, _) or (_, null) => was,
+        (_, { Reports: false }) => null,
+        (_, { Begun: null }) => was,
         (_, { Begun: true }) => was with { Step = BacklogBeginStep.Begun, Screen = null },
         ({ Step: BacklogBeginStep.Awaited }, _) when now - was.StartedAt < Limit => was,
         _ when was.Screen?.Page == facts.Screen.Page => was,
@@ -64,10 +67,11 @@ internal sealed partial class BacklogService
                 continue;
             }
             var step = item.Begin!.Step;
-            var after = Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid && BacklogBegin.Next(i.Begin, facts, Now) is { } next && next != i.Begin
+            var after = Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid && BacklogBegin.Next(i.Begin, facts, Now) is var next && next != i.Begin
                 ? i with { Begin = next } : i);
-            if (after?.ProcessId != pid || after.Begin is not { } begin || begin.Step == step) continue;
-            if (begin.Step == BacklogBeginStep.NotBegun) ServerLog.Log($"backlog: {item.Id}'s agent has not begun ({begin.Screen!.Page})");
+            if (after?.ProcessId != pid || after.Begin?.Step == step) continue;
+            if (after.Begin is not { } begin) ServerLog.Log($"backlog: {item.Id}'s agent works and sends no reports; whether it began is not judged");
+            else if (begin.Step == BacklogBeginStep.NotBegun) ServerLog.Log($"backlog: {item.Id}'s agent has not begun ({begin.Screen!.Page})");
             else if (step == BacklogBeginStep.NotBegun) ServerLog.Log($"backlog: {item.Id}'s agent has begun after all");
         }
     }

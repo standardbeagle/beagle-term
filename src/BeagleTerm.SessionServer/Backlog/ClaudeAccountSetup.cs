@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -15,7 +16,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal static class ClaudeAccountSetup
 {
     private const string Onboarded = "hasCompletedOnboarding";
-    private const UnixFileMode OwnersAlone = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private static readonly TimeSpan LookAgain = TimeSpan.FromMilliseconds(100);
 
     /// <param name="Reason">In the user's words.</param>
     /// <param name="Final">Only the user can put it right: another try would come to the same.</param>
@@ -27,12 +28,16 @@ internal static class ClaudeAccountSetup
     {
         var account = Path.GetDirectoryName(accountConfig)!;
         if (!Directory.Exists(account)) return new("The Claude account's folder is not there: " + account, Final: true);
+        // Claude names its folder by where it really is.
+        folder = ClaudeHost.RealPath(folder);
         // The usual case, without the lock its running sessions share.
         if (IsReady(accountConfig, folder)) return null;
 
         bool onboarded, trusted;
         try
         {
+            // While a running Claude replaces it, it can be gone for a moment (Windows).
+            for (var looks = 1; looks < 4 && !File.Exists(normalConfig); looks++) await Task.Delay(LookAgain, ct).ConfigureAwait(false);
             var normal = File.Exists(normalConfig) ? ClaudeWorktreeTrust.Read(normalConfig) : null;
             (onboarded, trusted) = (ClaudeWorktreeTrust.IsYes(normal?[Onboarded]), own || IsTrusted(normal, folder));
         }
@@ -43,20 +48,18 @@ internal static class ClaudeAccountSetup
         }
 
         Problem? missing = null;
-        var outcome = ClaudeWorktreeTrust.Edit.Failed;
-        if (KeepToOwner(accountConfig))
-            outcome = await ClaudeWorktreeTrust.EditAsync(accountConfig, config =>
-            {
-                missing = !onboarded && !ClaudeWorktreeTrust.IsYes(config[Onboarded])
-                    ? new("Claude Code's first-run page is not done yet. Start claude once yourself, then try again", Final: true)
-                    : !trusted && !IsTrusted(config, folder)
-                        ? new($"You have not told Claude Code to trust {folder}. Start claude there once and answer its trust question, then try again", Final: true)
-                        : null;
-                if (missing is not null || ClaudeWorktreeTrust.Trust(config, folder) is not { } changed) return null;
-                if (ClaudeWorktreeTrust.IsYes(config[Onboarded])) return changed;
-                config[Onboarded] = true;
-                return true;
-            }, ct, waitAtMost).ConfigureAwait(false);
+        var outcome = await ClaudeWorktreeTrust.EditAsync(accountConfig, config =>
+        {
+            missing = !onboarded && !ClaudeWorktreeTrust.IsYes(config[Onboarded])
+                ? new("Claude Code's first-run page is not done yet. Start claude once yourself, then try again", Final: true)
+                : !trusted && !IsTrusted(config, folder)
+                    ? new($"You have not told Claude Code to trust {folder}. Start claude there once and answer its trust question, then try again", Final: true)
+                    : null;
+            if (missing is not null || ClaudeWorktreeTrust.Trust(config, folder) is not { } changed) return null;
+            if (ClaudeWorktreeTrust.IsYes(config[Onboarded])) return changed;
+            config[Onboarded] = true;
+            return true;
+        }, ct, waitAtMost, keepToOwner: true).ConfigureAwait(false);
         return outcome switch
         {
             ClaudeWorktreeTrust.Edit.Done => null,
@@ -82,27 +85,5 @@ internal static class ClaudeAccountSetup
         for (var at = folder; !string.IsNullOrEmpty(at); at = Path.GetDirectoryName(at))
             if (projects[ClaudeWorktreeTrust.KeyOf(at)] is JsonObject project && ClaudeWorktreeTrust.IsYes(project["hasTrustDialogAccepted"])) return true;
         return false;
-    }
-
-    /// <summary>The file is there and only its owner reads it: made so, or made stricter. What replaces it later keeps that.</summary>
-    private static bool KeepToOwner(string configFile)
-    {
-        try
-        {
-            if (!File.Exists(configFile))
-            {
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnersAlone;
-                using var made = new FileStream(configFile, options);
-                made.Write("{}"u8);
-            }
-            else if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(configFile) != OwnersAlone) File.SetUnixFileMode(configFile, OwnersAlone);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ServerLog.Log($"backlog: claude's account settings could not be kept to their owner ({ex.GetType().Name})");
-            return false;
-        }
     }
 }

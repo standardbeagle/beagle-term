@@ -24,6 +24,8 @@ internal static class TestDaemonStateIsolation
     internal static void Redirect()
     {
         BeagleTerm.SessionServer.SessionServer.TestStateRootParent = TestTemp.Root;
+        // Run from an agent's terminal, this names a real Claude account, whose settings a start would change.
+        Environment.SetEnvironmentVariable(BeagleTerm.SessionServer.ClaudeConversationAccount.Variable, null);
 
         var sockets = ShortSocketDir.Create("daemons");
         AppDomain.CurrentDomain.ProcessExit += (_, _) => sockets.Dispose();

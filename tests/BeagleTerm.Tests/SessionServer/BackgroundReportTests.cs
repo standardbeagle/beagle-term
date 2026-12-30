@@ -197,8 +197,50 @@ public class BackgroundReportTests
         Assert.Null(unsaid.WakeUps);
     }
 
-    private static bool? BegunOf(Rig rig, string agent = "claude") => rig.Handler.BacklogBeginOf(
-        new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = agent, ProcessId = rig.Id })!.Begun;
+    private static BacklogBeginFacts BeginOf(Rig rig, string agent = "claude", int startedSecondsAgo = 0) => rig.Handler.BacklogBeginOf(new BacklogItem
+    {
+        Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = agent, ProcessId = rig.Id,
+        Begin = new(BacklogBeginStep.Awaited, DateTime.UtcNow.AddSeconds(-startedSecondsAgo)),
+    })!;
+
+    private static bool? BegunOf(Rig rig, string agent = "claude") => BeginOf(rig, agent).Begun;
+
+    /// <summary>The plugin disabled in Claude, a policy, an old version: it works, and no hook will ever say so.</summary>
+    [Fact]
+    public async Task AClaudeWhoseHooksDoNotCome_IsNotJudged_OnceItIsSeenAtWork()
+    {
+        var rig = Make();
+        await ShowAsync(rig, "Choose the text style that looks best with your terminal\r\n❯ 1. Dark mode ✔\r\n  2. Light mode", "Light mode");
+        Assert.Equal((false, true), (BeginOf(rig, startedSecondsAgo: 60).Begun, BeginOf(rig, startedSecondsAgo: 60).Reports));
+        await ShowAsync(rig, "\u001b[2J\u001b[H" + BusyClaude, "esc to interrupt");
+        Assert.Equal((null, true), (BeginOf(rig, startedSecondsAgo: 5).Begun, BeginOf(rig, startedSecondsAgo: 5).Reports));
+        Assert.False(BeginOf(rig, startedSecondsAgo: 60).Reports);
+    }
+
+    /// <summary>A long first answer without a tool: the user got it past its page, and it writes.</summary>
+    [Fact]
+    public async Task ClaudeHasBegun_OnceItsSubmittedPromptIsWorkedOnForAWhile()
+    {
+        var rig = Make();
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        Assert.Null(BegunOf(rig));
+        rig.Handler.ActivityClock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(2));
+        Assert.True(BegunOf(rig));
+    }
+
+    /// <summary>A live upgrade in the middle of its first turn.</summary>
+    [Fact]
+    public async Task AnAgentThatWorked_HasBegun_ForTheNextDaemonToo()
+    {
+        var donor = Make();
+        await HookAsync(donor, "PreToolUse", ActivityClassifier.Working);
+        await HookAsync(donor, "StopFailure", ActivityClassifier.Idle);
+        var next = Make();
+        next.Proc.RestoreActivity(System.Text.Json.JsonSerializer.Deserialize<BeagleTerm.SessionServer.LiveUpgrade.HandedActivity>(
+            System.Text.Json.JsonSerializer.Serialize(donor.Proc.DescribeActivity())), DateTime.UtcNow);
+        Assert.True(BegunOf(next));
+    }
 
     /// <summary>What Claude Code 2.1.358 sends: nothing at all on its first pages, and a prompt that failed at once when it is not signed in.</summary>
     [Fact]
@@ -206,7 +248,7 @@ public class BackgroundReportTests
     {
         var rig = Make();
         await ShowAsync(rig, BusyClaude, "esc to interrupt");
-        Assert.False(BegunOf(rig));
+        Assert.Null(BegunOf(rig)); // a screen is no beginning
         await HookAsync(rig, "SessionStart", ActivityClassifier.Idle);
         Assert.False(BegunOf(rig));
         await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);

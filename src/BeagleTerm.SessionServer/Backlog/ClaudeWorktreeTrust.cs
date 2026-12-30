@@ -64,16 +64,19 @@ internal static class ClaudeWorktreeTrust
     /// Changes the file as a running Claude does: under its lock, from what it says there then, replaced whole.
     /// <paramref name="change"/> says whether it changed something; null leaves the file as it is and is <see cref="Edit.Refused"/>.
     /// </summary>
-    internal static async Task<Edit> EditAsync(string configFile, Func<JsonObject, bool?> change, CancellationToken ct, TimeSpan? waitAtMost = null)
+    /// <param name="keepToOwner">Only its owner may read the file from now on, and one that is not there is made.</param>
+    internal static async Task<Edit> EditAsync(string configFile, Func<JsonObject, bool?> change, CancellationToken ct, TimeSpan? waitAtMost = null, bool keepToOwner = false)
     {
         try
         {
             using var held = await LockAsync(configFile + ".lock", waitAtMost ?? WaitAtMost, ct).ConfigureAwait(false);
             if (held is null) return Edit.Locked;
             // Only now: while another writer replaces it, the file can be gone for a moment (Windows).
-            if (!File.Exists(configFile)) return Edit.Missing;
-            if (Read(configFile) is not { } config || change(config) is not { } changed) return Edit.Refused;
+            var there = File.Exists(configFile);
+            if (!there && !keepToOwner) return Edit.Missing;
+            if ((there ? Read(configFile) : []) is not { } config || change(config) is not { } changed) return Edit.Refused;
             if (!changed) return Edit.Done;
+            if (keepToOwner) KeepToOwner(configFile, there);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(config, Json);
             await AtomicFile.WriteAsync(configFile, async (stream, token) => await stream.WriteAsync(bytes, token).ConfigureAwait(false),
                 // A host that stood still this long may have lost the lock to another writer, whose change this would undo.
@@ -86,6 +89,21 @@ internal static class ClaudeWorktreeTrust
             ServerLog.Log($"backlog: claude's settings could not be changed ({ex.GetType().Name})");
             return Edit.Failed;
         }
+    }
+
+    /// <summary>What replaces the file keeps the mode it has. Under its lock.</summary>
+    private static void KeepToOwner(string configFile, bool there)
+    {
+        const UnixFileMode ownersAlone = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (there)
+        {
+            if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(configFile) != ownersAlone) File.SetUnixFileMode(configFile, ownersAlone);
+            return;
+        }
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = ownersAlone;
+        using var made = new FileStream(configFile, options);
+        made.Write("{}"u8);
     }
 
     /// <summary>The file's object; null when it is another kind of file. Throws what <see cref="IsUnreadable"/> names.</summary>

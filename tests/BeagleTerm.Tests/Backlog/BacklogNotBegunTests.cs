@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
@@ -160,7 +161,25 @@ public sealed class BacklogNotBegunTests : IDisposable
         _screen = "Trust this folder?\n❯ 1. Yes, I trust this folder";
         await TickAsync(1);
         Assert.Equal(BacklogStartPage.Trust, Item(id).NotBegun!.Screen!.Page);
-        Assert.Single(_posts.List());
+        Assert.Contains("trust its folder", Assert.Single(_posts.List()).Body);
+        // Dismissed, it is not given again, whatever page comes next.
+        _posts.Dismiss([_posts.List()[0].Id], null);
+        _screen = FirstRun;
+        await TickAsync(1);
+        Assert.Empty(_posts.List());
+    }
+
+    /// <summary>Marked at its first page, got past it by the user, and it works with its hooks off: nothing would ever clear the mark.</summary>
+    [Fact]
+    public async Task One_that_turns_out_not_to_report_is_judged_no_more()
+    {
+        var id = await StartedAsync();
+        await TickAsync(4);
+        Assert.NotNull(Item(id).NotBegun);
+        _service.BeginOf = _ => new(null, BacklogStartScreen.Read(null), Reports: false);
+        await TickAsync(1);
+        Assert.Null(Item(id).Begin);
+        Assert.Empty(_posts.List());
     }
 
     /// <summary>A restart or a live upgrade between the start and the limit loses neither.</summary>
@@ -172,6 +191,33 @@ public sealed class BacklogNotBegunTests : IDisposable
         var again = new BacklogStore(Path.Combine(_temp.Path, "backlog.db")).Get(id)!;
         Assert.Equal(Item(id).Begin, again.Begin);
         Assert.True(again.Begin!.Told);
+    }
+
+    /// <summary>The daemon's own wiring: its backlog asks the terminals.</summary>
+    [Fact]
+    public async Task The_daemon_asks_the_terminals_whether_an_agent_has_begun()
+    {
+        var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        try
+        {
+            var item = new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = BacklogAgents.Agy, ProcessId = "gone" };
+            Assert.True(daemon.BacklogForTests.TellsBeginning(item));
+            Assert.False(daemon.BacklogForTests.TellsBeginning(item with { Agent = BacklogAgents.Claude })); // no session to start it in
+            Assert.Null(daemon.BacklogForTests.BeginOf(item));
+            Assert.Same(daemon.ProcessHandlerForTests, daemon.BacklogForTests.BeginOf.Target);
+        }
+        finally { await daemon.DisposeAsync(); }
+    }
+
+    [Fact]
+    public void A_terminal_with_the_plugin_is_one_whose_claude_reports()
+    {
+        var tools = Path.Combine(_temp.Path, "tools");
+        var plugin = AgentPluginEnvironment.PluginDirectory(tools);
+        bool Reports(string? dirs) => AgentPluginEnvironment.IsIn(dirs is null ? new Dictionary<string, string>() : new() { ["CLAUDE_CODE_PLUGIN_DIRS"] = dirs }, tools);
+        Assert.True(Reports("/other" + Path.PathSeparator + plugin));
+        Assert.False(Reports("/other"));
+        Assert.False(Reports(null));
     }
 
     [Theory]
