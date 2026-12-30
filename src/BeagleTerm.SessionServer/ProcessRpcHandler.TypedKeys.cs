@@ -35,13 +35,17 @@ internal sealed partial class ProcessRpcHandler
 
         /// <summary>
         /// A key that was written is spent, one that may have been too, and so is a signal key a stopped program is never given.
+        /// So is one kept for its window because the program had ended (<see cref="ManagedProcess.Unread"/>): not counted, the keys right
+        /// behind it would be refused as ahead of their turn, and kept nowhere.
         /// Any other refusal leaves it the next one.
         /// </summary>
         public void Settle(InputOutcome outcome)
         {
             if (turn is null) return;
             var uncertain = outcome.Reason == InputOutcome.DeliveryUncertain || outcome.Fault is IOException;
-            if (outcome.Written || outcome.Reason == InputOutcome.ProgramStopped || uncertain) turn.Take(uncertain);
+            // With the fault, the write itself found the program gone, and kept the key. Without it, a policy refused before any write.
+            var kept = outcome is { Reason: InputOutcome.Exited, Fault: not null };
+            if (outcome.Written || outcome.Reason == InputOutcome.ProgramStopped || uncertain || kept) turn.Take(uncertain);
             if (outcome.Reason == InputOutcome.ProgramStopped) terminal?.TypedEcho.Spent(name);
             else if (!outcome.Written) terminal?.TypedEcho.NotWritten(name);
             terminal?.TypedEcho.Settled(name);
