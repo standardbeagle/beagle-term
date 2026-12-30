@@ -1532,6 +1532,26 @@ describe('splitting beside a partner from a split that is not on screen', () => 
     expect(pair).not.toBeNull();
     expect([pair!.main, pair!.split].sort()).toEqual(['d1-p0', 'd1-p2']);
   });
+
+  it('Ctrl+Alt+S passes over a docked process, and does nothing when all the others are docked', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const emit = (type: string, payload: unknown) => handlers.get(type)?.forEach((h) => h(payload));
+    emit('desktop:restored', {
+      desktops: [{ id: 'd1', name: 'd1', sortOrder: 0, isActive: true, processes: [0, 1, 2].map((i) => paneRow(i, 0)) }]
+    });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
+    desktopStore.dockProcess('d1', 'd1-p1');
+
+    desktopStore.toggleSplit('d1');
+    expect(desktopStore.splitPairFor('d1')).toEqual({ main: 'd1-p0', split: 'd1-p2' });
+
+    desktopStore.toggleSplit('d1');
+    desktopStore.dockProcess('d1', 'd1-p2');
+    desktopStore.toggleSplit('d1');
+    expect(desktopStore.splitPairFor('d1')).toBeNull();
+    expect(desktopStore.desktops[0].paneLayout ?? null).toBeNull();
+    dockStore.cleanup();
+  });
 });
 
 describe("a pane header's Split right / Split down", () => {
