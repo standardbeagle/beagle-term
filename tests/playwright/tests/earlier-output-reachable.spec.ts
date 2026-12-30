@@ -29,7 +29,7 @@ const scroller = (page: Page) => page.locator(`${active} .output-container`);
 // so the header's text no longer names the command.
 const blockOf = (page: Page, command: string) =>
   page.locator(`${active} .exec-slot:not(.parked) .execution-block[data-command*="${command}"]`).filter({ has: page.locator('.xterm') }).last();
-const agentBlock = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block.stretched`);
+const agentBlock = (page: Page, within: Locator = page.locator(active)) => within.locator('.exec-slot:not(.parked) .execution-block.stretched');
 
 /** A program named `name`: prints `lines` numbered lines, `everyMs` apart, then stays running. */
 function writeProgram(name: string, lines: number, everyMs: number): string {
@@ -108,9 +108,9 @@ async function wheelOver(page: Page, target: Locator, deltaY: number, times = 1)
  * Starts a terminal at the prompt and waits until it has the keyboard: what is typed before that is
  * typed ahead into the program (center-focus), so a next command typed at once would go to it.
  */
-async function start(page: Page, path: string) {
+async function start(page: Page, path: string, within: Locator = page.locator(active)) {
   await runCommand(page, `/x ${path}`);
-  const newest = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).last();
+  const newest = within.locator('.exec-slot:not(.parked) .execution-block').last();
   await expect(newest.locator('.xterm-helper-textarea')).toBeFocused({ timeout: 30_000 });
 }
 
@@ -551,16 +551,16 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await seen(page, 'late-60'), 'the new output ran on out of view').toBe(true);
 
     // Two agents in a narrow pane.
-    await start(page, writeProgram('claude', 5, 20));
-    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
+    await start(page, writeProgram('claude', 5, 20), right);
+    await expect(agentBlock(page, right)).toHaveCount(1, { timeout: 45_000 });
     // An agent in a pane: the output above it is reachable there too.
-    await start(page, writeProgram('claude', 5, 20));
-    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
-    await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
+    await start(page, writeProgram('claude', 5, 20), right);
+    await expect(agentBlock(page, right)).toHaveCount(1, { timeout: 45_000 });
+    await expect.poll(() => offView(agentBlock(page, right))).toBeLessThanOrEqual(2);
     await expectBlocksReachable(page);
     await wheelOver(page, right, 20_000);
     // Past the first agent's block, to the end of the command above it.
-    await wheelOver(page, agentBlock(page).locator('[data-block-header]'), -700);
+    await wheelOver(page, agentBlock(page, right).locator('[data-block-header]'), -700);
     await expect.poll(() => seen(page, 'late-60'), { message: 'the output above the agent cannot be scrolled to' }).toBe(true);
   });
 
