@@ -29,13 +29,13 @@ machine "Session" {
         roles "window"
         effect instance="t" from="Armed" to="Idle"
     }
-    action "timerFires" description="ten seconds with no word" {
+    action "timerFires" environment=#true description="ten seconds with no word" {
         move from="Reconnecting" to="EndedByTheWindow"
         roles "window"
         requires "t is Armed"
         effect instance="t" from="Armed" to="Idle"
     }
-    action "tenSecondsPass" description="ten seconds with no word, and no Cancel waits: the reconnect goes on" {
+    action "tenSecondsPass" environment=#true description="ten seconds with no word, and no Cancel waits: the reconnect goes on" {
         move from="Reconnecting" to="Reconnecting"
         roles "window"
         requires "t is Idle"
@@ -54,14 +54,14 @@ machine "Wish" {
     state "Reconnect" terminal=#true observe="the user pressed Reconnect last"
     instance "w"
 
-    action "cancels" {
+    action "cancels" environment=#true {
         move from="None" to="Cancel"
         move from="Reconnect" to="Cancel"
         roles "user"
         requires "s is Reconnecting"
         effect instance="t" from="Idle" to="Armed"
     }
-    action "reconnects" {
+    action "reconnects" environment=#true {
         move from="Cancel" to="Reconnect"
         roles "user"
         requires "s is Reconnecting"
