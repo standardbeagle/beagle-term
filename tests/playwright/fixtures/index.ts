@@ -883,20 +883,27 @@ export async function waitForSession(page: Page, url: string): Promise<void> {
 
 /**
  * A page restores the layout, and an earlier spec can have left a remote host's desktop in front. A page opened
- * for a local session then shows a desktop whose console is on this computer, a new one when there is none.
+ * for a local session then shows a desktop of this computer with its console here, a new one when there is none:
+ * the one in front if it is one, or with `first` the first in the list. Answers its id.
+ *
+ * Both the owner and the console count. A console here on an SSH host's desktop is gone after a reload, when that
+ * host's own console comes back (dock.spec).
  */
-async function showLocalDesktop(page: Page): Promise<void> {
+async function showLocalDesktop(page: Page, first = false): Promise<string> {
   await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
-  await page.evaluate(async () => {
+  return page.evaluate(async (first) => {
     const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    type Row = { cliRole?: string; source?: { kind?: string } };
-    const cliOf = (d: { processes: Row[] }) => d.processes.find((p) => p.cliRole === 'cli');
-    const remote = (d: { processes: Row[] }) => { const k = cliOf(d)?.source?.kind; return !!k && k !== 'local'; };
-    if (!desktopStore.activeDesktop || !remote(desktopStore.activeDesktop)) return;
-    const local = desktopStore.desktops.find((d: { processes: Row[] }) => cliOf(d) && !remote(d));
-    if (local) desktopStore.setActiveDesktop(local.id);
-    else desktopStore.createPowerShellProcess(desktopStore.createDesktop());
-  });
+    type Desktop = { id: string; homeHostKey?: string | null; processes: { cliRole?: string; source?: { kind?: string } }[] };
+    const { hostDesktopsStore } = await import('/src/lib/stores/host-desktops.svelte.ts' as string);
+    const here = (d: Desktop) => (d.homeHostKey ?? 'local') === 'local' && !hostDesktopsStore.ownerOf(d.id)
+      && (d.processes.find((p) => p.cliRole === 'cli')?.source?.kind ?? 'local') === 'local';
+    const front = desktopStore.activeDesktop as Desktop | null;
+    if (!first && front && here(front)) return front.id;
+    let id = (desktopStore.desktops as Desktop[]).find(here)?.id;
+    if (id) desktopStore.setActiveDesktop(id);
+    else desktopStore.createPowerShellProcess(id = desktopStore.createDesktop() as string);
+    return id as string;
+  }, first);
 }
 
 async function establishSession(page: Page, url: string, showLocal: boolean): Promise<void> {
@@ -1423,16 +1430,9 @@ export async function resetAppState(page: Page): Promise<void> {
   // Get-Location` printed C:\tmp in ssh-configs, whenever the restored layout had more than one desktop.
   // Every other page keeps its first desktop on this computer: a spec that left a REMOTE desktop on the shared
   // local page, in front or first in the list, must not hand it to the next spec as "a usable local desktop".
-  const remotePage = remoteUriIn(page.url()) !== null;
-  if (!remotePage) await showLocalDesktop(page);
-  const firstHere = remotePage ? null : await page.evaluate(async () => {
-    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    type Row = { cliRole?: string; source?: { kind?: string } };
-    const kind = (d: { processes: Row[] }) => d.processes.find((p) => p.cliRole === 'cli')?.source?.kind;
-    return (desktopStore.desktops.find((d: { processes: Row[] }) => (kind(d) ?? 'local') === 'local')?.id ?? null) as string | null;
-  });
+  const localId = remoteUriIn(page.url()) ? null : await showLocalDesktop(page, true);
   let keepIndex = await tabs(page).evaluateAll((els, id) => els.findIndex((el) =>
-    id ? (el as HTMLElement).dataset.rowKey === `desktop:${id}` : el.classList.contains("active")), firstHere).catch(() => -1);
+    id ? (el as HTMLElement).dataset.rowKey === `desktop:${id}` : el.classList.contains("active")), localId).catch(() => -1);
   let tabCount = await tabs(page).count();
   while (tabCount > 1) {
     // The last tab, unless it is the one being kept (then the one before it).
