@@ -1,0 +1,81 @@
+# Which paths each check of a pull request looks at, and how to run the check here. One table for `tman affected`
+# (scripts/test-affected.ps1) and for the workflows that skip a job when nothing it reads changed (fast-checks.yml,
+# event-subscription-lint.yml), read by scripts/ci/checks-for.ps1. CheckTableTests (tests/BeagleTerm.Tests/Hygiene) holds the
+# workflows to it: a job a pull request gets has a line here, and what `tman affected` runs is what the workflow runs.
+#
+# The first word is the kind of line, the second the check's name:
+#   check <name> <workflow> <job> [<job> ...]   The jobs that run it. Several checks may name one job.
+#   when  <name> <pattern> [<pattern> ...]      It applies to a change of these paths, a removed file too. `*` also matches `/`.
+#                                               Without a line it applies to every change.
+#   tests <name> <class prefix>                 Tests of tests/BeagleTerm.Tests: they join `tman affected`'s one test run. The `scan`
+#                                               classes of dotnet-suite-reads.txt join with them.
+#   run   <name> <command>                      `tman affected` runs this. Seconds, and nothing it needs a build for.
+#   needs <name> <program>                      ... when this program is there; else it says so.
+#   left  <name> <text>                         `tman affected` does not run it, and says this.
+# A job that checks nothing itself:
+#   decides <workflow> <job> [<job> ...]
+#
+# The .NET suite's and the smoke's own rules are in dotnet-checks-needed.sh and their workflows, not here.
+
+check hygiene hygiene.yml hygiene
+tests hygiene BeagleTerm.Tests.Hygiene.
+
+check unused-code hygiene.yml hygiene
+run   unused-code node tools/lint/check-unused.mjs
+
+check private-names private-names-lint.yml private-names-lint
+run   private-names bash tools/lint/check-private-names.sh
+
+check event-subscriptions event-subscription-lint.yml event-subscription-lint
+when  event-subscriptions src/*.cs tools/lint/check-event-subscriptions.sh tools/lint/check-event-subscriptions.ps1
+when  event-subscriptions tools/lint/event-subscription-allowlist.txt .github/workflows/event-subscription-lint.yml
+when  event-subscriptions scripts/ci/checks.txt scripts/ci/checks-for.ps1
+run   event-subscriptions bash tools/lint/check-event-subscriptions.sh
+
+# On a pull request it runs for every change; only these can make it fail.
+check actionlint workflow-lint.yml actionlint
+when  actionlint .github/workflows/* .github/actions/*
+needs actionlint actionlint
+run   actionlint actionlint
+
+# The whole text of the pages. The merge batch runs it; that a page is older than its model shows in `hygiene` too.
+check state-pages models.yml models
+when  state-pages tests/Statewalk/* docs/states/* scripts/state-docs.ps1
+needs state-pages statewalk
+run   state-pages pwsh -NoProfile -File scripts/state-docs.ps1 -Check
+
+check install-links fast-checks.yml installers
+when  install-links README.md docs/getting-started/* site/src/content/docs/guide/* scripts/install* scripts/check-install-links.sh
+run   install-links bash scripts/check-install-links.sh
+
+check spec-platforms fast-checks.yml installers
+when  spec-platforms tests/playwright/*
+run   spec-platforms node tests/playwright/scripts/check-e2e-platforms.mjs
+
+# `frontend` and `installers` start for the same change.
+check frontend fast-checks.yml frontend frontend-not-needed installers
+when  frontend src/* tests/* third_party/XTerm.NET/* scripts/* tools/lint/* Directory.Build.props Directory.Build.targets
+when  frontend Directory.Packages.props global.json nuget.config .tman.kdl .github/workflows/fast-checks.yml
+left  frontend type check, all of vitest, the production build (tman check, tman vitest); the installers' own tests (scripts/tests/)
+
+check precompiled fast-checks.yml precompiled
+when  precompiled Precompile.targets Directory.Build.* Directory.Packages.props global.json *.csproj scripts/build.sh
+when  precompiled scripts/publish-windows.ps1 scripts/verify-package.ps1 scripts/tests/precompiled.test.sh .github/workflows/fast-checks.yml
+left  precompiled bash scripts/tests/precompiled.test.sh (it publishes the server)
+
+check bctl dotnet-tests.yml bctl
+left  bctl the Go tests, for a change under tools/bctl (go test ./... there)
+
+check test dotnet-tests.yml test test-build test-shard test-scanners test-linux-integration
+left  test the whole .NET suite, on the merge batch (tman gate runs most of it)
+
+check smoke e2e.yml smoke playwright
+left  smoke the browser specs, on the merge batch (tman e2e1 <spec>)
+
+check models models.yml models
+left  models the state models driven against the product, on the merge batch (tman models)
+
+decides fast-checks.yml changes
+decides event-subscription-lint.yml changes
+decides dotnet-tests.yml changes test-not-needed windows-gate-dotnet wsman-remoting
+decides e2e.yml changes windows-gate-e2e
