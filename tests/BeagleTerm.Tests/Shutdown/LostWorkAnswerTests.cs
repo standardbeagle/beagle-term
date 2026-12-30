@@ -9,7 +9,7 @@ namespace BeagleTerm.Tests.Shutdown;
 
 /// <summary>
 /// <see cref="LostWorkAnswer"/>: what a window is told after a restart of the computer, from the two files of
-/// <c>tests/Statewalk/models/checked/restart-record.kdl</c>. The restart is SIMULATED: another boot identity.
+/// <c>tests/Statewalk/models/restart-record.kdl</c>. The restart is SIMULATED: another boot identity.
 /// </summary>
 public sealed class LostWorkAnswerTests : IDisposable
 {
