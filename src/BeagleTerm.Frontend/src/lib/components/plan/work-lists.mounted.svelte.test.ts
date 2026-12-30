@@ -382,6 +382,15 @@ describe('the backlog on Next days', () => {
     expect(offered()).toBe(true);
   });
 
+  it('says that an item ended without closing, and lets the user say how it ended', async () => {
+    await seed([wire('silent', { state: 'running', processId: 'p-silent', unclosed: 'ended without closing: its agent did not answer 2 reminders' })]);
+    await render();
+    await click(titleOf('silent'));
+    expect(words(one('work-unclosed'))).toBe('Ended without closing: its agent did not answer 2 reminders.');
+    expect(one('work-solved')).not.toBeNull();
+    expect(one('work-not-solved')).not.toBeNull();
+  });
+
   it('says of an item that changes nothing that it holds nobody\'s files, and offers only that it is not solved', async () => {
     const report = (id: string, over: object, changesNoFile = true, maySettle = true) => wire(id, { state: 'running', processId: `p-${id}`, ...over,
       planning: { revision: 1, plan: { ...PLAN, touches: [], changesNothing: true }, landing: null, maySettle, changesNoFile } });

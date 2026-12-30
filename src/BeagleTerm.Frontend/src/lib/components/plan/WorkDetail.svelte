@@ -150,7 +150,10 @@
         <button type="button" class="plan-btn" data-testid="work-later" disabled={busy || !beside.down} onclick={() => beside.down && workActs.reorder(row, beside.down)}>Move down</button>
       </div>
     {/if}
-    {#if may.manage && planning?.maySettle}
+    {#if item.unclosed}
+      <p data-testid="work-unclosed">{capitalized(item.unclosed)}.</p>
+      {#if may.manage}<div class="acts"><button type="button" class="plan-btn" data-testid="work-solved" disabled={busy} onclick={() => workActs.settle(row, true)}>Solved</button><button type="button" class="plan-btn" data-testid="work-not-solved" disabled={busy} onclick={() => workActs.settle(row, false)}>Not solved</button></div>{/if}
+    {:else if may.manage && planning?.maySettle}
       {#if planning.changesNoFile}<p>{item.state === 'running' ? 'Its agent has stopped. ' : ''}Its plan changes nothing in the repository, so it holds nobody's files.</p>
       {:else}<p>{item.state === 'running' ? 'Its agent has stopped, and its work is not seen on main' : 'Its work is not on main yet'}, so nothing that changes many of the same files can start.</p>{/if}
       <div class="acts">{#if !planning.changesNoFile}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, true)}>It is on main</button>{/if}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.settle(row, false)}>Not solved</button></div>

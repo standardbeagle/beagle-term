@@ -122,6 +122,8 @@ export interface BacklogItem {
   exitCode: number | null;
   /** Its agent or the user said that it ends without solving its task: that is not done, whatever the exit code. */
   unsolved: boolean;
+  /** Its agent ended and never said how: the daemon's words, with the way to settle it. Its task is not done. Null: nothing is missing. */
+  unclosed: string | null;
   /** It settles all that is left over in its project, so no leftover holds it. */
   settlesBranches: boolean;
   /** The daemon's own name for its host (display only; the window keys hosts itself). */
@@ -340,6 +342,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     endedAt: str(r.endedAt),
     exitCode: typeof r.exitCode === 'number' ? r.exitCode : null,
     unsolved: r.unsolved === true,
+    unclosed: str(r.unclosed),
     settlesBranches: r.settlesBranches === true,
     host: str(r.host),
     ranIn: str(r.ranIn),
@@ -683,12 +686,14 @@ export function backlogDetail(item: BacklogItem): string | null {
       return item.reason ?? 'no reason given';
     case 'finished':
       if (item.unsolved) return 'not solved';
+      if (item.unclosed) return item.unclosed;
       if (item.close) return closeText(item.close);
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
       if (item.notBegun) return item.notBegun;
       // The state word already says "needs you": this says what for.
       if (item.activity === 'needs-input') return backlogAsk(item) ?? idleText(item);
+      if (item.unclosed) return item.unclosed;
       if (item.slot?.text) return idleText(item);
       return item.activity ? ACTIVITY_STATE_LABEL[backlogActivityState(item)!] : null;
     case 'starting':
