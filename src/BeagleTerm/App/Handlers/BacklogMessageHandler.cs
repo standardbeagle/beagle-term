@@ -215,6 +215,9 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         if (Str(p, "beforeId", MaxIdChars) is { } before) args["beforeId"] = before;
         else if (Str(p, "position", 8) is "top" or "bottom") args["position"] = Str(p, "position", 8);
         else return null;
+        // Into another band, at its top or bottom. One put before another takes that one's, and the host refuses both.
+        if (Bad(p, "priority", 16)) return null;
+        if (Str(p, "priority", 16) is { } priority) args["priority"] = priority;
         return args;
     }
 
@@ -247,10 +250,11 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         foreach (var (name, max) in new[] { ("project", MaxKeyChars), ("cwd", MaxPathChars), ("agent", 16), ("model", MaxModelChars), ("effort", 16), ("priority", 16),
                      ("title", MaxTitleChars), ("desktop", MaxDesktopChars), ("projectName", MaxProjectNameChars) })
             if (Str(p, name, max) is { } v) args[name] = v;
-        if (p.TryGetProperty("unassignedHost", out var any) && any.ValueKind != JsonValueKind.Null)
+        foreach (var name in new[] { "unassignedHost", "planNow", "notifyOnPlan" })
         {
-            if (any.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
-            args["unassignedHost"] = any.GetBoolean();
+            if (!p.TryGetProperty(name, out var flag) || flag.ValueKind == JsonValueKind.Null) continue;
+            if (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            args[name] = flag.GetBoolean();
         }
         if (p.TryGetProperty("estimate", out var e) && e.ValueKind == JsonValueKind.Object && e.GetRawText().Length <= 256)
             args["estimate"] = e.Clone();

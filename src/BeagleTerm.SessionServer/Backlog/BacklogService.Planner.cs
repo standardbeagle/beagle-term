@@ -46,7 +46,7 @@ internal sealed partial class BacklogService
         if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn && !hasSpare) return;
         // A ready one whose plan is out of date may be so only because the account was short.
         var toPlan = _store.List().Where(i => i.State == BacklogStates.Entered || i.State == BacklogStates.Ready && ChangedSince(i).Count > 0).ToList();
-        if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.PlanAskedAt is not null)) return;
+        if (toPlan.Count == 0 || !hasSpare && toPlan.Exists(i => i.IsPlanDue)) return;
         AccountShortage? shortage;
         bool now, spare = false;
         try
@@ -84,6 +84,17 @@ internal sealed partial class BacklogService
     /// <param name="byUser">Asked in a window. Nobody else takes away a question the user has not answered, or lets go on what they held back.</param>
     public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id, bool byUser = true) => Ask(id, item => item, item =>
         item.UnassignedHost ? Outcome.NoHost : byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
+
+    /// <summary>
+    /// The user was to be told how its planning ended, and it has: a plan was written and weighed, or none could be. Not of one that is
+    /// being moved: the host it goes to tells them.
+    /// </summary>
+    internal bool OwesPlanNotice(BacklogItem i) => i is { NotifyOnPlan: true, PlanAskedAt: null, Move: null } && (i.Plan is not null || i.PlanProblem is not null) && !IsPlanning(i.Id)
+        // About to be made ready: the notice would say otherwise.
+        && NotReadyBecause(i) is not { IsReady: true };
+
+    /// <summary>The notice is kept with the posts.</summary>
+    internal void PlanNoticeGiven(string id) => Touch(id, i => i.NotifyOnPlan ? i with { NotifyOnPlan = false } : i);
 
     /// <summary>The user answers a plan's question: the item is planned again with it, at once.</summary>
     public (Outcome Outcome, BacklogItem? Item) AnswerPlan(string id, int revision, IReadOnlyList<PlanReply> answers) => Ask(id, item =>
@@ -247,7 +258,7 @@ internal sealed partial class BacklogService
             var facts = Facts(items);
             bool IsBeingPlanned(BacklogItem i) => _planning.Contains(i.Id);
             bool MayPlan(BacklogItem i) => (!_planAgain.TryGetValue(i.Id, out var at) || at <= Now) && !(_lookedOver.Contains(RepositoryOf(i)) && WantsOverview(i, items));
-            var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.PlanAskedAt is not null || MayPlan(i))) is { } some && RoomToPlan(some);
+            var room = items.FirstOrDefault(i => i.State == BacklogStates.Entered && !IsBeingPlanned(i) && (i.IsPlanDue || MayPlan(i))) is { } some && RoomToPlan(some);
             if (PlanTurn.Next(items, i => Weigh(i, facts), i => ChangedSince(i).Count > 0, _store.Pause, PlanSettings, PlanChecks, _accountShort, room, MaxRunning - SlotsHeld(items),
                     IsBeingPlanned, MayPlan, Now) is not { } next) return false;
             lookFirst = WantsOverview(next, items);

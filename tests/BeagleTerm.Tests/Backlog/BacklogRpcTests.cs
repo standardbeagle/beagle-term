@@ -108,6 +108,18 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task Planning_at_once_is_refused_where_nobody_plans_and_kept_for_the_host_that_will()
+    {
+        var peer = NewPeer(window: true);
+        Assert.Equal("no-planner", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", planNow = true, notifyOnPlan = true })));
+        Assert.Empty(_handler.Service.List());
+        var item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", unassignedHost = true, planNow = true, notifyOnPlan = true })).GetProperty("result").GetProperty("item");
+        Assert.True(item.GetProperty("planNow").GetBoolean() && item.GetProperty("notifyOnPlan").GetBoolean());
+        var plain = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "y" })).GetProperty("result").GetProperty("item");
+        Assert.All(["planNow", "notifyOnPlan"], (string f) => Assert.False(plain.TryGetProperty(f, out var v) && v.ValueKind != JsonValueKind.Null));
+    }
+
+    [Fact]
     public async Task A_window_that_knows_of_no_files_can_not_move_an_item_that_has_some()
     {
         var (peer, paste) = (NewPeer(window: true), TakeFiles());
@@ -350,7 +362,7 @@ public sealed class BacklogRpcTests : IDisposable
             .GetProperty("result").GetProperty("item");
         Assert.Equal("gemini-helium-high", item.GetProperty("model").GetString());
         Assert.False(item.TryGetProperty("effort", out _));
-        Assert.Contains("without permission questions", item.GetProperty("permissions").GetProperty("text").GetString());
+        Assert.Contains("only before risky commands", item.GetProperty("permissions").GetProperty("text").GetString());
         item = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy", skipPermissions = false }))
             .GetProperty("result").GetProperty("item");
         Assert.False(item.TryGetProperty("permissions", out _));

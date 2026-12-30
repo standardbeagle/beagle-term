@@ -55,7 +55,7 @@ describe('SortableList', () => {
     const onReorder = render(rows);
     await tick();
     itemEl('b').querySelector('button')!.dispatchEvent(alt('ArrowUp'));
-    expect(onReorder).toHaveBeenLastCalledWith(['b', 'a', 'c']);
+    expect(onReorder).toHaveBeenLastCalledWith(['b', 'a', 'c'], 'b');
     itemEl('c').querySelector('button')!.dispatchEvent(alt('ArrowDown'));
     expect(onReorder).toHaveBeenCalledTimes(1); // already last: nothing to report
   });
@@ -107,7 +107,7 @@ describe('SortableList', () => {
     up(60);
     await tick();
     expect(onReorder).toHaveBeenCalledTimes(1);
-    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a']);
+    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a'], 'a');
     expect(host!.querySelector('.dragging')).toBeNull();
   });
 
@@ -129,7 +129,7 @@ describe('SortableList', () => {
     move(60);
     up(60);
     await tick();
-    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a']);
+    expect(onReorder).toHaveBeenCalledWith(['b', 'c', 'a'], 'a');
   });
 });
 

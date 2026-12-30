@@ -47,7 +47,7 @@ export interface BacklogTagRule extends BacklogStart {
 /** What a source's items start, by their tags. */
 export interface BacklogSourceStart extends BacklogStart {
   rules: BacklogTagRule[];
-  /** agy runs without permission questions, in a worktree of its own only. */
+  /** agy asks only before risky commands, in a worktree of its own only. */
   skipPermissions: boolean;
 }
 
@@ -87,7 +87,7 @@ export interface BacklogItem {
   files?: BacklogFile[];
   model: string | null;
   effort: string | null;
-  /** The daemon's words on an agent that is to run without permission questions. Null: it asks as ever. */
+  /** The daemon's words on an agent that is to ask only before risky commands. Null: it asks as ever. */
   permissionsText: string | null;
   prompt: string;
   title: string;
@@ -598,8 +598,8 @@ export function displayOrder(items: readonly BacklogItem[]): BacklogItem[] {
   return [...items].sort((a, b) => PHASE[a.state] - PHASE[b.state] || compareBacklog(a, b));
 }
 
-/** What `backlog:reorder` needs to move an item: just above another, or to the bottom. */
-export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom' };
+/** What `backlog:reorder` needs to move an item: just above another, whose priority it takes, or to an end of its own priority or another. */
+export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom'; priority?: BacklogPriority };
 
 /**
  * Moving a queued item one place within its project's queue. Up: above the queued item before it.
