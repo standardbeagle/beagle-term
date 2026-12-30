@@ -989,14 +989,17 @@ internal sealed class FleetOveruse : IDisposable
     }
 
     /// <summary>
-    /// Puts a leftover process nobody could be proven to own on the state review's list. The leftover watch says each one once, and
+    /// Puts a leftover process nobody could be proven to own on the state review's list. The leftover watch says each one twice a day while it runs, and
     /// leaves it running: what is wrong is that a server of this computer lost track of a terminal.
     /// </summary>
     internal void FlagUnproven(int pid, string name, string reason)
     {
         lock (_gate)
+        {
+            _serviceFlags.RemoveAll(f => f.Kind == OveruseRule.UnprovenProcess && f.RunId == $"pid {pid}"); // said again while it runs
             AddServiceFlag(new FleetServiceFlagWire(OveruseRule.UnprovenProcess, _localMachine ?? Environment.MachineName, $"pid {pid}", name,
                 _time.GetUtcNow().ToUnixTimeMilliseconds(), null, null, null, null, null, reason));
+        }
     }
 
     // Under _gate.

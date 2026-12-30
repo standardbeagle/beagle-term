@@ -173,12 +173,15 @@ internal static class LeftoverRules
     /// </summary>
     internal const string UntilVar = "BEAGLE_UNTIL";
 
+    /// <summary>The path of the command a shell ran, which bash and zsh put in its environment.</summary>
+    internal const string LastCommandVar = "_";
+
     /// <summary>Markers of work a supervisor owns: tman runs and holds (a shared machine's jobs all run under tman).</summary>
     internal static readonly string[] OwnedElsewhereVars = ["TMAN_RUN_ID", "TMAN_HOLD_ID"];
 
     /// <summary>The environment variables read from a process; nothing else of its environment is kept.</summary>
     internal static readonly string[] Keys =
-        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", UntilVar, .. OwnedElsewhereVars];
+        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", UntilVar, LastCommandVar, .. OwnedElsewhereVars];
 
     /// <summary>Processes that exist only to feed a reader.</summary>
     private static readonly HashSet<string> Followers = new(StringComparer.Ordinal)
@@ -217,23 +220,30 @@ internal static class LeftoverRules
                 return new(TreeStanding.Live, $"live work is in it (pid {m.Pid}: {own.Reason})");
             if (own.Kind == LeftoverKind.Unproven) unproven ??= own.Reason;
             if (UntilOf(m) is { } t && (until is null || t > until)) until = t;
-            if (!IsFollower(m) && (m.Session == m.Pid || m.IgnoresHangup)) detached ??= m;
+            if (!IsFollower(m) && (m.Session == m.Pid || FromNohup(m))) detached ??= m;
         }
         if (unproven is not null) return new(TreeStanding.Unproven, unproven);
         if (until > now) return new(TreeStanding.Detached, $"{root.Reason}; it was started for a time that is not over ({UntilVar})", until);
         if (until is not null) return new(TreeStanding.Clear, $"{root.Reason}, and so has the time it was started for");
         return detached is null
             ? new(TreeStanding.Clear, root.Reason)
-            : new(TreeStanding.Detached, $"{root.Reason}; it was started to outlive it ({(detached.Session == detached.Pid ? "a session of its own" : "it ignores hang-ups")})");
+            : new(TreeStanding.Detached, $"{root.Reason}; it was started to outlive it ({(detached.Session == detached.Pid ? "a session of its own" : "by nohup, or it ignores hang-ups")})");
     }
 
     /// <summary>Not ours for a reason of its own, and not merely because it says nothing (no markers, or none that can be read).</summary>
     private static bool HasOtherOwner(ProcFacts p, LeftoverContext ctx) =>
         p.Uid != ctx.Uid || p.Get(TerminalVar) is not null || OwnedElsewhere(p, ctx.OwnCgroup) is not null;
 
+    /// <summary>A date and a time, both: "08:00" alone would be read as today's, and be over when tomorrow's was meant.</summary>
     private static DateTimeOffset? UntilOf(ProcFacts p) =>
-        p.Get(UntilVar) is { } text && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+        p.Get(UntilVar) is { Length: >= 16 } text && text[4] == '-' && text[10] == 'T' && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null;
+
+    /// <summary>
+    /// Started through nohup. The ignored signal alone does not show it: node, and so npm, sets its signals back when it starts.
+    /// The shell that ran nohup names it in <c>_</c>, which nohup hands on.
+    /// </summary>
+    private static bool FromNohup(ProcFacts p) => p.IgnoresHangup || Path.GetFileName(p.Get(LastCommandVar)) == "nohup";
 
     private static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx, int depth)
     {

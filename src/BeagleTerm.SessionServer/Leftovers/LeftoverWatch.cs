@@ -85,6 +85,10 @@ internal sealed class LeftoverWatch : IDisposable
     internal static readonly TimeSpan IdleFor = TimeSpan.FromMinutes(30);
     /// <summary>The most one look adds to a tree's idle time: a computer that slept saw nothing in between.</summary>
     internal static readonly TimeSpan MaxIdleStep = Interval * 2;
+    /// <summary>How old the look at a tree may be when it is signalled: many trees that go together share one.</summary>
+    internal static readonly TimeSpan FreshFor = TimeSpan.FromSeconds(1);
+    /// <summary>When an unproven tree that still runs is handed on again: the list it goes to forgets.</summary>
+    internal static readonly TimeSpan SayAgainAfter = TimeSpan.FromHours(12);
     internal static readonly TimeSpan KillAfter = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan EndedSweepDelay = TimeSpan.FromSeconds(2);
     internal const int MaxEnded = 4096;
@@ -100,6 +104,8 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly HostDuty _duty;
     private readonly string _instance;
     private readonly Lock _gate = new();
+    /// <summary>Over what is known of terminals, and nothing slow: a terminal's exit takes it. Inside <see cref="_gate"/> when both are held.</summary>
+    private readonly Lock _terminals = new();
     private readonly Dictionary<int, ProcFacts?> _facts = [];
     private readonly Dictionary<(int Pid, ulong Start), (TreeStanding Standing, DateTimeOffset At)> _since = [];
     private readonly Dictionary<(int Pid, ulong Start), Idling> _idling = [];
@@ -107,7 +113,9 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly Queue<string> _endedOrder = new();
     private readonly Dictionary<string, DateTimeOffset> _endedAt = new(StringComparer.Ordinal);
     private readonly HashSet<(int Pid, ulong Start)> _kept = [];
-    private readonly HashSet<((int Pid, ulong Start) Root, TreeStanding Standing)> _said = [];
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly Queue<string> _seenOrder = new();
+    private readonly Dictionary<((int Pid, ulong Start) Root, TreeStanding Standing), DateTimeOffset> _said = [];
     private readonly Queue<ReapedEntry> _history = new();
     private bool _questionWithdrawn;
 
@@ -120,8 +128,9 @@ internal sealed class LeftoverWatch : IDisposable
         _liveTerminalPids = liveTerminalPids;
         _instance = BeagleTermPaths.Normalize(instance ?? BeagleTermPaths.InstanceName);
         _time = time ?? TimeProvider.System;
-        _duty = new HostDuty("leftover", HostDutyMode.Auto, envMode, settingsPath, _time, settled) { AddSettings = AddKept };
+        _duty = new HostDuty("leftover", HostDutyMode.Auto, envMode, settingsPath, _time, settled) { AddSettings = AddOwn };
         foreach (var k in ReadKept(_duty.Saved)) _kept.Add(k);
+        foreach (var id in ReadSeen(_duty.Saved)) NoteSeen(id);
     }
 
     /// <summary>The host notices that show what the watch did (null: log only).</summary>
@@ -130,7 +139,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>What the server can find out about a terminal it neither runs nor saw end. Default: nothing.</summary>
     public Func<string, TerminalFate>? FateOf { get; set; }
 
-    /// <summary>Told once of each tree whose owner could not be proven, for whoever looks after BeagleTerm: never a question to the user.</summary>
+    /// <summary>Told of each tree whose owner could not be proven, and again every <see cref="SayAgainAfter"/> while it runs, for whoever looks after BeagleTerm: never a question to the user.</summary>
     public Action<LeftoverEntry>? Unproven { get; set; }
 
     /// <summary>What this server and those before it in its live upgrades ended, newest last.</summary>
@@ -144,11 +153,43 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>Changes the mode and saves it for this instance. False when the environment pins it.</summary>
     public Task<bool> SetModeAsync(HostDutyMode mode, CancellationToken ct = default) => _duty.SetModeAsync(mode, ct);
 
-    /// <summary>The roots a person chose to keep when the server still asked, beside the mode in the settings file.</summary>
-    private void AddKept(JsonObject settings)
+    /// <summary>
+    /// Beside the mode in the settings file: the roots a person chose to keep when the server still asked, and the terminals seen
+    /// here, so that a server that starts after a crash knows whose the ones are that are gone.
+    /// </summary>
+    private void AddOwn(JsonObject settings)
     {
         lock (_gate)
             settings["kept"] = new JsonArray([.. _kept.Select(k => new JsonObject { ["pid"] = k.Pid, ["start"] = k.Start })]);
+        lock (_terminals)
+            settings["terminals"] = new JsonArray([.. _seenOrder.Select(id => (JsonNode)id)]);
+    }
+
+    private static IEnumerable<string> ReadSeen(JsonElement saved) =>
+        saved.TryGetProperty("terminals", out var ids) && ids.ValueKind == JsonValueKind.Array
+            ? ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).Where(id => id.Length is > 0 and <= 256).TakeLast(MaxEnded)
+            : [];
+
+    /// <summary>Whether it was a terminal of this server or, as far as saved, of one before it.</summary>
+    public bool HasSeen(string processId) { lock (_terminals) return _seen.Contains(processId); }
+
+    // Under _terminals, or while constructing.
+    private bool NoteSeen(string processId)
+    {
+        if (!_seen.Add(processId)) return false;
+        _seenOrder.Enqueue(processId);
+        while (_seenOrder.Count > MaxEnded) _seen.Remove(_seenOrder.Dequeue());
+        return true;
+    }
+
+    /// <summary>Saves the terminals that run or ended here since the last time, at most once a sweep.</summary>
+    private async Task SaveSeenAsync(CancellationToken ct)
+    {
+        var live = _liveTerminals();
+        var changed = false;
+        lock (_terminals)
+            foreach (var id in _endedOrder.Concat(live)) changed |= NoteSeen(id);
+        if (changed) await _duty.SaveAsync(ct).ConfigureAwait(false);
     }
 
     private static IEnumerable<(int, ulong)> ReadKept(JsonElement saved)
@@ -169,7 +210,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     public void OnTerminalEnded(string processId)
     {
-        lock (_gate)
+        lock (_terminals)
         {
             NoteEnded(processId);
             _endedAt[processId] = _time.GetUtcNow();
@@ -186,7 +227,7 @@ internal sealed class LeftoverWatch : IDisposable
         });
     }
 
-    // Under _gate.
+    // Under _terminals.
     private void NoteEnded(string processId)
     {
         if (!_ended.Add(processId)) return;
@@ -209,14 +250,16 @@ internal sealed class LeftoverWatch : IDisposable
     /// <summary>What the next server needs to know of what this one saw.</summary>
     public HandedLeftovers Export()
     {
-        lock (_gate) return new([.. _endedOrder], [.. _history]);
+        lock (_gate)
+            lock (_terminals) return new([.. _endedOrder], [.. _history]);
     }
 
     public void Import(HandedLeftovers handed)
     {
+        lock (_terminals)
+            foreach (var id in handed.EndedTerminals.TakeLast(MaxEnded)) NoteEnded(id);
         lock (_gate)
         {
-            foreach (var id in handed.EndedTerminals.TakeLast(MaxEnded)) NoteEnded(id);
             foreach (var entry in handed.Ended.TakeLast(MaxHistory)) Remember(entry);
         }
     }
@@ -238,6 +281,7 @@ internal sealed class LeftoverWatch : IDisposable
             _questionWithdrawn = true;
             Notices?.WithdrawLeftoverQuestion();
         }
+        await SaveSeenAsync(ct).ConfigureAwait(false);
         SayNew(trees);
         if (Mode != HostDutyMode.Auto) return [];
         return await ReapAsync(trees.Where(Due), Due, null, ct).ConfigureAwait(false);
@@ -258,9 +302,8 @@ internal sealed class LeftoverWatch : IDisposable
             return (await ReapAsync(trees.Where(Clear), Clear, null, ct).ConfigureAwait(false), []);
         }
         bool Named(Tree t) => t.Verdict.Standing is TreeStanding.Clear or TreeStanding.Detached && t.Members.Any(m => pids.Contains(m.Pid));
-        var chosen = trees.Where(Named).ToList();
-        var skipped = pids.Where(p => !chosen.Any(t => t.Members.Any(m => m.Pid == p))).ToList();
-        return (await ReapAsync(chosen, Named, pids, ct).ConfigureAwait(false), skipped);
+        var reaped = await ReapAsync(trees.Where(Named), Named, pids, ct).ConfigureAwait(false);
+        return (reaped, pids.Except(reaped.Select(r => r.Pid)).ToList());
     }, ct);
 
     /// <summary>A leftover and everything under it, the topmost first.</summary>
@@ -298,6 +341,8 @@ internal sealed class LeftoverWatch : IDisposable
 
             var openTerminals = _facts.Values.Where(f => f is { IsOpenTerminal: true }).Select(f => f!.Get(LeftoverRules.TerminalVar))
                 .OfType<string>().ToHashSet(StringComparer.Ordinal);
+            HashSet<string> endedHere;
+            lock (_terminals) endedHere = new(_ended, StringComparer.Ordinal);
             var fates = new Dictionary<string, TerminalFate>(StringComparer.Ordinal);
             var ctx = new LeftoverContext
             {
@@ -306,7 +351,7 @@ internal sealed class LeftoverWatch : IDisposable
                 Instance = _instance,
                 LiveTerminals = _liveTerminals(),
                 LiveTerminalPids = _liveTerminalPids(),
-                EndedTerminals = new HashSet<string>(_ended, StringComparer.Ordinal),
+                EndedTerminals = endedHere,
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
                 Unreadable = pid => _facts.TryGetValue(pid, out var f) && f is null,
                 FateOf = id =>
@@ -350,7 +395,7 @@ internal sealed class LeftoverWatch : IDisposable
             foreach (var gone in _idling.Keys.Where(k => !seen.Contains(k)).ToList()) _idling.Remove(gone);
             bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || (f is not null && f.StartTicks != k.Start);
             _kept.RemoveWhere(Gone);
-            _said.RemoveWhere(k => Gone(k.Root));
+            foreach (var gone in _said.Keys.Where(k => Gone(k.Root)).ToList()) _said.Remove(gone);
             trees.Sort((a, b) => a.Since.CompareTo(b.Since));
             return trees;
         }
@@ -400,21 +445,29 @@ internal sealed class LeftoverWatch : IDisposable
     private bool TerminalJustEnded(string? terminal)
     {
         if (terminal is null) return false;
-        lock (_gate) return _endedAt.TryGetValue(terminal, out var at) && _time.GetUtcNow() - at <= Interval + EndedSweepDelay;
+        lock (_terminals) return _endedAt.TryGetValue(terminal, out var at) && _time.GetUtcNow() - at <= Interval + EndedSweepDelay;
     }
 
     /// <summary>
-    /// Ends trees, one after the other. Each is judged again on a fresh table right before: one that has got live work in it, is
+    /// Ends trees, one after the other. Each is judged again right before, on a table no older than <see cref="FreshFor"/>: one that has got live work in it, is
     /// no longer <paramref name="wanted"/>, or is found by a server that began to hand over, is left alone.
     /// </summary>
     /// <param name="only">Of each tree, only these pids; null: all of it.</param>
     private async Task<IReadOnlyList<ReapedEntry>> ReapAsync(IEnumerable<Tree> chosen, Func<Tree, bool> wanted, IReadOnlyCollection<int>? only, CancellationToken ct)
     {
         var termed = new List<(Tree Tree, ProcFacts Facts, long Rss)>();
+        var now = new Dictionary<(int, ulong), Tree>();
+        DateTimeOffset? looked = null;
         foreach (var key in chosen.Select(t => t.Key).ToList())
         {
             if (termed.Count >= MaxReapPerSweep) break;
-            if (Evaluate(fresh: true).FirstOrDefault(t => t.Key == key) is not { } tree || !wanted(tree)) continue;
+            if (looked is null || _time.GetUtcNow() - looked > FreshFor)
+            {
+                looked = _time.GetUtcNow();
+                now = Evaluate(fresh: true).ToDictionary(t => t.Key);
+            }
+            if (!_duty.Settled) break;
+            if (!now.TryGetValue(key, out var tree) || !wanted(tree)) continue;
             foreach (var m in tree.Members.Where(m => only is null || only.Contains(m.Pid)))
             {
                 var rss = _host.RssBytes(m.Pid);
@@ -450,7 +503,7 @@ internal sealed class LeftoverWatch : IDisposable
         return reaped;
     }
 
-    /// <summary>Logs each tree once per standing, and hands on the ones that stayed unproven.</summary>
+    /// <summary>Logs each tree once per standing, and hands on the ones that stayed unproven, twice a day while they run.</summary>
     private void SayNew(IReadOnlyList<Tree> trees)
     {
         var now = _time.GetUtcNow();
@@ -458,7 +511,11 @@ internal sealed class LeftoverWatch : IDisposable
         {
             // One look may come between a terminal's end and the news of it.
             if (t.Verdict.Standing == TreeStanding.Unproven && t.Since + Grace > now) continue;
-            lock (_gate) if (!_said.Add((t.Key, t.Verdict.Standing))) continue;
+            lock (_gate)
+            {
+                if (_said.TryGetValue((t.Key, t.Verdict.Standing), out var last) && (t.Verdict.Standing != TreeStanding.Unproven || now - last < SayAgainAfter)) continue;
+                _said[(t.Key, t.Verdict.Standing)] = now;
+            }
             var entry = EntryOf(t, t.Members[0]);
             ServerLog.Log($"leftover: found pid={entry.Pid} (+{t.Members.Count - 1} under it) kind={entry.Kind} terminal={entry.Terminal ?? "-"} "
                 + $"agentSession={entry.AgentSession ?? "-"} reason=\"{entry.Reason}\" cmd=\"{CommandLog.Name(entry.Command)}\"", "leftover");

@@ -419,6 +419,7 @@ public sealed class LiveUpgradeTests
             var (processId, pid, _) = await StartTickingTerminalAsync(donor);
             shell = pid;
             Assert.True(donor.KnowsItsTerminals());
+            Assert.Equal(BeagleTerm.SessionServer.Leftovers.TerminalFate.Unknown, donor.FateOfTerminal("never-one-of-ours"));
             successor = Daemon.CreateSuccessorForTests(donor);
             Task? adoption = null;
             (bool Donor, bool Successor)? meanwhile = null;

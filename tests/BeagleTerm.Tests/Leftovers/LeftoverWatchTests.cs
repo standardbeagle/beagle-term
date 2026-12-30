@@ -28,6 +28,7 @@ public class LeftoverWatchTests
 
         /// <summary>Called when a table is taken for the look right before a signal.</summary>
         public Action? BeforeSignals;
+        public Action? Signalled;
 
         public uint Uid => 1000;
         public string? OwnCgroup => null;
@@ -53,6 +54,7 @@ public class LeftoverWatchTests
             if (!Table.TryGetValue(pid, out var f)) return SignalOutcome.Gone;
             if (f.StartTicks != startTicks) return SignalOutcome.NotSame;
             Signals.Add((pid, signal));
+            Signalled?.Invoke();
             if (signal == 9 || !IgnoresTerm.Contains(pid)) Table.Remove(pid);
             return SignalOutcome.Sent;
         }
@@ -611,14 +613,13 @@ public class LeftoverWatchTests
     {
         var host = new FakeHost();
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 30, 16, 43, 45, TimeSpan.Zero));
-        var looks = 0;
         var settled = true;
         var watch = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", time: time, settled: () => settled);
         host.Add(Tail(70, "t1", agentPid: 50));
         host.Add(Tail(71, "t1", agentPid: 50));
         await watch.SweepAsync(CancellationToken.None);
         time.Advance(LeftoverWatch.Grace);
-        host.BeforeSignals = () => settled = ++looks < 2;
+        host.Signalled = () => settled = false;
         Assert.Single(await watch.SweepAsync(CancellationToken.None));
         Assert.Single(host.Signals);
     }
@@ -647,6 +648,49 @@ public class LeftoverWatchTests
         Assert.DoesNotContain("token", fault.Command);
         Assert.Equal([80], (await watch.ReapNowAsync([80], CancellationToken.None)).Skipped);
         Assert.Empty(store.List(Post.HostProjectKey)); // a fault of ours: nobody is asked about a pid
+    }
+
+    /// <summary>A crash hands nothing on. The ids saved while they ran are what shows that a terminal was one of this computer's.</summary>
+    [Fact]
+    public async Task AServerThatStartsAfterACrash_KnowsTheTerminalsOfTheOneBefore()
+    {
+        using var dir = TestTempDir.Create("leftovers");
+        var path = Path.Combine(dir.Path, "leftovers.json");
+        var host = new FakeHost();
+        var before = new LeftoverWatch(host, () => new HashSet<string> { "ran" }, () => new HashSet<int>(), instance: "default", settingsPath: path);
+        before.OnTerminalEnded("over");
+        await before.SweepAsync(CancellationToken.None);
+        var after = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
+        Assert.Equal((true, true, false), (after.HasSeen("ran"), after.HasSeen("over"), after.HasSeen("never")));
+        var written = File.GetLastWriteTimeUtc(path);
+        await before.SweepAsync(CancellationToken.None);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(path)); // nothing new, nothing written
+    }
+
+    /// <summary>The list it goes to forgets after a day.</summary>
+    [Fact]
+    public async Task AnUnprovenProcess_IsSaidAgainWhileItRuns()
+    {
+        var (watch, host, time, _) = MakeWithNotices();
+        var flagged = new List<LeftoverEntry>();
+        watch.Unproven = flagged.Add;
+        host.Add(Shell(80, "unknown", open: false) with { Name = "node", Session = 0 });
+        await SweepForAsync(watch, time, LeftoverWatch.SayAgainAfter - TimeSpan.FromMinutes(5));
+        Assert.Single(flagged);
+        await SweepForAsync(watch, time, TimeSpan.FromMinutes(10));
+        Assert.Equal(2, flagged.Count);
+    }
+
+    /// <summary>What was refused at the last look is said, not left out of both lists.</summary>
+    [Fact]
+    public async Task ANamedProcessRefusedAtTheLastLook_IsSaidToBeSkipped()
+    {
+        var (watch, host, _) = Make(live: ["t1"]);
+        host.Add(Server(90, "t1", agentPid: 50));
+        host.BeforeSignals = () => host.Add(new ProcFacts(91, 90, 1000, 70, "claude", [], null, new Dictionary<string, string>()));
+        var (reaped, skipped) = await watch.ReapNowAsync([90], CancellationToken.None);
+        Assert.Empty(reaped);
+        Assert.Equal([90], skipped);
     }
 
     /// <summary>What a terminal left just before the upgrade, and what was ended so far, are known to the next server.</summary>

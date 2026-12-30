@@ -64,6 +64,13 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
             pids = [];
             foreach (var e in arr.EnumerateArray().Take(MaxPids))
                 if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var pid) && pid > 1) pids.Add(pid);
+            // Never "all of them": that is asked by naming none.
+            if (pids.Count == 0 || pids.Count != arr.GetArrayLength())
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, $"pids is a list of 1 to {MaxPids} process ids",
+                    new { reason = "bad-pids" }, ct);
+                return;
+            }
         }
         var (reaped, skipped) = await _watch.ReapNowAsync(pids, ct).ConfigureAwait(false);
         await client.ReplyAsync(request, new { reaped, skipped }, ct);

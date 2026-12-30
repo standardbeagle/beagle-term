@@ -217,6 +217,12 @@ public class LeftoverRulesTests
         Assert.Equal(TreeStanding.Clear, Tree(Left(90, 1, "node", session: 80)));
         Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "node", session: 90)));                                 // setsid
         Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "node", session: 80) with { IgnoresHangup = true }));   // nohup
+        // nohup of a program that sets its signals back, as node does
+        var node = Left(90, 1, "node", session: 80);
+        Assert.Equal(TreeStanding.Detached, Tree(node with { Env = new Dictionary<string, string>(node.Env) { ["_"] = "/usr/bin/nohup" } }));
+        Assert.Equal(TreeStanding.Clear, Tree(node with { Env = new Dictionary<string, string>(node.Env) { ["_"] = "/usr/bin/node" } }));
+        // a time without its day says nothing
+        Assert.Equal(TreeStanding.Clear, Tree(node with { Env = new Dictionary<string, string>(node.Env) { ["BEAGLE_UNTIL"] = "23:59" } }));
         Assert.Equal(TreeStanding.Detached, Tree(Left(90, 1, "bash", session: 80), Left(91, 90, "node", session: 91))); // under a script
         // A follower feeds a reader that is gone, however it was started; and Claude Code gives every tool shell its own session.
         Assert.Equal(TreeStanding.Clear, Tree(Left(90, 1, "tail", session: 90)));

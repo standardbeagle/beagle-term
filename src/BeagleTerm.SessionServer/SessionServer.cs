@@ -1289,14 +1289,15 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal bool KnowsItsTerminals() => Volatile.Read(ref _upgrading) == 0 && !HandedOver && !_displaced && Volatile.Read(ref _disposed) == 0
         && (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver) && NothingLeftHere;
 
-    /// <summary>What became of a terminal this server neither runs nor saw end: asked of the holders that still run some, then of the saved ones.</summary>
-    private Leftovers.TerminalFate FateOfTerminal(string id)
+    /// <summary>What became of a terminal this server neither runs nor saw end: asked of the holders that still run some, then of what was saved.</summary>
+    internal Leftovers.TerminalFate FateOfTerminal(string id)
     {
         var left = LeftRunning;
         if (left.StillRunning.Contains(id) || left.Remote.Contains(id)) return Leftovers.TerminalFate.Open;
         // One that cannot be named yet may be this one.
         if (left.Unnamed || left.UnnamedRemote || !_heldElsewhere.IsEmpty) return Leftovers.TerminalFate.Unknown;
-        return _transcripts?.Exists(ManagedProcess.TranscriptKind, id) == true || _processHandler.Ledger?.Peek(id) is not null
+        // A chat has a transcript, cut-off work a ledger record, and the watch saves the id of every terminal it sees.
+        return _leftovers?.HasSeen(id) == true || _transcripts?.Exists(ManagedProcess.TranscriptKind, id) == true || _processHandler.Ledger?.Peek(id) is not null
             ? Leftovers.TerminalFate.Ended : Leftovers.TerminalFate.Unknown;
     }
 
