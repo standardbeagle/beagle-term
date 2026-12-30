@@ -60,6 +60,9 @@ for (const [title, first, last] of [['docked and brought back at once', 'dock', 
         if (dockStore.isDocked(d, id)) { desktopStore.foregroundProcess(d, id); await wait(150); }
       }
       stop();
+      // The desktop is shared with the specs that follow: left there, this shell stood in front of the console, and
+      // first-install looked for the console's question behind it.
+      desktopStore.killProcess(d, id);
       return out;
     }, { rounds: ROUNDS, first, last });
     expect(wrong).toEqual([]);
