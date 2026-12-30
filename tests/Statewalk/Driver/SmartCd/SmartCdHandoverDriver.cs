@@ -63,22 +63,22 @@ sealed class SmartCdHandoverDriver : IScenarioDriver
         {
             case "noteVisit":
                 Note();
-                return await _seams.UntilParkedAsync(Saves, Queued) ? Reply.Done() : Reply.Fault("no save was queued");
+                await _seams.UntilParkedAsync(Saves, Queued);
+                return Reply.Done();
             case "noteVisitFrozen":
                 Note();
+                // A save it should not have queued is seen only once it is at its pause point.
+                await SettledAsync(() => _seams.ParkedAt(Saves) == Queued || _donor.Flush(TimeSpan.Zero));
                 return Reply.Done();
-            case "stage":
+            case "stage" or "skip":
                 if (!_seams.Go(Saves)) return Reply.Fault("no save is queued");
-                await UntilAsync(() => _staged is not null, "the save wrote no stage");
+                await SettledAsync(() => _staged is not null || _donor.Flush(TimeSpan.Zero));
                 return Reply.Done();
-            case "skip":
-                if (!_seams.Go(Saves)) return Reply.Fault("no save is queued");
-                return _donor.Flush(Bound) ? Reply.Done() : Reply.Fault("the queued save did not end");
             case "putInPlace" or "giveUp":
                 if (_staged is not { } held) return Reply.Fault("no save is staged");
                 _staged = null;
                 held.Set();
-                await UntilAsync(() => !File.Exists(Stage), "the stage is still there");
+                await SettledAsync(() => !File.Exists(Stage));
                 return Reply.Done();
             case "freeze":
                 _donor.Freeze(TimeSpan.Zero);
@@ -90,7 +90,8 @@ sealed class SmartCdHandoverDriver : IScenarioDriver
             case "thaw":
                 _donor.Thaw();
                 _donorIs = "Stays";
-                return await _seams.UntilParkedAsync(Saves, Queued) ? Reply.Done() : Reply.Fault("the donor queued no save");
+                await _seams.UntilParkedAsync(Saves, Queued);
+                return Reply.Done();
             case "take":
                 await StartAdopterAsync();
                 await _adopter!.StandardInput.WriteLineAsync("take");
@@ -111,7 +112,7 @@ sealed class SmartCdHandoverDriver : IScenarioDriver
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(Reply.Ok(machine switch
     {
         "File" => _adopterIs != "Keeps" ? "Donors" : InFile().Contains(AdoptersVisit) ? "Successors" : "Overwritten",
-        "Save" => (_staged is not null, _seams.ParkedAt(Saves) == Queued) switch
+        "Save" => (_staged is not null || File.Exists(Stage), _seams.ParkedAt(Saves) == Queued) switch
         {
             (true, true) => "StagedAndQueued",
             (true, false) => "Staged",
@@ -142,10 +143,10 @@ sealed class SmartCdHandoverDriver : IScenarioDriver
         return [.. doc.RootElement.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("path").GetString()!)];
     }
 
-    private static async Task UntilAsync(Func<bool> holds, string otherwise)
+    /// <summary>Waits for what the store should do, and no longer than the bound: what it did instead is for the observation to say.</summary>
+    private static async Task SettledAsync(Func<bool> holds)
     {
-        for (var until = DateTime.UtcNow + Bound; !holds(); await Task.Delay(1))
-            if (DateTime.UtcNow > until) throw new TimeoutException(otherwise);
+        for (var until = DateTime.UtcNow + Bound; !holds() && DateTime.UtcNow < until;) await Task.Delay(1);
     }
 
     // ---- the adopter ----

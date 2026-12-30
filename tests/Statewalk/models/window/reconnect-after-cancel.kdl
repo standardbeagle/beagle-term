@@ -6,6 +6,9 @@
 // showed "Connection lost" over a reconnect that was going on.
 //
 // Safety: the window never ends a reconnect the user asked for after the Cancel (`the-cancel-ends-only-what-it-cancelled`).
+//
+// Not covered: the way by the host, which the banner takes when it knows the connection (connection-summary.ts `hostReconnect`),
+// the timer of `cancelConnect` in connection.svelte.ts, and a second Cancel, which starts the ten seconds again.
 model "reconnect-after-cancel"
 fixture "a-session-that-is-reconnecting"
 

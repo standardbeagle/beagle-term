@@ -9,7 +9,8 @@
 //
 // The page's implementation also put the refused host back under its connection key as its address (`beagle-e2e` for
 // `wsl://beagle-e2e`), which nothing answers to.
-// host-desktops.spec.ts does it in a real window.
+//
+// host-desktops.spec.ts drives this order in a real window.
 model "host-back-is-listed"
 fixture "a-host-that-was-down-when-asked"
 

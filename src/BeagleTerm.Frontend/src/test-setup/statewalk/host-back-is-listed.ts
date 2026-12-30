@@ -1,7 +1,7 @@
 /**
  * tests/Statewalk/models/window/host-back-is-listed.kdl against the real stores of hosts' desktops, connections and session managers.
  * This plays the backend, which holds each answer until the model gives it, and the rail, which has the connected hosts
- * listed whenever a connection changed (NotOpenSection.svelte).
+ * listed whenever the set of connected hosts changed (NotOpenSection.svelte).
  */
 import { connectionStore } from '$lib/stores/connection.svelte';
 import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
