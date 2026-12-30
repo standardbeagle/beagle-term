@@ -10,13 +10,13 @@ Run builds and tests through `tman`, not raw `dotnet test` or `pnpm dev`. Every 
 tman gate        # build plus the unit test gate (about a minute of tests)
 tman check       # type check: the app and the browser tests
 tman vitest      # frontend unit tests
-tman affected    # unit tests that mention what you changed
+tman affected    # unit tests that mention what you changed, and the rules over the whole tree
 tman e2e1 tests/pty.spec.ts   # one Playwright spec (dev servers must be up)
 ```
 
 ## Before you open a pull request
 
-1. `tman gate` passes.
+1. `tman affected -Since origin/main` passes: the tests of what you changed, and the rules CI holds the whole tree to (`hygiene` and the lints). Its last lines name the checks it did not run. For a wide change, `tman gate` too.
 2. A change to connection, WSL, SSH, or bridge behaviour has an end-to-end test; unit tests alone are not enough there.
 3. New SSH, WSL, or remoting tests never skip silently. Use `[SkippableFact]` with `Skip.If(...)` and a reason.
 4. Tests never construct `SessionStore()` without a store; use `TempStore.Create()`.

@@ -685,7 +685,9 @@ export async function reestablishSessionIfClosed(page: Page): Promise<boolean> {
   const established = e2eSessionState.pages.get(page);
   if (!established || established.generation >= e2eSessionState.closeAllGeneration) return false;
   console.log(`[fixtures] closeAllSessions ended this page's session since it connected; re-establishing ${established.url}`);
-  await waitForSession(page, established.url);
+  const generation = e2eSessionState.closeAllGeneration;
+  await establishSession(page, established.url, true);
+  e2eSessionState.pages.set(page, { url: established.url, generation });
   return true;
 }
 
@@ -875,29 +877,36 @@ export async function gotoApp(page: Page): Promise<void> {
 export async function waitForSession(page: Page, url: string): Promise<void> {
   // Snapshot BEFORE navigating: a reset that lands while this page connects invalidates it.
   const generation = e2eSessionState.closeAllGeneration;
-  await establishSession(page, url);
+  await establishSession(page, url, page.url() === 'about:blank');
   e2eSessionState.pages.set(page, { url, generation });
 }
 
 /**
- * A new page restores the layout, and an earlier spec can have left a remote host's desktop in front. A page opened
- * for a local session then shows a desktop whose console is on this computer, a new one when there is none.
+ * A page restores the layout, and an earlier spec can have left a remote host's desktop in front. A page opened
+ * for a local session then shows a desktop of this computer with its console here, a new one when there is none:
+ * the one in front if it is one, or with `first` the first in the list. Answers its id.
+ *
+ * Both the owner and the console count. A console here on an SSH host's desktop is gone after a reload, when that
+ * host's own console comes back (dock.spec).
  */
-async function showLocalDesktop(page: Page): Promise<void> {
+async function showLocalDesktop(page: Page, first = false): Promise<string> {
   await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
-  await page.evaluate(async () => {
+  return page.evaluate(async (first) => {
     const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    type Row = { cliRole?: string; source?: { kind?: string } };
-    const cliOf = (d: { processes: Row[] }) => d.processes.find((p) => p.cliRole === 'cli');
-    const remote = (d: { processes: Row[] }) => { const k = cliOf(d)?.source?.kind; return !!k && k !== 'local'; };
-    if (!desktopStore.activeDesktop || !remote(desktopStore.activeDesktop)) return;
-    const local = desktopStore.desktops.find((d: { processes: Row[] }) => cliOf(d) && !remote(d));
-    if (local) desktopStore.setActiveDesktop(local.id);
-    else desktopStore.createPowerShellProcess(desktopStore.createDesktop());
-  });
+    type Desktop = { id: string; homeHostKey?: string | null; processes: { cliRole?: string; source?: { kind?: string } }[] };
+    const { hostDesktopsStore } = await import('/src/lib/stores/host-desktops.svelte.ts' as string);
+    const here = (d: Desktop) => (d.homeHostKey ?? 'local') === 'local' && !hostDesktopsStore.ownerOf(d.id)
+      && (d.processes.find((p) => p.cliRole === 'cli')?.source?.kind ?? 'local') === 'local';
+    const front = desktopStore.activeDesktop as Desktop | null;
+    if (!first && front && here(front)) return front.id;
+    let id = (desktopStore.desktops as Desktop[]).find(here)?.id;
+    if (id) desktopStore.setActiveDesktop(id);
+    else desktopStore.createPowerShellProcess(id = desktopStore.createDesktop() as string);
+    return id as string;
+  }, first);
 }
 
-async function establishSession(page: Page, url: string): Promise<void> {
+async function establishSession(page: Page, url: string, showLocal: boolean): Promise<void> {
   // A remote session's FIRST connect after a rebuild deploys the payload and cold-starts the
   // daemon and its PowerShell host: measured 25-60s on WSL, more on a cold distro. Every spec
   // that opens one in beforeAll used to pay that against the 30s default hook timeout, so the
@@ -907,10 +916,9 @@ async function establishSession(page: Page, url: string): Promise<void> {
   const remoteUri = remoteUriIn(url);
   const connectBudget = remoteUri ? 150_000 : 30_000;
   if (remoteUri) widenForRemoteConnect(connectBudget);
-  const fresh = page.url() === 'about:blank';
 
   await page.goto(url);
-  if (fresh && !remoteUri && url.includes('auto-session')) await showLocalDesktop(page);
+  if (showLocal && !remoteUri && url.includes('auto-session')) await showLocalDesktop(page);
 
   // A remote auto-session is not "ready" when the textarea first says "Enter command": the
   // restored Desktop 1 comes up on its LOCAL session first and the remote connect rebinds the
@@ -1420,11 +1428,11 @@ export async function resetAppState(page: Page): Promise<void> {
   // the first" closed it, and Step 1b then shut it down: the daemon ended the tab's session manager (correctly,
   // so the backend retired it), and the test typed into the first desktop's local console — `cd /tmp;
   // Get-Location` printed C:\tmp in ssh-configs, whenever the restored layout had more than one desktop.
-  // Every other page keeps the first desktop: a spec that left a REMOTE desktop in front of the shared local
-  // page must not hand it to the next spec as "a usable local desktop".
-  let keepIndex = remoteUriIn(page.url())
-    ? await tabs(page).evaluateAll((els) => els.findIndex((el) => el.classList.contains("active"))).catch(() => -1)
-    : -1;
+  // Every other page keeps its first desktop on this computer: a spec that left a REMOTE desktop on the shared
+  // local page, in front or first in the list, must not hand it to the next spec as "a usable local desktop".
+  const localId = remoteUriIn(page.url()) ? null : await showLocalDesktop(page, true);
+  let keepIndex = await tabs(page).evaluateAll((els, id) => els.findIndex((el) =>
+    id ? (el as HTMLElement).dataset.rowKey === `desktop:${id}` : el.classList.contains("active")), localId).catch(() => -1);
   let tabCount = await tabs(page).count();
   while (tabCount > 1) {
     // The last tab, unless it is the one being kept (then the one before it).
@@ -1448,11 +1456,8 @@ export async function resetAppState(page: Page): Promise<void> {
     tabCount--;
     // A tab closed before the kept one moves it one place left: follow it, or a third pass closes it.
     if (closeIndex < keepIndex) keepIndex--;
-    if (tabCount > 1) {
-      await expect(tabs(page)).toHaveCount(tabCount, {
-        timeout: 3_000,
-      });
-    }
+    // Down to the last one too: the click below goes by place, and must not meet the closed tab.
+    await expect(tabs(page)).toHaveCount(tabCount, { timeout: 3_000 });
   }
   // Always click the tab being kept (the first when none is) to ensure it's the active desktop. After a
   // close that gave up above, more than one tab is left, and the first may not be the kept one.
@@ -1556,6 +1561,10 @@ export async function resetAppState(page: Page): Promise<void> {
   } finally {
     page.off("dialog", acceptEnd);
   }
+
+  // Ended transfers say how they ended until they are dismissed, over the command line's right half in a narrow window.
+  const endedTransfers = page.getByTestId('transfers-tray-dismiss');
+  for (let n = await endedTransfers.count(); n > 0; n--) await endedTransfers.first().click({ timeout: 2_000 }).catch(() => {});
 
   // Close status panels
   if (await page.locator(".env-panel").isVisible().catch(() => false))

@@ -14,8 +14,9 @@ test('Ctrl+L clears all executions from the terminal', async ({ localPage: page 
   await runCommand(page, 'Write-Output "clear-test-1"');
   await runCommand(page, 'Write-Output "clear-test-2"');
 
-  // Verify we have executions
-  await expect(page.locator('.execution-block')).toHaveCount(2, { timeout: 5_000 });
+  // The console's in front: a terminal an earlier spec left on this desktop has a hidden block of its own.
+  const shown = page.locator('.execution-block:visible');
+  await expect(shown).toHaveCount(2, { timeout: 5_000 });
 
   // Ctrl+L clears
   await page.evaluate(() => {
@@ -24,7 +25,7 @@ test('Ctrl+L clears all executions from the terminal', async ({ localPage: page 
     );
   });
 
-  await expect(page.locator('.execution-block')).toHaveCount(0, { timeout: 5_000 });
+  await expect(shown).toHaveCount(0, { timeout: 5_000 });
 });
 
 // ── Ctrl+T creates new desktop ───────────────────────────────────────────────

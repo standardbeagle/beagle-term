@@ -160,9 +160,12 @@ for (const channel of channels) {
         expect(content, `${channel.name}: child did not get a TTY`).toContain('TTY:true');
         expect(content).toMatch(/TERM:xterm/);
 
+        // The rest of the answer can still be on its way. The echo has `FORCE_COLOR:$(`, never a value.
+        await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toMatch(/FORCE_COLOR:\w/);
+        const colour = await readXtermContent(page);
         // The terminal must advertise colour. An inherited NO_COLOR cannot be unset from the
         // session server (the PTY layer merges over the parent env), so it is outranked.
-        expect(content, `${channel.name}: PTY is not advertising colour support`).toContain(
+        expect(colour, `${channel.name}: PTY is not advertising colour support`).toContain(
           'FORCE_COLOR:3'
         );
 
