@@ -41,6 +41,11 @@ internal sealed class BranchReader(BacklogMain main)
     /// <param name="Outside">The branches with a commit that it does not have.</param>
     private sealed record End(string? Name, string Reference, string Head, HashSet<string> Outside);
 
+    /// <summary>Where the work of one branch may end.</summary>
+    /// <param name="All">False: there is another that can't be read.</param>
+    /// <param name="Name">What it is called where none of them is nearer than the others; null: main.</param>
+    private sealed record Ending(IReadOnlyList<End> Ends, bool All, string? Name);
+
     private sealed record Ref(string Name, string Tip, DateTime At, string By);
 
     /// <summary>How many commits of a tip are not on a main; for one pair of commits that never changes.</summary>
@@ -126,11 +131,11 @@ internal sealed class BranchReader(BacklogMain main)
                 || await OutsideAsync(folder, tip, ct).ConfigureAwait(false) is not { } outside) unread.Add(name);
             else ends.Add(new(name, at, tip, outside));
         }
-        (IReadOnlyList<End> Ends, bool All) EndsOf(string branch) => bases.For(branch) switch
+        Ending EndingOf(string branch) => bases.For(branch) switch
         {
-            null => (ends, unread.Count == 0),
-            { Count: 0 } => ([ends[0]], true),
-            var its => ([.. ends.Where(e => e.Name is { } name && its.Contains(name))], !its.Any(unread.Contains)),
+            null => new(ends, unread.Count == 0, null),
+            { Count: 0 } => new([ends[0]], true, null),
+            var its => new([.. ends.Where(e => e.Name is { } name && its.Contains(name))], !its.Any(unread.Contains), its.First()),
         };
 
         var mainName = reference.StartsWith(Heads, StringComparison.Ordinal) ? reference[Heads.Length..] : reference[(Remotes + "origin/").Length..];
@@ -161,9 +166,9 @@ internal sealed class BranchReader(BacklogMain main)
         if (only is not null) found.RemoveAll(f => !only(f.Name));
 
         static string NameThere(string name, bool local, string? remote) => !local && remote is not null && name.StartsWith(remote + "/", StringComparison.Ordinal) ? name[(remote.Length + 1)..] : name;
-        var endsOf = found.Select(f => NameThere(f.Name, f.Local, f.Remote)).Distinct(StringComparer.Ordinal).ToDictionary(n => n, EndsOf, StringComparer.Ordinal);
-        (IReadOnlyList<End> Ends, bool All) Ends((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => endsOf[NameThere(f.Name, f.Local, f.Remote)];
-        bool Contained((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => f.At.Name.Length > 0 && Ends(f).Ends.Any(e => !e.Outside.Contains(f.At.Name));
+        var endings = found.Select(f => NameThere(f.Name, f.Local, f.Remote)).Distinct(StringComparer.Ordinal).ToDictionary(n => n, EndingOf, StringComparer.Ordinal);
+        Ending Of((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => endings[NameThere(f.Name, f.Local, f.Remote)];
+        bool Contained((string Name, Ref At, bool Local, string? Remote, GitWorktree? Tree) f) => f.At.Name.Length > 0 && Of(f).Ends.Any(e => !e.Outside.Contains(f.At.Name));
         var plain = found.Where(f => f.Tree is null && Contained(f)).Select(f => new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, null, 0, 0, f.At.At, f.At.By));
         var open = found.Where(f => f.Tree is not null || !Contained(f)).ToList();
         using var room = new SemaphoreSlim(AtOnce);
@@ -172,12 +177,12 @@ internal sealed class BranchReader(BacklogMain main)
             await room.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var commits = Contained(f) ? 0 : await NotOnAnyAsync(folder, f.At.Tip, Ends(f).Ends, Ends(f).All, ct).ConfigureAwait(false);
+                var (commits, target) = Contained(f) ? (0, Of(f).Name) : await NotOnAnyAsync(folder, f.At.Tip, Of(f), ct).ConfigureAwait(false);
                 var (files, changed) = f.Tree is { } t ? await UncommittedAsync(t.Path, ct).ConfigureAwait(false) : (0, null);
                 // Commits on no branch stay listed whatever they hold: nothing else names them.
                 if (commits > 0 && files == 0 && f.Tree is not { Branch: null } && await KeepsPicturesAsync(folder, f.At.Tip, head, ct).ConfigureAwait(false)) return null;
                 return new BranchFacts(f.Name, f.At.Tip, f.Local, f.Remote, f.Tree?.Path, commits, files, changed > f.At.At ? changed.Value : f.At.At, f.At.By)
-                    { Detached = f.Tree is { Branch: null } };
+                    { Detached = f.Tree is { Branch: null }, Target = target };
             }
             finally { room.Release(); }
         })).ConfigureAwait(false);
@@ -185,16 +190,16 @@ internal sealed class BranchReader(BacklogMain main)
         return new([.. read.OfType<BranchFacts>().Concat(plain).Where(b => !IsEnd(b.Name) || b is not { Commits: 0, Uncommitted: 0 })], head, open.Count > MaxBranches);
     }
 
-    /// <summary>The commits whose work is on none of the branches it may end on, counted from the nearest; null when that cannot be told.</summary>
-    /// <param name="all">False: there is another that can't be read.</param>
-    private async Task<int?> NotOnAnyAsync(string folder, string tip, IReadOnlyList<End> ends, bool all, CancellationToken ct)
+    /// <summary>The commits whose work is on none of the branches it may end on, counted from the nearest, and which that is; null when that cannot be told.</summary>
+    private async Task<(int? Commits, string? Target)> NotOnAnyAsync(string folder, string tip, Ending ending, CancellationToken ct)
     {
-        int? least = all ? int.MaxValue : null;
-        foreach (var end in ends)
+        (int? Commits, string? Target) least = (ending.All ? int.MaxValue : null, ending.Name);
+        foreach (var end in ending.Ends)
         {
             var count = await NotOnAsync(folder, tip, end, ct).ConfigureAwait(false);
-            if (count == 0) return 0;
-            least = count is null || least is null ? null : Math.Min(least.Value, count.Value);
+            if (count == 0) return (0, end.Name);
+            if (count is null || least.Commits is null) least = (null, ending.Name);
+            else if (count < least.Commits) least = (count, end.Name);
         }
         return least;
     }

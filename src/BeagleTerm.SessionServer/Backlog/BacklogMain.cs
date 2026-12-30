@@ -164,6 +164,15 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         return false;
     }
 
+    /// <summary>How many commits up to any of <paramref name="tips"/>, made after <paramref name="since"/>, main does not hold; null when that cannot be told.</summary>
+    public async Task<int?> NotHeldAsync(string folder, IReadOnlyList<string> tips, string since, CancellationToken ct, string? baseBranch = null)
+    {
+        var (reference, _) = await RepositoryGit.MainOfAsync(folder, ct, baseBranch).ConfigureAwait(false);
+        string[] onMain = reference is null or "HEAD" ? [] : [reference];
+        var own = await RepositoryGit.RunAsync(folder, ["rev-list", "--count", .. tips, "--not", since, .. onMain], ct).ConfigureAwait(false);
+        return own.ExitCode == 0 && int.TryParse(own.Stdout.Trim(), out var count) ? count : null;
+    }
+
     /// <summary>
     /// Whether a commit that has landed was made beside main: it came in by a merge, or as another commit (a squash). One of main's
     /// own line, which a folder also stands on that only took main over, was not. False when it cannot be told.

@@ -309,13 +309,13 @@ internal sealed partial class BacklogService
             var (found, problem) = await ledger.LeftAsync(group.Key.Project, group.Key.Checkout, b => branches.Values.Any(own => own(b)), ct).ConfigureAwait(false);
             foreach (var (id, own) in branches)
                 if (problem is not null) left[id] = "Whether its work is on main can't be told: " + problem;
-                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f, BaseBranchOf(group.First(i => i.Id == id)));
+                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f);
         }
         return left;
     }
 
     /// <summary>Why what names a branch may not go yet, and the two ways on.</summary>
-    internal static string LeftText(BranchFacts f, string? baseBranch = null) => $"{Left(f)} on {f.Name}, and not on {baseBranch ?? "main"}. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
+    internal static string LeftText(BranchFacts f) => $"{Left(f)} on {f.Name}, and not on {f.TargetName}. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
 
     /// <summary>
     /// The agent rests with its terminal open and its work is not on main: it is asked to bring it there, once for each commit it got to. Not
@@ -335,8 +335,8 @@ internal sealed partial class BacklogService
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
         // On record first: asked twice is worse than, after a crash, once by the next look at the branch.
         if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToLand = work.Facts.Tip } : i)?.AskedToLand != work.Facts.Tip) return;
-        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on {BaseBranchOf(item) ?? "main"}. Commit what belongs to the task, push it, "
-            + (BaseBranchOf(item) is { } into ? $"open the pull request into {into} if there is none and " : "open the pull request if there is none and ") + "follow it until it is merged. If the work is not wanted after all, drop it on record: "
+        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on {work.Facts.TargetName}. Commit what belongs to the task, push it, "
+            + (work.Facts.Target is { } into ? $"open the pull request into {into} if there is none and " : "open the pull request if there is none and ") + "follow it until it is merged. If the work is not wanted after all, drop it on record: "
             + $"bctl branches drop {work.Facts.Name} --reason \"why\".", ct).ConfigureAwait(false))
             ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to bring its work to main");
     }
