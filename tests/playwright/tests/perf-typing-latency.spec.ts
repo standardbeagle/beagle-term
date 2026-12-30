@@ -60,7 +60,7 @@ async function typedIn(page: Page): Promise<Locator> {
 async function watchLetters(page: Page, processId: string): Promise<void> {
   await (await typedIn(page)).evaluate(async (el, processId) => {
     const { typingQueues } = (await import('/src/lib/stores/typing-queues.svelte.ts' as string));
-    const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
+    const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorX: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
     const letters = { took: [] as number[], lost: 0, blinks: 0, slow: [] as object[], gone: [] as object[], next };
     let [lastFrame, blinking] = [performance.now(), false];
     /** The times between frames of the last second: long ones are this machine's, not the link's. */
