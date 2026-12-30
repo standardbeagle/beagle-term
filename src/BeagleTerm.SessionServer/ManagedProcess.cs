@@ -2490,8 +2490,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
     /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
     /// </summary>
-    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through) =>
-        _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes, through is { } at ? PtyHost.PipeStreamMark.Of(at) : null);
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through)
+    {
+        var mark = through is { } at ? PtyHost.PipeStreamMark.Of(at) : null;
+        if (!bytes.IsEmpty) _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes, mark);
+        else if (mark is not null) _ = _transcripts?.AppendMarkAsync(TranscriptKind, Model.Id, mark);
+    }
 
     /// <summary>
     /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's

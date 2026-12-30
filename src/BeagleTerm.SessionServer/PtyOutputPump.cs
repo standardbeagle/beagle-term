@@ -952,7 +952,7 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// The same, with the place in the PTY host's stream all that was stored now reaches (<see cref="PtyHost.PipeStreamMark"/>):
-    /// null when it has none, or the redactor still holds bytes from before it back.
+    /// null when it has none, or the redactor still holds bytes from before it back. No bytes: only the place moved.
     /// </summary>
     internal delegate void StoredThroughSink(ReadOnlySpan<byte> bytes, long? through);
 
@@ -973,7 +973,11 @@ internal sealed class PtyOutputPump
 
     // Pipes only: the lines that are for the reader of the moment and not for the record.
     private readonly PassingLines _passingLines = new();
+    private readonly PassingText _passingText = new();
     private readonly List<PassingLines.Piece> _pieces = [];
+
+    /// <summary>The last place in the stream that what is stored was said to reach.</summary>
+    private long _markedThrough = -1;
 
     /// <summary>
     /// Bytes past the redaction, under <see cref="_lock"/>: a screen's as they are, a pipe's without its passing lines,
@@ -990,7 +994,9 @@ internal sealed class PtyOutputPump
         {
             var piece = data.Slice(_pieces[i].Offset, _pieces[i].Length);
             if (!_pieces[i].Passing) AppendLocked(piece, i == last ? through : null);
-            else if (_client is not null) _ring.AppendPassing(piece, _deliveredThroughSeq);
+            else if (_client is not null
+                && _passingText.Redact(Secrets.SecretLeaseCache.Process.Redaction, piece) is { Length: > 0 } shown)
+                _ring.AppendPassing(shown, _deliveredThroughSeq);
         }
     }
 
@@ -1040,6 +1046,7 @@ internal sealed class PtyOutputPump
             // (and process.transcript handed it back after a restart) while the ring showed the
             // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
             Stored?.Invoke(bytes, through);
+            if (through is { } at) _markedThrough = at;
             if (Observed is { } observed)
             {
                 try { observed(bytes); }
@@ -1237,7 +1244,9 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Where a RUNNING pipes process's stream stands, for a crash note: the offset its ring and transcript reach and the
-    /// ring's counts. Null while the redactor holds a possible start of a secret back, as for a screen.
+    /// ring's counts. Null while the redactor holds a possible start of a secret back, as for a screen. A place that only
+    /// passing lines led to is told to <see cref="Stored"/> first: without it the next server would not find the note's
+    /// place in the transcript, and would look for all of them again in a host that keeps only the newest.
     /// </summary>
     internal (RingHandover Counts, DateTime? LastOutputAt, long Offset)? CheckpointPipe()
     {
@@ -1245,6 +1254,11 @@ internal sealed class PtyOutputPump
         lock (_lock)
         {
             if (_redactor.HasHeld || _passingLines.HasHeld) return null;
+            if (_streamEnd > 0 && _streamEnd != _markedThrough && Stored is { } stored)
+            {
+                stored([], _streamEnd);
+                _markedThrough = _streamEnd;
+            }
             return (_ring.CountsForNote(), LastOutputAt, _streamEnd);
         }
     }

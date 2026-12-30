@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Secrets;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -155,6 +156,52 @@ public class PassingLinesTests
         pipe.Read(Piece("Hel")[30..] + Record("three") + Piece("lo"));
         Assert.Equal((Record("three"), (long?)pipe.At), pipe.Stored[^1]);
         Assert.Equal(pipe.At, pipe.Pump.CheckpointPipe()!.Value.Offset);
+    }
+
+    /// <summary>
+    /// Pieces alone move the place in the stream: the place a crash note names is in the transcript, once, and so is that of a
+    /// record that was stored while the line behind it was held back.
+    /// </summary>
+    [Fact]
+    public async Task ThePlaceACrashNoteNames_IsInTheTranscript()
+    {
+        await using var pipe = new Pipe();
+        pipe.Read(Record("one") + Piece("Hel")[..30]);
+        pipe.Read(Piece("Hel")[30..]);
+        for (var i = 0; i < 3; i++)
+        {
+            pipe.Read(Piece("lo"));
+            Assert.Equal(pipe.At, pipe.Pump.CheckpointPipe()!.Value.Offset);
+            Assert.Equal(("", (long?)pipe.At), pipe.Stored[^1]);
+        }
+        Assert.NotNull(pipe.Pump.CheckpointPipe());
+        Assert.Equal(4, pipe.Stored.Count);
+
+        pipe.Read(Record("Hello"));
+        Assert.NotNull(pipe.Pump.CheckpointPipe());
+        Assert.Equal(5, pipe.Stored.Count);
+        Assert.Equal(Record("one") + Record("Hello"), pipe.Transcript);
+    }
+
+    /// <summary>A value an answer spells over several pieces is no more shown than one in a single piece.</summary>
+    [Fact]
+    public void AValueSpelledOverPieces_IsNotShown()
+    {
+        const string value = "made-up-value-0123456789";
+        var set = RedactionSet.From([new SecretLease("DEMO_KEY", [], value, SecretDelivery.Auto, DateTimeOffset.MaxValue)]);
+        var text = new PassingText();
+        var seen = new StringBuilder();
+        foreach (var said in new[] { "It is ", value[..9], value[9..15], value[15..] + ", ", "as you ", "see." })
+            seen.Append(Said(text.Redact(set, Encoding.UTF8.GetBytes(Piece(said)))));
+
+        Assert.Equal("It is ‹secret:DEMO_KEY›, as you see.", seen.ToString());
+
+        static string Said(ReadOnlySpan<byte> line)
+        {
+            if (line.IsEmpty) return "";
+            using var piece = JsonDocument.Parse(line.ToArray());
+            return piece.RootElement.GetProperty("event").GetProperty("delta").GetProperty("text").GetString()!;
+        }
     }
 
     /// <summary>A live upgrade in the middle of a piece: the two servers' transcripts together hold whole lines.</summary>
