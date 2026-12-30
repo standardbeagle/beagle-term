@@ -1,10 +1,9 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Leftovers;
-
-/// <summary>off: never looks. report: looks, reports, ends nothing by itself. auto: also ends the clear leftovers.</summary>
-internal enum LeftoverMode { Off, Report, Auto }
 
 /// <summary>What happened when a leftover was signalled.</summary>
 internal enum SignalOutcome { Sent, Gone, NotSame, Failed }
@@ -46,8 +45,8 @@ internal sealed record LeftoverEntry(
 internal sealed record ReapedEntry(int Pid, string Command, string Signal, string Reason, string? Terminal, string? AgentSession, long RssBytes);
 
 /// <summary>
-/// Notices leftover processes of the daemon's own terminals' agents and ends the provable ones
-///. The ownership rule is <see cref="LeftoverRules"/>; this class is the lifecycle:
+/// Notices leftover processes of the daemon's own terminals' agents and ends the provable ones. The ownership rule is
+/// <see cref="LeftoverRules"/>; the mode, the settings file and the periodic pass are the <see cref="HostDuty"/>'s:
 ///
 /// <list type="bullet">
 /// <item>A sweep every <see cref="Interval"/> reads the SHARED process table the activity poll already takes and reads
@@ -85,11 +84,9 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly TimeProvider _time;
     private readonly Func<IReadOnlySet<string>> _liveTerminals;
     private readonly Func<IReadOnlySet<int>> _liveTerminalPids;
-    private readonly Func<bool> _handedOver;
+    private readonly HostDuty _duty;
     private readonly string _instance;
-    private readonly string? _settingsPath;
     private readonly Lock _gate = new();
-    private readonly SemaphoreSlim _sweeping = new(1, 1);
     private readonly Dictionary<int, ProcFacts?> _facts = [];
     private readonly Dictionary<(int Pid, ulong Start), DateTimeOffset> _firstSeen = [];
     private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
@@ -99,9 +96,6 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly HashSet<(int Pid, ulong Start)> _asked = [];
     private readonly HashSet<(int Pid, ulong Start)> _shown = [];
     private bool _noticeUp = true; // the server before this one may have left it up: the first look puts it right
-    private LeftoverMode? _savedMode;
-    private CancellationTokenSource? _loop;
-    private LeftoverMode _mode;
 
     public LeftoverWatch(ILeftoverHost host, Func<IReadOnlySet<string>> liveTerminals, Func<IReadOnlySet<int>> liveTerminalPids,
         string? instance = null, string? settingsPath = null, TimeProvider? time = null, string? envMode = null,
@@ -110,117 +104,46 @@ internal sealed class LeftoverWatch : IDisposable
         _host = host;
         _liveTerminals = liveTerminals;
         _liveTerminalPids = liveTerminalPids;
-        _handedOver = handedOver ?? (static () => false);
         _instance = BeagleTermPaths.Normalize(instance ?? BeagleTermPaths.InstanceName);
-        _settingsPath = settingsPath;
         _time = time ?? TimeProvider.System;
-        PinnedByEnvironment = ParseMode(envMode) is not null;
-        var (savedMode, kept) = ReadSaved(settingsPath);
-        _savedMode = savedMode;
-        foreach (var k in kept.Take(MaxKept)) _kept.Add(k);
-        _mode = ParseMode(envMode) ?? savedMode ?? LeftoverMode.Auto;
+        _duty = new HostDuty("leftover", HostDutyMode.Auto, envMode, settingsPath, _time, handedOver) { AddSettings = AddKept };
+        foreach (var k in ReadKept(_duty.Saved)) _kept.Add(k);
     }
 
     /// <summary>The host notices that show what the watch did (null: log only).</summary>
     public Posts.HostNotices? Notices { get; set; }
 
     /// <summary>Set when <see cref="EnvVar"/> fixes the mode: <see cref="SetModeAsync"/> then refuses.</summary>
-    public bool PinnedByEnvironment { get; }
+    public bool PinnedByEnvironment => _duty.PinnedByEnvironment;
 
-    public LeftoverMode Mode { get { lock (_gate) return _mode; } }
-
-    internal static LeftoverMode? ParseMode(string? value) => value?.Trim().ToLowerInvariant() switch
-    {
-        "off" or "0" or "false" => LeftoverMode.Off,
-        "report" => LeftoverMode.Report,
-        "auto" or "on" or "1" or "true" => LeftoverMode.Auto,
-        _ => null,
-    };
-
-    internal static string Wire(LeftoverMode mode) => mode.ToString().ToLowerInvariant();
+    public HostDutyMode Mode => _duty.Mode;
 
     /// <summary>Changes the mode and saves it for this instance. False when the environment pins it.</summary>
-    public async Task<bool> SetModeAsync(LeftoverMode mode, CancellationToken ct = default)
+    public async Task<bool> SetModeAsync(HostDutyMode mode, CancellationToken ct = default)
     {
-        if (PinnedByEnvironment) return false;
-        lock (_gate) { _mode = mode; _savedMode = mode; }
-        ServerLog.Log($"leftover: mode set to {Wire(mode)}", "leftover");
-        if (!await SaveAsync(ct).ConfigureAwait(false))
-            ServerLog.Log("leftover: the mode was not saved; it holds until the server restarts", "leftover");
-        if (mode == LeftoverMode.Off) WithdrawNotice();
+        if (!await _duty.SetModeAsync(mode, ct).ConfigureAwait(false)) return false;
+        if (mode == HostDutyMode.Off) WithdrawNotice();
         return true;
     }
 
-    /// <summary>The settings file: the mode a person chose (absent: the default) and the roots they chose to keep.</summary>
-    private async Task<bool> SaveAsync(CancellationToken ct)
-    {
-        if (_settingsPath is not { } path) return true;
-        string json;
-        lock (_gate)
-            json = JsonSerializer.Serialize(new
-            {
-                mode = _savedMode is { } m ? Wire(m) : null,
-                kept = _kept.Select(k => new { pid = k.Pid, start = k.Start }).ToList(),
-            }, SaveOptions);
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await AtomicFile.WriteAllTextAsync(path, json, ct).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ServerLog.Log($"leftover: settings were not saved ({ex.GetType().Name})", "leftover");
-            return false;
-        }
-    }
-
-    private static readonly JsonSerializerOptions SaveOptions =
-        new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
-
-    private static (LeftoverMode? Mode, List<(int, ulong)> Kept) ReadSaved(string? path)
-    {
-        var kept = new List<(int, ulong)>();
-        if (path is null || !File.Exists(path)) return (null, kept);
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            var root = doc.RootElement;
-            LeftoverMode? mode = root.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String ? ParseMode(m.GetString()) : null;
-            if (root.TryGetProperty("kept", out var k) && k.ValueKind == JsonValueKind.Array)
-                foreach (var e in k.EnumerateArray().Take(MaxKept))
-                    if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var p)
-                        && e.TryGetProperty("start", out var st) && st.TryGetUInt64(out var s) && p > 1)
-                        kept.Add((p, s));
-            return (mode, kept);
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return (null, kept); }
-    }
-
-    /// <summary>Starts the periodic sweep on a background loop. The real daemon only: never an in-process test daemon.</summary>
-    public void Start()
+    /// <summary>The roots a person chose to keep, beside the mode in the settings file.</summary>
+    private void AddKept(JsonObject settings)
     {
         lock (_gate)
-        {
-            if (_loop is not null) return;
-            _loop = new CancellationTokenSource();
-        }
-        var token = _loop.Token;
-        _ = Task.Run(async () =>
-        {
-            using var timer = new PeriodicTimer(Interval, _time);
-            while (!token.IsCancellationRequested)
-            {
-                try
-                {
-                    if (!await timer.WaitForNextTickAsync(token).ConfigureAwait(false)) return;
-                    if (Mode != LeftoverMode.Off) await SweepAsync(token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { return; }
-                catch (Exception ex) { ServerLog.Log($"leftover: sweep failed: {ex.GetType().Name}: {ex.Message}", "leftover"); }
-            }
-        }, CancellationToken.None);
+            settings["kept"] = new JsonArray([.. _kept.Select(k => new JsonObject { ["pid"] = k.Pid, ["start"] = k.Start })]);
     }
+
+    private static IEnumerable<(int, ulong)> ReadKept(JsonElement saved)
+    {
+        if (!saved.TryGetProperty("kept", out var kept) || kept.ValueKind != JsonValueKind.Array) yield break;
+        foreach (var e in kept.EnumerateArray().Take(MaxKept))
+            if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var p)
+                && e.TryGetProperty("start", out var st) && st.TryGetUInt64(out var s) && p > 1)
+                yield return (p, s);
+    }
+
+    /// <summary>Starts the periodic sweep. The real daemon only: never an in-process test daemon.</summary>
+    public void Start() => _duty.Start(Interval, SweepAsync);
 
     /// <summary>
     /// A terminal of this daemon ended: remember it (its orphans are then provably its leftovers) and sweep shortly
@@ -241,8 +164,8 @@ internal sealed class LeftoverWatch : IDisposable
                 }
             }
             _endedAt[processId] = _time.GetUtcNow();
-            if (_loop is null || _mode == LeftoverMode.Off) return;
         }
+        if (!_duty.Started || Mode == HostDutyMode.Off) return;
         _ = Task.Run(async () =>
         {
             try
@@ -265,48 +188,39 @@ internal sealed class LeftoverWatch : IDisposable
     /// One sweep: evaluate, and in auto mode end the clear leftovers whose grace has passed (or whose terminal just ended).
     /// Reports the rest. Returns what it ended.
     /// </summary>
-    public async Task<IReadOnlyList<ReapedEntry>> SweepAsync(CancellationToken ct)
+    public Task<IReadOnlyList<ReapedEntry>> SweepAsync(CancellationToken ct) => _duty.AloneAsync(async () =>
     {
-        await _sweeping.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var (found, now) = Evaluate();
-            var mode = Mode;
-            var due = mode == LeftoverMode.Auto
-                ? found.Where(f => f.Clear && (f.Since + Grace <= now || TerminalJustEnded(f.Verdict.Terminal, now)))
-                    .Take(MaxReapPerSweep).ToList()
-                : [];
-            var reaped = await ReapAsync(due, ct).ConfigureAwait(false);
-            ReportRest(found.Where(f => !due.Contains(f)).ToList(), mode);
-            return reaped;
-        }
-        finally { _sweeping.Release(); }
-    }
+        var (found, now) = Evaluate();
+        var mode = Mode;
+        var due = mode == HostDutyMode.Auto
+            ? found.Where(f => f.Clear && (f.Since + Grace <= now || TerminalJustEnded(f.Verdict.Terminal, now)))
+                .Take(MaxReapPerSweep).ToList()
+            : [];
+        var reaped = await ReapAsync(due, ct).ConfigureAwait(false);
+        ReportRest(found.Where(f => !due.Contains(f)).ToList(), mode);
+        return reaped;
+    }, ct);
 
     /// <summary>
     /// A person's (or an operator's) explicit clean-up: the clear leftovers, or exactly the listed pids among the current
     /// leftovers (uncertain ones included — the person decided). A pid that is not a leftover now is skipped and said.
     /// </summary>
-    public async Task<(IReadOnlyList<ReapedEntry> Reaped, IReadOnlyList<int> Skipped)> ReapNowAsync(IReadOnlyCollection<int>? pids, CancellationToken ct)
+    public Task<(IReadOnlyList<ReapedEntry> Reaped, IReadOnlyList<int> Skipped)> ReapNowAsync(IReadOnlyCollection<int>? pids, CancellationToken ct) =>
+        _duty.AloneAsync<(IReadOnlyList<ReapedEntry>, IReadOnlyList<int>)>(async () =>
     {
-        await _sweeping.WaitAsync(ct).ConfigureAwait(false);
-        try
+        var (found, _) = Evaluate();
+        List<Found> chosen;
+        var skipped = new List<int>();
+        if (pids is { Count: > 0 })
         {
-            var (found, _) = Evaluate();
-            List<Found> chosen;
-            var skipped = new List<int>();
-            if (pids is { Count: > 0 })
-            {
-                chosen = found.Where(f => pids.Contains(f.Facts.Pid)).ToList();
-                skipped.AddRange(pids.Where(p => chosen.All(c => c.Facts.Pid != p)));
-            }
-            else chosen = found.Where(f => f.Clear).ToList();
-            var reaped = await ReapAsync(chosen.Take(MaxReapPerSweep).ToList(), ct).ConfigureAwait(false);
-            ReportRest(found.Where(f => !chosen.Contains(f)).ToList(), Mode);
-            return (reaped, skipped);
+            chosen = found.Where(f => pids.Contains(f.Facts.Pid)).ToList();
+            skipped.AddRange(pids.Where(p => chosen.All(c => c.Facts.Pid != p)));
         }
-        finally { _sweeping.Release(); }
-    }
+        else chosen = found.Where(f => f.Clear).ToList();
+        var reaped = await ReapAsync(chosen.Take(MaxReapPerSweep).ToList(), ct).ConfigureAwait(false);
+        ReportRest(found.Where(f => !chosen.Contains(f)).ToList(), Mode);
+        return (reaped, skipped);
+    }, ct);
 
     /// <summary>
     /// The person chose Keep: the roots the notice showed (none shown: the current uncertain ones) and every process
@@ -314,7 +228,7 @@ internal sealed class LeftoverWatch : IDisposable
     /// </summary>
     public void KeepCurrent()
     {
-        if (_handedOver()) return;
+        if (_duty.HandedOver) return;
         var (found, _) = Evaluate();
         lock (_gate)
         {
@@ -325,7 +239,7 @@ internal sealed class LeftoverWatch : IDisposable
         }
         ServerLog.Log("leftover: kept by the user; their roots and children are no longer reported", "leftover");
         WithdrawNotice();
-        _ = SaveAsync(CancellationToken.None);
+        _ = _duty.SaveAsync(CancellationToken.None);
     }
 
     /// <summary>
@@ -419,7 +333,7 @@ internal sealed class LeftoverWatch : IDisposable
             _kept.RemoveWhere(Gone);
             _asked.RemoveWhere(Gone);
             // Asked after the terminals were read: a server that has handed them over knows none, so every session looks left over.
-            if (_handedOver()) return ([], now);
+            if (_duty.HandedOver) return ([], now);
             found.Sort((a, b) => a.Since.CompareTo(b.Since));
             return (found, now);
         }
@@ -472,11 +386,11 @@ internal sealed class LeftoverWatch : IDisposable
     /// when a root it has never asked about appears; roots that end are taken out of it quietly; none left withdraws it.
     /// A root already asked about is never asked about again, however its helpers come and go.
     /// </summary>
-    private void ReportRest(IReadOnlyList<Found> rest, LeftoverMode mode)
+    private void ReportRest(IReadOnlyList<Found> rest, HostDutyMode mode)
     {
-        if (_handedOver()) return; // the notice is the next server's now
+        if (_duty.HandedOver) return; // the notice is the next server's now
         // In auto, a clear subtree still in its grace is about to be ended: not a question. In report mode, it is.
-        var groups = rest.Where(f => mode == LeftoverMode.Report || !f.Clear)
+        var groups = rest.Where(f => mode == HostDutyMode.Report || !f.Clear)
             .GroupBy(f => f.RootKey)
             .Select(g => (Root: g.Key, Members: g.ToList(), Head: g.FirstOrDefault(f => (f.Facts.Pid, f.Facts.StartTicks) == g.Key) ?? g.First()))
             .ToList();
@@ -522,11 +436,5 @@ internal sealed class LeftoverWatch : IDisposable
 
     private static string Short(string s) => s.Length <= 80 ? s : s[..79] + "…";
 
-    public void Dispose()
-    {
-        CancellationTokenSource? loop;
-        lock (_gate) { loop = _loop; _loop = null; }
-        loop?.Cancel();
-        loop?.Dispose();
-    }
+    public void Dispose() => _duty.Dispose();
 }

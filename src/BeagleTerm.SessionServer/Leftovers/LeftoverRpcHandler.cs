@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Leftovers;
@@ -40,7 +41,7 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new
         {
             supported = true,
-            mode = LeftoverWatch.Wire(_watch.Mode),
+            mode = HostDuty.Wire(_watch.Mode),
             pinned = _watch.PinnedByEnvironment,
             leftovers = list,
         }, ct);
@@ -78,7 +79,7 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
                     "A terminal cannot change the leftover setting: it is the user's or the operator's", new { reason = "terminal-refused" }, ct);
                 return;
             }
-            if (LeftoverWatch.ParseMode(wanted) is not { } mode)
+            if (HostDuty.ParseMode(wanted) is not { } mode)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "mode is off, report or auto", new { reason = "bad-mode" }, ct);
                 return;
@@ -90,7 +91,7 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
                 return;
             }
         }
-        await client.ReplyAsync(request, new { mode = LeftoverWatch.Wire(_watch.Mode), pinned = _watch.PinnedByEnvironment }, ct);
+        await client.ReplyAsync(request, new { mode = HostDuty.Wire(_watch.Mode), pinned = _watch.PinnedByEnvironment }, ct);
     }
 
     private static bool FromTerminal(ServerClient client, JsonRpcRequest request) =>
