@@ -220,6 +220,13 @@ internal sealed record BacklogItem
     /// null: nobody said anything, and git is asked again. With no <see cref="Landing"/> yet: its own agent said so within a turn that is not over.
     /// </summary>
     public string? LandingSaid { get; init; }
+    /// <summary>
+    /// Its agent went on after its word (<see cref="LandingSaid"/>) had counted, in a turn the user did not begin: the word counts again when that
+    /// turn is over and left nothing new.
+    /// </summary>
+    public bool WentOnAfterWord { get; init; }
+    /// <summary>How far the daemon has come with its agent's silence about how it ended; null: nothing is missing.</summary>
+    public BacklogSilence? Silence { get; init; }
     /// <summary>Its agent or the user said that it ends without solving its task. Whatever its exit code, that task is not done.</summary>
     public bool Unsolved { get; init; }
     /// <summary>What becomes of its session once its agent is finished; null while that works. Moved by <see cref="BacklogClose.Next"/> alone.</summary>
@@ -279,6 +286,10 @@ internal sealed record BacklogItem
     /// <summary>Its agent rests with its terminal open, and all it did is on main or was given up: it holds nothing until it goes on.</summary>
     [JsonIgnore]
     public bool IsFreed => State == BacklogStates.Running && Landing is (BacklogLanding.Landed or BacklogLanding.GivenUp);
+
+    /// <summary>It is over, and nobody knows how it ended. Its task is neither closed nor given back until somebody says, or it is reopened.</summary>
+    [JsonIgnore]
+    public bool IsUnclosed => State == BacklogStates.Finished && Silence is { Step: BacklogSilenceStep.Unclosed };
 
     /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
     [JsonIgnore]

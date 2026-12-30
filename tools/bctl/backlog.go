@@ -388,6 +388,8 @@ type backlogItem struct {
 	Planning *backlogPlanning `json:"planning"`
 	ExitCode *int             `json:"exitCode"`
 	Unsolved bool             `json:"unsolved"`
+	// Unclosed is set when its agent ended and never said how: the daemon's words, with the way to settle it.
+	Unclosed *string `json:"unclosed"`
 	Source   *struct {
 		Kind string  `json:"kind"`
 		Ref  *string `json:"ref"`
@@ -496,7 +498,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 	groups := map[string][]backlogItem{}
 	names := map[string]string{}
 	for _, it := range r.Items {
-		if it.State == "finished" && !all {
+		if it.State == "finished" && !all && it.Unclosed == nil {
 			continue
 		}
 		if _, ok := groups[it.Project]; !ok {
@@ -551,6 +553,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 					note += " (" + clockText(*it.Close.At, time.Now()) + ")"
 				}
 			}
+			if u := deref(it.Unclosed); u != "" {
+				note = "bctl backlog done " + it.ID + " [--given-up]: " + u
+			}
 			if r := deref(it.Reason); r != "" {
 				if note != "" {
 					note += "; "
@@ -579,7 +584,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 				}
 			}
 			width := 60
-			if it.Slot != nil {
+			if it.Slot != nil || it.Unclosed != nil {
 				width = 120 // why an idle agent keeps its slot is what a held-back queue is read for
 			}
 			proc := deref(it.ProcessID)
@@ -595,7 +600,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 	}
 }
 
-// filterFinished drops finished items from a backlog.list reply, keeping every other field as the
+// filterFinished drops finished items from a backlog.list reply, but not those that somebody still has to settle, keeping every other field as the
 // daemon sent it.
 func filterFinished(raw json.RawMessage) json.RawMessage {
 	var m map[string]json.RawMessage
@@ -609,9 +614,10 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 	kept := make([]json.RawMessage, 0, len(items))
 	for _, it := range items {
 		var s struct {
-			State string `json:"state"`
+			State    string  `json:"state"`
+			Unclosed *string `json:"unclosed"`
 		}
-		if json.Unmarshal(it, &s) == nil && s.State == "finished" {
+		if json.Unmarshal(it, &s) == nil && s.State == "finished" && s.Unclosed == nil {
 			continue
 		}
 		kept = append(kept, it)

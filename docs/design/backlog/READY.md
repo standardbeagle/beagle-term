@@ -65,6 +65,8 @@ window, or with `bctl backlog done ID --given-up` (`backlog.finish {landed: fals
 exit code of 0, so the task goes back to be done instead of being closed. It stops nothing: the terminal goes on, and the files are held
 until the agent's turn is over. Saying that the work is on main takes it back, and so does a retry.
 
+**Ended without closing.** Nobody said either, and no merged work shows it: the task is not done ([DESIGN.md §5.4](DESIGN.md#54-a-finished-session-closes-itself)).
+
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
 

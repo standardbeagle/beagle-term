@@ -441,6 +441,7 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 | Reason | What it is |
 |---|---|
 | `unsolved` | it was said that its task is not solved |
+| `word` | its agent has not said how it ended, and is being reminded |
 | `stay` | somebody asked for it, until a time |
 | `needsInput` | its agent said that it needs the user to type at its prompt |
 | `mail` | a message it has not read |
@@ -459,7 +460,7 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 - **When it can't tell, it stays open**, also where the repository has no main branch. Only a repository that is not on GitHub, or a host that is not signed in, counts as one without requests.
 - **On record first.** The step `closing` is saved before the program is told to end, and everything is looked at once more just before. Whoever turns to
   the terminal in between keeps it open, and a word to stay open that comes after that step is refused. That the task was not solved can be said at any time: after that step it no longer keeps the terminal, but the task is not completed. A daemon that ends in between finds the item `closing` and counts its end as the close it was.
-- **What stays.** The item is `finished` without an exit code, since the program was ended from outside, and its task is done. It keeps its last message, its
+- **What stays.** The item is `finished` without an exit code, since the program was ended from outside, and its task is done, unless it ended without closing. It keeps its last message, its
   conversation, its agent and the folder it ran in. The conversation itself stays on disk. The worktree is cleaned up as after any end (§5.1).
 - **To keep one open:** `backlog.stayOpen {id, minutes}` (`bctl backlog stay-open`, `backlog_stay_open`), at most 1440 minutes. It ends with its time or
   with the agent's next turn; 0 takes it back.
@@ -474,6 +475,16 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 - **Why and when:** the window and `bctl backlog` show `close.text` with the time of the close.
 - **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs, each time a minute later than the last: a git that gave no answer says
   nothing of the worktree.
+- **Silence is not done.** An agent says how its item ended with `bctl backlog done ID`, or `--given-up` (the closing word; its start note says so, with a tracker or without one).
+  An exit code of 0, or a session the daemon closed, says nothing of the task. The one other proof is work of the item's own that is on main, and not while a question of its is open.
+- **It is reminded** (`BacklogService.Reminders.cs`) once it has finished without a word: a line typed at its idle prompt, as BeagleTerm's notes are, never into what the user is writing.
+  Not while something in the table above goes on (a window on it is no reason, an open pull request is), while the backlog is paused, or at its account's usage limit. agy never says whether it
+  asked something, so it is reminded after five idle minutes. Twice at most: the second after its next turn, or five minutes. A turn it has by itself, for mail or for the reminder, does not begin
+  the count anew; the user's own prompt and a closing word do. The count is on the item (`silence`), on record before the line is typed, so a daemon that takes over repeats nothing.
+- **Then it ended without closing** (`unclosed` on the wire, words to show). The session closes like any other. The task keeps its lease, neither done nor offered to anybody, until its agent or the user
+  says how it ended, its work gets to main, or it is reopened. Nothing forgets such an item by itself, and `bctl backlog list` shows it without `--all`.
+- **A closing word outlives a turn the user did not begin.** A message that came after the word used to take it back for good, and the item held its files until somebody said it again. Now it holds
+  them for that turn; when that is over and left nothing new in its folder, the word counts again. The user's own prompt takes it back.
 - The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
 
 ### 5.5 Claude's trust in its worktree
@@ -710,7 +721,7 @@ the login from its token file, of which BeagleTerm passes the path and never rea
 | Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported; one imported before is followed wherever it stands. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
 | Claim | `task_claim {workspace, id}`, then `task_get` | The second reads the text the agent starts with; when it fails, the item waits, and the lease is given back like any other. Then a comment naming the host and item. |
 | Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
-| Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
+| Complete (solved, §5.4) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
 | Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |
 
 A run's end that worktrack could not be told of, for whatever reason, is told again: after 30 seconds, then at doubling

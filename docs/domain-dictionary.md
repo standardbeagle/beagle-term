@@ -259,6 +259,11 @@ What the **agent** of a **backlog item**, or the person, says of how it ended: i
 keeps it as `LandingSaid` and `Unsolved`, and judges it in `BacklogClosingWord`.
 - Avoid: result, exit status, close (that is the terminal's).
 
+**Ended without closing**
+A **backlog item** whose **agent** ended and gave no **closing word**, with no merged work to show either. It was reminded twice if it could be. Its task is
+neither done nor given back until somebody says how it ended, or reopens it. In the code: `BacklogSilence`, `IsUnclosed`; on the wire `unclosed`.
+- Avoid: abandoned, orphaned, failed.
+
 **Close (of a backlog item)**
 The end the daemon gives a finished **agent**'s terminal once nothing needs it. Until then the item says what keeps it open.
 - States: `keptOpen`, `closing`, `closed`.

@@ -270,22 +270,24 @@ internal sealed partial class BacklogService
         if (item.IsActive || item.Worktree is not { } worktree) return;
         var own = Owns(item);
         var left = now.NotOnMain.Any(b => IsOneOf(own, b.Facts));
+        var committed = now.NotOnMain.Any(b => b.Facts.Commits > 0 && IsOneOf(own, b.Facts));
         var there = Directory.Exists(worktree.Path);
         var gaveUp = given.Any(own);
-        Touch(item.Id, i =>
+        var after = Touch(item.Id, i =>
         {
             if (i.IsActive || i.Worktree != worktree) return i;
             if (i.WorktreeState is not (null or "removed" or "active") && !there) i = i with { WorktreeState = "removed" };
             if (i is not { State: BacklogStates.Finished, Plan: null }) return i;
             return i.Landing switch
             {
-                null when left => i with { Landing = BacklogLanding.Waiting },
+                null when left => i with { Landing = BacklogLanding.Waiting, Worked = i.Worked || committed },
                 // What could not be read is not on main for that.
                 BacklogLanding.Waiting when !left && now.Problem is null =>
-                    i with { Landing = gaveUp ? BacklogLanding.GivenUp : BacklogLanding.Landed },
+                    BacklogClosingWord.AfterLanding(i with { Landing = gaveUp ? BacklogLanding.GivenUp : BacklogLanding.Landed }),
                 _ => i,
             };
         });
+        if (item.IsUnclosed && after is { IsUnclosed: false }) EndLeaseUnlessUnclosed(after, "all its work is on main");
     }
 
     /// <summary>An item that settled a branch, or tried to: it stays while the branch does, or the next look would send another agent.</summary>

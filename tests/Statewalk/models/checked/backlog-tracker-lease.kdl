@@ -28,16 +28,19 @@
 // That wins over an agent that exits with 0: the task goes back to be done. The word and the decision to close the task are one
 // step each, so none comes in between.
 //
+// An agent that exits with 0 and said nothing ended without closing. The daemon goes on renewing the lease then: the task is neither
+// done nor offered to anybody else until somebody says how it ended, or its work gets to main.
+//
 // Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
 // no lease (`an-ended-run-holds-nothing`). An item that is dropped leaves no task taken with nobody on it
 // (`a-dropped-item-leaves-nothing-taken`), work an agent may be on is not offered to anyone (`work-that-may-go-on-is-not-offered`),
 // and what was called not solved is not closed (`unsolved-work-is-not-closed`).
-// Five unprotected variants. variant `unprotected` writes without the version it read: a worker that took the
+// Six unprotected variants. variant `unprotected` writes without the version it read: a worker that took the
 // task in between has it closed under them. variant `unrecorded` claims before the item has the
 // lease on record: a daemon stopped then leaves the task taken by nothing. variant `unsaved` claims although the
 // record could not be saved: killed then, the daemon leaves the same behind. variant `unsure` gives the
 // task back at once when nobody can tell whether its agent runs. variant `exit-code-wins` closes the task of an agent that
-// exited with 0, whatever was said.
+// exited with 0, whatever was said. variant `silence-counts` does so for one that said nothing.
 //
 // Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
 // a fake one.
@@ -126,12 +129,12 @@ machine "Write" {
     action "read" description="the daemon reads the task, then proves its lease by renewing it" {
         move from="Unread" to="Read"
         roles "daemon"
-        requires "t is Doing and l is Ours and (r is Ended or r is Failed)" bound=#true
+        requires "t is Doing and l is Ours and (r is Failed or (r is Ended and not (u is Nothing)))" bound=#true
     }
     action "read-without-a-lease" description="the tracker hands the task out to nobody now: read as it is" {
         move from="Unread" to="Read"
         roles "daemon"
-        requires "t is Doing and l is Free and (r is Ended or r is Failed)" bound=#true
+        requires "t is Doing and l is Free and (r is Failed or (r is Ended and not (u is Nothing)))" bound=#true
     }
 }
 
@@ -143,16 +146,23 @@ machine "Unseen" {
 
 machine "Word" {
     state "Nothing" initial=#true terminal=#true observe="nobody said how the item ends"
+    state "Solved" terminal=#true observe="its agent or the user said that its task is solved, or its work is on main"
     state "Unsolved" terminal=#true observe="its agent or the user said that it ends without solving its task"
     instance "u"
 
+    action "say-solved" environment=#true description="its agent or the user says that it is solved, or its work gets to main, while it runs or later" {
+        move from="Nothing" to="Solved"
+        roles "agent" "user"
+        requires "r is Running or r is Ended" bound=#true
+    }
     action "say-unsolved" environment=#true description="its agent or the user says that it is not solved, while it runs or before the tracker is told" {
         move from="Nothing" to="Unsolved"
+        move from="Solved" to="Unsolved"
         roles "agent" "user"
         requires "r is Running or r is Ended or r is Failed" bound=#true
     }
     action "solved-after-all" environment=#true description="the opposite is said later" {
-        move from="Unsolved" to="Nothing"
+        move from="Unsolved" to="Solved"
         roles "agent" "user"
         requires "r is Running or r is Ended" bound=#true
     }
@@ -275,27 +285,27 @@ machine "Run" {
     action "complete" description="the daemon closes the task at the version it read and lets the lease go" {
         move from="Ended" to="Completed"
         roles "daemon"
-        requires "u is Nothing and t is Doing and w is Read and l is Ours" bound=#true
+        requires "u is Solved and t is Doing and w is Read and l is Ours" bound=#true
         effect instance="t" from="Doing" to="Done"
         effect instance="l" from="Ours" to="Free"
     }
     action "complete-after-the-session" description="the same write, its session gone since the read" {
         move from="Ended" to="Completed"
         roles "daemon"
-        requires "u is Nothing and t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        requires "u is Solved and t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
         effect instance="t" from="Doing" to="Done"
     }
     action "block" description="the tracker will not close it: marked blocked with the reason" {
         move from="Ended" to="Refused"
         roles "daemon"
-        requires "u is Nothing and t is Doing and w is Read and l is Ours" bound=#true
+        requires "u is Solved and t is Doing and w is Read and l is Ours" bound=#true
         effect instance="t" from="Doing" to="Blocked"
         effect instance="l" from="Ours" to="Free"
     }
     action "block-after-the-session" description="the same write, without a lease" {
         move from="Ended" to="Refused"
         roles "daemon"
-        requires "u is Nothing and t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        requires "u is Solved and t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
         effect instance="t" from="Doing" to="Blocked"
     }
     action "give-back" description="the daemon puts the task back at the version it read and lets the lease go" {
@@ -331,9 +341,10 @@ invariant "an-ended-run-holds-nothing" "(r is Completed or r is Refused or r is 
 invariant "a-dropped-item-leaves-nothing-taken" "r is Dropped => (t is Todo or l is Others)"
 invariant "work-that-may-go-on-is-not-offered" "a is Maybe => not (t is Todo)"
 invariant "unsolved-work-is-not-closed" "u is Unsolved => not (r is Completed or r is Refused)"
+invariant "silence-does-not-close-the-task" "u is Nothing => not (r is Completed or r is Refused)"
 
 variant "unprotected" expect="never-touches-anothers-task" description="the task is closed without the version that was read" {
-    change "Run.complete-after-the-session" "requires" from="u is Nothing and t is Doing and w is Read and (l is Free or l is Stale)" to="u is Nothing and t is Doing and (w is Read or w is Outdated) and (l is Free or l is Stale or l is Others)"
+    change "Run.complete-after-the-session" "requires" from="u is Solved and t is Doing and w is Read and (l is Free or l is Stale)" to="u is Solved and t is Doing and (w is Read or w is Outdated) and (l is Free or l is Stale or l is Others)"
 }
 
 variant "unrecorded" expect="a-dropped-item-leaves-nothing-taken" description="the task is claimed before the item has the lease on record" {
@@ -350,6 +361,11 @@ variant "unsure" expect="work-that-may-go-on-is-not-offered" description="a star
     change "Run.start-unsure" "move" from="Starting" to="Failed"
 }
 
+variant "silence-counts" expect="silence-does-not-close-the-task" description="an agent that exited with 0 and said nothing has solved its task" {
+    change "Write.read" "requires" from="t is Doing and l is Ours and (r is Failed or (r is Ended and not (u is Nothing)))" to="t is Doing and l is Ours and (r is Ended or r is Failed)"
+    change "Run.complete" "requires" from="u is Solved and t is Doing and w is Read and l is Ours" to="not (u is Unsolved) and t is Doing and w is Read and l is Ours"
+}
+
 variant "exit-code-wins" expect="unsolved-work-is-not-closed" description="an agent that exited with 0 closes the task, whatever was said" {
-    change "Run.complete" "requires" from="u is Nothing and t is Doing and w is Read and l is Ours" to="t is Doing and w is Read and l is Ours"
+    change "Run.complete" "requires" from="u is Solved and t is Doing and w is Read and l is Ours" to="t is Doing and w is Read and l is Ours"
 }

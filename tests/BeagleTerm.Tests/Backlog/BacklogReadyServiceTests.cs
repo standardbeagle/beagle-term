@@ -834,6 +834,39 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the user gave it more to do: what it said before is over
+    public async Task What_an_agent_said_outlives_a_turn_that_mail_begins_and_not_one_of_the_user(bool byUser)
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService();
+        s.FactsOf = facts.GetValueOrDefault;
+        var open = Add(s);
+        Give(s, open, Plan("src/one"));
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + open] = Works;
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(open, BacklogLanding.Landed, "p-" + open));
+        async Task Rest()
+        {
+            facts["p-" + open] = Rests() with { UserPromptAt = facts["p-" + open]!.UserPromptAt };
+            await s.TickAsync(CancellationToken.None);
+            _time.Advance(BacklogService.IdleGrace);
+            await s.TickAsync(CancellationToken.None);
+        }
+        await Rest();
+        Assert.False(s.Store.Get(open)!.HoldsFiles);
+
+        // As on 30 December: a message came eleven minutes after its word had counted.
+        _time.Advance(TimeSpan.FromMinutes(11));
+        facts["p-" + open] = Works with { UserPromptAt = byUser ? _time.GetUtcNow().UtcDateTime : null };
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.Store.Get(open)!.HoldsFiles);
+        await Rest();
+        Assert.Equal(byUser, s.Store.Get(open)!.HoldsFiles);
+        Assert.Equal(byUser ? null : BacklogLanding.Landed, s.Store.Get(open)!.LandingSaid);
+    }
+
+    [Theory]
     [InlineData("works")]
     [InlineData("rests")] // it worked between two looks, and rests again
     [InlineData("asks")] // its turn stands at a prompt already

@@ -177,6 +177,13 @@ public sealed class BacklogSourcesTests : IDisposable
         return outcome.Source!;
     }
 
+    /// <summary>Its agent's closing word, as it gives it within its last turn.</summary>
+    private static void SaysSolved(BacklogService service, string reference)
+    {
+        var item = Only(service, reference);
+        Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, BacklogLanding.Landed, item.ProcessId));
+    }
+
     private static BacklogItem Only(BacklogService s, string reference) => s.List().Single(i => i.Source?.Ref == reference);
 
     [Fact]
@@ -285,6 +292,7 @@ public sealed class BacklogSourcesTests : IDisposable
         var t1 = Only(service, "T-1");
         var t2 = Only(service, "T-2");
 
+        SaysSolved(service, "T-1");
         service.OnExited(t1.ProcessId!, 0);
         service.OnExited(t2.ProcessId!, 1);
         await sources.EndingsSettled();
@@ -309,6 +317,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
         _fake.Reachable = false;
+        if (exitCode == 0) SaysSolved(service, "T-1");
         service.OnExited(Only(service, "T-1").ProcessId!, exitCode);
         await sources.EndingsSettled();
 
@@ -338,6 +347,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
         _fake.Reachable = false;
+        SaysSolved(service, "T-1");
         service.OnExited(Only(service, "T-1").ProcessId!, 0);
         await sources.EndingsSettled();
 
@@ -405,6 +415,35 @@ public sealed class BacklogSourcesTests : IDisposable
     }
 
     /// <summary>The decision to close the task and the word that it is not solved are one step each.</summary>
+    [Theory]
+    [InlineData("solved")]
+    [InlineData("given up")]
+    [InlineData("removed")]
+    public async Task An_agent_that_exits_without_a_word_keeps_its_task_until_somebody_says_how_it_ended(string settled)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        service.OnExited(Only(service, "T-1").ProcessId!, 0);
+        await sources.EndingsSettled();
+        var item = Only(service, "T-1");
+        Assert.Equal((BacklogStates.Finished, true, false), (item.State, item.IsUnclosed, item.Succeeded));
+
+        // Nobody else gets it meanwhile.
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal((1, 0, 0), (_fake.Count("renew"), _fake.Count("complete"), _fake.Released.Count));
+        Assert.Equal(0, service.ClearEnded(null).Removed);
+
+        if (settled == "removed") service.Remove(item.Id);
+        else Assert.Equal(BacklogService.Outcome.Done, service.SetLanding(item.Id, settled == "solved" ? BacklogLanding.Landed : BacklogLanding.GivenUp));
+        await sources.EndingsSettled();
+        Assert.Equal(settled == "solved" ? (1, 0) : (0, 1), (_fake.Completed.Count, _fake.Released.Count));
+    }
+
     [Fact]
     public async Task OnceTheSourceIsBeingToldThatItIsDone_TheOppositeIsRefused()
     {
@@ -415,6 +454,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await service.TickAsync(CancellationToken.None);
         var item = Only(service, "T-1");
         _fake.Reachable = false;
+        SaysSolved(service, "T-1");
         service.OnExited(item.ProcessId!, 0);
         await sources.EndingsSettled();
         Assert.True(service.BeginCompleting(item.Id));
@@ -434,6 +474,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await service.TickAsync(CancellationToken.None);
         _fake.Reachable = false;
         var item = Only(service, "T-1");
+        SaysSolved(service, "T-1");
         service.OnExited(item.ProcessId!, 0);
         await sources.EndingsSettled();
 
@@ -841,6 +882,7 @@ public sealed class BacklogSourcesTests : IDisposable
         _fake.Ready.Add(("T-1", "first", "normal"));
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
+        SaysSolved(service, "T-1");
         service.OnExited(Only(service, "T-1").ProcessId!, 0);
         await sources.EndingsSettled();
         service.SetPaused(null, true);
@@ -1289,6 +1331,7 @@ public sealed class BacklogSourcesTests : IDisposable
         var pass = sources.RenewAsync(CancellationToken.None);
         Assert.Equal(1, _fake.Count("renew"));
 
+        SaysSolved(service, "T-1");
         service.OnExited(Only(service, "T-1").ProcessId!, 0);
         var ended = sources.EndingsSettled();
         Assert.False(ended.IsCompleted);

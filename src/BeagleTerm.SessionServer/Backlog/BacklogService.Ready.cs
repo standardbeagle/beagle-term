@@ -602,21 +602,31 @@ internal sealed partial class BacklogService
     /// <param name="by">The terminal that proved to be the caller.</param>
     public Outcome SetLanding(string id, string landing, string? by = null)
     {
-        if (PlansFirst) ReadSlots();
+        // A word is of the turn it was said in: what a prompt before it took back is gone by then.
+        ReadSlots();
         var saved = true;
-        var updated = Touch(id, i => BacklogClosingWord.Say(i, landing, MaySettle(i), IsKept(i, landing, by), MaySayUnsolved(i)),
+        // It had ended without closing, and its tracker was told nothing until now.
+        var (owed, kept) = (false, false);
+        var updated = Touch(id, i =>
+            {
+                var said = BacklogClosingWord.Say(i, landing, MaySettle(i), kept = IsKept(i, landing, by), MaySayUnsolved(i));
+                owed = i.IsUnclosed && !said.IsUnclosed;
+                return said;
+            },
             // Somebody asks for it: nobody is told that a word counts which the daemon that ends the item never sees.
             put: next => saved = _store.Commit(put: [next]));
         if (!saved) return Outcome.NotSaved;
         if (updated is null) return Outcome.NotFound;
+        if (owed) EndLeaseUnlessUnclosed(updated, "its agent or the user said that it is solved");
         Settle();
         // Soon, so that what it does from now on is told from what it had done.
         if (updated.LandingSaid is not null) LookSoon();
-        return BacklogClosingWord.Counts(updated, landing, IsKept(updated, landing, by)) ? Outcome.Done : Outcome.NotQueued;
+        return BacklogClosingWord.Counts(updated, landing, kept) ? Outcome.Done : Outcome.NotQueued;
     }
 
+    /// <summary>Without plans nobody follows what a word makes of its files: that of its own agent counts for its task alone.</summary>
     private bool IsKept(BacklogItem i, string landing, string? by) =>
-        PlansFirst && !_displaced && BacklogClosingWord.MayBeKept(i, landing, byItsAgent: by is not null && i.ProcessId == by);
+        (PlansFirst || landing == BacklogLanding.Landed) && !_displaced && BacklogClosingWord.MayBeKept(i, landing, byItsAgent: by is not null && i.ProcessId == by);
 
     // ---- main and the agents' work, looked at while something depends on it ------------------------------------------
 
@@ -728,7 +738,8 @@ internal sealed partial class BacklogService
         if (IsFrozen) return;
         // Its agent, or somebody after it, may have gone on while this was read.
         var after = Touch(id, i => i.Landing == item.Landing && i.State == item.State && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
-            && (!i.IsActive || KnownSlot(i) is { } now && now.Since == rest!.Since && RestsLongEnough(now)) ? i with { Landing = BacklogLanding.Landed, Worked = i.Worked || worked } : i);
+            && (!i.IsActive || KnownSlot(i) is { } now && now.Since == rest!.Since && RestsLongEnough(now)) ? BacklogClosingWord.AfterLanding(i with { Landing = BacklogLanding.Landed, Worked = i.Worked || worked }) : i);
+        if (item.IsUnclosed && after is { IsUnclosed: false }) EndLeaseUnlessUnclosed(after, "all its work is on main");
         if (after is { IsFreed: true }) ServerLog.Log($"backlog: all of {id}'s work is on main and its agent rests; its files are free until it goes on");
         Settle();
     }
@@ -755,6 +766,8 @@ internal sealed partial class BacklogService
     private async Task LookAtWorkAsync(string id, GitRefs? shared, CancellationToken ct)
     {
         if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
+        // Its turn was over before the folder is read: what is found there is all that turn did.
+        var rested = RestOf(before) is { } rest && RestsFor(rest, IdleGrace) ? rest : null;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
         try
@@ -815,6 +828,11 @@ internal sealed partial class BacklogService
             {
                 if (before.IsActive || unread) return i;
                 i = i.Tip is not null && !more && !work.Uncommitted ? i with { Landing = said } : i with { LandingSaid = null };
+            }
+            if (i is { State: BacklogStates.Running, Landing: null, WentOnAfterWord: true, Tip: not null })
+            {
+                if (more) i = BacklogClosingWord.TakeBack(i);
+                else if (rested is not null && KnownSlot(i)?.Since == rested.Since) i = BacklogClosingWord.Resume(i);
             }
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
             if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = BacklogClosingWord.TakeBack(i);

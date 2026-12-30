@@ -203,7 +203,8 @@ internal sealed partial class BacklogService : IDisposable
                 }
                 if (one.State == BacklogStates.Finished)
                 {
-                    if (LandingAtEnd(one) is var landing && landing != one.Landing) _store.Put(one = one with { Landing = landing });
+                    var judged = BacklogClosingWord.AtEnd(one, one with { Landing = LandingAtEnd(one) }, AskedAtEnd(was), Now);
+                    if (judged != one) _store.Put(one = judged);
                     if (one is { Succeeded: true, EndedAt: { } end }) Measure(one, end);
                 }
                 changed.Add(one);
@@ -220,7 +221,7 @@ internal sealed partial class BacklogService : IDisposable
             Changed?.Invoke(i);
             if (i.IsActive) continue;
             CleanUpWorktree(i);
-            if (!i.MayBeRunning) EndLease(i, i.Succeeded, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
+            if (!i.MayBeRunning) EndLeaseUnlessUnclosed(i, i.Reason ?? (i.ExitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended"));
         }
         if (changed.Any(i => !i.IsActive)) TrimEnded();
         return living;
@@ -664,7 +665,7 @@ internal sealed partial class BacklogService : IDisposable
                     Close = BacklogClose.Next(i.Close, BacklogCloseEvent.Ended, now),
                     Reason = i.Close is { Step: BacklogCloseStep.Closing } ? null : foreign ? "interrupted: the session server restarted and its terminal ended with it" : i.Reason,
                 };
-                ended.Add(done);
+                ended.Add(BacklogClosingWord.AtEnd(i, done, AskedAtEnd(i), now));
             }
             if (ended.Count > 0) _store.Put(ended.ToArray());
         }
@@ -672,7 +673,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             Changed?.Invoke(e);
             CleanUpWorktree(e);
-            EndLease(e, e.Succeeded, e.Reason ?? (e.Succeeded ? "its session was closed" : "its terminal is gone"));
+            EndLeaseUnlessUnclosed(e, e.Reason ?? (e.Succeeded ? "its session was closed" : "its terminal is gone"));
         }
         if (ended.Count > 0) TrimEnded();
         // Also of one queued again by a restart before its agent came to work there: its next start needs the place.
@@ -1259,6 +1260,7 @@ internal sealed partial class BacklogService : IDisposable
                 done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode, Landing = LandingAtEnd(item), Close = BacklogClose.Next(item.Close, BacklogCloseEvent.Ended, at) };
                 // How the program took being ended says nothing of the work.
                 if (done.Close is not null) done = done with { ExitCode = null };
+                done = BacklogClosingWord.AtEnd(item, done, AskedAtEnd(item), at);
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
                 // One whose session was closed was measured when it finished.
@@ -1268,7 +1270,7 @@ internal sealed partial class BacklogService : IDisposable
         if (done is null) return;
         Changed?.Invoke(done);
         CleanUpWorktree(done);
-        EndLease(done, done.Succeeded, done.Close is not null ? "its session was closed" : exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
+        EndLeaseUnlessUnclosed(done, done.Close is not null ? "its session was closed" : exitCode is { } c ? $"the agent exited with {c}" : "the agent's terminal ended");
         TrimEnded();
         Nudge();
         FollowSoon();
@@ -1424,9 +1426,9 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// Whether an ended item may be forgotten without naming it. One whose agent may be at work may not: it is all that says
-    /// its folder is taken. Nor one whose work is not on main: it is all that says so.
+    /// its folder is taken. Nor one whose work is not on main, or that ended without closing: it is all that says so.
     /// </summary>
-    private bool CanBeForgotten(BacklogItem item) => item.Id != _reopening && !item.HoldsFiles && !OwesItsSource(item);
+    private bool CanBeForgotten(BacklogItem item) => item.Id != _reopening && !item.HoldsFiles && !item.IsUnclosed && !OwesItsSource(item);
 
     /// <summary>
     /// The sources to save with the removal of <paramref name="leaving"/>. An import whose task is not closed over there is ready
@@ -1865,7 +1867,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -2175,7 +2177,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (!_displaced && GoesOn(was, slot) && _store.Get(id) is { IsFreed: true } freed)
                 {
                     if (freed.LandingSaid is not null) _saidBefore[id] = freed;
-                    var holds = BacklogClosingWord.TakeBack(freed);
+                    var holds = BegunByUser(was, facts) ? BacklogClosingWord.TakeBack(freed) : BacklogClosingWord.Suspend(freed);
                     _store.Put(holds);
                     wentOn.Add(holds);
                 }
@@ -2184,6 +2186,7 @@ internal sealed partial class BacklogService : IDisposable
                     _store.Put(said);
                     done.Add(said);
                 }
+                if (!_displaced && _store.Get(id) is { State: BacklogStates.Running } spoken && WithoutOldWord(spoken, was, facts) is { } unsaid) _store.Put(unsaid);
                 if (!_displaced && WithoutOldStay(_store.Get(id), was, slot, facts) is { } mayClose) _store.Put(mayClose);
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);

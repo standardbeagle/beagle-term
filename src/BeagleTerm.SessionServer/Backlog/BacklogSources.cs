@@ -520,26 +520,34 @@ internal sealed class BacklogSources : IDisposable
 
     private string? NoteFor(BacklogItem item)
     {
-        if (item.Lease is not { IsHeld: true } lease || item.SourceId is not { } id || item.Source?.Ref is not { } reference) return null;
-        if (_service.Store.Source(id) is not { } source || !_adapters.TryGetValue(source.Kind, out var adapter)) return null;
+        var handIn = HandInNote(item);
+        if (item.Lease is not { IsHeld: true } lease || item.SourceId is not { } id || item.Source?.Ref is not { } reference) return handIn;
+        if (_service.Store.Source(id) is not { } source || !_adapters.TryGetValue(source.Kind, out var adapter)) return handIn;
         try
         {
             return adapter.StartNote(source, reference, lease) is { } note
-                ? $"{note} If you end without solving it, say so first with `bctl backlog done {item.Id} --given-up`: it is then given back, however you exit."
-                : null;
+                ? $"{note} {HandIn(item)} Given up, the task goes back to the tracker, however you exit."
+                : handIn;
         }
         catch (Exception ex)
         {
             ServerLog.Log($"backlog: {source.Kind} start note failed ({ex.GetType().Name})");
-            return null;
+            return handIn;
         }
     }
+
+    private static string HandInNote(BacklogItem item) => "\n\n---\n" + HandIn(item);
+
+    private static string HandIn(BacklogItem item) =>
+        "When you are done, say how it ended, as the last thing you do: " + BacklogService.HandInWays(item.Id)
+        + " Exiting without a word does not count as solved.";
 
     // ---- renewal ----------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// One renewal pass: every held lease of a running item that is due is renewed; a held lease of an item that is not
-    /// running is released, unless an agent may still be at work for it. Passes never overlap.
+    /// One renewal pass: every held lease of a running item that is due is renewed, and that of one that ended without closing, whose task
+    /// nobody else gets until somebody has said how it ended. A held lease of any other item that is not running is released, unless an agent
+    /// may still be at work for it. Passes never overlap.
     /// </summary>
     public async Task RenewAsync(CancellationToken ct)
     {
@@ -553,7 +561,7 @@ internal sealed class BacklogSources : IDisposable
                 if (ct.IsCancellationRequested) break;
                 if (item.Lease is not { IsHeld: true } lease) continue;
                 lock (_lock) if (_ending.ContainsKey(item.Id)) continue;
-                if (!item.IsActive)
+                if (!item.IsActive && !item.IsUnclosed)
                 {
                     // An agent may be on that work: not renewed, for nobody would end that, and not given back by itself. It is
                     // still owed: the user's Retry or removal of the item settles it.
@@ -587,7 +595,7 @@ internal sealed class BacklogSources : IDisposable
         lock (_lock)
         {
             if (_ending.ContainsKey(itemId)) return;
-            if (_service.Store.Get(itemId) is not { IsActive: true, Lease: { IsHeld: true } held } now) return;
+            if (_service.Store.Get(itemId) is not { Lease: { IsHeld: true } held } now || !(now.IsActive || now.IsUnclosed)) return;
             (item, lease) = (now, held);
             _renewals[itemId] = done.Task;
         }

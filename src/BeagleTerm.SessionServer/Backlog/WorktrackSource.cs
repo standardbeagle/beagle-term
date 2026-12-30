@@ -572,7 +572,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     public string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease) =>
         $"\n\n---\nBeagleTerm claimed worktrack task {reference} (workspace {Workspace(source)}) for this session and keeps its lease "
-        + "while you run. When you exit, BeagleTerm marks the task done if you exited normally, and gives it back otherwise. "
+        + "while you run. Once you have said that it is solved, or your work is on main, BeagleTerm marks the task done when you end. "
         + "You can comment on the task or change it through your own worktrack without claiming it.";
 
     // ---- helpers ----------------------------------------------------------------------------------------------------

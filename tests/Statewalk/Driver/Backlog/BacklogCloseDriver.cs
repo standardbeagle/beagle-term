@@ -24,12 +24,15 @@ namespace BeagleTerm.Statewalk;
 ///   reopen                        BacklogService.ReopenAsync, as backlog.reopen calls it, and the SessionStart hook of the agent that went on
 ///   ask, message                  the answers of the notice store and the mailbox to "is there one?"
 ///   type, open                    a key of the user's, and a window's claim of the terminal
-///   stayOpen, giveUp              BacklogService.StayOpen and SetLanding, as backlog.stayOpen and backlog.finish call them
+///   stayOpen, giveUp, handIn      BacklogService.StayOpen and SetLanding, as backlog.stayOpen and backlog.finish call them
+///   promptUnsolved                prompt, after it was said that the task is not solved
 ///   over                          each of those taken back (a tick, no look)
 ///   branchBeside                  git: a worktree outside the usual folder, on a branch named for the item beside it, with a commit (a tick, no look)
 ///   nextStarts                    two minutes, then BacklogService.WatchAsync and a tick, without the look at what may close
 ///   minutesPass…, stayPasses      the test clock moves on in half minutes, with a tick and a look after each
-/// Observed: whether the terminal's program was ended, what the item says of it, and whether the item that waits for it has started.
+/// A reminder is counted where the daemon would type it (BacklogService.AskAgent).
+/// Observed: whether the terminal's program was ended, what the item says of it, how often its agent was reminded and whether it gave its closing word,
+/// and whether the item that waits for it has started.
 /// </summary>
 sealed class BacklogCloseDriver : IScenarioDriver
 {
@@ -51,6 +54,12 @@ sealed class BacklogCloseDriver : IScenarioDriver
     private string _item = "", _beside = "", _next = "";
     private bool _branchBeside;
     private string _keeps = "Nothing", _work = "OnMain";
+    /// <summary>Reminders since the user, the agent or a reopening began anew.</summary>
+    private int _reminders;
+    /// <summary>What was said of its end when its last step began: the look at its folder after the end uses the word on the item up.</summary>
+    private string _word = "None";
+    /// <summary>Whether the last step ended with a look at what may close. Without one the item still says what kept it open before.</summary>
+    private bool _looked;
     private int _files;
     private GitHubWork _requests = new(GitHubWorkStates.Ok);
 
@@ -87,6 +96,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
             FactsOf = pid => !IsItsTerminal(pid) ? new BacklogAgentFacts("working", OwnWord: true) : _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
             CloseFactsOf = _processes.CloseFactsOf,
             CloseTerminal = _processes.CloseFinishedAsync,
+            AskAgent = (_, _, _) => { _reminders++; return Task.FromResult(true); },
             Start = (item, _, _, _) =>
             {
                 if (item.Reopened) OpenTerminal(item.ProcessId!);
@@ -94,6 +104,14 @@ sealed class BacklogCloseDriver : IScenarioDriver
             },
         };
     }
+
+    private static string WordOf(BacklogItem item) => BacklogClosingWord.IsGiven(item) ? "Given" : item.Silence switch
+    {
+        null => "None",
+        { Step: BacklogSilenceStep.Unclosed } => "Unclosed",
+        { Reminders: 1 } => "Reminded",
+        _ => "Twice",
+    };
 
     private bool IsItsTerminal(string pid) => _terms.Any(t => t.Model.Id == pid);
 
@@ -122,6 +140,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
         _item = Add("work", head, "work");
         _beside = Add("beside", head, "diag");
         _next = Add("next", head, "next", _item);
+        _backlog.SetHeld(_next, true); // the closing word frees the files at once: when that lets the next one start is a step of its own here
         await LookAsync();
         if (Item is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the fixture's item did not start in a worktree");
         if (_backlog.Store.Get(_beside) is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the item beside it did not start in a worktree");
@@ -153,11 +172,14 @@ sealed class BacklogCloseDriver : IScenarioDriver
         _time.Advance(TimeSpan.FromMilliseconds(10));
         Reply? refused = null;
         var tree = Item.Worktree!.Path;
+        if (!_pty.Ended) _word = WordOf(Item);
         switch (r.Action)
         {
-            case "prompt" or "goesOnItself":
-                if (_keeps is "NeedsInput" or "Reopened") _term.WriteInput(Convert.ToBase64String("go on\r"u8), fromUser: r.Action == "prompt");
-                if ((_keeps is "NeedsInput" or "Reopened") && r.Action == "prompt") _keeps = "Nothing";
+            case "prompt" or "promptUnsolved" or "goesOnItself":
+                var byUser = r.Action != "goesOnItself";
+                if (byUser || _keeps is "NeedsInput" or "Reopened") _term.WriteInput(Convert.ToBase64String("go on\r"u8), fromUser: byUser);
+                if (byUser && (_keeps is "NeedsInput" or "Reopened" or "Typing")) _keeps = "Nothing";
+                if (byUser) _reminders = 0;
                 refused = await HookAsync("UserPromptSubmit", ActivityClassifier.Working);
                 break;
             case "needsInput":
@@ -170,7 +192,11 @@ sealed class BacklogCloseDriver : IScenarioDriver
                     return Reply.Fault($"it was not reopened: {outcome}, {why}");
                 if (!Directory.Exists(tree) || Item.Worktree!.Path != tree) return Reply.Fault("it was reopened, and not in the folder it had");
                 refused = await HookAsync("SessionStart", ActivityClassifier.Idle);
-                _keeps = "Reopened";
+                (_keeps, _reminders) = ("Reopened", 0);
+                break;
+            case "handIn":
+                if (_backlog.SetLanding(_item, BacklogLanding.Landed, _term.Model.Id) != BacklogService.Outcome.Done) return Reply.Fault("its word was not taken");
+                _reminders = 0;
                 break;
             case "stopDone": refused = await HookAsync("Stop", ActivityClassifier.Idle, Account()); break;
             case "stopBehind":
@@ -180,6 +206,8 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 await File.WriteAllTextAsync(Path.Combine(tree, $"work{++_files}.txt"), "work\n");
                 await GitAsync(tree, "add", "-A");
                 await GitAsync(tree, "commit", "-q", "-m", "work");
+                _time.Advance(BacklogService.WorkLookEvery);
+                await _backlog.WatchAsync(CancellationToken.None); // as its timer does, while the agent works
                 _work = "Commit";
                 break;
             case "leaveFile":
@@ -198,7 +226,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 if (_work == "Commit") await GitAsync(Checkout, "merge", "-q", "--ff-only", Item.Worktree.Branch);
                 File.Delete(Path.Combine(tree, "left.txt"));
                 _requests = new GitHubWork(GitHubWorkStates.Ok);
-                _work = "OnMain";
+                _work = _work == "Commit" ? "Merged" : "OnMain";
                 break;
             case "branchBeside":
                 var other = _backlog.Store.Get(_beside)!.Worktree!;
@@ -225,7 +253,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 break;
             case "giveUp":
                 _backlog.SetLanding(_item, BacklogLanding.GivenUp, _term.Model.Id);
-                _keeps = "Unsolved";
+                (_keeps, _reminders) = ("Unsolved", 0);
                 break;
             case "over":
                 if (_keeps == "Typing") _term.Draft.ObserveUser([0x15]);
@@ -238,16 +266,18 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 _time.Advance(TimeSpan.FromMinutes(2));
                 await _backlog.TickAsync(CancellationToken.None);
                 await _backlog.WatchAsync(CancellationToken.None);
+                _backlog.SetHeld(_next, false);
                 await _backlog.TickAsync(CancellationToken.None);
                 return Reply.Done();
-            case "minutesPassClosed" or "minutesPassOpen": await PassAsync(TimeSpan.FromMinutes(5)); break;
+            case "minutesPassClosed" or "minutesPassOpen" or "minutesPassSilent" or "minutesPassReminded" or "minutesPassUnclosed": await PassAsync(TimeSpan.FromMinutes(5)); break;
             case "stayPasses": await PassAsync(TimeSpan.FromHours(1)); break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
         if (refused is not null) return refused;
-        // After these two nothing may be left that keeps it open, and in the model it closes as time passes: the next look is that one's.
-        if (r.Action is "over" or "branchBeside") await _backlog.TickAsync(CancellationToken.None);
-        else await LookAsync();
+        // After these nothing may be left that keeps it open or from being reminded, and in the model that happens as time passes: the next look is that one's.
+        _looked = r.Action is not ("over" or "branchBeside" or "settled" or "open");
+        if (_looked) await LookAsync();
+        else await _backlog.TickAsync(CancellationToken.None);
         if (_keeps == "Stay" && !(Item.StayOpen is { } stay && stay.Until > _time.GetUtcNow().UtcDateTime)) _keeps = "Nothing";
         // The end of a program is told once its output has been read.
         if (_pty.Ended && !await Waits.UntilAsync(() => Item.State == BacklogStates.Finished)) return Reply.Fault("its program was ended, and its item goes on");
@@ -303,12 +333,12 @@ sealed class BacklogCloseDriver : IScenarioDriver
         var item = Item;
         if (_pty.Ended)
         {
-            if (item is not { State: BacklogStates.Finished, Succeeded: true, Close.Step: BacklogCloseStep.Closed, LastMessage: Said, Conversation: Conversation })
+            if (item is not { State: BacklogStates.Finished, Close.Step: BacklogCloseStep.Closed, LastMessage: Said, Conversation: Conversation })
                 return Reply.Fault($"closed, and its item is {item.State}, done {item.Succeeded}, {item.Close?.Step}, “{item.LastMessage}”");
         }
         else if (item is not { State: BacklogStates.Running }) return Reply.Fault("the item ended, and its terminal goes on");
         // What it says keeps it open is what does.
-        var says = item.Close is { Step: BacklogCloseStep.KeptOpen, Keeps.By: var by } ? by.ToString() : null;
+        var says = _looked && item.Close is { Step: BacklogCloseStep.KeptOpen, Keeps.By: var by } ? by.ToString() : null;
         return machine switch
         {
             "Session" => Reply.Ok(_pty.Ended ? "Closed" : "Open"),
@@ -321,11 +351,19 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 BacklogSlotKind.Done => Reply.Ok("Done"),
                 _ => Reply.Fault("nobody can tell whether its agent is finished"),
             },
-            "Work" => says is "Work" or "Request" && (says == "Request") != (_work == "Request") || says is "Work" && _work == "OnMain"
+            "Work" => says is "Work" or "Request" && (says == "Request") != (_work == "Request") || says is "Work" && _work is "OnMain" or "Merged"
                 ? Reply.Fault($"kept open for {says}, with its work {_work}") : Reply.Ok(_work),
             "Keeps" => says is "Mail" or "Typing" or "Window" or "Stay" or "NeedsInput" or "Unsolved" && says != (_keeps == "Reopened" ? "Stay" : _keeps)
                 ? Reply.Fault($"kept open for {says}, not for {_keeps}")
                 : Reply.Ok(_keeps),
+            "Word" => item switch
+            {
+                { State: BacklogStates.Finished } when item.Succeeded == item.IsUnclosed => Reply.Fault($"done {item.Succeeded}, and without closing {item.IsUnclosed}"),
+                { State: BacklogStates.Finished } when item.Succeeded != (_word == "Given" || _work == "Merged") => Reply.Fault($"done {item.Succeeded}, with the word {_word} and its work {_work}"),
+                { State: BacklogStates.Finished, IsUnclosed: false } => Reply.Ok(_word),
+                { Silence: { } silence } when silence.Reminders != _reminders => Reply.Fault($"{silence.Reminders} reminders on record, {_reminders} sent"),
+                _ => Reply.Ok(WordOf(item)),
+            },
             "Beside" => _backlog.Store.Get(_beside) is { State: BacklogStates.Running } ? Reply.Ok(_branchBeside ? "Branch" : "Nothing") : Reply.Fault("the item beside it ended"),
             "Next" => _backlog.Store.Get(_next)!.State switch
             {

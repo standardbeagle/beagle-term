@@ -399,6 +399,9 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		if json.Unmarshal(raw, &said) == nil && said.Item.Planning.SaidDone {
 			return r.item(raw, "noted; its files are free once your turn is over"), true
 		}
+		if json.Unmarshal(raw, &said) == nil && said.Item.State == "running" && said.Item.Planning.Landing == "" {
+			return r.item(raw, "noted as solved"), true
+		}
 		return r.item(raw, "its files are free"), true
 
 	case "reopen":
@@ -467,7 +470,7 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		var reply struct {
 			// BaseBranch is absent for the repository's default, and on a session server from before it.
 			BaseBranch *string `json:"baseBranch"`
-			Plans *struct {
+			Plans      *struct {
 				OnItsOwn     bool            `json:"onItsOwn"`
 				Writer       bool            `json:"writer"`
 				AccountShort bool            `json:"accountShort"`
@@ -624,7 +627,7 @@ func backlogReadyMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_done",
-			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default), when the host can't see it; of your own item you may say it before your turn ends, and it counts from then. Other items may then change its files. Or say that an item ends without solving its task (landed: false): at any time, also while it runs, by you or for another item. Its task is then not marked done, also when the agent exits with 0.",
+			Description: "Say that the work of an item whose agent has ended or stopped is on main (landed, the default), when the host can't see it; of your own item you may say it before your turn ends, and it counts from then. Other items may then change its files. Or say that an item ends without solving its task (landed: false): at any time, also while it runs, by you or for another item. Its task is then not marked done, also when the agent exits with 0. Say one of the two of your own item as the last thing you do: an agent that ends without either is reminded, and its task does not count as done.",
 			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				one, err := requireStr(a, "id")
