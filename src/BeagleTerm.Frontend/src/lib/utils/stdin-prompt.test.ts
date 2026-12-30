@@ -4,7 +4,6 @@ import {
   canSubmit,
   buildInputPayload,
   getDisplayPrompt,
-  isDefaultPrompt,
 } from './stdin-prompt';
 
 describe('extractPromptData', () => {
@@ -163,30 +162,6 @@ describe('getDisplayPrompt', () => {
   });
 });
 
-describe('isDefaultPrompt', () => {
-  it('returns true for default prompt text', () => {
-    expect(isDefaultPrompt('Waiting for input')).toBe(true);
-  });
-
-  it('returns false for custom prompt', () => {
-    expect(isDefaultPrompt('Continue?')).toBe(false);
-  });
-
-  it('returns false for empty string', () => {
-    expect(isDefaultPrompt('')).toBe(false);
-  });
-
-  it('is case-sensitive', () => {
-    expect(isDefaultPrompt('waiting for input')).toBe(false);
-    expect(isDefaultPrompt('WAITING FOR INPUT')).toBe(false);
-  });
-
-  it('returns false for similar but different prompts', () => {
-    expect(isDefaultPrompt('Waiting for input:')).toBe(false);
-    expect(isDefaultPrompt('Waiting for inputs')).toBe(false);
-  });
-});
-
 describe('stdin prompt workflow integration', () => {
   it('handles complete submission flow', () => {
     const data = {
@@ -198,7 +173,6 @@ describe('stdin prompt workflow integration', () => {
     expect(promptData.processId).toBe('pty-session-abc');
     expect(promptData.promptText).toBe('Continue? [y/N]');
 
-    expect(isDefaultPrompt(promptData.promptText)).toBe(false);
     expect(getDisplayPrompt(promptData.promptText)).toBe('Continue? [y/N]');
 
     const inputValue = 'y';
@@ -214,7 +188,6 @@ describe('stdin prompt workflow integration', () => {
     expect(promptData.processId).toBe('');
     expect(promptData.promptText).toBe('Waiting for input');
 
-    expect(isDefaultPrompt(promptData.promptText)).toBe(true);
     expect(canSubmit(promptData.processId, 'input')).toBe(false);
   });
 
@@ -231,13 +204,11 @@ describe('stdin prompt workflow integration', () => {
 
   it('handles prompt text edge cases', () => {
     const emptyPrompt = extractPromptData({ processId: 's1', promptText: '' });
-    expect(isDefaultPrompt(emptyPrompt.promptText)).toBe(true);
     expect(getDisplayPrompt(emptyPrompt.promptText)).toBe('Waiting for input');
 
     const whitespacePrompt = extractPromptData({ processId: 's2', promptText: '   ' });
-    // Whitespace-only is stored as-is in extracted data
-    expect(isDefaultPrompt(whitespacePrompt.promptText)).toBe(false);
-    // But getDisplayPrompt normalizes it to default
+    // Whitespace-only is stored as-is; getDisplayPrompt normalizes it to the default
+    expect(whitespacePrompt.promptText).toBe('   ');
     expect(getDisplayPrompt(whitespacePrompt.promptText)).toBe('Waiting for input');
   });
 

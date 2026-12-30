@@ -1,23 +1,5 @@
-import { flushSync } from 'svelte';
-import { userOpened } from './user-open';
-import { on, send } from './messages';
 import { tryRequest } from './rpc';
-import type {
-  PtyResolveCommandResultPayload,
-  WorkspaceConnectionStatus,
-  WorkspaceRemoteSession,
-  WorkspaceSessionsPayload,
-  WorkspaceErrorPayload
-} from '$lib/types';
-
-/**
- * Workspace connection tracking
- */
-export interface WorkspaceConnection {
-  status: WorkspaceConnectionStatus;
-  sessions: WorkspaceRemoteSession[];
-  error?: string;
-}
+import type { PtyResolveCommandResultPayload } from '$lib/types';
 
 /**
  * Outcome of a `pty:resolveCommand` round-trip.
@@ -40,121 +22,16 @@ export interface PtyResolveOutcome {
 }
 
 /**
- * Store for PTY command routing (`resolveCommand`) and workspace connection tracking.
+ * Store for PTY command routing (`resolveCommand`).
  * PTY session lifecycle (create, exit, background, foreground) is managed by the desktop store.
- *
- * It used to also keep, per `pty:*` session, the terminal mode (`pty:modeChanged`), a buffer of
- * every `pty:richOutput` chunk (up to 10 000 per session), and iframe requests — none of which had
- * a reader anywhere in the app, and none of which was ever deleted when its session ended. A
- * long-lived page accumulated a capped buffer for every legacy PTY session it ever saw. They are
- * gone; `pty-unverified.ts` still listens to `pty:richOutput` as evidence of life, which is the
- * one use the event has.
  */
 function createPtyStore() {
   // Aborted by cleanup() so in-flight resolves settle with the store rather than outliving it.
-  // Recreated by initialize(), since an AbortSignal cannot be un-aborted.
+  // Replaced there, since an AbortSignal cannot be un-aborted.
   let lifetime = new AbortController();
 
-  // Workspace connection state (host -> connection info)
-  let workspaceConnections = $state<Map<string, WorkspaceConnection>>(new Map());
-
-  // Unsubscribe functions for cleanup
-  let unsubscribes: (() => void)[] = [];
-
-  /**
-   * Initialize the store by subscribing to PTY I/O events from the backend.
-   * Should be called once on component mount.
-   */
-  function initialize() {
-    // Clean up any existing subscriptions
-    cleanup();
-
-    // Command-type resolution — correlation, the silence deadline (restarted by
-    // `pty:resolveCommand:progress` and by the generic `rpc:progress`), and the fail-fast on a
-    // dropped link all live in `rpc.ts` now. See `resolveCommand`.
-
-    // Subscribe to workspace:sessions events (remote session list)
-    unsubscribes.push(
-      on<WorkspaceSessionsPayload>('workspace:sessions', (payload) => {
-        const existing = workspaceConnections.get(payload.host);
-        workspaceConnections.set(payload.host, {
-          status: 'connected',
-          sessions: payload.sessions,
-          error: existing?.error
-        });
-        // Force reactivity by reassigning
-        workspaceConnections = new Map(workspaceConnections);
-        flushSync();
-      })
-    );
-
-    // Subscribe to workspace:error events
-    unsubscribes.push(
-      on<WorkspaceErrorPayload>('workspace:error', (payload) => {
-        workspaceConnections.set(payload.host, {
-          status: 'error',
-          sessions: [],
-          error: payload.error
-        });
-        workspaceConnections = new Map(workspaceConnections);
-        flushSync();
-      })
-    );
-
-    // Keep workspace connection status in sync with the authoritative connection:stateChanged
-    // signal (the same event connectionStore consumes). Without this, workspaceConnections went
-    // permanently stale on a remote disconnect — two stores holding divergent connection truth.
-    unsubscribes.push(
-      on<{ connectionKey: string; state: string }>('connection:stateChanged', (payload) => {
-        const target = hostPart(payload.connectionKey);
-        let changed = false;
-        for (const [host, conn] of workspaceConnections) {
-          if (hostPart(host) !== target) continue;
-          const nextStatus: WorkspaceConnectionStatus | undefined =
-            payload.state === 'disconnected' || payload.state === 'failed'
-              ? 'disconnected'
-              : payload.state === 'reconnecting' || payload.state === 'connecting'
-                ? 'connecting'
-                : undefined; // 'connected' is owned by the workspace:sessions handler
-          if (nextStatus && conn.status !== nextStatus) {
-            workspaceConnections.set(host, { ...conn, status: nextStatus });
-            changed = true;
-          }
-        }
-        if (changed) {
-          workspaceConnections = new Map(workspaceConnections);
-          flushSync();
-        }
-      })
-    );
-
-    // Fail-fast on a dropped link is the RPC layer's job now — it settles every in-flight request,
-    // not only this store's. Without it, each await hung the full silence budget during a blip.
-  }
-
-  /**
-   * Extract the bare host from a connectionKey or workspace host string so the two can be matched
-   * regardless of user@ prefix or :port suffix. WSL distro keys (no @/port) pass through unchanged.
-   *   alice@myhost:22 -> myhost ; myhost:22 -> myhost ; Ubuntu -> Ubuntu
-   */
-  function hostPart(key: string): string {
-    let h = key.includes('@') ? key.slice(key.indexOf('@') + 1) : key;
-    const colon = h.lastIndexOf(':');
-    if (colon > -1 && /^\d+$/.test(h.slice(colon + 1))) h = h.slice(0, colon);
-    return h;
-  }
-
-  /**
-   * Clean up event subscriptions
-   */
+  /** Settles any in-flight resolve rather than leaving it attached to a store that is gone. */
   function cleanup() {
-    unsubscribes.forEach((unsub) => unsub());
-    unsubscribes = [];
-
-    // Clear workspace state
-    workspaceConnections.clear();
-
-    // Settle any in-flight resolve rather than leaving it attached to a store that is gone.
     lifetime.abort();
     lifetime = new AbortController();
   }
@@ -219,59 +96,9 @@ function createPtyStore() {
     };
   }
 
-  /**
-   * Connect to a workspace host. Sets status to 'connecting' and sends
-   * the workspace:connect message. The backend responds with workspace:sessions
-   * or workspace:error.
-   */
-  function connectWorkspace(host: string): void {
-    workspaceConnections.set(host, { status: 'connecting', sessions: [] });
-    workspaceConnections = new Map(workspaceConnections);
-    send('workspace:connect', { host, ...userOpened() });
-  }
-
-  /**
-   * Attach to an existing remote session on a workspace host.
-   * The backend responds with pty:created (same shape as a local session).
-   */
-  function attachWorkspaceSession(host: string, sessionId: string, cols = 80, rows = 24): void {
-    send('workspace:attach', { host, sessionId, cols, rows });
-  }
-
-  /**
-   * Get the connection info for a workspace host.
-   */
-  function getWorkspaceConnection(host: string): WorkspaceConnection | undefined {
-    return workspaceConnections.get(host);
-  }
-
-  /**
-   * Disconnect from a workspace (local state only -- removes tracking).
-   */
-  function disconnectWorkspace(host: string): void {
-    workspaceConnections.set(host, {
-      status: 'disconnected',
-      sessions: [],
-    });
-    workspaceConnections = new Map(workspaceConnections);
-  }
-
   return {
-    // Methods - lifecycle
-    initialize,
     cleanup,
-
-    // Methods - command analysis
-    resolveCommand,
-
-    // Methods - workspace management
-    get workspaceConnections() {
-      return workspaceConnections;
-    },
-    connectWorkspace,
-    attachWorkspaceSession,
-    getWorkspaceConnection,
-    disconnectWorkspace
+    resolveCommand
   };
 }
 

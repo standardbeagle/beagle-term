@@ -112,10 +112,6 @@ export async function saveDevice(rec: DeviceRecord): Promise<void> {
   await withStore('readwrite', (s) => s.put(rec, KEY));
 }
 
-export async function forgetDevice(): Promise<void> {
-  await withStore('readwrite', (s) => s.delete(KEY));
-}
-
 /** A fresh device key pair: the private half non-extractable. */
 export async function createDeviceKey(): Promise<{ privateKey: CryptoKey; publicKeyJwk: JsonWebKey }> {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
@@ -238,17 +234,4 @@ export async function ensureDeviceSession(): Promise<SessionState> {
   if (r === 'unpaired') return 'unpaired';
   if (r === 'offline') return 'offline';
   return 'ok';
-}
-
-/**
- * Ends the session (the cookie is cleared) and the device's downloads; the device stays paired. A session that ran out is renewed
- * first: downloads outlive it, and only a session can end them.
- */
-export async function endSession(): Promise<void> {
-  try {
-    await ensureDeviceSession();
-    await postJson('/api/session/end', {});
-  } catch {
-    /* offline: the cookie expires on its own */
-  }
 }

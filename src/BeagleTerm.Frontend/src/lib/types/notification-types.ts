@@ -104,21 +104,3 @@ export interface NotificationNewPayload extends FrontendNotification {}
 export interface NotificationListPayload {
   notifications: FrontendNotification[];
 }
-
-export interface WatchRuleInfo {
-  id: string;
-  name: string;
-  toolMatcher?: string;
-  isBuiltIn: boolean;
-  enabled: boolean;
-  patternCount: number;
-}
-
-export interface WatchRuleListPayload {
-  rules: WatchRuleInfo[];
-}
-
-export interface WatchRuleToggledPayload {
-  ruleId: string;
-  enabled: boolean;
-}

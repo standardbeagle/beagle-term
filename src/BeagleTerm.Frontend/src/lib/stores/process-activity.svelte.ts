@@ -655,14 +655,6 @@ export function createProcessActivityStore() {
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
       return processId ? names.get(processId) : undefined;
     },
-    /**
-     * A PowerShell tab's place, from its session's `sm:complete` / connect reply (`place`), under the tab's process id —
-     * the id its row reads by. A shell is no daemon process, so no activity push or listing ever names it. Absent
-     * (an older daemon) leaves what is held.
-     */
-    notePlaceOf(processId: string | undefined | null, place: PlaceDelivery | null | undefined): void {
-      terminalPlaces.noteShell(processId, place);
-    },
     /** Where the daemon says this terminal works (project · branch, else a folder), or undefined. Reactive. */
     placeOf(processId: string | undefined | null): TerminalPlace | undefined {
       return terminalPlaces.of(processId);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
-  cssFetches, NOTICE_MAX_RICH_BLOCKS, NOTICE_MAX_RICH_SOURCE, noticeImageSource, renderNoticeMarkdown, renderSurfaceMarkdown, sanitizeDiagramSvg
+  NOTICE_MAX_RICH_BLOCKS, NOTICE_MAX_RICH_SOURCE, noticeImageSource, renderNoticeMarkdown, renderSurfaceMarkdown, sanitizeDiagramSvg
 } from './markdown';
 
 /** The rich (notice/question) body renderer: what it draws, what it refuses. */
@@ -115,12 +115,15 @@ describe('sanitizeDiagramSvg', () => {
     expect(el.textContent).toContain('link');
   });
 
-  it('judges stylesheet text: fragment references stay, anything that fetches does not', () => {
-    expect(cssFetches('#m1 .node rect{fill:#333;marker-end:url(#arrow)}')).toBe(false);
-    expect(cssFetches('.a{fill:url("#g")}')).toBe(false);
-    expect(cssFetches('@import url(https://evil.test/a.css);')).toBe(true);
-    expect(cssFetches('.a{background:url(https://evil.test/t)}')).toBe(true);
-    expect(cssFetches('.a{background:url( "//evil.test/t")}')).toBe(true);
+  it.each([
+    ['#m1 .node rect{fill:#333;marker-end:url(#arrow)}', true],
+    ['.a{fill:url("#g")}', true],
+    ['@import url(https://evil.test/a.css);', false],
+    ['.a{background:url(https://evil.test/t)}', false],
+    ['.a{background:url( "//evil.test/t")}', false]
+  ])('judges stylesheet text: fragment references stay, anything that fetches does not (%s)', (css, stays) => {
+    const clean = sanitizeDiagramSvg(`<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style></svg>`)!;
+    expect(dom(clean).querySelector('style')?.textContent ?? '').toBe(stays ? css : '');
   });
 
   it('refuses something that is not an SVG', () => {

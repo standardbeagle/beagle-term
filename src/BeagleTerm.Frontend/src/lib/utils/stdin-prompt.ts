@@ -51,11 +51,3 @@ export function getDisplayPrompt(promptText: string): string {
   const trimmed = promptText.trim();
   return trimmed || DEFAULT_PROMPT_TEXT;
 }
-
-/**
- * Check if the given prompt text is the default fallback.
- * Useful for UI state decisions (e.g., showing generic vs specific prompts).
- */
-export function isDefaultPrompt(promptText: string): boolean {
-  return promptText === DEFAULT_PROMPT_TEXT;
-}

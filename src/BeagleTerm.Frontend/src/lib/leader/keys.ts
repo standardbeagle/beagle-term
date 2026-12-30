@@ -63,10 +63,6 @@ const BY_US = new Map(SELECTOR_KEYS.map((k) => [k.us, k]));
 /** One more key in the sequence costs this much on top of both keys' effort. */
 export const NESTING_PENALTY = 0.6;
 
-export function selectorKey(code: string): SelectorKey | undefined {
-  return BY_CODE.get(code);
-}
-
 export function effortOf(code: string): number {
   return BY_CODE.get(code)?.effort ?? Number.POSITIVE_INFINITY;
 }

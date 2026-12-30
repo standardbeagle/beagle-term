@@ -18,11 +18,11 @@ export const THEME_SLOTS = [
   // Diff (bg variants are alpha-carrying)
   'diff-added', 'diff-added-bg', 'diff-removed', 'diff-removed-bg',
   // Git status
-  'git-modified', 'git-added', 'git-deleted', 'git-untracked', 'git-conflict',
+  'git-modified', 'git-untracked',
   // Object types
-  'obj-file', 'obj-dir', 'obj-process', 'obj-generic',
+  'obj-file', 'obj-dir', 'obj-process',
   // Translucent intents (store rgba()/#rrggbbaa)
-  'scrim-overlay', 'focus-glow', 'surface-hover-scrim',
+  'scrim-overlay', 'surface-hover-scrim',
   // The mark drawn ON an attention fill (the needs orb's "!", the failed orb's "×", the count badge)
   'on-attention',
   // Terminal (xterm)

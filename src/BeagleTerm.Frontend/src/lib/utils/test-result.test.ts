@@ -1,9 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
 	extractTestResultData,
-	getTestResultTitle,
-	getTestResultClass,
-	getPassBarWidth,
 	getFailBarWidth,
 	getSkipBarWidth,
 } from './test-result';
@@ -442,48 +439,6 @@ describe('extractTestResultData', () => {
 	});
 });
 
-describe('getTestResultTitle', () => {
-	it('returns "Tests Passed" for success', () => {
-		expect(getTestResultTitle(true)).toBe('Tests Passed');
-	});
-
-	it('returns "Tests Failed" for failure', () => {
-		expect(getTestResultTitle(false)).toBe('Tests Failed');
-	});
-});
-
-describe('getTestResultClass', () => {
-	it('returns "success" for success', () => {
-		expect(getTestResultClass(true)).toBe('success');
-	});
-
-	it('returns "failure" for failure', () => {
-		expect(getTestResultClass(false)).toBe('failure');
-	});
-});
-
-describe('getPassBarWidth', () => {
-	it('returns 100% when all passed', () => {
-		expect(getPassBarWidth(10, 10)).toBe(100);
-	});
-
-	it('returns 0% when none passed', () => {
-		expect(getPassBarWidth(0, 10)).toBe(0);
-	});
-
-	it('returns 50% when half passed', () => {
-		expect(getPassBarWidth(5, 10)).toBe(50);
-	});
-
-	it('returns 0 when total is 0', () => {
-		expect(getPassBarWidth(0, 0)).toBe(0);
-	});
-
-	it('rounds to nearest integer', () => {
-		expect(getPassBarWidth(1, 3)).toBe(33);
-	});
-});
-
 describe('getFailBarWidth', () => {
 	it('returns 100% when all failed', () => {
 		expect(getFailBarWidth(10, 10)).toBe(100);
@@ -539,9 +494,6 @@ describe('integration scenarios', () => {
 		};
 		const extracted = extractTestResultData(data);
 		expect(extracted.isSuccess).toBe(true);
-		expect(getTestResultTitle(extracted.isSuccess)).toBe('Tests Passed');
-		expect(getTestResultClass(extracted.isSuccess)).toBe('success');
-		expect(getPassBarWidth(extracted.passed, extracted.total)).toBe(100);
 		expect(getFailBarWidth(extracted.failed, extracted.total)).toBe(0);
 	});
 
@@ -554,9 +506,6 @@ describe('integration scenarios', () => {
 		};
 		const extracted = extractTestResultData(data);
 		expect(extracted.isSuccess).toBe(false);
-		expect(getTestResultTitle(extracted.isSuccess)).toBe('Tests Failed');
-		expect(getTestResultClass(extracted.isSuccess)).toBe('failure');
-		expect(getPassBarWidth(extracted.passed, extracted.total)).toBe(71);
 		expect(getFailBarWidth(extracted.failed, extracted.total)).toBe(21);
 		expect(getSkipBarWidth(extracted.skipped, extracted.total)).toBe(7);
 	});
@@ -570,7 +519,6 @@ describe('integration scenarios', () => {
 		const extracted = extractTestResultData(data);
 		expect(extracted.isSuccess).toBe(true);
 		expect(extracted.passPercent).toBe(0);
-		expect(getPassBarWidth(extracted.passed, extracted.total)).toBe(0);
 		expect(getFailBarWidth(extracted.failed, extracted.total)).toBe(0);
 		expect(getSkipBarWidth(extracted.skipped, extracted.total)).toBe(100);
 	});

@@ -34,11 +34,3 @@ export function extractServiceStatusData(data: Record<string, unknown>): Service
     uptime: (data.uptime as string | undefined),
   };
 }
-
-/**
- * Get the CSS class name for the health state of a service.
- * Returns 'healthy' if the service is healthy, 'unhealthy' otherwise.
- */
-export function getHealthClass(status: string | undefined): string {
-  return isServiceHealthy(status) ? 'healthy' : 'unhealthy';
-}

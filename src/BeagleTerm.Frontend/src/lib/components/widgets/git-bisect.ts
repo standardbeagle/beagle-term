@@ -69,30 +69,6 @@ function bisectLogEntries(value: unknown): BisectLogEntry[] {
   return entries;
 }
 
-/** Return true when the bisect status indicates the first bad commit was found. */
-export function isBisectFound(status: string): boolean {
-  return status === "found";
-}
-
-/** Filter log entries to only command entries (excludes comments). */
-export function filterCommandEntries(
-  logEntries: BisectLogEntry[],
-): BisectLogEntry[] {
-  return logEntries.filter((e) => e.action !== "comment");
-}
-
-/** Compute the bisect progress percentage (0-100). */
-export function computeProgressPercent(
-  commandCount: number,
-  stepsRemaining: number | null,
-  isActive: boolean,
-): number {
-  if (!isActive || stepsRemaining === null) return 0;
-  const totalSteps = commandCount + stepsRemaining;
-  if (totalSteps === 0) return 100;
-  return Math.round((commandCount / totalSteps) * 100);
-}
-
 /** Return a CSS class name for a bisect log action. */
 export function getActionClass(action: string): string {
   if (action === "good") return "log-good";

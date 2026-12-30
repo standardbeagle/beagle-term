@@ -14,7 +14,6 @@ import type {
   ProfileDeletedPayload,
   ProfileConnectingPayload,
   ProfileWslResultPayload,
-  ProfileDockerResultPayload,
   HistoryRecentResultPayload
 } from '$lib/types';
 
@@ -186,22 +185,6 @@ function createSessionStore() {
     return { distros: outcome.value.distros, message: outcome.value.wslMessage ?? null };
   }
 
-  async function detectWslDistros(): Promise<string[]> {
-    return (await detectWsl()).distros;
-  }
-
-  async function detectDockerContainers(): Promise<string[]> {
-    const outcome = await tryRequest<ProfileDockerResultPayload>('profile:detect-docker', {}, {
-      resultTypes: ['profile:docker:result'],
-      errorTypes: PROFILE_ERROR
-    });
-    if (!outcome.ok) {
-      reportFailure('profile:detect-docker', outcome.error);
-      return [];
-    }
-    return outcome.value.containers;
-  }
-
   /**
    * The reply (`profile:connecting`) is what actually starts the session, and it is handled by the
    * subscription below rather than here: a connect can also be initiated from elsewhere (the
@@ -270,20 +253,6 @@ function createSessionStore() {
       return;
     }
     await loadRecentConnections();
-  }
-
-  async function clearHistory(): Promise<void> {
-    const previous = recentConnections;
-    recentConnections = [];
-    flushSync();
-    const outcome = await tryRequest('history:clear', {}, {
-      resultTypes: ['history:cleared'],
-      errorTypes: PROFILE_ERROR
-    });
-    if (outcome.ok) return;
-    reportFailure('history:clear', outcome.error);
-    recentConnections = previous;
-    flushSync();
   }
 
   function initialize(): void {
@@ -369,14 +338,11 @@ function createSessionStore() {
     setAlwaysShow,
     deleteProfile,
     importSshConfig,
-    detectWslDistros,
     detectWsl,
-    detectDockerContainers,
     connectProfile,
     connectProfileIntoConsole,
     recordTypedHost,
     loadRecentConnections,
-    clearHistory,
     initialize,
     cleanup
   };

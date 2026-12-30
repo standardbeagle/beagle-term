@@ -1,12 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // vi.hoisted runs before vi.mock hoisting, so these are available in mock factories
-const { handlers, mockSend, mockDesktops, mockActiveForegroundProcess, mockGetSessionManager, mockTryRequest } = vi.hoisted(() => ({
+const { handlers, mockSend, mockGetSessionManager, mockTryRequest } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockTryRequest: vi.fn(async (..._args: any[]): Promise<any> => ({ ok: true, value: {} })),
   mockSend: vi.fn(),
-  mockDesktops: vi.fn((): any[] => []),
-  mockActiveForegroundProcess: vi.fn((): any => null),
   mockGetSessionManager: vi.fn((..._args: any[]): any => undefined)
 }));
 
@@ -36,14 +34,6 @@ vi.mock('svelte', async () => {
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
 });
 
-// Mock the desktop store for process/desktop lookups
-vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: {
-    get desktops() { return mockDesktops(); },
-    get activeForegroundProcess() { return mockActiveForegroundProcess(); }
-  }
-}));
-
 // Mock session manager store
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
@@ -63,11 +53,6 @@ function setupSessionManager(id: string, connectionKind: string, connectionUri: 
     if (smId === id) return { id, connectionKind, connectionUri };
     return prev ? prev(smId) : undefined;
   });
-}
-
-function setupSessionManagers(managers: Array<{ id: string; connectionKind: string; connectionUri: string | null }>) {
-  const map = new Map(managers.map(m => [m.id, m]));
-  mockGetSessionManager.mockImplementation((smId: string) => map.get(smId));
 }
 
 import { resetHeardDisconnects, userOpened } from './user-open';
@@ -157,8 +142,6 @@ describe('connectionStore', () => {
   beforeEach(() => {
     handlers.clear();
     mockSend.mockClear();
-    mockDesktops.mockReturnValue([]);
-    mockActiveForegroundProcess.mockReturnValue(null);
     mockGetSessionManager.mockReset();
     connectionStore.cleanup();
     connectionStore.initialize();
@@ -513,128 +496,6 @@ describe('connectionStore', () => {
     });
   });
 
-  describe('getProcessConnectionState', () => {
-    it('looks up process sessionManagerId to find connection state', () => {
-      setupSessionManager('sm-ws', 'ssh', 'workspace://alice@myhost:22');
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
-      }]);
-
-      emit('connection:stateChanged', {
-        connectionKey: 'alice@myhost:22',
-        state: 'connected'
-      });
-
-      const state = connectionStore.getProcessConnectionState('p1');
-      expect(state).toBeDefined();
-      expect(state!.state).toBe('connected');
-    });
-
-    it('returns undefined for local processes', () => {
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [{ id: 'p1' }]
-      }]);
-
-      expect(connectionStore.getProcessConnectionState('p1')).toBeUndefined();
-    });
-
-    it('returns undefined for unknown process ID', () => {
-      expect(connectionStore.getProcessConnectionState('unknown')).toBeUndefined();
-    });
-  });
-
-  describe('activeDesktopConnectionState', () => {
-    it('returns connection state for active foreground process', () => {
-      setupSessionManager('sm-ws', 'ssh', 'workspace://user@server:22');
-      mockActiveForegroundProcess.mockReturnValue({
-        id: 'p1',
-        sessionManagerId: 'sm-ws'
-      });
-
-      emit('connection:stateChanged', {
-        connectionKey: 'user@server:22',
-        state: 'reconnecting',
-        attempt: 2
-      });
-
-      const state = connectionStore.activeDesktopConnectionState;
-      expect(state).toBeDefined();
-      expect(state!.state).toBe('reconnecting');
-      expect(state!.attempt).toBe(2);
-    });
-
-    it('returns undefined when no active foreground process', () => {
-      mockActiveForegroundProcess.mockReturnValue(null);
-      expect(connectionStore.activeDesktopConnectionState).toBeUndefined();
-    });
-
-    it('returns undefined for local foreground process', () => {
-      mockActiveForegroundProcess.mockReturnValue({
-        id: 'p1'
-      });
-      expect(connectionStore.activeDesktopConnectionState).toBeUndefined();
-    });
-  });
-
-  describe('getAffectedProcessIds', () => {
-    it('finds all processes sharing a connectionKey', () => {
-      setupSessionManagers([
-        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host:22' },
-      ]);
-      mockDesktops.mockReturnValue([
-        {
-          id: 'd1',
-          processes: [
-            { id: 'p1', sessionManagerId: 'sm-ws' },
-            { id: 'p2' }
-          ]
-        },
-        {
-          id: 'd2',
-          processes: [
-            { id: 'p3', sessionManagerId: 'sm-ws' }
-          ]
-        }
-      ]);
-
-      const ids = connectionStore.getAffectedProcessIds('user@host:22');
-      expect(ids).toEqual(['p1', 'p3']);
-    });
-
-    it('returns empty array for no matches', () => {
-      mockDesktops.mockReturnValue([]);
-      expect(connectionStore.getAffectedProcessIds('nope')).toEqual([]);
-    });
-  });
-
-  describe('getAffectedDesktopIds', () => {
-    it('finds all desktops with affected processes', () => {
-      setupSessionManagers([
-        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host:22' },
-        { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' },
-      ]);
-      mockDesktops.mockReturnValue([
-        {
-          id: 'd1',
-          processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
-        },
-        {
-          id: 'd2',
-          processes: [{ id: 'p2' }]
-        },
-        {
-          id: 'd3',
-          processes: [{ id: 'p3', sessionManagerId: 'sm-wsl' }]
-        }
-      ]);
-
-      expect(connectionStore.getAffectedDesktopIds('user@host:22')).toEqual(['d1']);
-      expect(connectionStore.getAffectedDesktopIds('Ubuntu')).toEqual(['d3']);
-    });
-  });
-
   describe('reconnect / cancelReconnect', () => {
     it('asks the backend to reconnect, and says whether it had anything to retry', async () => {
       mockTryRequest.mockResolvedValueOnce({ ok: true, value: { triggered: true } });
@@ -747,114 +608,6 @@ describe('connectionStore', () => {
       expect(states.size).toBe(2);
       expect(states.get('a')!.state).toBe('connected');
       expect(states.get('b')!.state).toBe('failed');
-    });
-  });
-
-  describe('getDesktopWorstState', () => {
-    it('returns undefined for desktop with no remote processes', () => {
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [{ id: 'p1' }]
-      }]);
-      expect(connectionStore.getDesktopWorstState('d1')).toBeUndefined();
-    });
-
-    it('returns undefined for unknown desktop', () => {
-      expect(connectionStore.getDesktopWorstState('nonexistent')).toBeUndefined();
-    });
-
-    it('returns the single remote connection state', () => {
-      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
-      }]);
-      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'connected' });
-
-      const state = connectionStore.getDesktopWorstState('d1');
-      expect(state).toBeDefined();
-      expect(state!.state).toBe('connected');
-    });
-
-    it('returns the worst state across multiple connections', () => {
-      setupSessionManagers([
-        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host1:22' },
-        { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' },
-      ]);
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [
-          { id: 'p1', sessionManagerId: 'sm-ws' },
-          { id: 'p2', sessionManagerId: 'sm-wsl' }
-        ]
-      }]);
-      emit('connection:stateChanged', { connectionKey: 'user@host1:22', state: 'connected' });
-      emit('connection:stateChanged', { connectionKey: 'Ubuntu', state: 'failed', error: 'timeout' });
-
-      const state = connectionStore.getDesktopWorstState('d1');
-      expect(state!.state).toBe('failed');
-    });
-
-    it('ranks severity: failed > disconnected > reconnecting > connected', () => {
-      setupSessionManagers([
-        { id: 'sm-a', connectionKind: 'ssh', connectionUri: 'workspace://a:22' },
-        { id: 'sm-b', connectionKind: 'ssh', connectionUri: 'workspace://b:22' },
-        { id: 'sm-c', connectionKind: 'ssh', connectionUri: 'workspace://c:22' },
-      ]);
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [
-          { id: 'p1', sessionManagerId: 'sm-a' },
-          { id: 'p2', sessionManagerId: 'sm-b' },
-          { id: 'p3', sessionManagerId: 'sm-c' }
-        ]
-      }]);
-      emit('connection:stateChanged', { connectionKey: 'a:22', state: 'connected' });
-      emit('connection:stateChanged', { connectionKey: 'b:22', state: 'reconnecting', attempt: 1 });
-      emit('connection:stateChanged', { connectionKey: 'c:22', state: 'disconnected' });
-
-      expect(connectionStore.getDesktopWorstState('d1')!.state).toBe('disconnected');
-    });
-
-    it('deduplicates processes sharing the same connectionKey', () => {
-      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [
-          { id: 'p1', sessionManagerId: 'sm-ws' },
-          { id: 'p2', sessionManagerId: 'sm-ws' }
-        ]
-      }]);
-      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'reconnecting', attempt: 2 });
-
-      const state = connectionStore.getDesktopWorstState('d1');
-      expect(state!.state).toBe('reconnecting');
-    });
-  });
-
-  describe('desktopHasRemoteProcesses', () => {
-    it('returns false for unknown desktop', () => {
-      expect(connectionStore.desktopHasRemoteProcesses('nonexistent')).toBe(false);
-    });
-
-    it('returns false for desktop with only local processes', () => {
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [{ id: 'p1' }]
-      }]);
-      expect(connectionStore.desktopHasRemoteProcesses('d1')).toBe(false);
-    });
-
-    it('returns true for desktop with remote processes', () => {
-      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
-      mockDesktops.mockReturnValue([{
-        id: 'd1',
-        processes: [
-          { id: 'p1' },
-          { id: 'p2', sessionManagerId: 'sm-ws' }
-        ]
-      }]);
-      expect(connectionStore.desktopHasRemoteProcesses('d1')).toBe(true);
     });
   });
 

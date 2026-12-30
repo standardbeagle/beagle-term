@@ -53,8 +53,8 @@ describe('resolveCommand deadline', () => {
   // and this file failed intermittently.
   //
   // Per-test isolation does not need a fresh module here: clearing the mock handler registry
-  // drops the previous run's subscriptions, initialize() re-registers them, and every request is
-  // keyed by its own generated requestId so nothing carries over.
+  // drops the previous run's subscriptions, and every request is keyed by its own generated
+  // requestId so nothing carries over.
   beforeAll(async () => {
     ptyStore = (await import('./pty.svelte')).ptyStore;
   });
@@ -63,7 +63,6 @@ describe('resolveCommand deadline', () => {
     handlers.clear();
     mockSend.mockClear();
     vi.useFakeTimers();
-    ptyStore.initialize();
   });
 
   afterEach(() => {
@@ -136,23 +135,5 @@ describe('resolveCommand deadline', () => {
     await vi.advanceTimersByTimeAsync(10_001);
     await vi.advanceTimersByTimeAsync(10_001);
     await expect(pending).resolves.toMatchObject({ recommendPty: false });
-  });
-});
-
-/**
- * The store used to keep a per-session terminal mode, a buffer of every `pty:richOutput` chunk
- * (up to 10 000 per session) and iframe requests — with no reader anywhere, and no delete when a
- * session ended. Nothing it does now is keyed by a PTY session, so nothing can accumulate.
- */
-describe('per-session PTY state', () => {
-  beforeEach(async () => {
-    handlers.clear();
-    (await import('./pty.svelte')).ptyStore.initialize();
-  });
-
-  it('does not subscribe to per-session PTY streams it has no reader for', () => {
-    for (const type of ['pty:richOutput', 'pty:modeChanged', 'pty:iframe:request', 'pty:iframe:release']) {
-      expect(handlers.get(type)?.size ?? 0, type).toBe(0);
-    }
   });
 });

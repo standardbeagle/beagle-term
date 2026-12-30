@@ -73,7 +73,6 @@ export function awayPhrases(f: Pick<HostFacts, 'failureReason' | 'lastSeen'>, no
 }
 
 export const isHostDown = (s: ConnectionStateName | undefined): boolean => s === 'disconnected' || s === 'failed';
-export const isHostBusy = (s: ConnectionStateName | undefined): boolean => s === 'connecting' || s === 'reconnecting';
 
 /** Generic failure texts that say no more than "unreachable" (formatFailureReason's fallbacks). */
 const GENERIC_FAILURES = new Set(['Connection failed', 'Disconnected', 'Host unreachable', 'Connection timed out']);

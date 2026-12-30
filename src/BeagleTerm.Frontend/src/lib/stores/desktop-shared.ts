@@ -518,9 +518,6 @@ export interface DesktopContext {
   setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
   takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
 
-  // Persistence
-  persistDesktops(): void;
-
   // Renders a `desktop:reattached` reply — this window's, matched by correlation id in
   // core.reattachDesktop — through the restore pipeline, scoped to that one desktop.
   renderReattachedDesktop(id: string, desktops: unknown[], opts?: { activate?: boolean }): void;

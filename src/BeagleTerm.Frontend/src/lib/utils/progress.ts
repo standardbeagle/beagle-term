@@ -41,27 +41,6 @@ export function formatProgressDetail(current: number = 0, total: number = 100): 
 }
 
 /**
- * Checks if progress is complete (100%).
- *
- * @param percent - Percentage value
- * @returns True if percent is 100 or greater
- */
-export function isComplete(percent: number): boolean {
-	return percent >= 100;
-}
-
-/**
- * Checks if progress is in indeterminate state.
- * Indeterminate when total is 0, negative, undefined, or not a finite number.
- *
- * @param total - Total value
- * @returns True if progress cannot be determined
- */
-export function isIndeterminate(total: number | undefined): boolean {
-	return total === undefined || !Number.isFinite(total) || total <= 0;
-}
-
-/**
  * Extracts progress data from a generic data object.
  * Provides defaults for missing values.
  *
