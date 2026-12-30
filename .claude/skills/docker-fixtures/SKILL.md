@@ -148,6 +148,8 @@ Failure decision tree:
   Use the teardown scripts. Never touch containers that are not `beagleterm-*`.
 - No fixture may outlive its run. New fixture containers get the `tman.run` label, a name in
   their fixture's teardown list, and a setup that calls `claim_fixtures`.
+- Publish every fixture port on `127.0.0.1` (`"127.0.0.1:2232:22"`): without an address docker opens it to the whole
+  network, and the fixtures' logins are public. `FixturePortBindingInvariantTests` checks it.
 - New fixture containers: declare auth mode, dotnet presence, and FD/SC binary path
   explicitly in the compose file comment and in the topology table above. It is the only copy: the
   rule files point here.
