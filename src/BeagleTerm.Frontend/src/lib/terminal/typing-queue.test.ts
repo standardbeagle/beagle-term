@@ -201,6 +201,25 @@ describe('typing queue', () => {
       expect(queue.ahead()?.from[0].text).toBe('b');
     });
 
+    it('believes the word that a key was shown, and not the older answer to that key behind it', () => {
+      const t = far();
+      t.type('\x15');
+      t.show(2, 2);
+      t.answer(2, 'unknown');
+      t.type('g');
+      expect(t.ahead()).toBe('g');
+    });
+
+    it('does not take back that a program hides typing for an answer from before', () => {
+      const t = far();
+      t.type('s\r');
+      t.show(3, null, 'hidden');
+      t.answer(2, 'shown');
+      t.type('x');
+      expect(t.ahead()).toBeNull();
+      expect(t.queue.view().pieces).toEqual([{ hidden: 1 }]);
+    });
+
     it('goes on from the last place while a suggestion stands behind the cursor', () => {
       const t = far();
       t.type('gi');

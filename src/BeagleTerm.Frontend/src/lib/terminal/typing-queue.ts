@@ -353,7 +353,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     numbered = true;
     if (answer.run !== run) return;
     arrived(answer.through);
-    stands(answer);
+    // The word that this key was shown was here first, and is newer: it may have overtaken the answer on the way.
+    if (answer.through > shownThrough || answer.shows === 'hidden') stands(answer);
     if (!linkUp || goAgain()) pump();
   }
 
@@ -617,6 +618,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function standsAt(state: TypingStand): void {
     numbered = true;
     if (!state.shown || state.shown.run !== run) taken = [];
+    else if (state.shown.through < shownThrough) return pump(); // A newer word was here first.
     else {
       shownThrough = Math.max(shownThrough, state.shown.through);
       taken = taken.filter((s) => s.seq > shownThrough);
