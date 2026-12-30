@@ -53,6 +53,20 @@ public sealed partial class FleetOveruseTests
         Assert.Single(rig.Asked);
     }
 
+    /// <summary>A process BeagleTerm lost the owner of is a fault for the state review, with its reason; nobody is told or asked.</summary>
+    [Fact]
+    public async Task AnUnprovenProcess_IsOnTheStateReviewsList()
+    {
+        var rig = WithIdleAgent();
+        await rig.PollForAsync(Poll);
+        rig.Check.FlagUnproven(4242, "node", "its terminal is not one this server knows");
+        var flag = Assert.Single(rig.Check.Annotate(rig.Snap()).ServiceFlags!);
+        Assert.Equal((OveruseRule.UnprovenProcess, "pid 4242", "node"), (flag.Kind, flag.RunId, flag.Name));
+        Assert.Contains("not one this server knows", flag.Reason);
+        Assert.Empty(rig.Sent);
+        Assert.Empty(rig.Asked);
+    }
+
     [Fact]
     public async Task AServiceInsideWhatAServiceMayUse_IsNoOffence_AndAnOrdinaryRunAtTheSameUseIsNoneEither()
     {

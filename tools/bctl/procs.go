@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 // bctl procs …: leftover processes the session server's terminals' agents left behind
@@ -18,15 +19,17 @@ import (
 const procsUsage = `bctl procs — leftover processes of this host's terminals
 
   bctl procs leftover [--json]
-        Processes an agent or terminal of this session server left running after it ended: "clear" ones (a
-        tail -F, its filter, an agent's tool shell whose reader is gone) are ended by the server itself after a
-        grace when the setting is auto; "uncertain" ones (a server, a build) are only reported.
+        Processes an agent or terminal of this session server left running after it ended, and the last ones the
+        server ended. "clear": its owner has ended; the server ends it, with all that runs under it, after two
+        minutes. "detached" (nohup, setsid, BEAGLE_UNTIL): left alone while it works, ended after 30 minutes
+        without processor time and without a connection. "unproven": nothing shows that its owner ended; left
+        alone, a fault of BeagleTerm's. What has a running agent or an open terminal in it is no leftover.
   bctl procs leftover --reap [--pid N]... [--json]
-        End them now (SIGTERM, then SIGKILL). Without --pid: the clear ones. With --pid: exactly those, if they
-        are leftovers now (uncertain ones included) - the user's or the operator's; a terminal is refused.
+        End them now (SIGTERM, then SIGKILL). Without --pid: the clear ones. With --pid: exactly those, detached
+        ones too, but never live work or unproven ones - the user's or the operator's; a terminal is refused.
   bctl procs mode [off|report|auto] [--json]
-        Show or change the setting. off: never looks. report: reports, ends nothing by itself. auto (default):
-        also ends the clear leftovers. Changing it is the user's or the operator's.
+        Show or change the setting. off: never looks. report: lists and logs, ends nothing by itself. auto
+        (default): also ends the clear leftovers. Changing it is the user's or the operator's.
 Every command takes --host.`
 
 func init() {
@@ -47,12 +50,18 @@ type leftoverEntry struct {
 }
 
 type reapedEntry struct {
-	Pid      int    `json:"pid"`
-	Command  string `json:"command"`
-	Signal   string `json:"signal"`
-	Reason   string `json:"reason"`
-	RssBytes int64  `json:"rssBytes"`
+	Pid          int       `json:"pid"`
+	Command      string    `json:"command"`
+	Signal       string    `json:"signal"`
+	Reason       string    `json:"reason"`
+	Terminal     string    `json:"terminal"`
+	AgentSession string    `json:"agentSession"`
+	RssBytes     int64     `json:"rssBytes"`
+	At           time.Time `json:"at"`
 }
+
+// endedShown is how many of the ended processes the table shows; --json has all the server keeps.
+const endedShown = 10
 
 func procsRefusalText(err error) string {
 	var rpc *RPCError
@@ -114,9 +123,11 @@ func runProcs(c caller, sub string, args []string, asJSON bool, out, errOut io.W
 			var r struct {
 				Mode      string          `json:"mode"`
 				Leftovers []leftoverEntry `json:"leftovers"`
+				Ended     []reapedEntry   `json:"ended"`
 			}
 			_ = json.Unmarshal(raw, &r)
 			printLeftovers(out, r.Mode, r.Leftovers)
+			printEnded(out, r.Ended)
 			return 0
 		}
 		params := map[string]any{}
@@ -187,6 +198,21 @@ func printLeftovers(out io.Writer, mode string, list []leftoverEntry) {
 	_ = w.Flush()
 }
 
+// printEnded shows what the server ended by itself or on request, the latest first.
+func printEnded(out io.Writer, ended []reapedEntry) {
+	if len(ended) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "ended by the server (%d, the latest first):\n", len(ended))
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "WHEN\tPID\tTERMINAL\tWHY\tCOMMAND")
+	for i := len(ended) - 1; i >= 0 && i >= len(ended)-endedShown; i-- {
+		e := ended[i]
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", clockText(e.At, time.Now()), e.Pid, dash(e.Terminal), e.Reason, clip(e.Command, 70))
+	}
+	_ = w.Flush()
+}
+
 func printReaped(out io.Writer, reaped []reapedEntry, skipped []int) {
 	if len(reaped) == 0 {
 		fmt.Fprintln(out, "nothing ended")
@@ -195,7 +221,7 @@ func printReaped(out io.Writer, reaped []reapedEntry, skipped []int) {
 		fmt.Fprintf(out, "ended %d (%s, %dK): %s — %s\n", r.Pid, r.Signal, r.RssBytes/1024, clip(r.Command, 70), r.Reason)
 	}
 	for _, p := range skipped {
-		fmt.Fprintf(out, "skipped %d: not a leftover now\n", p)
+		fmt.Fprintf(out, "skipped %d: no leftover now, live work, an unproven owner, or the server is being replaced\n", p)
 	}
 }
 

@@ -27,10 +27,10 @@ public sealed class ContainerIdleStopTests : IDisposable
         _dir.Dispose();
     }
 
-    private ContainerIdleStop Duty(string? mode = "auto", Func<bool>? handedOver = null)
+    private ContainerIdleStop Duty(string? mode = "auto", Func<bool>? settled = null)
     {
         var duty = new ContainerIdleStop(_host, () => _settings, Path.Combine(_dir.Path, "container-stop.json"),
-            Path.Combine(_dir.Path, "container-stops.json"), _time, mode, handedOver) { LiveRuns = _ => Task.FromResult(_runs) };
+            Path.Combine(_dir.Path, "container-stops.json"), _time, mode, settled) { LiveRuns = _ => Task.FromResult(_runs) };
         _duties.Add(duty);
         return duty;
     }
@@ -268,7 +268,7 @@ public sealed class ContainerIdleStopTests : IDisposable
         Set(("container", "db-*"));
         for (var i = 0; i < 3; i++) _host.Add($"db-{i}");
         var handedOver = false;
-        var duty = Duty(handedOver: () => handedOver);
+        var duty = Duty(settled: () => !handedOver);
         await PassesAsync(duty, 28);
         _host.BeforeAct = _ => handedOver = true; // in the middle of the first
         await duty.PassAsync(CancellationToken.None);

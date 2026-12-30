@@ -405,6 +405,45 @@ public sealed class LiveUpgradeTests
             .Where(i => i.GetProperty("ownerProcessId").GetString() == owner).Select(i => (JsonElement?)i.Clone()).SingleOrDefault();
     }
 
+    /// <summary>What judges processes by the terminals that run (<see cref="BeagleTerm.SessionServer.Leftovers.LeftoverWatch"/>) must do so in neither server meanwhile.</summary>
+    [SkippableFact]
+    public async Task DuringAnUpgrade_NeitherServerKnowsWhichTerminalsRun()
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        int? shell = null;
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+            shell = pid;
+            Assert.True(donor.KnowsItsTerminals());
+            Assert.Equal(BeagleTerm.SessionServer.Leftovers.TerminalFate.Unknown, donor.FateOfTerminal("never-one-of-ours"));
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            (bool Donor, bool Successor)? meanwhile = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                meanwhile = (donor.KnowsItsTerminals(), successor.KnowsItsTerminals());
+                adoption = AdoptAsync(successor, path);
+                return 0;
+            }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.Equal((false, false), meanwhile);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(donor.KnowsItsTerminals()); // it has not exited yet, and its last sweep is what went wrong once
+            Assert.True(successor.KnowsItsTerminals());
+            Assert.True(successor.HandlerForTests<ProcessRpcHandler>().TryGetLiveProcess(processId, out _));
+        }
+        finally
+        {
+            if (shell is { } started) EndTree(started);
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     /// <summary>A donor from before these lists says nothing of them, and nothing is written when there is nothing to hand over.</summary>
     [Fact]
     public void AManifestWithoutStatusItemsOrActions_ReadsAsNone()

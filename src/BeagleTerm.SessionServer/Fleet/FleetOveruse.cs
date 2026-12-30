@@ -171,6 +171,8 @@ internal static class OveruseRule
     internal const string ServiceOverLimit = "over-limit";
     /// <summary>The state review's list: exited on its own within minutes, having done a build's work.</summary>
     internal const string ServiceBuildShaped = "build-shaped";
+    /// <summary>The state review's list: a process left behind whose owner could not be proven, a fault of BeagleTerm's records.</summary>
+    internal const string UnprovenProcess = "unproven-process";
     /// <summary>What a service may use whatever it booked below it: a server answering requests stays well under.</summary>
     internal const double ServiceCoresLimit = 0.5;
     internal const long ServiceMemLimitMb = 512;
@@ -589,6 +591,8 @@ internal sealed class FleetOveruse : IDisposable
     private readonly Dictionary<string, ServiceSeen> _services = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The state review's list: services flagged, newest last, bounded by count and age.</summary>
     private readonly List<FleetServiceFlagWire> _serviceFlags = [];
+    /// <summary>This computer's name in the snapshot, as last seen.</summary>
+    private string? _localMachine;
     internal const int ServiceFlagsKept = 64;
     internal static readonly TimeSpan ServiceFlagsFor = TimeSpan.FromHours(24);
 
@@ -753,6 +757,7 @@ internal sealed class FleetOveruse : IDisposable
         try
         {
             var snap = _host.Snapshot();
+            lock (_gate) _localMachine = LocalMachineOf(snap) ?? _localMachine;
             var now = _time.GetUtcNow();
             var started = new List<Episode>();
             var ended = new List<Episode>();
@@ -983,6 +988,20 @@ internal sealed class FleetOveruse : IDisposable
         _services[key] = new ServiceSeen(key, machine, run, first, at, subject.CpuSeconds ?? was?.CpuSeconds);
     }
 
+    /// <summary>
+    /// Puts a leftover process nobody could be proven to own on the state review's list. The leftover watch says each one twice a day while it runs, and
+    /// leaves it running: what is wrong is that a server of this computer lost track of a terminal.
+    /// </summary>
+    internal void FlagUnproven(int pid, string name, string reason)
+    {
+        lock (_gate)
+        {
+            _serviceFlags.RemoveAll(f => f.Kind == OveruseRule.UnprovenProcess && f.RunId == $"pid {pid}"); // said again while it runs
+            AddServiceFlag(new FleetServiceFlagWire(OveruseRule.UnprovenProcess, _localMachine ?? Environment.MachineName, $"pid {pid}", name,
+                _time.GetUtcNow().ToUnixTimeMilliseconds(), null, null, null, null, null, reason));
+        }
+    }
+
     // Under _gate.
     private void AddServiceFlag(FleetServiceFlagWire flag)
     {
@@ -990,7 +1009,7 @@ internal sealed class FleetOveruse : IDisposable
         var oldest = (_time.GetUtcNow() - ServiceFlagsFor).ToUnixTimeMilliseconds();
         _serviceFlags.RemoveAll(f => f.At < oldest);
         if (_serviceFlags.Count > ServiceFlagsKept) _serviceFlags.RemoveRange(0, _serviceFlags.Count - ServiceFlagsKept);
-        ServerLog.Log($"fleet.overuse: service {flag.Machine}/{flag.RunId} ({flag.Name}) flagged: {flag.Kind}");
+        ServerLog.Log($"fleet.overuse: {flag.Machine}/{flag.RunId} ({flag.Name}) flagged: {flag.Kind}");
     }
 
     /// <summary>

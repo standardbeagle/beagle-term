@@ -13,9 +13,10 @@ func procsMCPTools() []mcpTool {
 		{
 			Name: "leftover_list",
 			Description: "Processes that agents or terminals of this host's BeagleTerm session server left running after they " +
-				"ended (a Monitor's tail -F, its grep, an agent's tool shell). Returns {mode, leftovers:[{pid, command, kind, " +
-				"reason, terminal, agentSession, rssBytes}]}. kind clear: provably a follower whose reader is gone - the " +
-				"server ends these itself in auto mode; uncertain: its owner ended but it may be meant to outlive it.",
+				"ended, and the last ones it ended. Returns {mode, leftovers:[{pid, command, kind, reason, terminal, agentSession, " +
+				"rssBytes}], ended:[{pid, command, signal, reason, terminal, agentSession, at}]}. kind clear: its owner ended, " +
+				"the server ends the whole tree itself in auto mode; detached: started to outlive its owner, ended only after " +
+				"30 idle minutes; unproven: nothing shows its owner ended, never ended.",
 			InputSchema: schema(map[string]map[string]any{}),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

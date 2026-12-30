@@ -6,13 +6,13 @@ namespace BeagleTerm.SessionServer.Leftovers;
 
 /// <summary>
 /// <c>leftover.list</c>, <c>leftover.reap</c> and <c>leftover.mode</c>: the wire of <see cref="LeftoverWatch"/>
-/// (<c>bctl procs leftover</c>, the <c>leftover_list</c> / <c>leftover_reap</c> MCP tools, the host notice's buttons).
+/// (<c>bctl procs leftover</c>, the <c>leftover_list</c> / <c>leftover_reap</c> MCP tools).
 ///
 /// <para>
 /// <b>Who may do what.</b> Any authenticated client may list, and may end the CLEAR leftovers — what the daemon would end
-/// by itself in auto mode. Naming pids (which may be uncertain leftovers) and changing the mode are the user's and the
+/// by itself in auto mode. Naming pids (which may be of detached work) and changing the mode are the user's and the
 /// operator's: a request that presents a terminal's token, or a connection that ever did, is refused, so an agent can
-/// neither end a process the rule could not prove dead nor switch the watch off.
+/// neither end work that was meant to outlive its owner nor switch the watch off. Live work and what is unproven is refused to everyone.
 /// </para>
 /// </summary>
 internal sealed class LeftoverRpcHandler : RpcHandlerBase
@@ -44,6 +44,7 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
             mode = HostDuty.Wire(_watch.Mode),
             pinned = _watch.PinnedByEnvironment,
             leftovers = list,
+            ended = _watch.Ended,
         }, ct);
     }
 
@@ -63,6 +64,13 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
             pids = [];
             foreach (var e in arr.EnumerateArray().Take(MaxPids))
                 if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var pid) && pid > 1) pids.Add(pid);
+            // Never "all of them": that is asked by naming none.
+            if (pids.Count == 0 || pids.Count != arr.GetArrayLength())
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, $"pids is a list of 1 to {MaxPids} process ids",
+                    new { reason = "bad-pids" }, ct);
+                return;
+            }
         }
         var (reaped, skipped) = await _watch.ReapNowAsync(pids, ct).ConfigureAwait(false);
         await client.ReplyAsync(request, new { reaped, skipped }, ct);

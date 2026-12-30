@@ -75,6 +75,12 @@ internal sealed record HandoverManifest
     public List<HandedStart>? Starts { get; init; }
 
     /// <summary>
+    /// The terminals the donor saw end, and the leftover processes it ended (<see cref="Leftovers.LeftoverWatch"/>): without it, what a
+    /// terminal left just before the upgrade has an owner the successor never heard of. Null from an older donor.
+    /// </summary>
+    public Leftovers.HandedLeftovers? Leftovers { get; init; }
+
+    /// <summary>
     /// The donor keeps unheard answers on disk (<see cref="Posts.UnheardAnswers"/>), so the disk says what is still
     /// unheard. False from an older donor: what it hands over is then all there is.
     /// </summary>

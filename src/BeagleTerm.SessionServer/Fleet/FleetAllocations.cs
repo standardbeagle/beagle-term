@@ -166,6 +166,9 @@ internal sealed partial class FleetAllocations : IDisposable
         UseStuckLeases(stuck);
     }
 
+    /// <summary>A process of this computer whose owner could not be proven, for the state review's list; kept only where the fleet is aggregated.</summary>
+    internal void NoteUnproven(int pid, string name, string reason) => _overuse?.FlagUnproven(pid, name, reason);
+
     /// <summary>
     /// Makes <paramref name="overuse"/> this daemon's over-use check: it marks the snapshot, and agents' replies
     /// (<c>fleet.overuseReply</c>) go to it. <see cref="StartOveruseCheck"/> builds one on the daemon's own host; the

@@ -43,7 +43,7 @@ public class HostDutyTests
         var handedOver = false;
         using var asked = new SemaphoreSlim(0);
         using var passed = new SemaphoreSlim(0);
-        using var duty = new HostDuty("test", HostDutyMode.Auto, time: time, handedOver: () => { asked.Release(); return handedOver; });
+        using var duty = new HostDuty("test", HostDutyMode.Auto, time: time, settled: () => { asked.Release(); return !handedOver; });
         duty.Start(TimeSpan.FromMinutes(1), _ => { passed.Release(); return Task.CompletedTask; });
 
         await time.UntilArmedAsync(1); // the loop makes its timer on another thread

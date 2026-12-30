@@ -15,10 +15,16 @@ namespace BeagleTerm.SessionServer.Leftovers;
 /// False when the environment could not be read: another user's process, or one that made itself non-dumpable (codex
 /// does, so even its own user gets EACCES on <c>environ</c>). An empty <paramref name="Env"/> then proves nothing.
 /// </param>
+/// <param name="HasTty">It has a controlling terminal. A session leader that has one is what an open terminal runs.</param>
+/// <param name="IgnoresHangup">It ignores SIGHUP, as <c>nohup</c> starts a program and as that program's children inherit it.</param>
 internal sealed record ProcFacts(
     int Pid, int ParentPid, uint Uid, ulong StartTicks, string Name, IReadOnlyList<string> Args,
-    string? Cgroup, IReadOnlyDictionary<string, string> Env, int Session = 0, bool EnvReadable = true)
+    string? Cgroup, IReadOnlyDictionary<string, string> Env, int Session = 0, bool EnvReadable = true,
+    bool HasTty = false, bool IgnoresHangup = false)
 {
+    /// <summary>The program of an open terminal: this server's, another's, tmux's or screen's. A terminal that closed takes the tty from it.</summary>
+    public bool IsOpenTerminal => HasTty && Session == Pid;
+
     public string? Get(string key) => Env.TryGetValue(key, out var v) && v.Length > 0 ? v : null;
 
     /// <summary>The command, bounded, for logs and the UI.</summary>
@@ -47,6 +53,12 @@ internal sealed class LeftoverContext
     /// <summary>Terminals this daemon saw end (bounded, most recent kept).</summary>
     public required IReadOnlySet<string> EndedTerminals { get; init; }
 
+    /// <summary>What became of a terminal that is neither running here nor seen to end here (<see cref="TerminalFate"/>).</summary>
+    public Func<string, TerminalFate> FateOf { get; init; } = static _ => TerminalFate.Unknown;
+
+    /// <summary>A pid that is in the process table but could not be read: it is not proof that its process ended.</summary>
+    public Func<int, bool> Unreadable { get; init; } = static _ => false;
+
     /// <summary>A process of the snapshot by pid, or null when it is gone.</summary>
     public required Func<int, ProcFacts?> Lookup { get; init; }
 
@@ -54,22 +66,33 @@ internal sealed class LeftoverContext
     internal Dictionary<int, LeftoverVerdict> Judged { get; } = [];
 }
 
+/// <summary>What a server found out about a terminal it does not hold.</summary>
+internal enum TerminalFate
+{
+    /// <summary>Nothing here says that it ended.</summary>
+    Unknown,
+    /// <summary>It runs: under another server, or this one is still taking it over.</summary>
+    Open,
+    /// <summary>It was a terminal of this host's servers, and its program is gone.</summary>
+    Ended,
+}
+
 internal enum LeftoverKind
 {
     /// <summary>
-    /// Not this daemon's to judge: another user's, another instance's, started outside BeagleTerm, a supervisor's (tman, a container),
-    /// or of a terminal this daemon never knew.
+    /// Not this daemon's to judge: another user's, another instance's, started outside BeagleTerm, or a supervisor's
+    /// (tman, a container).
     /// </summary>
     NotOurs,
 
     /// <summary>Its terminal or its agent is still running: live work.</summary>
     Live,
 
-    /// <summary>Its owner has ended and it is a follower (a tail, its filter, an agent's tool shell): reaped in auto mode.</summary>
-    Clear,
+    /// <summary>Its owner has provably ended.</summary>
+    Ended,
 
-    /// <summary>Its owner has ended, but what it is says it may have been meant to outlive it: reported only.</summary>
-    Uncertain,
+    /// <summary>A terminal of this instance started it, and nothing shows whether that owner ended.</summary>
+    Unproven,
 }
 
 /// <summary>One verdict, with the reason a person reads and the owner it names.</summary>
@@ -79,8 +102,24 @@ internal enum LeftoverKind
 /// </param>
 internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string? Terminal = null, string? AgentSession = null, int? Root = null)
 {
-    public bool IsLeftover => Kind is LeftoverKind.Clear or LeftoverKind.Uncertain;
+    public bool IsLeftover => Kind is LeftoverKind.Ended or LeftoverKind.Unproven;
 }
+
+/// <summary>What is to be done with a leftover and everything under it.</summary>
+internal enum TreeStanding
+{
+    /// <summary>Live work is in it: never listed, never ended, whoever asks.</summary>
+    Live,
+    /// <summary>Meant to outlive its owner: left alone until it has been idle for <see cref="LeftoverWatch.IdleFor"/>, or until the time it declared.</summary>
+    Detached,
+    /// <summary>Whose it is could not be proven: left alone, and reported as a fault of BeagleTerm's.</summary>
+    Unproven,
+    /// <summary>Its owner ended and nothing says it may outlive it.</summary>
+    Clear,
+}
+
+/// <param name="Until">For <see cref="TreeStanding.Detached"/>: the time it declared; null: it is over once it is idle.</param>
+internal sealed record TreeVerdict(TreeStanding Standing, string Reason, DateTimeOffset? Until = null);
 
 /// <summary>
 /// The ownership rule for leftover processes: which processes on this host are provably what an agent or a terminal of
@@ -101,10 +140,12 @@ internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string?
 /// Anything below a running terminal's root is live, whatever it carries.
 /// </para>
 /// <para>
-/// A proven leftover is <see cref="LeftoverKind.Clear"/> only when it is a follower — <c>tail</c>, the <c>ugrep</c>/<c>grep</c>
-/// a Monitor pipes it into, <c>sleep</c>, <c>cat</c>, or an agent's tool shell (<c>bash -c source …/shell-snapshots/…</c>):
-/// things that exist to feed a reader, whose reader is gone. Anything else whose owner ended — a server, a build — might
-/// have been started to outlive it, so it is <see cref="LeftoverKind.Uncertain"/>: reported, reaped only by a person.
+/// That proves who ended. Whether the process may go too is asked of its whole tree (<see cref="JudgeTree"/>): one live
+/// thing in it - an agent, an open terminal, a tman run, another user's or instance's process - and nothing of it is touched.
+/// Otherwise it is ended, a server or build as much as a follower, unless it was meant to outlive its owner: started detached
+/// (a session of its own, as <c>setsid</c> makes, or SIGHUP ignored, as <c>nohup</c> does), or with <see cref="UntilVar"/>.
+/// Followers (<c>tail</c>, the <c>ugrep</c>/<c>grep</c> a Monitor pipes it into, an agent's tool shell) feed a reader that
+/// is gone, and Claude Code gives every tool shell a session of its own: for them detached means nothing.
 /// </para>
 /// <para>
 /// <b>A process belongs to the parent that holds it.</b> The markers are inherited, so a long job an agent detached
@@ -126,12 +167,21 @@ internal static class LeftoverRules
     internal const string AgentPidVar = "CLAUDE_PID";
     internal const string AgentSessionVar = "CLAUDE_CODE_SESSION_ID";
 
+    /// <summary>
+    /// Set by whoever starts something that must outlive them: an ISO 8601 time. Until then the process and what it starts are
+    /// left alone however idle they are; after it they are ended, detached or not. One that cannot be read says nothing.
+    /// </summary>
+    internal const string UntilVar = "BEAGLE_UNTIL";
+
+    /// <summary>The path of the command a shell ran, which bash and zsh put in its environment.</summary>
+    internal const string LastCommandVar = "_";
+
     /// <summary>Markers of work a supervisor owns: tman runs and holds (a shared machine's jobs all run under tman).</summary>
     internal static readonly string[] OwnedElsewhereVars = ["TMAN_RUN_ID", "TMAN_HOLD_ID"];
 
     /// <summary>The environment variables read from a process; nothing else of its environment is kept.</summary>
     internal static readonly string[] Keys =
-        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", .. OwnedElsewhereVars];
+        [TerminalVar, InstanceVar, AgentPidVar, AgentSessionVar, "CLAUDECODE", UntilVar, LastCommandVar, .. OwnedElsewhereVars];
 
     /// <summary>Processes that exist only to feed a reader.</summary>
     private static readonly HashSet<string> Followers = new(StringComparer.Ordinal)
@@ -141,9 +191,59 @@ internal static class LeftoverRules
     internal static readonly HashSet<string> Adopters = new(StringComparer.Ordinal)
         { "init", "systemd", "tini", "dumb-init", "docker-init", "catatonit", "s6-svscan", "runsvdir" };
 
+    /// <summary>A container's client: ending <c>docker run</c> stops the container, which has an owner and a clean-up of its own.</summary>
+    private static readonly HashSet<string> ContainerClients = new(StringComparer.Ordinal) { "docker", "podman", "nerdctl" };
+
+    /// <summary>BeagleTerm's own servers. They end by their own rules, and terminals hang on them.</summary>
+    private static readonly string[] OwnServers = ["BeagleTerm.SessionServer", "BeagleTerm.PtyHost"];
+
     private const int MaxDepth = 64;
 
     public static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx) => Judge(p, ctx, 0);
+
+    /// <summary>
+    /// A leftover root with everything under it (<paramref name="members"/>, the root first, facts read just now). Each member
+    /// answers for itself here, not through its parent: the parents are what is being judged.
+    /// </summary>
+    public static TreeVerdict JudgeTree(LeftoverVerdict root, IReadOnlyList<ProcFacts> members, LeftoverContext ctx, DateTimeOffset now)
+    {
+        string? unproven = root.Kind == LeftoverKind.Unproven ? root.Reason : null;
+        DateTimeOffset? until = null;
+        ProcFacts? detached = null;
+        foreach (var m in members)
+        {
+            if (AgentProcessDetector.Match(new(m.Pid, m.ParentPid, m.Name, m.Args)) is { } agent)
+                return new(TreeStanding.Live, $"an agent runs in it (pid {m.Pid} {agent})");
+            if (m.IsOpenTerminal) return new(TreeStanding.Live, $"an open terminal is in it (pid {m.Pid})");
+            var own = JudgeOwn(m, ctx);
+            if (own.Kind == LeftoverKind.Live || (own.Kind == LeftoverKind.NotOurs && HasOtherOwner(m, ctx)))
+                return new(TreeStanding.Live, $"live work is in it (pid {m.Pid}: {own.Reason})");
+            if (own.Kind == LeftoverKind.Unproven) unproven ??= own.Reason;
+            if (UntilOf(m) is { } t && (until is null || t > until)) until = t;
+            if (!IsFollower(m) && (m.Session == m.Pid || FromNohup(m))) detached ??= m;
+        }
+        if (unproven is not null) return new(TreeStanding.Unproven, unproven);
+        if (until > now) return new(TreeStanding.Detached, $"{root.Reason}; it was started for a time that is not over ({UntilVar})", until);
+        if (until is not null) return new(TreeStanding.Clear, $"{root.Reason}, and so has the time it was started for");
+        return detached is null
+            ? new(TreeStanding.Clear, root.Reason)
+            : new(TreeStanding.Detached, $"{root.Reason}; it was started to outlive it ({(detached.Session == detached.Pid ? "a session of its own" : "by nohup, or it ignores hang-ups")})");
+    }
+
+    /// <summary>Not ours for a reason of its own, and not merely because it says nothing (no markers, or none that can be read).</summary>
+    private static bool HasOtherOwner(ProcFacts p, LeftoverContext ctx) =>
+        p.Uid != ctx.Uid || p.Get(TerminalVar) is not null || OwnedElsewhere(p, ctx.OwnCgroup) is not null;
+
+    /// <summary>A date and a time, both: "08:00" alone would be read as today's, and be over when tomorrow's was meant.</summary>
+    private static DateTimeOffset? UntilOf(ProcFacts p) =>
+        p.Get(UntilVar) is { Length: >= 16 } text && text[4] == '-' && text[10] == 'T' && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null;
+
+    /// <summary>
+    /// Started through nohup. The ignored signal alone does not show it: node, and so npm, sets its signals back when it starts.
+    /// The shell that ran nohup names it in <c>_</c>, which nohup hands on.
+    /// </summary>
+    private static bool FromNohup(ProcFacts p) => p.IgnoresHangup || Path.GetFileName(p.Get(LastCommandVar)) == "nohup";
 
     private static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx, int depth)
     {
@@ -201,17 +301,19 @@ internal static class LeftoverRules
         if (p.Get(AgentPidVar) is { } agentText)
         {
             if (!int.TryParse(agentText, out var agentPid) || agentPid <= 1)
-                return new(LeftoverKind.Uncertain, "its agent marker is unreadable", terminal, session);
+                return new(LeftoverKind.Unproven, "its agent marker is unreadable", terminal, session);
             if (AgentRunning(agentPid, p, ctx)) return new(LeftoverKind.Live, "its agent is running", terminal, session);
             ended = $"its agent (pid {agentPid}) has ended";
         }
         else if (ctx.LiveTerminals.Contains(terminal)) return new(LeftoverKind.Live, "its terminal is running", terminal, session);
         else if (ctx.EndedTerminals.Contains(terminal)) ended = "its terminal has ended";
-        else return new(LeftoverKind.NotOurs, "its terminal is not one this server knows, so nothing shows that it ended", terminal, session);
-
-        return IsFollower(p)
-            ? new(LeftoverKind.Clear, ended, terminal, session)
-            : new(LeftoverKind.Uncertain, ended + ", but it is not a follower and may have been meant to outlive it", terminal, session);
+        else switch (ctx.FateOf(terminal))
+        {
+            case TerminalFate.Open: return new(LeftoverKind.Live, "its terminal is running, though not under this server", terminal, session);
+            case TerminalFate.Ended: ended = "its terminal, one of an earlier server's, has ended"; break;
+            default: return new(LeftoverKind.Unproven, "its terminal is not one this server knows, so nothing shows that it ended", terminal, session);
+        }
+        return new(LeftoverKind.Ended, ended, terminal, session);
     }
 
     /// <summary>
@@ -222,6 +324,10 @@ internal static class LeftoverRules
     {
         foreach (var v in OwnedElsewhereVars)
             if (p.Get(v) is not null) return "owned by tman";
+        var name = Path.GetFileName(p.Name);
+        if (ContainerClients.Contains(name)) return "a container's";
+        if (OwnServers.Any(o => name.StartsWith(o, StringComparison.Ordinal) || (p.Args.Count > 0 && Path.GetFileName(p.Args[0]).StartsWith(o, StringComparison.Ordinal))))
+            return "a BeagleTerm server";
         if (p.Cgroup is not { } cg || cg == ownCgroup) return null;
         var unit = cg[(cg.LastIndexOf('/') + 1)..];
         if (unit.StartsWith("tman-", StringComparison.Ordinal)) return "owned by tman";
@@ -234,7 +340,7 @@ internal static class LeftoverRules
 
     /// <summary>Whether the agent with that pid is the one that started <paramref name="p"/>: alive and no younger than it.</summary>
     internal static bool AgentRunning(int agentPid, ProcFacts p, LeftoverContext ctx) =>
-        ctx.Lookup(agentPid) is { } agent && agent.StartTicks <= p.StartTicks;
+        ctx.Lookup(agentPid) is { } agent ? agent.StartTicks <= p.StartTicks : ctx.Unreadable(agentPid);
 
     internal static bool IsFollower(ProcFacts p)
     {

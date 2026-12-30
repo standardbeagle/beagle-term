@@ -72,12 +72,12 @@ internal sealed class ContainerIdleStop : IDisposable
     private sealed record Found(DateTimeOffset At, ContainerReading Reading, IReadOnlyList<Judged> Groups, IReadOnlyList<LiveRun>? Runs);
 
     public ContainerIdleStop(IContainerHost host, Func<ContainerSettings> settings, string? settingsPath = null, string? logPath = null,
-        TimeProvider? time = null, string? envMode = null, Func<bool>? handedOver = null)
+        TimeProvider? time = null, string? envMode = null, Func<bool>? settled = null)
     {
         _host = host;
         _settings = settings;
         _time = time ?? TimeProvider.System;
-        _duty = new HostDuty("containers", HostDutyMode.Report, envMode, settingsPath, _time, handedOver) { AddSettings = s => s["limit"] = _limit };
+        _duty = new HostDuty("containers", HostDutyMode.Report, envMode, settingsPath, _time, settled) { AddSettings = s => s["limit"] = _limit };
         _limit = _duty.Saved.TryGetProperty("limit", out var saved) && saved.ValueKind == JsonValueKind.Number && saved.TryGetInt32(out var limit)
             && limit is >= 1 and <= MostLimit ? limit : DefaultLimit;
         _log = new ContainerStopLog(logPath);
@@ -138,15 +138,15 @@ internal sealed class ContainerIdleStop : IDisposable
     {
         var done = new List<ContainerStop>();
         _log.Read();
-        if (_log.Problem is not null || _duty.HandedOver) return done;
-        bool Acts() => (byHand || Mode == HostDutyMode.Auto) && !_duty.HandedOver;
+        if (_log.Problem is not null || !_duty.Settled) return done;
+        bool Acts() => (byHand || Mode == HostDutyMode.Auto) && _duty.Settled;
 
         var found = await FindAsync(ct).ConfigureAwait(false);
         if (found.Reading.Running is null) return done;
         var acted = await SettleAsync(found, Acts, ct).ConfigureAwait(false);
         if (!Acts())
         {
-            if (Mode == HostDutyMode.Report && !_duty.HandedOver) await ReportAsync(found, ct).ConfigureAwait(false);
+            if (Mode == HostDutyMode.Report && _duty.Settled) await ReportAsync(found, ct).ConfigureAwait(false);
             return done;
         }
         acted |= await StartNeededAsync(found, ct).ConfigureAwait(false);

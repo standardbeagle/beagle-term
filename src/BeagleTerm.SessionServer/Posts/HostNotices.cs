@@ -43,8 +43,6 @@ internal sealed class HostNotices
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
-    internal const string ActReapLeftovers = "reap";
-    internal const string ActKeepLeftovers = "keep";
 
     internal const string ActNow = "now";
     internal const string ActIdle = "idle";
@@ -120,6 +118,7 @@ internal sealed class HostNotices
     public void ClearStale()
     {
         WithdrawStalePrompts();
+        WithdrawLeftoverQuestion();
         lock (_lock) if (_plan is not null) return;
         Withdraw(ShutdownKey);
     }
@@ -220,9 +219,6 @@ internal sealed class HostNotices
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
-    /// <summary>What a button on the leftover-processes notice does (<see cref="ActReapLeftovers"/>, <see cref="ActKeepLeftovers"/>).</summary>
-    public Func<string, Task>? LeftoverChoice { get; set; }
-
     /// <summary>
     /// The daemon ended leftover processes of its own terminals' agents (<see cref="Leftovers.LeftoverWatch"/>): an outcome
     /// to read, updated in place, never a question. <paramref name="lines"/> names each (pid, command, whose, why).
@@ -232,42 +228,16 @@ internal sealed class HostNotices
         if (total <= 0) return;
         var mb = bytes / (1024.0 * 1024.0);
         Write(LeftoversReapedKey, "info", "ambient", $"Cleaned up {total} leftover process{(total == 1 ? "" : "es")}",
-            $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that agents of its "
-            + "terminals left running after they ended (followers such as `tail -F` whose reader was gone). Latest:\n"
+            $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that its "
+            + "terminals and their agents left running after they ended. `bctl procs leftover` lists them. Latest:\n"
             + string.Join("\n", lines.Take(8).Select(l => "- " + l)), []);
     }
 
     /// <summary>
-    /// Leftovers the daemon will not end by itself: their owner ended, but they may have been meant to outlive it (a
-    /// server, a build), or the setting is report-only. The user decides: Clean up or Keep. Withdrawn when none are left.
-    /// <paramref name="count"/> and <paramref name="lines"/> are per process subtree, not per pid.
+    /// Servers before 31 December 2026 asked Clean up / Keep about processes they could not judge. One that ends in a live upgrade
+    /// leaves its question up, and what it lists may be the sessions its successor took over.
     /// </summary>
-    /// <param name="reopen">
-    /// True: a new question — the one notice is replaced in place, open and unread again. False: the same question with
-    /// fewer subtrees — the open notice's text is corrected without re-raising it, and a notice no longer in the queue
-    /// (answered, dismissed) is left alone.
-    /// </param>
-    public void LeftoversFound(int count, IReadOnlyList<string> lines, bool reopen = true)
-    {
-        if (count <= 0) { Withdraw(LeftoversFoundKey); return; }
-        var title = $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}";
-        var body = $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
-            + "Clean up ends exactly what is listed here, with what runs under it (SIGTERM, then SIGKILL); "
-            + "Keep leaves it, and everything it starts later, and stops asking.\n"
-            + string.Join("\n", lines.Take(8).Select(l => "- " + l));
-        if (!reopen)
-        {
-            try
-            {
-                foreach (var open in _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == LeftoversFoundKey && p.InQueue && p.Pressed is null))
-                    _store.Update(open.Id, p => p with { Title = title, Body = body });
-            }
-            catch (Exception ex) { ServerLog.Log($"host notice {LeftoversFoundKey} was not updated: {ex.GetType().Name}"); }
-            return;
-        }
-        Write(LeftoversFoundKey, "warning", "decide", title, body,
-            [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
-    }
+    public void WithdrawLeftoverQuestion() => Withdraw(LeftoversFoundKey);
 
     internal const string BranchesKeyPrefix = "beagleterm.server.branches.";
 
@@ -382,16 +352,7 @@ internal sealed class HostNotices
                     [new PostAction(ActNewId, "Try again", "event"), new PostAction(ActKeepId, "Not here", "event")]);
             return true;
         }
-        if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is { } leftoverPress)
-        {
-            if (LeftoverChoice is { } decide)
-                _ = Task.Run(async () =>
-                {
-                    try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
-                    catch (Exception ex) { PressFailed(post, leftoverPress.ActionId, ex); }
-                });
-            return true;
-        }
+        if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is not null) { WithdrawLeftoverQuestion(); return true; }
         if (!IsOurs(post) || post.Key != ShutdownKey || post.Pressed is not { } pressed) return false;
         ShutdownNotice? plan;
         lock (_lock) plan = _plan;

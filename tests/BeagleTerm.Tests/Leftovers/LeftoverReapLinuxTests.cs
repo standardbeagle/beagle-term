@@ -159,4 +159,100 @@ public class LeftoverReapLinuxTests
             unrelated?.Dispose();
         }
     }
+
+    /// <summary>
+    /// An agent ends and leaves a server, a tail and a job it detached. The first two are ended after the grace; the job is left alone
+    /// while a client is connected to it, and ended once it has been idle for long enough.
+    /// </summary>
+    [SkippableFact]
+    public async Task WhatAnAgentLeaves_IsEnded_AndADetachedJobOnlyOnceItIsIdle()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash") && File.Exists("/usr/bin/nohup") && File.Exists("/usr/bin/python3"),
+            "needs Linux /proc, bash, nohup and python3");
+        var instance = "lefttest" + Guid.NewGuid().ToString("N")[..8];
+        // Blocks in accept: no processor time while nobody calls.
+        const string serve = "import socket; s=socket.create_server(('127.0.0.1',0)); print(s.getsockname()[1], flush=True)\nwhile True: c=s.accept(); c[0].recv(1)";
+        var psi = new ProcessStartInfo("/bin/bash")
+        {
+            WorkingDirectory = AppContext.BaseDirectory,
+            ArgumentList =
+            {
+                "-c", $"export CLAUDE_PID=$$ BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance} SERVE; "
+                    + "python3 -c \"$SERVE\" >/dev/null </dev/null 2>&1 & echo $!; tail -f /dev/null >/dev/null </dev/null 2>&1 & echo $!; "
+                    + "nohup python3 -c \"$SERVE\" </dev/null 2>/dev/null & echo $!",
+            },
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        foreach (var v in Scrubbed) psi.Environment.Remove(v);
+        psi.Environment["SERVE"] = serve;
+        var pids = new List<int>();
+        using var agent = Process.Start(psi)!;
+        try
+        {
+            async Task<int> NumberAsync() => int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!);
+            var numbers = new List<int>();
+            for (var i = 0; i < 4; i++) numbers.Add(await NumberAsync()); // three pids and, once the job serves, its port, last
+            pids.AddRange(numbers.Take(3));
+            await agent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            await UntilItIsTheTailAsync(pids[1]);
+            var job = pids[2];
+
+            var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+            using var watch = new LeftoverWatch(LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!,
+                () => new HashSet<string> { "term-a" }, () => new HashSet<int>(), instance: instance, time: time);
+
+            async Task<List<int>> SweepAsync(TimeSpan span)
+            {
+                var ended = new List<int>();
+                for (var left = span; left > TimeSpan.Zero; left -= LeftoverWatch.Interval)
+                {
+                    time.Advance(LeftoverWatch.Interval);
+                    var sweep = watch.SweepAsync(CancellationToken.None);
+                    using var bound = TestTimeouts.HangToken();
+                    while (!sweep.IsCompleted) { await Task.Delay(10, bound.Token); time.Advance(TimeSpan.FromMilliseconds(100)); }
+                    ended.AddRange((await sweep).Select(e => e.Pid));
+                }
+                return ended;
+            }
+
+            using (var client = new System.Net.Sockets.TcpClient())
+            {
+                await client.ConnectAsync(System.Net.IPAddress.Loopback, numbers[3]).WaitAsync(TestTimeouts.Hang);
+                Assert.Equal(pids.Take(2).Order(), (await SweepAsync(LeftoverWatch.IdleFor * 2)).Order());
+                Assert.True(Alive(job), "a job somebody is connected to works");
+                Assert.Equal((job, "detached"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
+            }
+            Assert.Equal([job], await SweepAsync(LeftoverWatch.IdleFor * 2)); // it still listens: that alone is no work
+        }
+        finally
+        {
+            foreach (var pid in pids)
+                try { Process.GetProcessById(pid).Kill(); } catch (Exception) { /* already gone */ }
+        }
+    }
+
+    [SkippableFact]
+    public async Task ATerminalsProgram_IsSeenAsOne()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"), "needs Linux /proc and script(1)");
+        var psi = new ProcessStartInfo("/usr/bin/script")
+        {
+            WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-qfc", "exec sleep 600", "/dev/null" },
+            RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false,
+        };
+        using var script = Process.Start(psi)!;
+        try
+        {
+            var host = LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!;
+            using var bound = TestTimeouts.HangToken();
+            ProcFacts? inside = null;
+            while (inside is not { IsOpenTerminal: true })
+            {
+                await Task.Delay(10, bound.Token);
+                inside = host.Snapshot().Where(p => p.ParentPid == script.Id).Select(host.Read).FirstOrDefault(p => p is not null);
+            }
+        }
+        finally { script.Kill(entireProcessTree: true); }
+    }
 }

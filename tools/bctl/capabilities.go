@@ -69,7 +69,7 @@ var cliFeatures = []cliFeature{
 	{name: "shutdown.announce", verb: "shutdown", method: "server.announceShutdown",
 		desc: "bctl shutdown announce|cancel: warn every terminal and start (or end) the countdown before a stop or replacement; the user's and the operator's, refused to a terminal"},
 	{name: "procs.leftover", verb: "procs", method: "leftover.list",
-		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended (a tail -F whose agent is gone), and ending them"},
+		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended, what the server ended by itself, and ending the rest"},
 	{name: "containers", verb: "containers", method: "container.list",
 		desc: "bctl containers list|start <name>: the containers this host's session server stops when nobody uses them, why each stays, and starting one it stopped"},
 	{name: "addons", verb: "addon", method: "addon.list",
