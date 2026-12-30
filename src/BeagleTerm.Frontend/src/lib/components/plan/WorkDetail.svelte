@@ -112,6 +112,7 @@
       {#if canPlan}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.plan(row)}>{plan ? 'Plan again' : 'Plan now'}</button>{/if}
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && (planning ? planning.why?.code === 'held' : part === 'entered' && item.waitingFor === 'held')}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
+      {#if may.start && item.canReopen}<button type="button" class="plan-btn primary" data-testid="work-reopen-detail" title="Its agent goes on in the same conversation and folder" disabled={busy} onclick={() => workActs.reopen(row)}>Reopen</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
       {#if onEdit && may.manage && isWaiting && !editing}<button type="button" class="plan-btn" data-testid="work-edit" disabled={busy} onclick={() => onEdit(true)}>Edit</button>{/if}
       {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>{item.unassignedHost ? 'Choose a host' : 'Run on another host'}</button>{/if}

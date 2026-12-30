@@ -634,6 +634,10 @@
     background-color: var(--bg-hover);
   }
 
+  .module-main:is(:hover, :focus) :is(.module-version, .module-author) {
+    color: var(--rail-meta-front);
+  }
+
   .module-info {
     display: flex;
     align-items: center;

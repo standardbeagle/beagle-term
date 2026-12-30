@@ -212,6 +212,14 @@ The end the daemon gives a finished **agent**'s terminal once nothing needs it. 
 - States: `keptOpen`, `closing`, `closed`.
 - Avoid: kill, reap, expire.
 
+**Reopen (of a backlog item)**
+A finished item goes on in the conversation and the folder it had, in a new terminal. "Try again" is the other act: it starts the task anew.
+- Avoid: resume (it lets a paused backlog go on), restore.
+
+**Prompt hold**
+The word of a terminal's **agent** that it needs something only the user can do at its prompt. It stands until the user has typed there, and keeps the terminal from its close.
+- Avoid: block, wait.
+
 ## Runs and long-lived programs
 
 **Operation**

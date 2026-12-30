@@ -144,9 +144,9 @@ internal static partial class DeviceGate
     private static readonly string[] BacklogMove = ["plan:move"];
 
     /// <summary>
-    /// Start agents too: have an item planned now, start a ready one first or hold it back. Each is about something that is in the backlog already.
+    /// Start agents too: have an item planned now, start a ready one first or hold it back, have an ended one go on in its conversation. Each is about something that is in the backlog already.
     /// </summary>
-    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold"];
+    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold", "backlog:reopen"];
 
     /// <summary>All that a device's <see cref="BacklogReady"/> may carry.</summary>
     private static readonly FrozenSet<string> BacklogReadyFields =

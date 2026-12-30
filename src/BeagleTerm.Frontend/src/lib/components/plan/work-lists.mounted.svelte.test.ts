@@ -382,6 +382,23 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-last-message'))).toBe('Merged as #7.');
   });
 
+  it('reopens one that closed itself, from its row and from its detail, and says why it could not', async () => {
+    const closed = (id: string) => wire(id, { state: 'finished', canReopen: true, close: { step: 'closed', text: 'closed by itself', at: '2026-12-08T10:00:00Z' } });
+    await seed([closed('a'), closed('b')]);
+    await render();
+    await click(one('work-show-finished'));
+    await click(one('work-reopen', row('a')));
+    expect(sent('backlog:reopen').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'a' });
+    await answer('backlog:reopen', { item: wire('a', { state: 'running', processId: 'p-a' }) });
+    expect(ids('running')).toEqual(['a']);
+    await click(titleOf('b'));
+    expect(words(one('work-detail'))).toContain('closed by itself (');
+    await click(one('work-reopen-detail'));
+    emit('backlog:reopen:error', { correlationId: sent('backlog:reopen').at(-1)!.correlationId, error: 'Another agent works in its folder now' });
+    await settle();
+    expect(words(one('work-refused'))).toMatch(/^Couldn't reopen .*: Another agent works in its folder now\./);
+  });
+
   it('lets the user say that a running item ends without solving its task, once', async () => {
     const works = (unsolved: boolean) => wire('works', { state: 'running', processId: 'p-works', unsolved, planning: { revision: 1, plan: PLAN, landing: null, maySettle: false } });
     await seed([works(false)]);

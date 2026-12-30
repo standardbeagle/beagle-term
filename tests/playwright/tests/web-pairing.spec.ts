@@ -227,8 +227,9 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       await runCommand(desktop, `/x pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(post, 'utf16le').toString('base64')}`);
       await phone.getByTestId('mobile-tab-inbox').tap();
       const picture = phone.getByTestId('mobile-row').filter({ hasText: token }).getByRole('img', { name: 'a teal board' });
+      // It loads only near the screen, and what earlier specs left in the inbox can stand above it.
+      await picture.scrollIntoViewIfNeeded({ timeout: 30_000 });
       await expect.poll(() => picture.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBe(320);
-      await picture.scrollIntoViewIfNeeded();
       await phone.screenshot({ path: testInfo.outputPath('phone-picture-in-message.png') });
       await phone.getByTestId('mobile-tab-terminals').tap();
       await openRemoteAccess(desktop);

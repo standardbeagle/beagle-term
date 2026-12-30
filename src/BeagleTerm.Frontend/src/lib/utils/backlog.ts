@@ -69,6 +69,8 @@ export interface BacklogSlot {
 export interface BacklogClose {
   step: 'keptOpen' | 'closing' | 'closed';
   text: string;
+  /** Since when it is so; for a closed one, when its session closed. Null from a daemon that did not say. */
+  at: string | null;
 }
 
 /** A file attached to an item. Where it lies is its host's matter. */
@@ -107,6 +109,8 @@ export interface BacklogItem {
   slot: BacklogSlot | null;
   /** Null while its agent works, and from a daemon that closes nothing by itself. */
   close: BacklogClose | null;
+  /** It ended, and its agent can go on in the conversation it had (the daemon's word). */
+  canReopen: boolean;
   /** What its agent said last once it was finished, or the end of it: it can be read when the terminal is gone. */
   lastMessage: string | null;
   attempts: number;
@@ -283,7 +287,7 @@ function parseClose(raw: unknown): BacklogClose | null {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const step = CLOSE_STEPS.find((s) => s === r.step);
   const text = str(r.text);
-  return step && text ? { step, text } : null;
+  return step && text ? { step, text, at: str(r.at) } : null;
 }
 
 /** A wire item made safe to hold, or null when it is not one. */
@@ -325,6 +329,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     why: readWhy(r.why) ?? null,
     slot: parseSlot(r.slot),
     close: parseClose(r.close),
+    canReopen: r.canReopen === true,
     lastMessage: str(r.lastMessage),
     attempts: Math.max(0, Math.trunc(num(r.attempts, 0))),
     createdAt: str(r.createdAt) ?? '',
@@ -673,7 +678,7 @@ export function backlogDetail(item: BacklogItem): string | null {
       return item.reason ?? 'no reason given';
     case 'finished':
       if (item.unsolved) return 'not solved';
-      if (item.close) return item.close.text;
+      if (item.close) return closeText(item.close);
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
       // The state word already says "needs you": this says what for.
@@ -683,6 +688,12 @@ export function backlogDetail(item: BacklogItem): string | null {
     case 'starting':
       return null;
   }
+}
+
+/** Why its session closed, and when: "closed by itself: … (Dec 21, 14:05)". */
+export function closeText(close: BacklogClose, now = Date.now()): string {
+  const at = close.step === 'closed' && close.at ? Date.parse(close.at) : NaN;
+  return Number.isNaN(at) ? close.text : `${close.text} (${dayTime(at, now)})`;
 }
 
 /** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */

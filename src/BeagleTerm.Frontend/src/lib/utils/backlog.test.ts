@@ -5,6 +5,7 @@ import {
   backlogAsk,
   backlogStateWord,
   canRetry,
+  closeText,
   compareBacklog,
   displayOrder,
   hasTerminal,
@@ -21,6 +22,7 @@ import {
   sourceBadge,
   type BacklogItem
 } from './backlog';
+import { dayTime } from './formats.svelte';
 
 function item(id: string, over: Partial<BacklogItem> = {}): BacklogItem {
   return parseBacklogItem({
@@ -212,8 +214,10 @@ describe('labels', () => {
     const wire = { id: 'a', project: 'p', state: 'running', activity: 'ready', slot: { held: false, idleSince: '2026-12-21T14:05:00Z', text: 'finished, waiting for you' } };
     const open = parseBacklogItem({ ...wire, close: { step: 'keptOpen', reason: 'request', text: 'finished, stays open: pull request #7 is a draft' } })!;
     expect(backlogDetail(open)).toMatch(/^finished, stays open: pull request #7 is a draft \(idle since .*21/);
-    const closed = parseBacklogItem({ ...wire, state: 'finished', slot: undefined, close: { step: 'closed', text: 'closed by itself' }, lastMessage: 'Merged.' })!;
-    expect([backlogDetail(closed), closed.lastMessage]).toEqual(['closed by itself', 'Merged.']);
+    const closed = parseBacklogItem({ ...wire, state: 'finished', slot: undefined, close: { step: 'closed', text: 'closed by itself', at: '2026-12-21T14:05:00Z' }, canReopen: true, lastMessage: 'Merged.' })!;
+    expect([backlogDetail(closed), closed.lastMessage, closed.canReopen]).toEqual([`closed by itself (${dayTime(Date.parse('2026-12-21T14:05:00Z'), Date.now())})`, 'Merged.', true]);
+    // One from before the time was told.
+    expect(closeText({ step: 'closed', text: 'closed by itself', at: null })).toBe('closed by itself');
     expect(parseBacklogItem({ ...wire, close: { step: 'later', text: 'x' } })!.close).toBeNull();
   });
 

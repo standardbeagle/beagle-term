@@ -43,6 +43,7 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:add", p => RelayAsync("backlog:add", "backlog.add", p, AddArgs));
         register("backlog:remove", p => RelayAsync("backlog:remove", "backlog.remove", p, IdArgs));
         register("backlog:retry", p => RelayAsync("backlog:retry", "backlog.retry", p, IdArgs));
+        register("backlog:reopen", p => RelayAsync("backlog:reopen", "backlog.reopen", p, q => IdArgs(q) is { } args ? Window.Into(args) : null));
         register("backlog:reorder", p => RelayAsync("backlog:reorder", "backlog.reorder", p, ReorderArgs));
         register("backlog:update", p => RelayAsync("backlog:update", "backlog.update", p, UpdateArgs));
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));

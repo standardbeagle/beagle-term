@@ -22,6 +22,8 @@ internal enum BacklogKeepsOpen
     Unsolved,
     /// <summary>Somebody asked for it, until a time (<see cref="BacklogStayOpen"/>).</summary>
     Stay,
+    /// <summary>Its agent said that it needs words the user types at its own prompt (<see cref="PromptHold"/>).</summary>
+    NeedsInput,
     Mail,
     /// <summary>The user has begun a line in it, or somebody has just turned to it.</summary>
     Typing,
@@ -40,7 +42,8 @@ internal enum BacklogKeepsOpen
 internal sealed record BacklogKept(BacklogKeepsOpen By, string Why);
 
 /// <summary>Somebody asked that an item's terminal stays open: until then, or until its agent goes on.</summary>
-internal sealed record BacklogStayOpen(DateTime Until, DateTime At)
+/// <param name="UntilTyped">It was reopened: only a turn the user begins ends this before its time.</param>
+internal sealed record BacklogStayOpen(DateTime Until, DateTime At, bool UntilTyped = false)
 {
     internal static readonly TimeSpan Most = TimeSpan.FromHours(24);
 }
@@ -51,7 +54,11 @@ internal sealed record BacklogStayOpen(DateTime Until, DateTime At)
 /// <param name="Window">A window holds it.</param>
 /// <param name="Mark">Changes with every key, every write and every turn: with the same one, nobody has turned to it since.</param>
 /// <param name="Said">Its closing message, or the end of it.</param>
-internal sealed record BacklogTerminalFacts(int Unread, bool Typing, bool Window, string Mark, string? Said);
+/// <param name="Needs">It said that it needs the user at its prompt, who has not typed there since.</param>
+internal sealed record BacklogTerminalFacts(int Unread, bool Typing, bool Window, string Mark, string? Said, BacklogNeed? Needs = null);
+
+/// <summary>What a finished agent needs the user to do at its prompt, in its words; null words: it did not say.</summary>
+internal sealed record BacklogNeed(string? Words);
 
 /// <summary>What keeps a finished agent's terminal open, as far as that is known without asking git. Pure.</summary>
 internal static class BacklogCloseRule
@@ -59,6 +66,7 @@ internal static class BacklogCloseRule
     /// <param name="until">The time of day somebody asked it to stay open until, in the user's format.</param>
     internal static BacklogKept? Decide(BacklogItem item, BacklogTerminalFacts facts, DateTime now, Func<DateTime, string> until) =>
         Said(item, now, until) is { } said ? said
+        : facts.Needs is { } need ? new(BacklogKeepsOpen.NeedsInput, "it needs you to type at its prompt" + (need.Words is { Length: > 0 } words ? $": {words}" : ""))
         : facts.Unread > 0 ? new(BacklogKeepsOpen.Mail, facts.Unread == 1 ? "it has not read a message" : $"it has not read {facts.Unread} messages")
         : facts.Typing ? new(BacklogKeepsOpen.Typing, "you have begun a line in its terminal")
         : facts.Window ? new(BacklogKeepsOpen.Window, "a window holds its terminal")

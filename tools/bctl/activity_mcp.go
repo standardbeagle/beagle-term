@@ -25,7 +25,8 @@ func activityMCPTool() mcpTool {
 			"state: needs-input (you are blocked on the user), working or idle; status: a one-line status; " +
 			"badges: key=value chips (proxy=:3000, errors=2) on your dock card and desktop row, clickable " +
 			"with an action. Badges never ask for attention — use state needs-input for that. They go when " +
-			"your terminal exits.",
+			"your terminal exits. Report needs-input before you end a turn that needs the user to type something at your own " +
+			"prompt: it stands until they have, and keeps a backlog item's terminal open.",
 		InputSchema: schema(map[string]map[string]any{
 			"state":            {"type": "string", "enum": []string{"needs-input", "working", "idle"}},
 			"evidence":         str("With state: the line that justifies it (the question you are asking)."),

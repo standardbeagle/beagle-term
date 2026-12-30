@@ -31,6 +31,12 @@ namespace BeagleTerm.SessionServer;
 /// written is refused. A spawn that names no tile (an older window) is recorded by the session it is started in, which a tile has to
 /// itself (<see cref="Unnamed"/>). Both hold when the daemon before this one was a version that kept no such record.
 /// </para>
+///
+/// <para>
+/// An inline terminal has no tile. What is kept of it is the console it was started for (<see cref="InlineStart"/>), until its
+/// window has recorded it on the desktop: a desktop that is shut down in between has nothing else that leads to it. It says
+/// nothing about starting once, so it stands beside the claims and never answers one.
+/// </para>
 /// </summary>
 internal sealed class TileStarts
 {
@@ -112,6 +118,24 @@ internal sealed class TileStarts
         }
     }
 
+    /// <summary>
+    /// The start of an inline terminal for the console process <paramref name="console"/>, from the request until it is known how
+    /// it went. Unlike a tile's, it is made also when its note cannot be written: this daemon knows it all the same.
+    /// </summary>
+    internal sealed class InlineStart(TileStarts owner, string console) : IDisposable
+    {
+        private string? _processId;
+        private bool _kept;
+
+        /// <summary>The terminal is about to be started as this process.</summary>
+        internal void Begin(string processId) => owner.NoteInline(_processId = processId, console);
+
+        /// <summary>The process is there, or nobody can say that it is not.</summary>
+        internal void Keep() => _kept = true;
+
+        public void Dispose() => owner.EndInlineStart(console, _kept ? null : _processId);
+    }
+
     internal enum Outcome
     {
         Started,
@@ -130,6 +154,8 @@ internal sealed class TileStarts
     /// <summary>Oldest first. More than one only when a pane is respawned twice at once: a request to start a tile waits for all.</summary>
     private readonly Dictionary<string, List<Start>> _underWay = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Started> _started = new(StringComparer.Ordinal);
+    /// <summary>How many inline terminals are being started for a console process.</summary>
+    private readonly Dictionary<string, int> _inlineUnderWay = new(StringComparer.Ordinal);
     private long _seq;
     private int _waiting;
 
@@ -141,6 +167,9 @@ internal sealed class TileStarts
 
     /// <summary>The tile whose row names a process: a pane's tile is made by the window, so no start here names it.</summary>
     internal Func<string, string?>? RowTile { get; set; }
+
+    /// <summary>Whether a desktop of this daemon has a console process. One on another daemon's desktop is recorded and shut down there.</summary>
+    internal Func<string, bool>? HasConsole { get; set; }
 
     /// <summary>This daemon, on what it starts.</summary>
     internal string Instance { get; set; } = SessionServer.InstanceId;
@@ -156,6 +185,9 @@ internal sealed class TileStarts
 
     private const string TilePrefix = "tile:";
     private const string ContinuePrefix = "continues:";
+    private const string InlinePrefix = "inline:";
+
+    private static string InlineName(string processId, string console) => InlinePrefix + processId + ":" + console;
 
     /// <summary>What a request starts; empty for one that says neither, which always starts.</summary>
     internal static IReadOnlyList<Key> KeysOf(JsonRpcRequest request, string? continueOf, bool usePty)
@@ -231,6 +263,66 @@ internal sealed class TileStarts
             while (_started.TryGetValue(ContinuePrefix + (last ?? processId), out var next) && seen.Add(next.ProcessId)) last = next.ProcessId;
             return (last, _underWay.ContainsKey(ContinuePrefix + (last ?? processId)));
         }
+    }
+
+    /// <summary>An inline terminal is asked for, for this console process; null for a request that names none, or one on no desktop here.</summary>
+    internal InlineStart? StartingInline(string? console)
+    {
+        if (console is not { Length: > 0 and <= 128 } || HasConsole?.Invoke(console) == false) return null;
+        lock (_gate) _inlineUnderWay[console] = _inlineUnderWay.GetValueOrDefault(console) + 1;
+        return new InlineStart(this, console);
+    }
+
+    /// <summary>
+    /// The inline terminals started for a console process that no window has recorded yet, for a desktop's shutdown, and whether
+    /// one is being started.
+    /// </summary>
+    internal (IReadOnlyList<string> ProcessIds, bool UnderWay) InlineOf(string console)
+    {
+        lock (_gate)
+            return ([.. _started.Where(s => s.Key == InlineName(s.Value.ProcessId, console)).OrderBy(s => s.Value.Seq).Select(s => s.Value.ProcessId)],
+                _inlineUnderWay.ContainsKey(console));
+    }
+
+    /// <summary>
+    /// A window recorded the terminal on a desktop: from now on its row says whose it is, also when that is taken away again.
+    /// Written at once: the next daemon must not take it for one that was never recorded.
+    /// </summary>
+    internal void Recorded(string processId)
+    {
+        lock (_gate)
+            if (!ForgetInline(processId)) return;
+        Save();
+    }
+
+    private void NoteInline(string processId, string console)
+    {
+        lock (_gate) Set(InlineName(processId, console), new Started(processId, "", Seq: ++_seq, Instance: Instance));
+        Save();
+    }
+
+    private void EndInlineStart(string console, string? neverStarted)
+    {
+        lock (_gate)
+        {
+            if (_inlineUnderWay[console] == 1) _inlineUnderWay.Remove(console);
+            else _inlineUnderWay[console]--;
+            if (neverStarted is null || !ForgetInline(neverStarted)) return;
+        }
+        Save();
+    }
+
+    /// <summary>Under <see cref="_gate"/>.</summary>
+    private bool ForgetInline(string processId)
+    {
+        var prefix = InlineName(processId, "");
+        var names = _started.Keys.Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        foreach (var name in names)
+        {
+            _started.Remove(name);
+            _owed.Add(name);
+        }
+        return names.Count > 0;
     }
 
     /// <summary>
@@ -369,7 +461,7 @@ internal sealed class TileStarts
     {
         lock (_gate)
         {
-            var any = false;
+            var any = ForgetInline(processId);
             foreach (var name in _started.Where(s => s.Value.ProcessId == processId).Select(s => s.Key).ToList())
             {
                 Set(name, _started[name] with { Ended = true, ExitCode = exitCode, Seq = ++_seq });

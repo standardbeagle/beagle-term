@@ -111,6 +111,20 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal(1, spawned);
     }
 
+    /// <summary>Not on an account picked now: the conversation is kept with the one it had.</summary>
+    [Fact]
+    public async Task A_reopened_item_goes_on_with_its_conversation_and_is_not_told_its_task_again()
+    {
+        (string Command, string[] Args, IReadOnlyDictionary<string, string>? Env)? given = null;
+        _processes.SpawnBacklogOverride = (command, args, _, env, _) => { given = (command, args, env); throw new IOException("enough"); };
+        _processes.AgentAccounts = Accounts("""{"accounts":[{"id":"a"}],"pick":"a","launch":"/home/dev/.claude-accounts/ai"}""");
+        const string session = "0b1f7a52-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+        await _processes.StartBacklogItemAsync(_item with { Reopened = true, Model = "opus", Conversation = "claude:" + session }, "a: t", _dir.Path, CancellationToken.None);
+        Assert.Equal("claude", given!.Value.Command);
+        Assert.Equal(["--model", "opus", "--resume", session], given.Value.Args);
+        Assert.Null(given.Value.Env);
+    }
+
     [Fact]
     public async Task A_program_that_could_be_neither_used_nor_ended_may_be_running()
     {
