@@ -1,6 +1,6 @@
 /**
  * What a process tile is called. The one rule every list that names a process reads (rail,
- * Inbox, dock cards, the process picker, the desktop overview, attention).
+ * Inbox, dock cards, Go to, the desktop overview, attention).
  *
  * A remote shell tab used to be named by copying its host at the moment it opened —
  * `uriHost(uri)`, so `beagle@buildhost2:22`, or the bare alias, or "Remote" — and that copy was saved

@@ -131,7 +131,7 @@ public class DetachedShellRetentionTests
             await RunAsync(sm, "$global:b02Adopted = 'adopted-kept'");
             await DropAsync(bridge, cts, handler);
 
-            // Another window resumes the shell from the attach dialog (B07), then goes away too.
+            // Another, older window resumes the shell from its attach dialog (B07), then goes away too.
             var (adopter, adopterCts, adopterHandler) = await ConnectAsync(server);
             var attach = await adopter.SendRequestAsync("sm.attach", new { sessionManagerId = smId });
             Assert.False(attach.IsError, attach.Error?.Message);

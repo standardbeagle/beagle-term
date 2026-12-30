@@ -108,7 +108,6 @@
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
   import { taskStore, type Task } from '$lib/stores/tasks.svelte';
-  import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
 import type { Execution } from '$lib/types';
   import type { EnhanceKey, ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl } from '$lib/utils/execution-stop';
@@ -251,25 +250,6 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * Brings a PTY tile to the front: its desktop becomes the active tab and the tile its
-   * foreground process. What `/attach` and `/fg` mean for a tile — it already has its own
-   * terminal, so attaching a second block to the same process would take the pipe from it.
-   * The confirmation lands in the tab the command was typed into, before the switch.
-   */
-  function bringTileForward(command: string, ref: TileRef) {
-    desktopStore.addCommandInfo(command, `Foregrounded "${ref.tile.name}"`);
-    desktopStore.setActiveDesktop(ref.desktopId);
-    desktopStore.foregroundProcess(ref.desktopId, ref.tile.id);
-  }
-
-  /** The PTY tile in front on the active desktop, with its desktop — the "current session". */
-  function activeTile(): TileRef | null {
-    const desktopId = desktopStore.activeDesktopId;
-    const tile = desktopStore.activePtyProcess;
-    return desktopId && tile ? { desktopId, tile } : null;
-  }
-
-  /**
    * Parse and execute session management slash commands.
    * Returns true if the command was handled, false otherwise.
    */
@@ -283,87 +263,6 @@ import type { Execution } from '$lib/types';
       case '/help': {
         const helpText = slashHelpText();
         desktopStore.addCommandInfo(command, helpText);
-        return true;
-      }
-
-      case '/sessions':
-      case '/ls': {
-        const all = desktopStore.ptyProcesses;
-        if (all.length === 0) {
-          desktopStore.addCommandInfo(command, 'No sessions');
-        } else {
-          const lines = all.map((p, i) => {
-            const active = p.id === desktopStore.activePtyProcess?.id ? ' *' : '';
-            const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
-            return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
-          });
-          desktopStore.addCommandInfo(command, lines.join('\n'));
-        }
-        return true;
-      }
-
-      // These resolve a tile by what a current tile actually carries (utils/tile-target.ts): its
-      // own id, its daemon process, its name. They resolved on the legacy `sessionId`, which a
-      // tile from process:spawn or restore never has — so each one failed, and a by-name match
-      // was refused with `undefined` as the reason.
-      case '/detach': {
-        const ref = activeTile();
-        if (!ref) {
-          desktopStore.addCommandError(command, 'No active PTY session to detach');
-          return true;
-        }
-        // Detaching keeps the process running and takes it off screen. A legacy pty:* session
-        // is detached in its own id-space; a tile is backgrounded, which is the same act.
-        if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
-        else desktopStore.dockProcess(ref.desktopId, ref.tile.id);
-        desktopStore.addCommandInfo(command, `Detached "${ref.tile.name}"`);
-        return true;
-      }
-
-      case '/attach': {
-        if (!rest) {
-          desktopStore.addCommandInfo(command, 'Usage: /attach <name|id>');
-          return true;
-        }
-        const resolved = resolveTileTarget(desktopStore.desktops, rest);
-        if (!resolved.ok) {
-          desktopStore.addCommandError(command, resolved.error);
-          return true;
-        }
-        bringTileForward(command, resolved.ref);
-        return true;
-      }
-
-      case '/kill': {
-        if (!rest) {
-          desktopStore.addCommandInfo(command, 'Usage: /kill <name|id>');
-          return true;
-        }
-        const resolved = resolveTileTarget(desktopStore.desktops, rest);
-        if (!resolved.ok) {
-          desktopStore.addCommandError(command, resolved.error);
-          return true;
-        }
-        // killProcess ends the tile's daemon process (by its session manager), releases its
-        // session, and removes the tile.
-        desktopStore.killProcess(resolved.ref.desktopId, resolved.ref.tile.id);
-        desktopStore.addCommandInfo(command, `Killed session "${resolved.ref.tile.name}"`);
-        return true;
-      }
-
-      case '/rename': {
-        if (!rest) {
-          desktopStore.addCommandInfo(command, 'Usage: /rename <new-name>');
-          return true;
-        }
-        const ref = activeTile();
-        if (!ref) {
-          desktopStore.addCommandError(command, 'No active PTY session to rename');
-          return true;
-        }
-        if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
-        else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
-        desktopStore.addCommandInfo(command, `Renamed session to "${rest}"`);
         return true;
       }
 
@@ -412,11 +311,6 @@ import type { Execution } from '$lib/types';
         const address = rest.replace(/^(?:workspace|ssh):\/\//, '');
         if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${address}`, label: address, detail: 'SSH' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${address}`, address, { byUser: true });
-        return true;
-      }
-
-      case '/bg': {
-        desktopStore.addCommandInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
         return true;
       }
 
@@ -486,27 +380,6 @@ import type { Execution } from '$lib/types';
           return true;
         }
         onDatabaseRequest?.(path, ctx.sessionManagerId ?? null, ctx.process?.id ?? null);
-        return true;
-      }
-
-      case '/fg': {
-        if (rest) {
-          const resolved = resolveTileTarget(desktopStore.desktops, rest);
-          if (!resolved.ok) {
-            desktopStore.addCommandError(command, resolved.error);
-            return true;
-          }
-          bringTileForward(command, resolved.ref);
-          return true;
-        }
-        // The first backgrounded tile. It used to do nothing at all — not even say so — for a
-        // tile with no legacy session id, which is every current one.
-        const first = ptyTiles(desktopStore.desktops).find((r) => r.tile.state === 'backgrounded');
-        if (!first) {
-          desktopStore.addCommandInfo(command, 'No backgrounded sessions');
-          return true;
-        }
-        bringTileForward(command, first);
         return true;
       }
 
@@ -957,7 +830,7 @@ import type { Execution } from '$lib/types';
   /**
    * Main command handler. Dispatches through a clear pipeline:
    * 1. PTY slash commands (/x, /claude, /edit, /ssh, /docker)
-   * 2. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
+   * 2. Session management (/wsl, /workspace, /browser, /doctor, etc.)
    * 3. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
    * 4. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
    *    (`routePty`, with {@link ptyRouteFor} spawning a command that needs a terminal)

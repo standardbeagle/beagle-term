@@ -147,108 +147,47 @@ describe('opening a process session is this window\'s request', () => {
 });
 
 /**
- * Attaching a discovered PowerShell session must adopt THAT session manager. The daemon indexes
- * managers by session key, so the identity a connect presents decides which runspace it gets:
- * the adopted tab used to connect under its own new process id, and the daemon built a fresh
- * runspace — a usable prompt without the variables the user attached for.
- *
- * The connect is mocked with the daemon's key contract: the original key reaches the original
- * manager, any other key builds a new one.
+ * A saved PowerShell tab may carry a `sessionKey` that is not its own process id: an earlier version
+ * could attach a tab to a shell it had not started, and the row keeps that shell's key. The daemon
+ * indexes managers by key, so a restore must present the saved one; under the process's own id the
+ * daemon would build a fresh runspace without the shell's variables and directory.
  */
-describe('attaching a discovered PowerShell session', () => {
-  const ORIGINAL_KEY = 'original-process-key';
+describe('restoring a PowerShell tab saved with another session key', () => {
+  const SAVED_KEY = 'original-process-key';
   const ORIGINAL_MANAGER = 'original-existing-runspace';
-
-  const attachReply = {
-    correlationId: 'attach-req', sessionId: ORIGINAL_MANAGER, sessionManagerId: ORIGINAL_MANAGER,
-    sessionKey: ORIGINAL_KEY, name: 'WS: Ubuntu', host: 'Ubuntu', desktopId: 'd1', type: 'ps'
-  };
 
   beforeEach(() => {
     handlers.clear();
     mockSend.mockClear();
-    const wsl = { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', connectionKey: 'Ubuntu' };
     mockSessionManagers.clear();
-    // The page's existing connection to the host, which the attach dialog listed sessions on.
-    mockSessionManagers.set('sm-wsl', wsl);
     mockGetSessionManager.mockReset();
-    mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-wsl' ? wsl : undefined));
     mockCreateSessionManager.mockReset();
+    // The daemon's key contract: the saved key reaches the original manager, any other builds a new one.
     mockCreateSessionManager.mockImplementation(
       (_kind: unknown, _uri: unknown, _cwd: unknown, key: unknown) =>
-        Promise.resolve({ sessionManagerId: key === ORIGINAL_KEY ? ORIGINAL_MANAGER : `fresh-runspace-for-${key}` }));
+        Promise.resolve({ sessionManagerId: key === SAVED_KEY ? ORIGINAL_MANAGER : `fresh-runspace-for-${key}` }));
     notificationStore.dismissAll();
     interruptions.reset();
     desktopStore.cleanup();
     desktopStore.initialize();
-    emit('desktop:restored', { desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }] });
   });
 
-  async function adopt(reply: typeof attachReply): Promise<string> {
-    const adopted = await desktopStore.adoptAttachedSession(reply);
-    if ('refused' in adopted) throw new Error(adopted.refused);
-    return adopted.processId;
-  }
-
-  it('an attach reply on the bus opens no tab; only the window that asked adopts it', async () => {
-    emit('session:created', attachReply);
-    await flush();
-    expect(desktopStore.desktops[0].processes).toHaveLength(0);
-  });
-
-  it('connects under the adopted manager\'s key and binds the original manager, not a fresh one', async () => {
-    const processId = await adopt(attachReply);
-    expect(processId).toBeTruthy();
-    // The new tab is its own process; its identity on the daemon is the adopted session's key.
-    expect(processId).not.toBe(ORIGINAL_KEY);
-
-    // Let the asynchronous rebind settle: the connect, then the session open.
-    await flush();
-    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
-    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, ORIGINAL_KEY);
-    expect(proc(processId)!.sessionManagerId).toBe(ORIGINAL_MANAGER);
-
-    const [open] = sent('workspace:openTab');
-    expect(open).toMatchObject({ host: 'wsl://Ubuntu', processId, sessionManagerId: ORIGINAL_MANAGER });
-    emit('session:created', { correlationId: open.correlationId, sessionId: ORIGINAL_MANAGER, processId, host: 'wsl://Ubuntu' });
-    await flush();
-    expect(proc(processId)!.sessionId).toBe(ORIGINAL_MANAGER);
-    // The adopted session's transcript is what the tab shows.
-    expect(sent('getHistory')).toContainEqual(expect.objectContaining({ sessionId: ORIGINAL_MANAGER }));
-  });
-
-  it('persists the key, so a reload reconnects to the same manager', async () => {
-    const processId = await adopt(attachReply);
-    await flush();
-    const [added] = sent('desktop:addProcess');
-    expect(added).toMatchObject({ desktopId: 'd1', process: { id: processId, type: 'powershell', sessionKey: ORIGINAL_KEY } });
-
-    // The reload: the layout comes back with that row, and the restore connects it.
-    handlers.clear();
-    mockSend.mockClear();
-    mockCreateSessionManager.mockClear();
-    desktopStore.cleanup();
-    desktopStore.initialize();
+  it('reconnects under the saved key, not under its own id', async () => {
     emit('desktop:restored', {
       desktops: [{
         id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
-        processes: [{ ...(added.process as Record<string, unknown>), isForeground: true }]
+        processes: [{
+          id: 'p1', type: 'powershell', name: 'Ubuntu', command: 'Ubuntu', state: 'running',
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', sessionKey: SAVED_KEY, isForeground: true
+        }]
       }]
     });
     await flush();
 
-    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, ORIGINAL_KEY);
-    expect(mockCreateSessionManager).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, processId);
-    expect(proc(processId)!.sessionManagerId).toBe(ORIGINAL_MANAGER);
-    expect(proc(processId)!.sessionKey).toBe(ORIGINAL_KEY);
-  });
-
-  it('opens no tab for a reply that does not name the session\'s key', async () => {
-    const { sessionKey: _omitted, ...keyless } = attachReply;
-    expect(await desktopStore.adoptAttachedSession(keyless)).toHaveProperty('refused');
-    await flush();
-    expect(desktopStore.desktops[0].processes).toHaveLength(0);
-    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, SAVED_KEY);
+    expect(proc('p1')!.sessionManagerId).toBe(ORIGINAL_MANAGER);
+    expect(proc('p1')!.sessionKey).toBe(SAVED_KEY);
   });
 });
 

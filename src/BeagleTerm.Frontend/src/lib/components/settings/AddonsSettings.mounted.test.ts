@@ -22,11 +22,12 @@ const h = vi.hoisted(() => {
     ],
     box: [{ id: 'agent:claude', kind: 'agent', name: 'Claude Code', shows: ["Agents' tools"], on: true, state: 'set-up', trouble: false, can: { ...can, restart: false, remove: false, edit: false } }],
   }) as Record<string, any[]>;
-  return { calls: [] as [string, any][], lists: all(), all, fail: null as string | null, links: [] as any[], dialogItem: undefined as string | undefined };
+  return { calls: [] as [string, any][], lists: all(), all, fail: null as string | null, silence: undefined as number | undefined, links: [] as any[], dialogItem: undefined as string | undefined, plugins: new Map<string, any>() };
 });
 vi.mock('$lib/stores/rpc', () => ({
-  tryRequest: async (method: string, args: any) => {
+  tryRequest: async (method: string, args: any, options?: any) => {
     h.calls.push([method, args]);
+    if (method.startsWith('plugins:')) h.silence = options?.timeoutMs;
     const host = args.sessionManagerId === 'host:me@box:22' ? 'box' : 'local';
     if (h.fail && method !== 'addon:hooked') return { ok: false, error: { message: h.fail } };
     if (method === 'addon:switch' && 'on' in args) h.lists[host] = h.lists[host].map((i) => (i.id === args.id ? { ...i, on: args.on, state: args.on ? 'running' : 'disabled' } : i));
@@ -44,7 +45,7 @@ vi.mock('$lib/stores/host-links.svelte', () => ({ hostLinks: {
   routeTo: (k: string) => h.links.find((l) => l.connectionKey === k)?.sessionManagerId,
 } }));
 vi.mock('$lib/stores/status-items.svelte', () => ({ statusItemsStore: { configureAll: vi.fn() } }));
-vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { plugins: new Map() } }));
+vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { get plugins() { return h.plugins; } } }));
 vi.mock('$lib/stores/settings-dialog.svelte', () => ({ settingsDialog: { get item() { return h.dialogItem; } } }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string | null, l?: string) => l ?? (k === 'local' ? 'This PC' : k) }));
 vi.mock('$lib/stores/status-commands.svelte', () => ({ statusCommands: { list: [], loaded: true, save: vi.fn(() => null) } }));
@@ -65,7 +66,7 @@ async function open() {
   await settle();
 }
 beforeEach(() => {
-  h.calls.length = 0; h.lists = h.all(); h.fail = null; h.dialogItem = undefined;
+  h.calls.length = 0; h.lists = h.all(); h.fail = null; h.dialogItem = undefined; h.silence = undefined; h.plugins = new Map();
   h.links = [{ sessionManagerId: 'host:local', connectionKey: 'local' }, { sessionManagerId: 'host:me@box:22', connectionKey: 'me@box:22', hostLabel: 'box' }];
   hooked.resetForTests();
 });
@@ -162,6 +163,52 @@ describe('Settings → Add-ons', () => {
     expect(target.textContent).toContain('box is not connected');
     expect(row('Claude Code').dataset.state).toBe('away');
     expect(row('Claude Code').querySelector('[role="switch"]')).toBeNull();
+  });
+
+  const plugin = (enabled = true) => ({
+    name: 'metrics', version: '2.3.1', author: 'Ada', description: 'Charts for metrics', enabled,
+    widgets: { gauge: { component: '/plugins/metrics/gauge.js', title: 'Gauge', description: 'One value on a dial' } },
+  });
+
+  it('shows a plugin with its version, its author and the widgets it brings', async () => {
+    h.plugins = new Map([['metrics', plugin()]]);
+    await open();
+    expect(row('metrics').textContent).toContain('Charts for metrics');
+    row('metrics').querySelector<HTMLButtonElement>('.disclose')!.click();
+    await settle();
+    const facts = [...row('metrics').querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling!.textContent]);
+    expect(facts).toContainEqual(['Version', '2.3.1']);
+    expect(facts).toContainEqual(['Author', 'Ada']);
+    const widget = row('metrics').querySelector('[data-testid="addon-widget"]')!.textContent;
+    for (const part of ['Gauge', 'gauge', 'One value on a dial']) expect(widget).toContain(part);
+  });
+
+  it('says why a plugin was not turned off', async () => {
+    h.plugins = new Map([['metrics', plugin()]]);
+    h.fail = 'There is no plugin with that name.';
+    await open();
+    row('metrics').querySelector<HTMLButtonElement>('[role="switch"]')!.click();
+    await settle();
+    expect(h.calls.find(([m]) => m.startsWith('plugins:'))).toEqual(['plugins:disable', { name: 'metrics' }]);
+    expect(row('metrics').querySelector('[role="alert"]')!.textContent).toBe('There is no plugin with that name.');
+    expect(row('metrics').querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('rescans the plugins, with an end to the wait, and says when it did not work', async () => {
+    await open();
+    const rescan = () => target.querySelector<HTMLButtonElement>('[data-testid="plugins-rescan"]')!;
+    h.fail = 'No answer';
+    rescan().click();
+    await settle();
+    expect(h.silence).toBe(20_000);
+    expect(target.querySelector('[data-testid="plugins-rescan-error"]')!.textContent).toBe('No answer');
+    expect(rescan().disabled).toBe(false);
+    h.fail = null;
+    rescan().click();
+    await settle();
+    expect(h.calls.filter(([m]) => m === 'plugins:refresh')).toHaveLength(2);
+    expect(target.querySelector('[data-testid="plugins-rescan-error"]')).toBeNull();
+    expect(target.querySelector('.rescan [role="status"]')!.textContent).toBe('Plugins found: 0');
   });
 
   it('opens at the item the status bar\'s mark was about', async () => {

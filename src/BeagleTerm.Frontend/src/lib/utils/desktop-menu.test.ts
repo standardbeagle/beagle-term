@@ -16,7 +16,6 @@ function facts(over: Partial<DesktopMenuFacts> = {}): DesktopMenuFacts {
   return {
     desktops: [desk('a'), desk('b'), desk('c')],
     desktopId: 'b',
-    hasConnectedRemotes: false,
     hosts: [],
     ...over
   };
@@ -32,7 +31,6 @@ function recorder(answer = true) {
     create: (...a) => { calls.push(['create', ...a]); },
     close: (...a) => { calls.push(['close', ...a]); },
     reorder: (...a) => { calls.push(['reorder', ...a]); },
-    attachSession: (...a) => { calls.push(['attachSession', ...a]); },
     disconnectHost: (...a) => { calls.push(['disconnectHost', ...a]); }
   };
   return { acts, calls, confirms };
@@ -65,18 +63,17 @@ describe('buildDesktopMenu', () => {
     expect(calls).toEqual([['newProcess', 'b']]);
   });
 
-  it('appends Attach Session while a session manager is connected, then Disconnect for each remote host (§4.2)', () => {
+  it('appends Disconnect for each remote host (§4.2)', () => {
     const items = buildDesktopMenu(
       facts({
-        hasConnectedRemotes: true,
         hosts: [{ key: 'u@devbox:22', label: 'devbox', state: 'connected' }, { key: 'Ubuntu', label: 'Ubuntu' }]
       }),
       recorder().acts
     );
-    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Attach Session', 'Disconnect devbox…', 'Disconnect Ubuntu…']);
+    expect(items?.map((i) => i.label)).toEqual([...SIX, 'Disconnect devbox…', 'Disconnect Ubuntu…']);
   });
 
-  it('offers Disconnect without Attach Session when nothing is connected, and never Detach', () => {
+  it('offers Disconnect for a host that is reconnecting, and never Detach', () => {
     const items = buildDesktopMenu(facts({ hosts: [{ key: 'h', label: 'h', state: 'reconnecting' }] }), recorder().acts);
     expect(items?.map((i) => i.label)).toEqual([...SIX, 'Disconnect h…']);
     expect(item(items, 'Disconnect h…').disabled).toBe(false);
@@ -159,15 +156,14 @@ describe('buildDesktopMenu', () => {
     expect(accepted.calls).toEqual([['close', 'a'], ['close', 'c']]);
   });
 
-  it('Attach Session targets this desktop; Disconnect names its host by key', () => {
+  it('Disconnect names its host by key', () => {
     const r = recorder();
     const items = buildDesktopMenu(
-      facts({ hasConnectedRemotes: true, hosts: [{ key: 'u@devbox:22', label: 'devbox', state: 'connected' }] }),
+      facts({ hosts: [{ key: 'u@devbox:22', label: 'devbox', state: 'connected' }] }),
       r.acts
     );
-    item(items, 'Attach Session').action();
     item(items, 'Disconnect devbox…').action();
-    expect(r.calls).toEqual([['attachSession', 'b'], ['disconnectHost', 'u@devbox:22', 'devbox']]);
+    expect(r.calls).toEqual([['disconnectHost', 'u@devbox:22', 'devbox']]);
   });
 
   it('offers Shut Down beside Close when given the act, for any tab including the last', () => {

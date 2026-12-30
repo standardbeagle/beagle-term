@@ -397,7 +397,7 @@ Then rebuild on changes with `pnpm run dev` (watch mode).
 
 ### Verifying Installation
 
-After installation, restart BeagleTerm. Open the Plugins panel to verify the plugin appears and is enabled. If the plugin does not appear, check:
+After installation, restart BeagleTerm. Open Settings › Add-ons to verify the plugin appears and is on. *Rescan plugins* there finds one you added while BeagleTerm runs. If the plugin does not appear, check:
 
 1. The plugin directory is inside `~/.beagleterm/plugins/`
 2. `manifest.kdl` is present and valid
@@ -437,7 +437,7 @@ Plugins can be disabled without removing them. Disabled plugins are tracked in `
 disabled "my-widget"
 ```
 
-Use the Plugins panel in BeagleTerm to toggle plugins on and off.
+Use Settings › Add-ons in BeagleTerm to turn plugins on and off.
 
 ## PowerShell Integration
 

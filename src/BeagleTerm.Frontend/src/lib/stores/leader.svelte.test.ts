@@ -87,6 +87,23 @@ describe('leader store', () => {
     expect(entry).toMatchObject({ kind: 'leaf', leaf: { id: 'app:settings' } });
   });
 
+  it.each(['process:picker', 'plugins:open'])('starts with saved keys and counts for %s, a command that is gone', async (gone) => {
+    const saved = await started().then((s) => s.layout.learned);
+    stored.set(LAYOUT_KEY, JSON.stringify({ ...saved, root: { ...saved.root, KeyJ: gone }, groups: { ...saved.groups, terminal: { ...saved.groups.terminal, KeyJ: gone } } }));
+    stored.set(USAGE_KEY, JSON.stringify({ [gone]: 900 }));
+    keysConfig = { leader: null, binds: [{ key: 'j', id: gone, source: 'keys.kdl:3' }], problems: [] };
+
+    const store = await started();
+
+    const everywhere = store.layout.root.entries.flatMap((e) => (e.kind === 'group' ? e.group.entries : [e]));
+    expect(everywhere.length).toBeGreaterThan(20);
+    expect(everywhere.some((e) => e.kind === 'leaf' && e.leaf.id === gone)).toBe(false);
+    // The user's own line is named in the key sheet, and nothing else is wrong.
+    expect(store.problems).toEqual([`keys.kdl:3: no command or group "${gone}"`]);
+    store.proposeReoptimize();
+    expect(JSON.stringify(store.proposal?.moves ?? [])).not.toContain(gone);
+  });
+
   it('says once that Ctrl+B moved', async () => {
     const store = await started();
     const ctrlB = key('KeyB', 'b', true);
