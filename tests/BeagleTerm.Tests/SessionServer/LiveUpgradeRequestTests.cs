@@ -137,7 +137,7 @@ public sealed class LiveUpgradeRequestTests
 
     /// <summary>
     /// The successor is bound and has not taken the terminals over yet. A client that is new there was told that nothing runs, and
-    /// started a second copy of what does (tests/Statewalk/models/checked/requests-before-adoption.kdl).
+    /// started a second copy of what does (tests/Statewalk/models/requests-before-adoption.kdl).
     /// </summary>
     [SkippableFact]
     public async Task ARequestToTheSuccessor_BeforeItHasTheTerminals_IsAnsweredWithThem()
