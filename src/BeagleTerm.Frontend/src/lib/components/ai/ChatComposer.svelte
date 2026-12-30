@@ -191,10 +191,17 @@
 
   /**
    * Keys for the whole chat, not only its input: the input is disabled while a turn runs, so a
-   * handler on it alone could never stop one. Ctrl+C (resolveChatCtrlC) everywhere; Escape here
+   * handler on it alone could never stop one. Ctrl+C (resolveChatCtrlC) and Ctrl+O (all the work opened or folded, as
+   * in Claude's own terminal) everywhere; Escape here
    * only when the input did not already answer it.
    */
   export function handleChatKeydown(event: KeyboardEvent) {
+    if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      event.stopPropagation();
+      session.toggleAllFolds();
+      return;
+    }
     const ctrlC = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'c';
     if (ctrlC) {
       const action = resolveChatCtrlC({

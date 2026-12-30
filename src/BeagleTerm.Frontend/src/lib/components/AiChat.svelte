@@ -9,7 +9,7 @@
   import { demandsAttention } from '$lib/utils/activity-state';
   import { highlightsQuestion } from '$lib/utils/question-placement';
   import { attentionReason } from '$lib/utils/attention-message';
-  import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { chatActivityState, chatNeedsClock, chatStatusText, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
   import type { Snippet } from 'svelte';
@@ -44,16 +44,11 @@
     emptyStateText: string;
   }
 
-  /** Helpers exposed to the setup callback for driving shared UI state. */
-  export interface AiChatHelpers {
-    setActiveTool: (tool: { name: string; args: string } | null) => void;
-  }
-
   interface Props {
     session: AiChatSession;
     provider: AiChatProviderConfig;
     /** Called in onMount; must return a cleanup function. */
-    onSetup: (session: AiChatSession, helpers: AiChatHelpers) => () => void;
+    onSetup: (session: AiChatSession) => () => void;
     /** Called when user presses Enter to send a message. */
     onSendMessage: (session: AiChatSession, content: string) => void;
     /**
@@ -203,12 +198,6 @@
   let composer = $state<ReturnType<typeof ChatComposer>>();
   let rootRef = $state<HTMLDivElement>();
 
-  let activeTool: { name: string; args: string } | null = $state(null);
-
-  const helpers: AiChatHelpers = {
-    setActiveTool: (tool) => { activeTool = tool; },
-  };
-
   /**
    * Panel state, shown as a ring and escalated to the desktop tab when it needs the user.
    *
@@ -338,10 +327,7 @@
 
   const turnStop = createChatStop(untrack(() => session), {
     get onAbortRequest() { return onAbortRequest; },
-    onSettled() {
-      activeTool = null;
-      onStopSettled?.();
-    }
+    onSettled() { onStopSettled?.(); }
   });
 
   // Compaction is the agent's own: offered only when it advertises `/compact` (Claude, codex-acp,
@@ -360,7 +346,7 @@
   const hostId = $derived(sessionManagerId ?? pane?.sessionManagerId ?? undefined);
 
   onMount(() => {
-    const cleanup = onSetup(session, helpers);
+    const cleanup = onSetup(session);
 
     return () => {
       turnStop.dispose();
@@ -403,7 +389,7 @@
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
-      <span class="status" class:connected={session.isConnected} title={session.status}>{session.status}</span>
+      <span class="status" class:connected={session.isConnected} title={chatStatusText(session)}>{chatStatusText(session)}</span>
     </div>
     <div class="header-right">
       {#if headerRightExtra}
@@ -477,7 +463,7 @@
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   {#if brief}<ProjectBriefLine {brief} />{/if}
-  <ChatTranscript {session} {provider} {activeTool} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
+  <ChatTranscript {session} {provider} chatRoot={rootRef} {hostId} agentDir={place?.cwd ?? pane?.cwd}
     {onInsertCommand} {messagesExtra} {foldRowDetail} {emptyExtra} />
 
   {#if reattachFailure}

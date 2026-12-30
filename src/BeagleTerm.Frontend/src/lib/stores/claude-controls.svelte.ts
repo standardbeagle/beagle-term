@@ -11,6 +11,13 @@ import {
 import type { ClaudePermissionMode, ClaudeControlResponseMessage, ClaudeSessionControls } from '$lib/utils/claude-messages';
 import { CLAUDE_INPUT_EOL } from '$lib/utils/claude-pty';
 
+/** The value of `--name value` or `--name=value`, the last one given. */
+function argValue(args: string[], name: string): string | undefined {
+  const at = args.findLastIndex((a) => a === name || a.startsWith(`${name}=`));
+  if (at < 0) return undefined;
+  return (args[at] === name ? args[at + 1] : args[at].slice(name.length + 1)) || undefined;
+}
+
 export type ClaudeControls = ReturnType<typeof createClaudeControls>;
 
 /** Call while the chat's component is created. */
@@ -36,7 +43,14 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
   const pendingControls = new Map<string, (answer: ClaudeControlResponseMessage) => void>();
   const MAX_PENDING_CONTROLS = 16;
 
-  const modelChoice = $derived(offered ? currentModelChoice(offered.models, runningModel, chosenModel) : null);
+  /** The model the chat was started with (`--model`), which holds until the CLI says what it runs. */
+  const startModel = $derived(argValue(chat.args, '--model'));
+  const modelChoice = $derived.by(() => {
+    if (!offered) return null;
+    const known = currentModelChoice(offered.models, runningModel ?? startModel, chosenModel ?? startModel ?? null);
+    // Nobody chose one: the CLI's default, which it names first.
+    return known ?? (runningModel ?? startModel ? null : offered.models[0] ?? null);
+  });
   const permissionModes = $derived(CLAUDE_PERMISSION_MODES.filter(
     (m) => !m.needsAutoMode || modelChoice?.supportsAutoMode || m.value === cliPermissionMode));
   const controlsEnabled = $derived(offered !== null && !chat.recovered && !parts.recovery.rest);
@@ -146,6 +160,8 @@ export function createClaudeControls(chat: ClaudeChatContext, parts: Pick<Claude
     /** The pickers can be used: the CLI answered, and there is one to ask. */
     get enabled() { return controlsEnabled; },
     get runningModel() { return runningModel; },
+    /** The model by name where the CLI's list has none for it. */
+    get modelLabel() { return runningModel ?? startModel ?? 'unknown'; },
     get modelChoice() { return modelChoice; },
     get effort() { return effort; },
     /** The CLI's own mode, as it reports it. */

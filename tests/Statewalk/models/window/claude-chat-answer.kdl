@@ -1,0 +1,134 @@
+// One answer in a /claude chat's transcript (claude-transcript.ts, chat-turns.ts), from its first pieces to the end of its
+// turn, with a tool call in it. An answer was given before it. The user may stop the turn, or overtake it with another
+// prompt (Ctrl+Enter), which can be on screen before Claude has said that the turn was interrupted.
+//
+// Safety: an answer that was cut off says so (`cut-off-says-so`), and the mark stands on the turn that was interrupted,
+// never on the prompt that overtook it (`mark-on-its-own-turn`); a turn that is over leaves nothing that still seems to go on
+// (`nothing-goes-on`); and it never changes the figures of an earlier answer (`figures-kept`). Each protection has a variant
+// without it, and statewalk check finds the fault in each:
+//   variant `unprotected`  an interruption only ends the text
+//   variant `running`      an interruption leaves the running call as it is
+//   variant `misplaced`    the last message on screen is taken for the turn's
+//   variant `zeroes`       the figures of an interrupted turn go on the last answer there is
+//
+// Driven against the window's own transcript functions by the window driver, with the records of Claude Code 2.1.358.
+//
+// Not modelled: a call that fails, thinking, subagents, a chat that joins in the middle of a text, and Claude ending without a
+// result (claude-transcript.test.ts); the status and the figures of the whole chat; an answer after the call.
+model "claude-chat-answer"
+fixture "a-claude-chat-with-one-answer-given"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true observe="Claude works on the prompt"
+    state "Interrupted" observe="Claude said that it was interrupted, and has yet to end the turn"
+    state "Ended" terminal=#true observe="Claude ended the turn"
+    instance "turn"
+
+    action "interrupted" environment=#true description="Claude says that the user interrupted it" {
+        move from="Running" to="Interrupted"
+        roles "daemon"
+        effect instance="answer" from="Part" to="CutOff"
+        effect instance="call" from="Running" to="Stopped"
+        effect instance="mark" from="None" to="OnTheTurn"
+    }
+    action "ends" environment=#true description="Claude ends the turn, with its figures" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        requires "not (answer is Part) and not (call is Running)" bound=#true
+    }
+    action "endsInterrupted" environment=#true description="Claude ends the interrupted turn, with zeroes for figures" {
+        move from="Interrupted" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Answer" {
+    state "Nothing" initial=#true terminal=#true observe="Claude has said nothing yet"
+    state "Part" observe="some of the text is there, and more is coming"
+    state "Whole" terminal=#true observe="all of the text is there"
+    state "CutOff" terminal=#true observe="some of the text is there, marked as interrupted"
+    state "LooksFinished" terminal=#true observe="some of the text is there, and nothing says that it is not all"
+    instance "answer"
+
+    action "writes" environment=#true description="a piece of the text arrives" {
+        move from="Nothing" to="Part"
+        move from="Part" to="Part"
+        roles "daemon"
+        requires "turn is Running and call is None" bound=#true
+    }
+    action "says" environment=#true description="the record with the whole text arrives" {
+        move from="Nothing" to="Whole"
+        move from="Part" to="Whole"
+        roles "daemon"
+        requires "turn is Running and call is None" bound=#true
+    }
+}
+
+machine "Call" {
+    state "None" initial=#true terminal=#true observe="Claude has used no tool"
+    state "Running" observe="a tool runs"
+    state "Returned" terminal=#true observe="the tool has answered"
+    state "Stopped" terminal=#true observe="the tool was stopped by the interruption"
+    instance "call"
+
+    action "uses" environment=#true description="Claude uses a tool" {
+        move from="None" to="Running"
+        roles "daemon"
+        requires "turn is Running and not (answer is Part)" bound=#true
+    }
+    action "returns" environment=#true description="the tool answers" {
+        move from="Running" to="Returned"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+}
+
+machine "Next" {
+    state "NotSent" initial=#true terminal=#true observe="no other prompt is on screen"
+    state "Shown" terminal=#true observe="the prompt that overtakes this turn is on screen"
+    instance "next"
+
+    action "overtake" environment=#true description="the user sends another prompt with Ctrl+Enter" {
+        move from="NotSent" to="Shown"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true observe="nothing is marked as interrupted"
+    state "OnTheTurn" terminal=#true observe="the end of this turn says Interrupted"
+    state "OnTheNext" terminal=#true observe="the prompt that overtook it says Interrupted"
+    instance "mark"
+}
+
+machine "Figures" {
+    state "Kept" initial=#true terminal=#true observe="the earlier answer shows its own figures"
+    state "Overwritten" terminal=#true observe="the earlier answer shows this turn's"
+    instance "figures"
+}
+
+invariant "cut-off-says-so" "count(Answer, LooksFinished) == 0"
+invariant "mark-on-its-own-turn" "count(Mark, OnTheNext) == 0"
+invariant "nothing-goes-on" "turn is Ended => (not (answer is Part) and not (call is Running))"
+invariant "figures-kept" "count(Figures, Overwritten) == 0"
+
+variant "unprotected" expect="cut-off-says-so" description="an interruption only ends the text" {
+    change "Turn.interrupted" "effect" instance="answer" from="Part" to="LooksFinished"
+}
+
+variant "running" expect="nothing-goes-on" description="an interruption leaves the running call as it is" {
+    remove "Turn.interrupted" "effect" instance="call"
+}
+
+variant "misplaced" expect="mark-on-its-own-turn" description="the last message on screen is taken for the turn's" {
+    change "Turn.interrupted" "effect" instance="mark" from="None" to="OnTheNext"
+}
+
+variant "zeroes" expect="figures-kept" description="the figures of an interrupted turn go on the last answer there is" {
+    add "Turn.endsInterrupted" {
+        effect instance="figures" from="Kept" to="Overwritten"
+    }
+}

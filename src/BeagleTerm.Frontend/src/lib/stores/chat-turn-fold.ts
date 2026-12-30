@@ -6,7 +6,7 @@
  * phone would come to disagree (rule single-source-of-truth).
  */
 import type { Snippet } from 'svelte';
-import type { ChatMessage, ProseMessage } from './ai-chat.svelte';
+import type { ChatMessage, ProseMessage, ThinkingEntry, ToolCallEntry } from './ai-chat.svelte';
 
 export type ChatTurnState = 'running' | 'completed' | 'stopped' | 'failed';
 
@@ -209,9 +209,14 @@ export function foldElapsedMs(fold: ChatTurnFold, now: number, live: boolean): n
   return fold.elapsedMs + Math.max(0, now - fold.receivedAt);
 }
 
-/** One entry of a laid-out transcript: a message as it is, or a turn's fold line with its folded prose. */
+/**
+ * One entry of a laid-out transcript: a message, a thought or a tool call as it is (a subagent's with all the calls made
+ * under it), or a turn's fold line with its folded prose.
+ */
 export type TranscriptItem =
   | { kind: 'message'; message: ProseMessage }
+  | { kind: 'thinking'; thought: ThinkingEntry }
+  | { kind: 'call'; call: ToolCallEntry; nested: ToolCallEntry[] }
   | { kind: 'fold'; key: string; fold: ChatTurnFold; folded: ProseMessage[] };
 
 /**
@@ -222,6 +227,7 @@ export type TranscriptItem =
  * daemon sent no folds for (an older one) renders as it always did.
  */
 export function layoutTranscript(messages: ChatMessage[], folds: Record<string, ChatTurnFold>): TranscriptItem[] {
+  const nested = callsUnder(messages);
   const bySegment = new Map<string, { turnKey: string; fold: ChatTurnFold; seg: ChatTurnFoldSegment }>();
   for (const [turnKey, fold] of Object.entries(folds)) {
     for (const seg of fold.segments) bySegment.set(seg.key, { turnKey, fold, seg });
@@ -229,7 +235,7 @@ export function layoutTranscript(messages: ChatMessage[], folds: Record<string, 
 
   const folded = new Map<string, ProseMessage[]>();
   for (const m of messages) {
-    if (m.role === 'tools') continue;
+    if (m.role === 'tools' || m.role === 'tool' || m.role === 'thinking') continue;
     const ref = m.segKey ? bySegment.get(m.segKey) : undefined;
     if (ref?.seg.folded) {
       const list = folded.get(ref.turnKey) ?? [];
@@ -253,12 +259,49 @@ export function layoutTranscript(messages: ChatMessage[], folds: Record<string, 
       if (fold && m.turnKey) place(m.turnKey, fold);
       continue;
     }
+    if (m.role === 'thinking') { items.push(itemOf(m, () => ({ kind: 'thinking', thought: m }))); continue; }
+    if (m.role === 'tool') {
+      const under = nested.get(m.id);
+      if (under) items.push(callItem(m, under));
+      continue;
+    }
     const ref = m.segKey ? bySegment.get(m.segKey) : undefined;
     if (ref && ref.seg.index >= ref.fold.anchorSegment) place(ref.turnKey, ref.fold);
     if (ref?.seg.folded) continue;
-    items.push({ kind: 'message', message: m });
+    items.push(itemOf(m, () => ({ kind: 'message', message: m })));
   }
   return items;
+}
+
+/** The item last made for an entry. The same one again tells the page that nothing of it needs painting. */
+const madeFor = new WeakMap<ChatMessage, TranscriptItem>();
+
+function itemOf(entry: ChatMessage, make: () => TranscriptItem): TranscriptItem {
+  let item = madeFor.get(entry);
+  if (!item) madeFor.set(entry, (item = make()));
+  return item;
+}
+
+function callItem(call: ToolCallEntry, nested: ToolCallEntry[]): TranscriptItem {
+  const made = madeFor.get(call);
+  if (made?.kind === 'call' && made.nested.length === nested.length && made.nested.every((c, i) => c === nested[i])) return made;
+  const item: TranscriptItem = { kind: 'call', call, nested };
+  madeFor.set(call, item);
+  return item;
+}
+
+/** Each of the agent's own calls with those its subagents made, at any depth. A call whose parent is gone from the view stands alone. */
+function callsUnder(messages: ChatMessage[]): Map<string, ToolCallEntry[]> {
+  const top = new Map<string, string>();
+  const under = new Map<string, ToolCallEntry[]>();
+  for (const m of messages) {
+    if (m.role !== 'tool') continue;
+    const root = m.parentId !== undefined ? top.get(m.parentId) : undefined;
+    top.set(m.id, root ?? m.id);
+    if (root === undefined) under.set(m.id, []);
+    else under.get(root)!.push(m);
+  }
+  return under;
 }
 
 /**
@@ -270,7 +313,7 @@ export type FoldEntry = { kind: 'text'; message: ChatMessage } | { kind: 'row'; 
 export function foldEntries(fold: ChatTurnFold, folded: ChatMessage[]): FoldEntry[] {
   const segIndex = new Map(fold.segments.map((s) => [s.key, s.index]));
   const texts = folded
-    .map((message) => ({ message, index: segIndex.get((message.role !== 'tools' && message.segKey) || '') ?? Number.MAX_SAFE_INTEGER }))
+    .map((message) => ({ message, index: segIndex.get(('segKey' in message && message.segKey) || '') ?? Number.MAX_SAFE_INTEGER }))
     .sort((a, b) => a.index - b.index);
   const entries: FoldEntry[] = [];
   let t = 0;
