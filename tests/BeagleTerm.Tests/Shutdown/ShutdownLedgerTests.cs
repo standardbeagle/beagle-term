@@ -428,7 +428,7 @@ public sealed class ShutdownLedgerTests : IDisposable
 
     /// <summary>
     /// The upgrade must not go on without it: what it ends would be gone without a trace
-    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl). A folder in the file's place cannot be written over.
+    /// (tests/Statewalk/models/upgrade-needs-its-record.kdl). A folder in the file's place cannot be written over.
     /// </summary>
     [Fact]
     public void AHandOverWhoseRecordCannotBeSaved_SaysSo_AndTheNextTryWorks()

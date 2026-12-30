@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.Shutdown;
 
 /// <summary>
 /// <see cref="RestartRecord"/>: what ran on a server that went without a word (a power cut, a forced restart, a crash), told
-/// by the next one as facts. Drives the two files of <c>tests/Statewalk/models/checked/restart-record.kdl</c>.
+/// by the next one as facts. Drives the two files of <c>tests/Statewalk/models/restart-record.kdl</c>.
 /// </summary>
 public sealed class RestartRecordTests : IDisposable
 {

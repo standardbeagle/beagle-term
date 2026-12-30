@@ -70,9 +70,9 @@ Each model is one state space, kept small enough to go through completely: every
 
 | Models | Spaces | States | Requests of a full run |
 |---|---|---|---|
-| driven against the daemon | 126 | 7,658 | 122,089 |
-| driven against the window | 13 | 1,281 | 8,568 |
-| not driven | 213 | 35,434 | 1,069,203 |
+| driven against the daemon | 140 | 8,092 | 125,348 |
+| driven against the window | 14 | 1,331 | 8,658 |
+| not driven | 199 | 35,121 | 1,064,453 |
 
 A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
 states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2,700 states and 52,006 requests.
@@ -126,7 +126,7 @@ Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket (`a-server-hands-over` opens its own, `mosh-terminal` one for UDP on 127.0.0.1), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  exist. It opens no socket (the drivers in `Driver/Upgrade/` that hand over between real session servers open their own, `mosh-terminal` one for UDP on 127.0.0.1), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
   is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.

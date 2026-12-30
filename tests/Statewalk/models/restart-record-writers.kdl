@@ -5,7 +5,10 @@
 // Safety: once a server has written, its part stays (`no-part-written-over`). A server reads and writes back while it
 // holds restart-record.json.lock, and never from what it read earlier. The system frees the lock of a server that dies.
 // The unprotected variant has no lock, and one part is lost.
-// Checked only: the two writers are two processes. RestartRecordTests runs four writers at once on one file.
+// A server that finds the lock taken waits for it, and reads only once it has it. Not in the model: it gives up after two
+// seconds, writes nothing, and the next pass tries again.
+//
+// Driven by RestartRecordWritersDriver: the two servers are two processes.
 model "restart-record-writers"
 fixture "two-servers-one-folder"
 
@@ -26,6 +29,7 @@ machine "Part" {
 
 machine "WriterA" {
     state "Idle" initial=#true observe="server a has something to write" description="A terminal was opened."
+    state "Waiting" observe="server a waits for the lock file" description="The other one is between its read and its write."
     state "SawOwn" observe="server a read a file without the other's part" description="What it writes back will not have it either."
     state "SawBoth" observe="server a read a file with the other's part" description="What it writes back keeps it."
     state "Done" terminal=#true observe="server a has written" description="Its own part is on disk."
@@ -45,9 +49,23 @@ machine "WriterA" {
         requires "part_b is Present" bound=#true
         effect instance="lock" from="Free" to="Held"
     }
+    action "aWaits" environment=#true description="server a wants to write while the other holds the lock file" {
+        move from="Idle" to="Waiting"
+        roles "daemon"
+        requires "lock is Held" bound=#true
+    }
+    action "aWritesOwnToTheWaiting" environment=#true description="server a puts back what it read, with its own part; the waiting one gets the lock file and reads that" {
+        move from="SawOwn" to="Done"
+        roles "daemon"
+        requires "b is Waiting" bound=#true
+        effect instance="part_a" from="Absent" to="Present"
+        effect instance="part_b" from="Present" to="Absent"
+        effect instance="b" from="Waiting" to="SawBoth"
+    }
     action "aWritesOwn" environment=#true description="server a puts back what it read, with its own part: the whole file" {
         move from="SawOwn" to="Done"
         roles "daemon"
+        requires "not (b is Waiting)" bound=#true
         effect instance="part_a" from="Absent" to="Present"
         effect instance="part_b" from="Present" to="Absent"
         effect instance="lock" from="Held" to="Free"
@@ -62,6 +80,7 @@ machine "WriterA" {
 
 machine "WriterB" {
     state "Idle" initial=#true observe="server b has something to write" description="A terminal was opened."
+    state "Waiting" observe="server b waits for the lock file" description="The other one is between its read and its write."
     state "SawOwn" observe="server b read a file without the other's part" description="What it writes back will not have it either."
     state "SawBoth" observe="server b read a file with the other's part" description="What it writes back keeps it."
     state "Done" terminal=#true observe="server b has written" description="Its own part is on disk."
@@ -81,9 +100,23 @@ machine "WriterB" {
         requires "part_a is Present" bound=#true
         effect instance="lock" from="Free" to="Held"
     }
+    action "bWaits" environment=#true description="server b wants to write while the other holds the lock file" {
+        move from="Idle" to="Waiting"
+        roles "daemon"
+        requires "lock is Held" bound=#true
+    }
+    action "bWritesOwnToTheWaiting" environment=#true description="server b puts back what it read, with its own part; the waiting one gets the lock file and reads that" {
+        move from="SawOwn" to="Done"
+        roles "daemon"
+        requires "a is Waiting" bound=#true
+        effect instance="part_b" from="Absent" to="Present"
+        effect instance="part_a" from="Present" to="Absent"
+        effect instance="a" from="Waiting" to="SawBoth"
+    }
     action "bWritesOwn" environment=#true description="server b puts back what it read, with its own part: the whole file" {
         move from="SawOwn" to="Done"
         roles "daemon"
+        requires "not (a is Waiting)" bound=#true
         effect instance="part_b" from="Absent" to="Present"
         effect instance="part_a" from="Present" to="Absent"
         effect instance="lock" from="Held" to="Free"
@@ -99,7 +132,15 @@ machine "WriterB" {
 invariant "no-part-written-over" "not (a is Done and part_a is Absent) and not (b is Done and part_b is Absent)"
 
 variant "unprotected" expect="deadlock no-part-written-over" description="no lock between the read and the write, so the server that wrote first loses its part to the one that had read before" {
-    remove "Lock"
+    remove "Lock.Held"
+    remove "WriterA.aWaits"
+    remove "WriterA.aWritesOwnToTheWaiting"
+    remove "WriterB.bWaits"
+    remove "WriterB.bWritesOwnToTheWaiting"
+    remove "WriterA.aWritesOwn" "requires" from="not (b is Waiting)"
+    remove "WriterB.bWritesOwn" "requires" from="not (a is Waiting)"
+    remove "WriterA.Waiting"
+    remove "WriterB.Waiting"
     change "WriterA.aReadsAlone" {
         description "without the lock file, server a reads the file; the other has not written yet"
     }
