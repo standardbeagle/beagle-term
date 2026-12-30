@@ -2103,7 +2103,8 @@
     <div class="pty-files" data-testid="pty-files"><ChatAttachmentList attachments={terminalFiles.of(filesTerminal)} /></div>
   {/if}
   {#if processId && boundTerminal && !exited}
-    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} ahead={echoAhead?.letters ?? null} />
+    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} ahead={echoAhead?.letters ?? null}
+      onalldrawn={() => { if (processId) inputLatency.outputParsed(processId); }} />
   {/if}
   {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
     <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.

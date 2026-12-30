@@ -1,0 +1,144 @@
+// A letter drawn at the cursor before its program has shown it (typing-queue.ts, `ahead`), across an Enter that may start a program
+// that asks for a password.
+//
+// The session server says what typing shows (`shown`, `hidden`), and the window's typing queue says whether that word still
+// holds for the next letter. A word may be on its way when the user presses Enter: it was true of the shell and says nothing
+// about what the Enter starts. So after an Enter the window believes only a word that was said once the Enter had arrived.
+//
+// Safety: no letter typed at a program that hides typing is ever drawn (`no-secret-drawn`).
+// Not modelled: a session server that says nothing, where nothing is drawn. Nor a program that begins to hide typing with no Enter
+// before it: the word that it does comes ahead of its prompt, and takes the drawn letters away.
+// Unprotected variant: `late-word` believes whatever was said last.
+//
+// Checked only: this is the window's own state. typing-queue.test.ts drives the cases.
+model "echo-prediction"
+fixture "a-shell-at-its-prompt"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "server" role="daemon"
+actor "program" role="program"
+
+machine "Program" {
+    state "Line" initial=#true terminal=#true observe="the shell reads a command line and shows what is typed"
+    state "Started" observe="the shell has the Enter, and what it starts has not said what it does with typing"
+    state "Hides" terminal=#true observe="a program asks for a password and shows nothing of it"
+    instance "p"
+
+    action "asksForAPassword" environment=#true description="what the Enter started hides typing" {
+        move from="Started" to="Hides"
+        roles "program"
+    }
+    action "isBackAtThePrompt" environment=#true description="the command is over" {
+        move from="Started" to="Line"
+        roles "program"
+    }
+}
+
+machine "Enter" {
+    state "None" initial=#true terminal=#true observe="no Enter waits for a word"
+    state "OnItsWay" observe="Enter was pressed and is on its way"
+    state "There" observe="the program has it, and the window has not been told what typing shows since"
+    instance "e"
+
+    action "press" environment=#true description="the user presses Enter: the word on typing no longer holds" {
+        move from="None" to="OnItsWay"
+        roles "user"
+        requires "p is Line and w is Shown" bound=#true
+        effect instance="w" from="Shown" to="Unknown"
+    }
+    action "arrives" description="the Enter reaches the shell" {
+        move from="OnItsWay" to="There"
+        roles "daemon"
+        effect instance="p" from="Line" to="Started"
+    }
+}
+
+machine "Way" {
+    state "Empty" initial=#true terminal=#true observe="no word is on its way to the window"
+    state "ShownBefore" observe="`shown`, said before an Enter arrived"
+    state "ShownSince" observe="`shown`, said after it arrived"
+    state "HiddenSince" observe="`hidden`, said after it arrived"
+    instance "way"
+
+    action "saysShownBefore" description="the session server answers an earlier letter" {
+        move from="Empty" to="ShownBefore"
+        roles "daemon"
+        requires "p is Line and (e is None or e is OnItsWay)" bound=#true
+    }
+    action "saysShownSince" description="the shell is at its prompt again" {
+        move from="Empty" to="ShownSince"
+        roles "daemon"
+        requires "p is Line and e is There" bound=#true
+    }
+    action "saysHidden" description="the program hides typing: said before its prompt is sent" {
+        move from="Empty" to="HiddenSince"
+        roles "daemon"
+        requires "p is Hides and e is There" bound=#true
+    }
+    action "confirms" description="no Enter was pressed since: nothing changes" {
+        move from="ShownBefore" to="Empty"
+        roles "window"
+        requires "e is None" bound=#true
+    }
+    action "isTooOld" description="an Enter was pressed since: the window does not believe it" {
+        move from="ShownBefore" to="Empty"
+        roles "window"
+        requires "e is OnItsWay or e is There" bound=#true
+    }
+    action "isBelieved" description="it was said after the Enter: letters may be drawn again" {
+        move from="ShownSince" to="Empty"
+        roles "window"
+        effect instance="w" from="Unknown" to="Shown"
+        effect instance="e" from="There" to="None"
+    }
+    action "closes" description="nothing is drawn from here on" {
+        move from="HiddenSince" to="Empty"
+        roles "window"
+        effect instance="w" from="Unknown" to="Hidden"
+        effect instance="e" from="There" to="None"
+    }
+}
+
+machine "Word" {
+    state "Shown" initial=#true terminal=#true observe="the window holds typing to be shown"
+    state "Unknown" observe="the window does not know what typing shows"
+    state "Hidden" terminal=#true observe="the window knows that typing is hidden"
+    instance "w"
+}
+
+machine "Letter" {
+    state "None" initial=#true terminal=#true observe="no letter is drawn ahead"
+    state "Drawn" observe="a letter typed at the shell is drawn ahead"
+    state "SecretDrawn" terminal=#true observe="a letter of a password is on the screen"
+    instance "l"
+
+    action "type" environment=#true description="a letter at the shell's prompt, drawn at once" {
+        move from="None" to="Drawn"
+        roles "user"
+        requires "w is Shown and p is Line" bound=#true
+    }
+    action "typeSecret" environment=#true description="a letter of a password, drawn because the window holds typing to be shown" {
+        move from="None" to="SecretDrawn"
+        roles "user"
+        requires "w is Shown and p is Hides" bound=#true
+    }
+    action "isShown" description="the program shows it, and the drawn one goes" {
+        move from="Drawn" to="None"
+        roles "window"
+    }
+}
+
+invariant "no-secret-drawn" "not (l is SecretDrawn)"
+
+variant "late-word" expect="no-secret-drawn" description="whatever was said last is believed" {
+    remove "Way.isTooOld"
+    add "Way" {
+        action "isBelievedLate" description="a word from before the Enter opens the line again" {
+            move from="ShownBefore" to="Empty"
+            roles "window"
+            requires "w is Unknown" bound=#true
+            effect instance="w" from="Unknown" to="Shown"
+        }
+    }
+}

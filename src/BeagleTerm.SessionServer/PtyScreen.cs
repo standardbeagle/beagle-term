@@ -319,9 +319,12 @@ internal sealed class PtyScreen
         }
     }
 
-    private TypingField Field(string text, int row, int col, int left, bool box, bool inside) => new(
-        text, row, col, left, _terminal.Cols, _terminal.Rows,
-        _terminal.Buffer.GetLine(_terminal.Buffer.YBase + row)?.TranslateToString(false, 0, col).TrimEnd() ?? "", box, inside);
+    private TypingField Field(string text, int row, int col, int left, bool box, bool inside)
+    {
+        var before = _terminal.Buffer.GetLine(_terminal.Buffer.YBase + row)?.TranslateToString(false, 0, col) ?? "";
+        var trimmed = before.TrimEnd();
+        return new(text, row, col, left, _terminal.Cols, _terminal.Rows, trimmed, box, inside) { Blanks = before.Length - trimmed.Length };
+    }
 
     /// <summary>The shell's command line up to the cursor, as a place that shows typing.</summary>
     public TypingField? TryCommandLine() =>
