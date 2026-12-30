@@ -2219,19 +2219,25 @@ export async function toggleShell(page: Page): Promise<void> {
   await expect(dialog).toHaveCount(0);
 }
 
-/** A terminal beside the active desktop's console, which stays in front: a desktop has one command window (docs/features/cli.md). */
+/**
+ * A terminal beside the active desktop's console, which is in front again after it: a desktop has one command window
+ * (docs/features/cli.md). The terminal joins the desktop once its session is connected, and comes to the front then.
+ */
 export async function addTerminalBeside(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: {
-        activeDesktop: { id: string; processes: { id: string; cliRole?: string }[] } | null;
-        createPtyProcess(desktopId: string, command: string, args: string[]): unknown;
-        foregroundProcess(desktopId: string, processId: string): void;
-      };
-    };
-    const desktop = desktopStore.activeDesktop!;
-    const console = desktop.processes.find((p) => p.cliRole === 'cli')!;
-    desktopStore.createPtyProcess(desktop.id, 'cat', []);
-    desktopStore.foregroundProcess(desktop.id, console.id);
+  const made = await page.evaluate(async () => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    return desktopStore.createPtyProcess(desktopStore.activeDesktopId, 'cat', []) as string;
   });
+  const front = () => page.evaluate(async () => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    return desktopStore.activeForegroundProcess?.id as string | undefined;
+  });
+  await expect.poll(front, { message: 'the new terminal did not come to the front', timeout: 30_000 }).toBe(made);
+  const console = await page.evaluate(async () => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const cli = desktopStore.activeDesktop.processes.find((p: { cliRole?: string }) => p.cliRole === 'cli');
+    desktopStore.foregroundProcess(desktopStore.activeDesktopId, cli.id);
+    return cli.id as string;
+  });
+  await expect.poll(front).toBe(console);
 }
