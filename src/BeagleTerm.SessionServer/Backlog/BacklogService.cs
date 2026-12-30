@@ -550,7 +550,7 @@ internal sealed partial class BacklogService : IDisposable
     /// Completes when this daemon may answer for the queue: at once, except in one still taking another's terminals
     /// (<see cref="Hold"/>). What it read at its start is old by then, and what is changed there would be done to the wrong item.
     /// </summary>
-    internal Task ServingAsync(CancellationToken ct)
+    public Task ServingAsync(CancellationToken ct)
     {
         lock (_cleanups) return _serving.Task.WaitAsync(ct);
     }

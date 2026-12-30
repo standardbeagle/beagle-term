@@ -1808,7 +1808,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             project => _backlogHandler.Choices.Projects.FirstOrDefault(c => c.Project == project)?.Agent));
         // The threads a /claude chat starts share the backlog's count of agents.
         _processHandler.ThreadSlots = service;
-        service.RecountThreads = _processHandler.HoldThreadsAtWork;
+        service.RecountThreads = _processHandler.LookAtThreads;
         // Off the caller's thread: a slot is also freed under a chat's gate.
         service.RoomChanged = () => _ = Task.Run(_processHandler.RetryWaitingThreads);
     }
