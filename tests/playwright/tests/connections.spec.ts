@@ -439,7 +439,7 @@ test.describe('SSH connection timeout', () => {
 // ── Docker PTY session ────────────────────────────────────────────────────────
 // Each test uses its own context+page to avoid cross-test PTY layer pollution.
 // On Windows, `docker exec -it bash` run through ConPTY doesn't propagate the
-// bash exit back to the host layer, so pty:exited is never sent and the overlay
+// bash exit back to the host layer, so the end is never reported and the overlay
 // never auto-closes — a per-test context is the cleanest isolation strategy.
 //
 // On Windows, Docker only exists inside WSL (docker.exe is not on the Windows PATH),

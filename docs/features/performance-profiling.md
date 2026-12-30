@@ -87,7 +87,7 @@ genuinely async.
 `tests/playwright/tests/perf-connections.spec.ts` drives three transports (local, WSL, SSH)
 through all three journeys and writes `tests/playwright/perf-report.txt` (readable table) and
 `perf-report.json` (for diffing runs). Docker is skipped and listed as not measurable, because
-`docker://` is a raw PTY with no session-server bridge.
+`docker://` has no session server.
 
 ```bash
 cd tests/playwright

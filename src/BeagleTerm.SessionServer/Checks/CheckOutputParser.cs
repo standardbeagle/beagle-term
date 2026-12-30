@@ -23,7 +23,7 @@ internal enum CheckParserFamilies
 /// <summary>
 /// Reads a check's output one plain line at a time (<see cref="CheckLineAssembler"/>) and keeps what it
 /// says: diagnostics, failed tests, and the tool's own summary counts. The build/test/compile-error rules
-/// that used to live in the GUI (<c>BuiltInWatchRules</c>) are ported here, and grown to the shapes each
+/// that used to live in the window are ported here, and grown to the shapes each
 /// tool really prints.
 ///
 /// <para>

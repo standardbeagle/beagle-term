@@ -17,20 +17,11 @@ Notifications reach you in three places:
 - **Sidebar Inbox**: Collects what needs you: questions, approvals, and notices.
 - **Desktop tab**: Shows an attention mark when something on it needs you.
 
-## Built-in Watch Rules
-
-Watch rules match each output line, one rule after another. BeagleTerm includes two built-in watch rules, and you cannot configure them.
-
-| Rule | Match | Behavior |
-|------|-------|----------|
-| Dev Server Ready | `Local: <http or https url>`, as Vite prints, on background processes and jobs (not terminal output) | Raises a `success` notification titled "Server Ready" with the URL. Goes away after 10 seconds. |
-| Vite HMR Update | `hmr update <file>` from a tool named `vite` | Ambient: BeagleTerm records it and raises no toast. |
-
 ## Checks and Input Detection
 
 The session server's checks recognize builds, test runs, and compiler errors whether or not a window is attached. A failed check raises a notification. See [Checks](./checks.md).
 
-To decide whether a program waits for input, the session server uses the terminal's screen and cursor, not a watch rule.
+To decide whether a program waits for input, the session server uses the terminal's screen and cursor.
 
 ## Posting Notices
 

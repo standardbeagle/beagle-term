@@ -1274,8 +1274,8 @@ workspace asks the daemon on that host, and the round reaches the window
 over the bridge that already carries everything else, attributed with
 the host's name.
 
-Raw `ssh://` and `docker://` terminals have no daemon on the far side,
-so they get no variables and fall back as described in
+A program behind an `ssh` or `docker exec` typed in a terminal has no
+daemon on its side, so it gets no variables and falls back as described in
 [Remote programs](#remote-programs).
 
 ### Mapping

@@ -6,10 +6,10 @@ Verified against source 2026-08-11. URI-scheme section added 2026-08-15.
 
 | URI | TransportConfig | Bridge manager | What you get |
 |---|---|---|---|
-| `ssh://user@host`, `user@host`, bare alias | `SshTransportConfig` | **none** | raw PTY only (`SshPtyTransport`) |
+| `ssh://user@host`, `user@host`, bare alias | `SshTransportConfig` | **none** | no session server, so no terminals |
 | `workspace://user@host` | `WorkspaceTransportConfig` | `_workspaceManager` | SSH **+ remote session server** |
 | `wsl://distro` | `WslTransportConfig` | `_wslManager` | WSL **+ remote session server** |
-| `docker://container` | `DockerTransportConfig` | none | raw PTY only |
+| `docker://container` | `DockerTransportConfig` | none | no session server, so no terminals |
 
 Both `ssh://` and `workspace://` parse fine — they are not "invalid vs valid", they are two
 different transports that look interchangeable.

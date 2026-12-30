@@ -17,8 +17,7 @@ shows it beside the terminals.
 Everything is decided by the session daemon of the host the command ran on (`SessionServer/Checks/`).
 The GUI, the page and `bctl` only pass facts and render. The daemon sees every byte a terminal
 writes, whether or not a window is attached. The GUI's old watch rules saw only what reached that one
-window, and matched any line that contained "error". The build, test, compile-error and cargo rules have
-been removed from `BuiltInWatchRules`. The dev-server and Vite HMR rules stay, because they are not checks.
+window, and matched any line that contained "error". They are gone.
 
 | Piece | File |
 | --- | --- |

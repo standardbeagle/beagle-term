@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer.Checks;
 
 /// <summary>
 /// Decides, from a command line alone, whether a terminal is running a build, test or lint — the one
-/// table for it. The GUI used to guess from output lines it happened to see (<c>BuiltInWatchRules</c>);
+/// table for it. The GUI used to guess from output lines it happened to see;
 /// the daemon sees every byte whether or not a window is attached, so the decision lives here, once.
 ///
 /// <para>

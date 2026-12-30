@@ -43,7 +43,6 @@ A plain widget receives only `data` and cannot acquire a repository binding. Loa
 | `testResult` | `TestResultWidget` | "Tests Passed" / "Tests Failed", a pass/fail/skip bar, counts, optional duration and file |
 | `compilationError` | `CompilationErrorWidget` | One error: code, message, and `file:line:column` |
 | `buildResult` | `BuildResultWidget` | Success or failure banner with optional tool name and duration |
-| `stdinPrompt` | `StdinPromptWidget` | The prompt text, a text field and a Send button that sends `pty:input` for the process |
 | `progress` | `ProgressWidget` | Label, percent, bar, optional ETA and a current/total detail line |
 | `serviceStatus` | `ServiceStatusWidget` | Service name, status dot, optional port, health and uptime |
 | `apiResponse` | `ApiResponseWidget` | An HTTP response with collapsible request headers, request body and response headers |
