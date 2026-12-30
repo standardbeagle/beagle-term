@@ -20,9 +20,7 @@ import {
 const isWindows = process.platform === 'win32';
 const active = '.desktop-content:not(.hidden) ';
 
-async function lastBlockText(page: Page): Promise<string> {
-  return page.locator(`${active}.execution-block`).last().innerText();
-}
+const lastBlock = (page: Page) => page.locator(`${active}.execution-block`).last();
 
 test.describe('attaching a discovered PowerShell session', () => {
   let distro: string | null = null;
@@ -56,7 +54,7 @@ test.describe('attaching a discovered PowerShell session', () => {
           `New-Item -ItemType Directory -Force -Path /tmp/${tag} | Out-Null; Set-Location /tmp/${tag}; ` +
           `$global:beagleAttachMarker = '${marker}'`);
         await runCommand(original, 'Write-Output "original=$global:beagleAttachMarker"');
-        expect(await lastBlockText(original)).toContain(`original=${marker}`);
+        await expect(lastBlock(original)).toContainText(`original=${marker}`);
       } finally {
         // It leaves. The shell lives on in the daemon.
         await first.close();
@@ -100,9 +98,9 @@ test.describe('attaching a discovered PowerShell session', () => {
           .toHaveAttribute('placeholder', /Enter command/, { timeout: 90_000 });
 
         await runCommand(page, 'Write-Output "adopted=$global:beagleAttachMarker cwd=$((Get-Location).Path)"');
-        const adopted = await lastBlockText(page);
-        expect(adopted, 'the attached tab is not the original shell (a fresh runspace)').toContain(`adopted=${marker}`);
-        expect(adopted).toContain(`/tmp/${tag}`);
+        // Waited for: the shell's earlier commands are replayed into the tab, and runCommand can take one for its own.
+        await expect(lastBlock(page), 'the attached tab is not the original shell (a fresh runspace)')
+          .toContainText(`adopted=${marker} cwd=/tmp/${tag}`, { timeout: 30_000 });
 
         // --- Reload: the restore reconnects the adopted tab to the same shell. ---
         await page.goto('/');
@@ -114,8 +112,8 @@ test.describe('attaching a discovered PowerShell session', () => {
           .toHaveAttribute('placeholder', /Enter command/, { timeout: 120_000 });
 
         await runCommand(page, 'Write-Output "reloaded=$global:beagleAttachMarker"');
-        expect(await lastBlockText(page), 'the restore reconnected the attached tab to a fresh runspace')
-          .toContain(`reloaded=${marker}`);
+        await expect(lastBlock(page), 'the restore reconnected the attached tab to a fresh runspace')
+          .toContainText(`reloaded=${marker}`, { timeout: 30_000 });
 
         await runCommand(page, `Set-Location /tmp; Remove-Item -Recurse -Force /tmp/${tag} -ErrorAction SilentlyContinue`)
           .catch(() => {});
