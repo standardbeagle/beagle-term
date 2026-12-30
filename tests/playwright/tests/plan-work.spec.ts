@@ -57,6 +57,8 @@ test.beforeEach(async ({ page }) => {
   await expect.poll(async () => (key = (await request(page, 'project:list')).projects.find((p: any) => p.name === name)?.key ?? '')).not.toBe('');
 });
 test.afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+// The last test's terminal too: left in front, the next spec's page opens on it, with no command line to type in.
+test.afterAll(async () => { await closeAllSessions(); });
 
 /** Opens the project and starts a talk from the menu. */
 async function plan(page: Page, way: 'chat' | 'terminal', agent: string, model?: string) {
