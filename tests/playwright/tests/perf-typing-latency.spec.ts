@@ -57,9 +57,21 @@ async function typedIn(page: Page): Promise<Locator> {
  * From a key to its letter on the screen, by looking at the screen before each frame: the terminal's own row, and over it what is drawn
  * ahead. A letter counts only in its place, behind all those typed before it. Blanks are not looked for.
  */
-async function watchLetters(page: Page, processId: string): Promise<void> {
-  await (await typedIn(page)).evaluate(async (el, processId) => {
+async function watchLetters(page: Page): Promise<void> {
+  await (await typedIn(page)).evaluate(async (el) => {
     const { typingQueues } = (await import('/src/lib/stores/typing-queues.svelte.ts' as string));
+    /** What was typed into this terminal and what its session server said of it, the newest last. */
+    const said: string[] = [];
+    let processId = '';
+    for (const what of ['type', 'answered', 'shown'] as const) {
+      const was = typingQueues[what];
+      typingQueues[what] = function (this: unknown, id: string, ...rest: unknown[]) {
+        if (what === 'type') processId = id;
+        if (id === processId) said.push(`${Math.round(performance.now())} ${what} ${JSON.stringify(rest)}`);
+        said.splice(0, said.length - 40);
+        return was.call(this, id, ...rest);
+      };
+    }
     const terminal = (el as HTMLElement & { __beagleXterm: { cols: number; rows: number; buffer: { active: { baseY: number; cursorX: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
     const letters = { took: [] as number[], lost: 0, blinks: 0, slow: [] as object[], gone: [] as object[], next };
     let [lastFrame, blinking] = [performance.now(), false];
@@ -99,9 +111,9 @@ async function watchLetters(page: Page, processId: string): Promise<void> {
       }
       const gone = !!seen && !row.includes(seen);
       if (gone) letters.blinks++;
-      if (gone && !blinking && letters.gone.length < 5) {
+      if (gone && !blinking && letters.gone.length < 3) {
         const from = typingQueues.aheadOf(processId)?.from.map((f: { at: { row: number; col: number }; text: string }) => `${f.at.row}:${f.at.col} ${f.text}`);
-        letters.gone.push({ seen, echoed, drawn: ahead?.textContent ?? null, cursor: `${buffer.cursorY}:${buffer.cursorX}`, from: from ?? null });
+        letters.gone.push({ seen, echoed, drawn: ahead?.textContent ?? null, cursor: `${buffer.cursorY}:${buffer.cursorX}`, from: from ?? null, now: Math.round(performance.now()), said: [...said] });
       }
       blinking = gone;
       waiting = waiting.filter((w) => {
@@ -117,7 +129,7 @@ async function watchLetters(page: Page, processId: string): Promise<void> {
     }
     look();
     (window as unknown as { __letters: typeof letters }).__letters = letters;
-  }, processId);
+  });
 }
 
 /**
@@ -177,7 +189,7 @@ test.describe('typing on a slow link', () => {
         await terminal.click({ position: { x: 20, y: 6 } });
         await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();
 
-        await watchLetters(page, quiet);
+        await watchLetters(page);
         const [startedAt, before] = [performance.now(), link.brought()];
         // Words, a line of them deleted at its end. The first line, before the link is known, does not count.
         for (let line = 0; line < 4; line++) {
