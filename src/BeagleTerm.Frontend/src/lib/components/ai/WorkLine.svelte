@@ -15,12 +15,12 @@
     title: string;
     target?: string;
     outcome?: string;
-    /** Its call, or one a subagent of it made, waits for the user's answer. */
-    waiting?: boolean;
+    /** It has not begun: the user must answer first, about this one or about one before it. */
+    waiting?: 'user' | 'turn';
     /** What stands under the line when it is open; without it there is nothing to open. */
     detail?: Snippet;
   }
-  let { entry, session, icon, title, target = '', outcome = '', waiting = false, detail }: Props = $props();
+  let { entry, session, icon, title, target = '', outcome = '', waiting, detail }: Props = $props();
 
   const running = $derived(entry.state === 'running');
   const open = $derived(!!detail && session.isFoldOpen(entry.id));
@@ -32,7 +32,7 @@
   });
 
   const time = $derived.by(() => {
-    if (waiting) return 'waiting for you';
+    if (waiting) return waiting === 'user' ? 'waiting for you' : 'not started';
     const took = formatTurnDuration((entry.endedAt?.getTime() ?? now) - entry.timestamp.getTime());
     switch (entry.state) {
       case 'running': return `running · ${took}`;
@@ -52,7 +52,7 @@
   <span class="time">{time}</span>
 {/snippet}
 
-<div class={'work state-' + entry.state} class:waiting data-testid="chat-work" data-state={waiting ? 'waiting' : entry.state}>
+<div class={'work state-' + entry.state} class:waiting={waiting === 'user'} class:next={waiting === 'turn'} data-testid="chat-work" data-state={waiting ? (waiting === 'user' ? 'waiting' : 'next') : entry.state}>
   {#if detail}
     <button type="button" class="line" aria-expanded={open} title="Ctrl+O opens or folds all"
       onclick={() => session.toggleFold(entry.id)}>{@render line()}</button>
@@ -67,6 +67,7 @@
 <style>
   .work { font-size: 0.78rem; border-left: 2px solid var(--border-color); min-width: 0; }
   .state-running { border-left-color: var(--accent); }
+  .next { border-left-color: var(--border-color); }
   .state-failed { border-left-color: var(--intent-error); }
   .state-interrupted, .waiting { border-left-color: var(--intent-warning); }
 

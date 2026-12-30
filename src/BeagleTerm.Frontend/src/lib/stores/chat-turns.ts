@@ -94,6 +94,18 @@ export function runningCall(messages: ChatMessage[]): ToolCallEntry | undefined 
   return messages.slice(from, to).find((m): m is ToolCallEntry => m.role === 'tool' && !isNested(m) && m.state === 'running');
 }
 
+/**
+ * What an unfinished call waits for while the agent asks about the call `asked`: the user, when it is that call or the
+ * subagent that made it, or its turn, when the same agent made it after that call. Subagents run side by side.
+ */
+export function callWaits(messages: ChatMessage[], call: ToolCallEntry, asked: string | undefined): 'user' | 'turn' | undefined {
+  if (!asked || call.state !== 'running') return undefined;
+  const at = messages.findIndex((m) => m.role === 'tool' && m.id === asked);
+  const asking = messages[at];
+  for (let m: ChatMessage | undefined = asking; m?.role === 'tool'; m = subagentOf(messages, m.id)) if (m.id === call.id) return 'user';
+  return asking?.role === 'tool' && !call.subagent && call.parentId === asking.parentId && messages.indexOf(call) > at ? 'turn' : undefined;
+}
+
 /** The subagent a call belongs to, or undefined for one of the agent's own. */
 export function subagentOf(messages: ChatMessage[], callId: string | undefined): ToolCallEntry | undefined {
   const byId = (id: string | undefined) => messages.find((m): m is ToolCallEntry => m.role === 'tool' && m.id === id);

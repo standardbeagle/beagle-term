@@ -102,6 +102,9 @@ function from(root: string | null | undefined, path: string): string {
 
 const firstLine = (text: string): string => text.trimStart().split('\n', 1)[0].trimEnd();
 
+/** The first line of a text in Markdown, without its marks: the folded line is plain text. */
+const firstLineOfMarkdown = (text: string): string => firstLine(text).replace(/^(?:[-*+]|#{1,6}|\d+\.)\s+/, '').replace(/\*\*|`/g, '');
+
 /** The line's name for the call: a subagent goes by its own. */
 export const callTitle = (call: ToolCallEntry): string => call.subagent?.name ?? (call.name === 'TodoWrite' ? 'To-do list' : call.name);
 
@@ -115,6 +118,7 @@ export function callTarget(call: ToolCallEntry, root?: string | null): string {
   if (str(input.command)) return firstLine(input.command as string);
   if (str(input.pattern)) return str(input.path) ? `${input.pattern} in ${from(root, input.path as string)}` : input.pattern as string;
   if (Array.isArray(input.questions)) return firstLine(str(records(input.questions)[0]?.question) ?? '');
+  if (str(input.plan)) return firstLineOfMarkdown(input.plan as string);
   const said = str(input.subject) ?? str(input.query) ?? str(input.url) ?? str(input.description)
     ?? Object.values(input).find((v): v is string => typeof v === 'string' && v !== '');
   return said ? firstLine(said) : '';
@@ -128,7 +132,7 @@ export function callOutcome(call: ToolCallEntry): string {
   if (todos) return `${todos.filter((t) => t.state === 'completed').length} of ${todos.length} done`;
   if (call.state === 'failed') return firstLine(call.content.replace(/^Error: /, '')) || 'failed';
   if (call.state !== 'done') return '';
-  if (call.subagent) return firstLine(call.content);
+  if (call.subagent) return firstLineOfMarkdown(call.content);
   if (call.change) {
     const { added, removed } = countChange(call.change);
     return `+${added} −${removed}`;

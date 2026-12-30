@@ -684,6 +684,14 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(lines()[0].dataset.state).toBe('waiting');
     });
 
+    it('does not call a call running that comes after the one the user must answer about', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), call('b', 'Bash', { command: 'npm test' }), writePrompt('r1', 'w'));
+      await settle();
+      expect(lines().map((l) => l.dataset.state)).toEqual(['waiting', 'next']);
+      expect(lines()[1].textContent).toContain('not started');
+    });
+
     it('does not name a subagent for a call of Claude itself', async () => {
       await liveChat('proc-1');
       output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), writePrompt('r1', 'w'));

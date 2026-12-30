@@ -546,6 +546,7 @@
   .title {
     font-weight: 600;
     color: var(--provider-accent);
+    white-space: nowrap;
   }
 
   .status {
@@ -554,7 +555,9 @@
     padding: 2px 8px;
     border-radius: 10px;
     background: var(--bg-secondary);
-    min-width: 3.5em;
+    /* What the chat does now is read before where it works: the folder gives way first. */
+    flex-shrink: 0;
+    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

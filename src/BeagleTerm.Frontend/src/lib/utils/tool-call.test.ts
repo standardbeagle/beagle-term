@@ -15,13 +15,14 @@ describe('a tool call on one line', () => {
     [call('Bash', { command: 'false' }, { state: 'failed', content: 'Exit code 1\nx' }), 'false', 'Exit code 1'],
     [call('Grep', { pattern: 'foo', path: '/w/src' }), 'foo in src', ''],
     [call('Bash', { command: 'sleep 1' }, { state: 'running' }), 'sleep 1', ''],
-    [call('mcp__x__y', { n: 3, topic: 'boats' }), 'boats', '']
+    [call('mcp__x__y', { n: 3, topic: 'boats' }), 'boats', ''],
+    [call('ExitPlanMode', { plan: '## **Goal:** a `total`\n\nMore' }), 'Goal: a total', '']
   ])('%#: says what it was on and what came of it', (c, target, outcome) => {
     expect([callTarget(c, '/w'), callOutcome(c)]).toEqual([target, outcome]);
   });
 
   it('is a subagent\'s name, assignment and report', () => {
-    const c = call('Agent', { prompt: 'Look well.' }, { subagent: { name: 'Explore', assignment: 'find it' }, content: 'Found.\nMore.' });
+    const c = call('Agent', { prompt: 'Look well.' }, { subagent: { name: 'Explore', assignment: 'find it' }, content: '- `Found`.\nMore.' });
     expect([callTitle(c), callTarget(c), callOutcome(c), callInput(c)]).toEqual(['Explore', 'find it', 'Found.', 'Look well.']);
   });
 

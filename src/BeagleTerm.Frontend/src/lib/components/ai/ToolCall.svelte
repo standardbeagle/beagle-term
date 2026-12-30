@@ -7,6 +7,7 @@
   import ToolCall from './ToolCall.svelte';
   import WorkLine from './WorkLine.svelte';
   import { KIND_ICON } from '$lib/stores/chat-turn-fold';
+  import { callWaits } from '$lib/stores/chat-turns';
   import { linkedText } from '$lib/utils/agent-path-links';
   import { stripAnsi } from '$lib/utils/claude-pty';
   import { callInput, callOutcome, callTarget, callTitle, linesOf, todosOf, toolKind } from '$lib/utils/tool-call';
@@ -28,7 +29,7 @@
   const output = $derived(stripAnsi(call.content));
 
   const asked = $derived(session.pendingPermission?.toolUseId ?? session.pendingQuestion?.toolUseId);
-  const waiting = $derived(!!asked && (asked === call.id || nested.some((c) => c.id === asked)));
+  const waiting = $derived(callWaits(session.messages, call, asked));
 
   /** A subagent says what it does now until it has something to report. */
   const outcome = $derived(call.subagent && call.state === 'running' ? call.subagent.doing ?? '' : callOutcome(call));
