@@ -1445,10 +1445,10 @@ public sealed class BacklogServiceTests : IDisposable
     public void The_model_and_effort_go_on_the_command_line_and_the_rest_only_in_its_own_worktree()
     {
         Assert.Equal(["--model", "opus", "--effort", "xhigh", "fix it"], BacklogAgents.Argv("claude", "fix it", "opus", "xhigh", "/w/own", true).Args);
-        Assert.Equal(["--effort", "low", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", effort: "low", skipPermissions: true).Args);
-        Assert.Equal(["--model", "gemini-helium-high", "--dangerously-skip-permissions", "--settings", "{\"trustedWorkspaces\":[\"/w/own\"]}", "-i", "fix it"],
-            BacklogAgents.Argv("agy", "fix it", "gemini-helium-high", null, "/w/own", true).Args);
-        Assert.DoesNotContain("--dangerously-skip-permissions", BacklogAgents.Argv("agy", "fix it", ownFolder: "/w/own").Args);
+        Assert.Equal(["--effort", "low", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", effort: "low", autoRules: true).Args);
+        var own = BacklogAgents.Argv("agy", "fix it", "gemini-helium-high", null, "/w/own", true).Args;
+        Assert.Equal(["--model", "gemini-helium-high", "--settings", AgyAutoRules.Settings("/w/own", true, null, OperatingSystem.IsWindows()), "-i", "fix it"], own);
+        Assert.Equal(["--settings", "{\"trustedWorkspaces\":[\"/w/own\"]}", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", ownFolder: "/w/own").Args);
     }
 
     [Theory]

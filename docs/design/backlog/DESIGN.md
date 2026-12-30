@@ -33,7 +33,7 @@ Where things live follows the tmux model and "core owns decisions":
 | host | Otherwise implicit: the daemon the item was added to. That host's backlog starts it on that host. Remote `/commands` use remote resources, so a WSL project's item runs in WSL. |
 | `agent` | `claude`, `agy` or null: none was chosen, and the backlog picks one at the start: the first installed one, claude before agy, whose AI accounts last until one refills, else the first installed. A start that comes to nothing, and a retry, pick again. A model or an effort needs an agent. Started interactive with the prompt as its first turn (`BacklogAgents.Argv`): `claude "<prompt>"`, and `agy -i "<prompt>"` (`--prompt-interactive`; agy's `-p` is non-interactive print mode). |
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
-| `permissions` | Null, or `{skipped, text}` for an item of agy that is not told to ask (§5.3): whether it runs without permission questions, in words. Null too for one that started before there was such a word: it asks. `asksPermissions` is true for an item told to ask, for a move to another host. |
+| `permissions` | Null, or `{skipped, text}` for an item of agy that is not told to ask (§5.3): whether it asks only before risky commands, in words. Null too for one that started before there was such a word: it asks. `asksPermissions` is true for an item told to ask, for a move to another host. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
 | `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
@@ -395,23 +395,38 @@ says that its turn is over`.
   another starts, and a job that never ends; its variant starts without counting again. A restart is an action of
   `backlog-slot`, and the variant that starts the grace afresh fails.
 
-### 5.3 agy without permission questions
+### 5.3 agy asks only before what is risky
 
-Every item of agy, from a source or not, starts with `--dangerously-skip-permissions` in a worktree of its own (the user's
-decision of 2026-12-29; before, only a source's items did, once the user had turned it on).
+Every item of agy, from a source or not, starts in a worktree of its own with permission rules like Claude's auto mode
+(`AgyAutoRules`), given for that session with `--settings`; no config file of agy's is written. Before, it started with
+`--dangerously-skip-permissions`, which left no check at all.
 
+- **Unasked:** any command or script, and reading and editing in the worktree.
+- **Asked:** administrator rights; a push that forces, deletes or prunes; publishing and deploying; a recursive delete of a path
+  outside the worktree, or that starts with `~` or a variable or has `..`; the user's keys and showing an `.env`; git's hooks and the settings of agents.
+  A write of its file tool outside the worktree is asked about by agy itself, but not one in `/tmp` (measured with 1.6.5).
+- **A guard, not a sandbox.** agy compares the words of a command. It does not see what a script does, nor where `>`, `cp` or `mv`
+  write, and of what `bash -c` is given only the plainest cases are known.
+  Its read tool is asked about an `.env` at the top of the worktree only. `docker buildx build --push` passes, although a rule fits it. Whoever needs a limit needs a container or another account.
+- **The user's own rules stay.** agy takes the rules it is started with instead of those in the user's `settings.json`, so the user's ask
+  and deny rules are read there and passed along, on the command line. When they can't be read, or the folder's name can't stand in a
+  rule, agy starts without ours and asks, and `permissions` says so.
+- **Not agy's own Auto mode** on Linux and macOS: it needs user namespaces, which Ubuntu restricts, and asks before every command without them.
+  **On Windows** it is used, because agy's documents say a rule there takes a whole command line only; where it is not to be had, agy asks.
+- Measured with agy 1.6.5 on Linux: ask wins over allow, also over `command(*)`; a `regex:` rule is one pattern for each word, from the
+  first; every part of a pipe or `&&` is compared, behind `timeout` and `env` too. **A command with `$(…)`, braces or a redirect to a file
+  passes every rule of several words**, and `command(*)` allows it; a rule of one pattern is compared with its whole line. So each risk is
+  said twice, and the user's own ask and deny rules get such a second rule too.
 - **Only in a worktree of its own.** Such an item gets one even when nobody works in the checkout. Where none can be made (no git,
-  a failure), it starts in the checkout **without** the flag, and `permissions` says so to every client. So does one that settles
-  a branch in that branch's own folder, which the daemon did not make for it.
-- A worktree limits what it changes by habit, not what it can reach: agy then runs any command as the user, also outside it. The
-  window says that beside the choice.
+  a failure), it starts in the checkout **without** the rules and asks each time, and `permissions` says so to every client. So does one
+  that settles a branch in that branch's own folder, which the daemon did not make for it.
 - **Whoever can write a task decides what such an agent does**: the writers of a connected tracker, and any agent that can add an
   item, rewrite a waiting one or change a source.
 - **A source can have its agy ask** (`skipPermissions: false`, kept as `AsksPermissions`; the checkbox in the window,
   `--ask-permissions` in `bctl`). It counts at once for what the source imported before and has not started. Anyone may turn it
   on. Only a window ends it (`window-only`), and only a window removes such a source; one that an agent adds of the same kind in
   that project asks too. It covers the source's items, not one an agent adds itself with the same task.
-- agy also asks whether it may trust a folder it has not seen, with the flag or without. For a worktree the daemon made for the
+- agy also asks whether it may trust a folder it has not seen, with the rules or without. For a worktree the daemon made for the
   item, that folder alone is passed as trusted, for that session (`--settings`). In the user's own checkout the question stays.
 
 ### 5.4 A finished session closes itself

@@ -220,8 +220,16 @@ public sealed class RemoteHolderTests : IAsyncLifetime
     {
         await using var leaving = new NamedPipeServerStream(_holder.Pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var hang = TestTimeouts.HangToken();
+        var connected = leaving.WaitForConnectionAsync(hang.Token);
         var finding = RemoteHolderLauncher.FindAsync(_holder.Pipe, CancellationToken.None);
-        await leaving.WaitForConnectionAsync().WaitAsync(TestTimeouts.Hang);
+        // A server has 250 ms to connect. A machine that stands still longer uses them up, and nobody has come: the next one does.
+        while (await Task.WhenAny(connected, finding) == finding && !connected.IsCompleted && !hang.IsCancellationRequested)
+        {
+            Assert.Null(await finding);
+            finding = RemoteHolderLauncher.FindAsync(_holder.Pipe, CancellationToken.None);
+        }
+        await connected;
         await leaving.DisposeAsync();
         Assert.Null(await finding.WaitAsync(TestTimeouts.Hang));
     }
