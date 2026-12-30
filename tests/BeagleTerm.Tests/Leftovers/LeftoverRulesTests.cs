@@ -108,7 +108,7 @@ public class LeftoverRulesTests
         Assert.Equal(LeftoverKind.Live, Judge(tail, Ctx([tail], live: ["t1"])).Kind);
         Assert.Equal(LeftoverKind.Clear, Judge(tail, Ctx([tail], ended: ["t1"])).Kind);
         // A terminal this daemon never knew (it restarted without a handover) proves nothing.
-        Assert.Equal(LeftoverKind.Uncertain, Judge(tail, Ctx([tail])).Kind);
+        Assert.Equal(LeftoverKind.NotOurs, Judge(tail, Ctx([tail])).Kind);
     }
 
     [Fact]
