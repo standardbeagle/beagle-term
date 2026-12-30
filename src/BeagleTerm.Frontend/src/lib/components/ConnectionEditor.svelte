@@ -498,6 +498,7 @@
                 type="button"
                 class="profile-list-item"
                 class:selected={selectedId === profile.id}
+                title={profile.name}
                 onclick={() => selectProfile(profile.id)}
               >
                 {#if profile.color}
