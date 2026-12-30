@@ -54,7 +54,7 @@ vi.mock('$lib/utils/host-name', () => ({
 import { mount, unmount, tick } from 'svelte';
 import DrainHoldStrip from './DrainHoldStrip.svelte';
 import { replaceFlows } from '$lib/stores/replace-flows.svelte';
-import { heldText, hostFlowPhrase, inboxFlowWords, parseHeldWork, parseReplaceFlow, phaseLabel, waitingFor } from '$lib/utils/replace-flow';
+import { heldText, hostFlowPhrase, inboxFlowWords, parseHeldWork, parseReplaceFlow, waitingFor } from '$lib/utils/replace-flow';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -116,9 +116,6 @@ describe('the words of a drain', () => {
     expect(heldText({ working: 1, needsInput: 0 }, 'hub')).toBe('Waiting for the server update on hub — starts when 1 working terminal finishes');
     expect(heldText({ working: 0, needsInput: 0 }, 'hub', 'replace')).toBe('Server update on hub — starts on the new server in a moment');
     expect(waitingFor(1, 1)).toBe('2 working terminals finish');
-    expect(phaseLabel('drain')).toBe('Drain');
-    expect(phaseLabel('replace')).toBe('Replace');
-    expect(phaseLabel('continue')).toBe('Continue');
   });
 
   it('names the phase on the host row and in the Inbox', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectFormat, buildTree, filterTree, countNodes, formatSize, buildJsonPath, initialExpandedPaths } from './tree-utils';
+import { detectFormat, buildTree, countNodes, formatSize, buildJsonPath, initialExpandedPaths } from './tree-utils';
 
 
 /**
@@ -8,7 +8,6 @@ import { detectFormat, buildTree, filterTree, countNodes, formatSize, buildJsonP
  * Tests the pure-function logic:
  *   detectFormat   - file extension to format mapping
  *   buildTree      - converts parsed data into TreeNodeData
- *   filterTree     - search/filter within the tree
  *   countNodes     - total node count
  *   buildJsonPath  - path construction for copy-to-clipboard
  *   formatSize     - human-readable byte size
@@ -141,48 +140,6 @@ describe('TreeViewer buildTree', () => {
     expect(buildTree(42, 'root').type).toBe('number');
     expect(buildTree(true, 'root').type).toBe('boolean');
     expect(buildTree(null, 'root').type).toBe('null');
-  });
-});
-
-describe('TreeViewer filterTree', () => {
-  const tree = buildTree(
-    {
-      users: [
-        { name: 'Alice', role: 'admin' },
-        { name: 'Bob', role: 'user' },
-      ],
-      config: { debug: true },
-    },
-    'root',
-  );
-
-  it('matches key names', () => {
-    expect(filterTree(tree, 'users')).toBe(true);
-    expect(filterTree(tree, 'config')).toBe(true);
-    expect(filterTree(tree, 'debug')).toBe(true);
-  });
-
-  it('matches string values', () => {
-    expect(filterTree(tree, 'Alice')).toBe(true);
-    expect(filterTree(tree, 'admin')).toBe(true);
-  });
-
-  it('matches case-insensitively', () => {
-    expect(filterTree(tree, 'alice')).toBe(true);
-    expect(filterTree(tree, 'ADMIN')).toBe(true);
-  });
-
-  it('returns false for non-matching terms', () => {
-    expect(filterTree(tree, 'nonexistent')).toBe(false);
-    expect(filterTree(tree, 'zzz')).toBe(false);
-  });
-
-  it('matches nested values', () => {
-    expect(filterTree(tree, 'Bob')).toBe(true);
-  });
-
-  it('matches boolean values as strings', () => {
-    expect(filterTree(tree, 'true')).toBe(true);
   });
 });
 

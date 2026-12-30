@@ -542,11 +542,6 @@ export function terminalName(a: TerminalActivity): string {
   return a.name ?? a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
 }
 
-/** Who asked a post, in a few words. */
-export function postAsker(p: Post): string {
-  return p.from.name ?? (p.from.agent ? p.from.agent[0].toUpperCase() + p.from.agent.slice(1) : null) ?? p.projectName;
-}
-
 /** The post's headline: its title, else its summary, else the first line of its body. */
 export function postHeadline(p: Post): string {
   const firstLine = (p.body && withLocalTimes(p.body))?.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').trim();

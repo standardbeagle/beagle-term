@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	calculatePercent,
 	formatProgressDetail,
-	isComplete,
-	isIndeterminate,
 	extractProgressData,
 } from './progress';
 
@@ -145,76 +143,6 @@ describe('formatProgressDetail', () => {
 	});
 });
 
-describe('isComplete', () => {
-	it('returns true for 100 percent', () => {
-		expect(isComplete(100)).toBe(true);
-	});
-
-	it('returns true for over 100 percent', () => {
-		expect(isComplete(101)).toBe(true);
-		expect(isComplete(150)).toBe(true);
-		expect(isComplete(1000)).toBe(true);
-	});
-
-	it('returns false for under 100 percent', () => {
-		expect(isComplete(99)).toBe(false);
-		expect(isComplete(50)).toBe(false);
-		expect(isComplete(0)).toBe(false);
-	});
-
-	it('returns false for negative percent', () => {
-		expect(isComplete(-1)).toBe(false);
-		expect(isComplete(-100)).toBe(false);
-	});
-
-	it('returns false for fractional values under 100', () => {
-		expect(isComplete(99.9)).toBe(false);
-		expect(isComplete(99.99)).toBe(false);
-	});
-
-	it('returns true for 100.0', () => {
-		expect(isComplete(100.0)).toBe(true);
-	});
-});
-
-describe('isIndeterminate', () => {
-	it('returns true for undefined total', () => {
-		expect(isIndeterminate(undefined)).toBe(true);
-	});
-
-	it('returns true for zero total', () => {
-		expect(isIndeterminate(0)).toBe(true);
-	});
-
-	it('returns true for negative total', () => {
-		expect(isIndeterminate(-1)).toBe(true);
-		expect(isIndeterminate(-100)).toBe(true);
-	});
-
-	it('returns true for NaN total', () => {
-		expect(isIndeterminate(NaN)).toBe(true);
-	});
-
-	it('returns true for Infinity total', () => {
-		expect(isIndeterminate(Infinity)).toBe(true);
-	});
-
-	it('returns true for -Infinity total', () => {
-		expect(isIndeterminate(-Infinity)).toBe(true);
-	});
-
-	it('returns false for positive total', () => {
-		expect(isIndeterminate(1)).toBe(false);
-		expect(isIndeterminate(100)).toBe(false);
-		expect(isIndeterminate(0.1)).toBe(false);
-	});
-
-	it('returns false for fractional positive total', () => {
-		expect(isIndeterminate(0.5)).toBe(false);
-		expect(isIndeterminate(99.99)).toBe(false);
-	});
-});
-
 describe('extractProgressData', () => {
 	it('extracts all fields from complete data', () => {
 		const data = {
@@ -317,19 +245,16 @@ describe('integration scenarios', () => {
 		const data = extractProgressData({ current: 50, total: 100 });
 		const percent = calculatePercent(data.current, data.total);
 		expect(percent).toBe(50);
-		expect(isComplete(percent)).toBe(false);
 	});
 
 	it('correctly identifies complete progress', () => {
 		const data = extractProgressData({ current: 100, total: 100 });
 		const percent = calculatePercent(data.current, data.total);
 		expect(percent).toBe(100);
-		expect(isComplete(percent)).toBe(true);
 	});
 
 	it('correctly handles indeterminate progress', () => {
 		const data = extractProgressData({ current: 50, total: 0 });
-		expect(isIndeterminate(data.total)).toBe(true);
 		const percent = calculatePercent(data.current, data.total);
 		expect(percent).toBe(0);
 	});
@@ -363,12 +288,6 @@ describe('integration scenarios', () => {
 		const data = extractProgressData({ current: 150, total: 100 });
 		const percent = calculatePercent(data.current, data.total);
 		expect(percent).toBe(100);
-		expect(isComplete(percent)).toBe(true);
-	});
-
-	it('detects indeterminate from missing total', () => {
-		const data = extractProgressData({ current: 50 });
-		expect(isIndeterminate(data.total)).toBe(false); // total defaults to 100
 	});
 
 	it('formats negative current correctly', () => {

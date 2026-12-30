@@ -530,10 +530,6 @@ export function renderNoticeMarkdown(content: string, limits: RichBlockLimits = 
 
 const FETCHING_CSS = /@import|url\s*\(\s*(?!['"]?\s*#)|expression\s*\(/i;
 
-/** True when CSS text would fetch something (a url() that is not `#id`, @import, expression()). */
-export function cssFetches(css: string): boolean {
-  return FETCHING_CSS.test(css);
-}
 const DIAGRAM_FORBID_TAGS = [
   ...DOCUMENT_FORBID_TAGS.filter((t) => t !== 'style' && t !== 'foreignobject'),
   'image', 'script',

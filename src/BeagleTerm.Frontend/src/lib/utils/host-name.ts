@@ -115,13 +115,6 @@ export function isThisComputer(hostKey: string | null | undefined): boolean {
   return sameComputer(hostKey, LOCAL_CONNECTION_KEY);
 }
 
-/** The computer's own name, when the label shown for it is something else (an alias): what a tooltip adds. */
-export function systemNameBehind(hostKey: string | null | undefined, label?: string | null): string | null {
-  const key = hostKey || LOCAL_CONNECTION_KEY;
-  const computer = computerNameOf(key);
-  return computer && computer !== hostLabelOf(key, label) ? computer : null;
-}
-
 /** Whether the label {@link hostLabelOf} gives is only the computer's own name (no alias or rename is known). */
 export function labelIsSystemName(hostKey: string | null | undefined, label?: string | null): boolean {
   const key = hostKey || LOCAL_CONNECTION_KEY;
