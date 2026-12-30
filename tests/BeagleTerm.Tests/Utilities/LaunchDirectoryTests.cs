@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
 
@@ -130,5 +131,78 @@ public class LaunchDirectoryTests
             .Where(f => Regex.IsMatch(File.ReadAllText(f), @"\?\s*Environment\.CurrentDirectory\s*:|\(\)\s*=>\s*Environment\.CurrentDirectory"))
             .ToList();
         Assert.Empty(offenders);
+    }
+}
+
+/// <summary>Where a program is found on PATH (<see cref="LaunchDirectory.Program"/>), and when it is searched for again.</summary>
+[Collection("ProcessEnvironment")]
+public sealed class LaunchDirectoryProgramTests : IDisposable
+{
+    private readonly TestTempDir _temp = TestTempDir.Create("launch-program");
+    private readonly string? _path = Environment.GetEnvironmentVariable("PATH");
+    // Its own name for each test: what was found is kept for the whole process.
+    private readonly string _name = "bt-" + Guid.NewGuid().ToString("N");
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("PATH", _path);
+        _temp.Dispose();
+    }
+
+    private string Folder(string name) => Directory.CreateDirectory(Path.Combine(_temp.Path, name)).FullName;
+
+    private string Install(string folder)
+    {
+        var file = Path.Combine(Folder(folder), _name);
+        File.WriteAllText(file, "#!/bin/sh\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return file;
+    }
+
+    private void SearchIn(params string[] folders) => Environment.SetEnvironmentVariable("PATH", string.Join(':', folders.Select(Folder)));
+
+    [SkippableFact]
+    public void A_program_is_not_searched_for_again_while_it_is_there()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows searches by itself.");
+        SearchIn("a", "b");
+        var b = Install("b");
+        Assert.Equal(b, LaunchDirectory.Program(_name));
+        // Only a new search would see that one.
+        Install("a");
+        Assert.Equal(b, LaunchDirectory.Program(_name));
+    }
+
+    [SkippableFact]
+    public void A_program_that_was_moved_removed_or_disabled_is_found_where_it_is_now()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows searches by itself.");
+        SearchIn("a", "b", "c");
+        // Found nowhere is not kept.
+        Assert.False(File.Exists(LaunchDirectory.Program(_name)));
+        var a = Install("a");
+        Assert.Equal(a, LaunchDirectory.Program(_name));
+
+        var b = Path.Combine(Folder("b"), _name);
+        File.Move(a, b);
+        Assert.Equal(b, LaunchDirectory.Program(_name));
+
+        var c = Install("c");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(b, UnixFileMode.UserRead);
+        Assert.Equal(c, LaunchDirectory.Program(_name));
+
+        File.Delete(c);
+        Assert.False(File.Exists(LaunchDirectory.Program(_name)));
+    }
+
+    [SkippableFact]
+    public void Another_PATH_is_searched_at_once()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows searches by itself.");
+        var (a, b) = (Install("a"), Install("b"));
+        SearchIn("a", "b");
+        Assert.Equal(a, LaunchDirectory.Program(_name));
+        SearchIn("b", "a");
+        Assert.Equal(b, LaunchDirectory.Program(_name));
     }
 }

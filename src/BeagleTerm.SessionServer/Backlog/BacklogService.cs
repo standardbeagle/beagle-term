@@ -1325,7 +1325,7 @@ internal sealed partial class BacklogService : IDisposable
             {
                 string state;
                 // What it changed is only to be seen while its folder is there.
-                await LookAtWorkAsync(item.Id, CancellationToken.None).ConfigureAwait(false);
+                await LookAtWorkAsync(item.Id, null, CancellationToken.None).ConfigureAwait(false);
                 try
                 {
                     // What was merged into a branch that is gone from the remote is nowhere else for sure.

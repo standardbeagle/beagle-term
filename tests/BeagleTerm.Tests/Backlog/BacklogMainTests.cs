@@ -961,4 +961,200 @@ public sealed class BacklogMainTests : IDisposable
         await Look(s, BacklogMain.FetchEvery);
         Assert.Equal(wentOn, s.Store.Get(id)!.HoldsFiles);
     }
+
+    // ---- what a look costs, and what it may keep ----------------------------------------------------------------------
+
+    /// <summary>The git commands started in this test's folders while <paramref name="what"/> runs, by name.</summary>
+    private async Task<List<string>> AskedDuring(Func<Task> what)
+    {
+        var asked = new List<string>();
+        void Note(string folder, IReadOnlyList<string> args)
+        {
+            if (!folder.StartsWith(_temp.Path, StringComparison.Ordinal)) return;
+            lock (asked) asked.Add(args[0] == "-c" ? args[2] : args[0]);
+        }
+        RepositoryGit.Asked += Note;
+        try { await what(); }
+        finally { RepositoryGit.Asked -= Note; }
+        return asked;
+    }
+
+    /// <summary>One item more at work beside that of <see cref="OneAtWork"/>.</summary>
+    private async Task<string> AnotherAtWork(BacklogService s, string first)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do more", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "y", Touches = ["src/two"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(id)!.State);
+        return id;
+    }
+
+    [Fact]
+    public async Task A_look_at_which_nothing_changed_asks_git_only_for_what_can_have_changed()
+    {
+        var first = await NewRepos();
+        var (s, id, folder) = await OneAtWork(first, () => new("working", OwnWord: true), "own");
+        await Git(Checkout, "branch", "own");
+        await Save(folder, "src/one/a.cs", "better");
+        var two = await AnotherAtWork(s, first);
+        await Save(s.Store.Get(two)!.Worktree!.Path, "src/two/b.cs", "2");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/one/a.cs"], s.Store.Get(id)!.ChangedPaths);
+
+        var asked = await AskedDuring(() => s.WatchAsync(CancellationToken.None));
+        // The files of each folder; where the branches are, once for all agents, and again with main as it was fetched.
+        Assert.Equal(["for-each-ref", "for-each-ref", "rev-parse", "status", "status", "symbolic-ref", "symbolic-ref"], asked.Order(StringComparer.Ordinal));
+        Assert.Equal(["src/one/a.cs"], s.Store.Get(id)!.ChangedPaths);
+    }
+
+    [Fact]
+    public async Task Each_look_sees_files_commits_and_a_main_that_changed_since_the_last()
+    {
+        var first = await NewRepos();
+        var (s, id, folder) = await OneAtWork(first, () => new("working", OwnWord: true));
+        IEnumerable<string> Changed() => s.Store.Get(id)!.ChangedPaths ?? [];
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Empty(Changed());
+
+        await File.WriteAllTextAsync(Path.Combine(folder, "src/one/a.cs"), "edited");
+        await File.WriteAllTextAsync(Path.Combine(folder, "new ü file.txt"), "x");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["new ü file.txt", "src/one/a.cs"], Changed());
+
+        File.Delete(Path.Combine(folder, "new ü file.txt"));
+        await Git(folder, "mv", "src/one/a.cs", "src/one/b.cs");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/one/a.cs", "src/one/b.cs"], Changed());
+
+        await Git(folder, "reset", "-q", "--hard");
+        await Save(folder, "src/one/c.cs", "3");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/one/c.cs"], Changed());
+
+        // Main has it now, and the agent goes on from there: nothing of it is its own any more.
+        await Git(folder, "push", "-q", "origin", "HEAD:main");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Empty(Changed());
+    }
+
+    [Fact]
+    public async Task An_agent_that_takes_a_newer_main_over_during_a_look_has_made_none_of_it()
+    {
+        var first = await NewRepos();
+        Func<Task>? between = null;
+        var facts = new BacklogAgentFacts("working", OwnWord: true);
+        var folders = new Dictionary<string, string>();
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, FactsOf = _ => facts,
+            // Asked for the first item once its folder was read, and before the second one is.
+            BranchesOf = _ =>
+            {
+                Interlocked.Exchange(ref between, null)?.Invoke().Wait(TestTimeouts.Hang);
+                return [];
+            },
+            Start = (item, _, cwd, _) =>
+            {
+                folders[item.Id] = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        await AnotherAtWork(s, first);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Low, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+
+        var second = await Save(Other, "src/three/c.cs", "3");
+        await Git(Other, "push", "-q", "origin", "main");
+        between = () => Task.Run(() => Git(folders[id], "pull", "-q", "--ff-only", "origin", "main"));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Null(between);
+        var item = s.Store.Get(id)!;
+        Assert.Equal((second, false), (item.Tip, item.Worked));
+        Assert.Empty(item.ChangedPaths ?? []);
+    }
+
+    [Fact]
+    public async Task An_agent_at_work_is_read_at_a_rate_and_one_that_rests_each_time()
+    {
+        var first = await NewRepos();
+        BacklogAgentFacts? facts = new("working", OwnWord: true);
+        var (s, id, folder) = await OneAtWork(first, () => facts);
+        await s.WatchAsync(CancellationToken.None, BacklogService.WorkLookEvery);
+        await File.WriteAllTextAsync(Path.Combine(folder, "one.txt"), "x");
+
+        await s.WatchAsync(CancellationToken.None, BacklogService.WorkLookEvery);
+        Assert.Empty(s.Store.Get(id)!.ChangedPaths ?? []);
+        _time.Advance(BacklogService.WorkLookEvery);
+        await s.WatchAsync(CancellationToken.None, BacklogService.WorkLookEvery);
+        Assert.Equal(["one.txt"], s.Store.Get(id)!.ChangedPaths);
+
+        await File.WriteAllTextAsync(Path.Combine(folder, "two.txt"), "x");
+        facts = Finished();
+        await s.TickAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None, BacklogService.WorkLookEvery);
+        Assert.Equal(["one.txt", "two.txt"], s.Store.Get(id)!.ChangedPaths);
+    }
+
+    [Fact]
+    public async Task What_git_could_not_tell_is_asked_again()
+    {
+        var first = await NewRepos();
+        var later = await Save(Other, "src/two/b.cs", "2");
+        // The checkout does not have that commit yet.
+        Assert.Equal(BacklogMain.Everything, await _main.ChangedAsync(Checkout, first, later, CancellationToken.None));
+        Assert.False(await _main.HasLandedAsync(Checkout, later, CancellationToken.None));
+        await Git(Other, "push", "-q", "origin", "main");
+        await Git(Checkout, "fetch", "-q");
+        Assert.Equal(["src/two/b.cs"], await _main.ChangedAsync(Checkout, first, later, CancellationToken.None));
+        Assert.True(await _main.HasLandedAsync(Checkout, later, CancellationToken.None));
+
+        // Told once, it is not asked for again, but main is: it may be taken back there.
+        Assert.Empty(await AskedDuring(() => _main.ChangedAsync(Checkout, first, later, CancellationToken.None)));
+        await Git(Checkout, "update-ref", "refs/remotes/origin/main", first);
+        Assert.False(await _main.HasLandedAsync(Checkout, later, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_repository_without_all_of_its_history_is_asked_each_time()
+    {
+        var first = await NewRepos();
+        var later = await Save(Other, "src/two/b.cs", "2");
+        await Git(Other, "push", "-q", "origin", "main");
+        var shallow = Path.Combine(_temp.Path, "shallow");
+        await Git(_temp.Path, "clone", "-q", "--depth", "1", new Uri(Remote).AbsoluteUri, shallow);
+        await Git(shallow, "fetch", "-q", "--depth", "1", "origin", first);
+        Assert.False(await RepositoryGit.HoldsAsync(shallow, later, first, CancellationToken.None));
+        await Git(shallow, "fetch", "-q", "--unshallow");
+        Assert.True(await RepositoryGit.HoldsAsync(shallow, later, first, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_default_branch_that_is_gone_is_not_replaced_by_another()
+    {
+        var first = await NewRepos();
+        await Git(Checkout, "branch", "topic");
+        await Git(Checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+        Assert.Equal(("refs/remotes/origin/trunk", true, null), await new GitRefs().MainAsync(Checkout, CancellationToken.None));
+        Assert.False(await _main.HasLandedAsync(Checkout, first, CancellationToken.None));
+        Assert.Equal(BacklogMain.Everything, (await _main.BranchAsync(Checkout, "topic", CancellationToken.None))!.Paths);
+    }
+
+    [Fact]
+    public void Kept_answers_stay_within_their_room()
+    {
+        static ProcessRunner.BoundedResult Answer(int length) => new(new string('x', length), "", 0, false, false);
+        var kept = new KeptAnswers(maxChars: 1600);
+        kept.Keep("long", Answer(200));
+        Assert.Null(kept.Get("long"));
+        for (var i = 0; i < 100; i++) kept.Keep("q" + i, Answer(50));
+        Assert.NotNull(kept.Get("q99"));
+        Assert.InRange(Enumerable.Range(0, 100).Count(i => kept.Get("q" + i) is not null), 1, 1600 / 52);
+    }
 }
