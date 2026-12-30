@@ -23,7 +23,7 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class BacklogHostMessageHandler : IMessageHandler
 {
-    private const int MaxIdChars = 64, MaxAgentChars = 16, MaxModelChars = 64, MaxProjectKeyChars = 4200;
+    private const int MaxIdChars = 64, MaxAgentChars = 16, MaxModelChars = 64, MaxBranchChars = 200, MaxProjectKeyChars = 4200;
 
     /// <summary>For the whole move, however slow the hosts: the page waits a little longer than this (work-acts, REHOST_TIMEOUT_MS).</summary>
     private static readonly TimeSpan MoveBudget = TimeSpan.FromSeconds(70);
@@ -152,7 +152,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     {
         // Its name on the item: what another window or a second move does to it meanwhile ends this one's say.
         var move = Guid.NewGuid().ToString("N");
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned, files = true }, ct).ConfigureAwait(false);
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move, ifUnassigned, files = true, baseBranch = true }, ct).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");
@@ -173,10 +173,12 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (Str(able, "refusal", MaxIdChars) is { } cant and not BacklogFitRefusals.Paused)
             return (null, await PutBackAsync(Str(able, "text", 500) ?? "The other host can't take it").ConfigureAwait(false), cant);
 
+        // Its project's too: the other host may have none for it, and would start the work from the repository's default.
+        var baseBranch = Str(answer, "baseBranch", MaxBranchChars);
         var attached = Prop(item, "files") is { ValueKind: JsonValueKind.Array } list ? list.GetArrayLength() : 0;
         if (attached != files.Count) return (null, await PutBackAsync("Its attached files could not be read").ConfigureAwait(false), "files");
 
-        var added = await AskAsync(there, "backlog.add", AddArgs(item, agentsHold, move, files), ct).ConfigureAwait(false);
+        var added = await AskAsync(there, "backlog.add", AddArgs(item, baseBranch, agentsHold, move, files), ct).ConfigureAwait(false);
         if (added.Refused) return (null, await PutBackAsync(added.Refusal!).ConfigureAwait(false), added.Reason);
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
@@ -184,9 +186,12 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         // A session server from before models adds it without a word, and its agent would start on another one than was chosen. One from before
         // items without an agent makes it Claude's.
         var picks = Str(item, "agent", MaxAgentChars) is null && Str(copy, "agent", MaxAgentChars) is not null;
-        if (picks || new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen))
+        // One from before base branches would start its work from the repository's default.
+        var otherModel = new[] { "model", "effort" }.Any(name => Str(item, name, MaxModelChars) is { } chosen && Str(copy, name, MaxModelChars) != chosen);
+        var unable = picks ? "pick an agent for it" : otherModel ? "start its agent on the model chosen for it"
+            : baseBranch is not null && Str(copy, "baseBranch", MaxBranchChars) != baseBranch ? "start its work from another branch than the default" : null;
+        if (unable is not null)
         {
-            var unable = picks ? "pick an agent for it" : "start its agent on the model chosen for it";
             var back = await AskAsync(there, "backlog.remove", new { id = newId, ifHeld = true, move }, ct).ConfigureAwait(false);
             return back.Done || back.Reason == "not-found"
                 ? (null, await PutBackAsync($"The other host's session server is too old to {unable}").ConfigureAwait(false), "unsupported")
@@ -242,11 +247,12 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             || (Prop(item, "worktree") is { } folder && Str(folder, "state", 500) != "removed") ? "An earlier attempt left work in a folder of this host"
         : null;
 
-    private static Dictionary<string, object?> AddArgs(JsonElement item, bool agentsHold, string move, BacklogFileMove files)
+    private static Dictionary<string, object?> AddArgs(JsonElement item, string? baseBranch, bool agentsHold, string move, BacklogFileMove files)
     {
         var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["move"] = move, ["heldByUser"] = !agentsHold };
         foreach (var name in new[] { "project", "agent", "model", "effort", "prompt", "title", "priority", "estimate", "source" })
             if (Prop(item, name) is { } v) args[name] = v;
+        if (baseBranch is not null) args["baseBranch"] = baseBranch;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)
             args["answers"] = answers;
         if (Prop(item, "asksPermissions") is { ValueKind: JsonValueKind.True }) args["skipPermissions"] = false;

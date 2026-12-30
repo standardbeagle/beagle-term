@@ -275,6 +275,37 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Equal((null, "opus"), (item.HeldAt, item.Model));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TheBranchItsWorkStartsFrom_GoesAlong_OrTheItemStays(bool tooOld, bool saidOfTheProject)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        if (saidOfTheProject) service.SetPlanSettings(null, Project, baseBranch: "develop");
+        else service.Store.Put(service.Store.Get(id)! with { BaseBranch = "develop" });
+        if (tooOld) _there.Drops = "baseBranch";
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(tooOld ? "plan:rehost:error" : "plan:rehost:result", type);
+        if (tooOld) Assert.Equal("unsupported", said.GetProperty("code").GetString());
+        Assert.Empty((tooOld ? _there : _here).Items);
+        var item = Assert.Single((tooOld ? _here : _there).Items);
+        Assert.Equal((null, tooOld && saidOfTheProject ? null : "develop"), (item.HeldAt, item.BaseBranch));
+    }
+
+    /// <summary>A window from before base branches does not say that it brings one.</summary>
+    [Fact]
+    public async Task AWindowThatWouldLoseTheBranch_CannotMoveTheItem()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { BaseBranch = "develop" });
+        Assert.Equal(BacklogService.Outcome.HasBranch, service.HoldForMove(id, "m").Outcome);
+        Assert.Null(service.Store.Get(id)!.HeldAt);
+    }
+
     [Fact]
     public async Task OneThatWasHeldBack_IsHeldBackThereToo()
     {
