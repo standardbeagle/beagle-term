@@ -6,7 +6,7 @@
 import { hostInText } from './host-name';
 import { dayTime } from './formats.svelte';
 import {
-  backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, idleText, type BacklogHostState, type BacklogItem,
+  backlogAsk, backlogDetail, canRetry, closeText, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, idleText, type BacklogHostState, type BacklogItem,
   type BacklogStart, type ReorderTarget
 } from './backlog';
 import type { ItemPlan, PlanUsage } from './backlog-planning';
@@ -109,7 +109,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     case 'queued': return quiet([agent, backlogDetail(item)].filter(Boolean).map((s) => capitalized(s!)).join('. '));
     case 'entered': return enteredNote(item, now, plans);
     case 'failed': return { text: item.reason ?? 'No reason given', tone: 'trouble' };
-    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : item.close ? `${agent}, ${item.close.text}` : agent);
+    case 'finished': return quiet(item.unsolved ? `${agent}. Ended, not solved` : p?.landing === 'waiting' && !p.changesNoFile ? `${agent}. Its work is not on main yet, so others wait for the same files` : item.close ? `${agent}, ${closeText(item.close, now)}` : agent);
   }
 }
 
@@ -175,9 +175,9 @@ export function countWords(p: WorkParts): string {
 
 // ---- what can be done with one ----------------------------------------------------------------------------------------------------
 
-export type WorkAct = 'terminal' | 'start' | 'answer' | 'see-plan' | 'plan' | 'go-on' | 'retry';
+export type WorkAct = 'terminal' | 'start' | 'answer' | 'see-plan' | 'plan' | 'go-on' | 'reopen' | 'retry';
 export const ACT_LABEL: Record<WorkAct, string> = {
-  terminal: 'Terminal', start: 'Start now', answer: 'Answer', 'see-plan': 'See the plan', plan: 'Plan now', 'go-on': 'Let it go on', retry: 'Try again'
+  terminal: 'Terminal', start: 'Start now', answer: 'Answer', 'see-plan': 'See the plan', plan: 'Plan now', 'go-on': 'Let it go on', reopen: 'Reopen', retry: 'Try again'
 };
 
 /** What the row itself offers; the rest is in its detail. `mayStart`: this device may start agents. `mayManage`: it is the window. */
@@ -186,7 +186,7 @@ export function rowActs({ item }: WorkRow, may: { start: boolean; manage: boolea
   const terminal: WorkAct[] = hasTerminal(item) ? ['terminal'] : [];
   switch (partOf(item)) {
     case 'running': return terminal;
-    case 'finished': case 'failed': return [...(may.manage && canRetry(item) ? ['retry' as const] : []), ...terminal];
+    case 'finished': case 'failed': return [...(may.start && item.canReopen ? ['reopen' as const] : []), ...(may.manage && canRetry(item) ? ['retry' as const] : []), ...terminal];
     case 'ready': return may.start && p && !p.startAsked ? ['start'] : [];
     case 'queued': return [];
     case 'entered': {

@@ -100,7 +100,9 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
   (it asked something, a background job runs, or it did not say that it is done) and `idleSince`. A finished one's
   terminal closes by itself once its work is on main and nothing is open: no draft or open pull request, uncommitted file, unread
   message, begun line or window. `close.text` says what keeps it open. Something still to come that the host can't see? Say
-  `stay-open` before your turn ends (`backlog_stay_open`). If your own work is done, end your turn with a statement and no leftover background job; a closing
+  `stay-open` before your turn ends (`backlog_stay_open`). Need the user to type something at your own prompt (a slash command, a login, "go on")? Say
+  `bctl activity report --state needs-input --evidence "type /login here"` (`activity_report`) before your turn ends, every time your closing message asks for that: your words alone keep nothing open.
+  It holds until the user has typed there. If your own work is done, end your turn with a statement and no leftover background job; a closing
   question keeps the slot for 15 minutes, a posted card gives it up at once. An agy doesn't say whether it asked something, so its place is free only after 15 minutes.
 - **finished** - the agent exited (`exitCode`), or its terminal closed by itself (`close`); `lastMessage` is what it said last. Hidden from the list unless `--all`.
 - **finished**, work not on main yet - other items that change more than three of the same files wait until it is (`planning.landing`).
@@ -137,9 +139,10 @@ MCP: `branch_list`, `branch_merge`, `branch_drop` (`branch`, `reason`).
     bctl backlog plan --move bl_3f9a0c1d2e --top     # what that move would make later; changes nothing
     bctl backlog remove bl_3f9a0c1d2e                # a running agent keeps running
     bctl backlog retry bl_3f9a0c1d2e                 # a failed or finished one, queued again
+    bctl backlog reopen bl_3f9a0c1d2e                # a finished one goes on in the conversation and folder it had; refused while paused or full
     bctl backlog clear                               # forget finished and failed items
 
-MCP: `backlog_list`, `backlog_plan`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
+MCP: `backlog_list`, `backlog_plan`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_reopen`, `backlog_clear`.
 `--before` puts an item just above another and gives it that item's priority. A move prints the command that undoes it (MCP: pass the reply's `undo` priority, rank and from); it is refused once somebody else has moved the item.
 To move only if the queue is still the one a plan showed, pass that plan's `order` (`--order`, from `--json`).
 Before you move an item ahead of others, look at what it makes later. Times are ranges measured on earlier runs

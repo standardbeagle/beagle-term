@@ -40,6 +40,9 @@ const backlogReadyUsage = `
                                     A finished item's terminal closes by itself once its work is on
                                     main and nothing is open. Keep it open for so long (at most 1440
                                     minutes) or until its next turn; 0 takes that back
+  bctl backlog reopen ID       A finished item goes on in the conversation it had, in the same
+                                    folder; a worktree that was removed is made again from main.
+                                    Refused while the backlog is paused or full, but for a window
   bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. With --project also the
@@ -389,6 +392,16 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		return r.item(raw, "its files are free"), true
 
+	case "reopen":
+		if len(flags) != 1 || strings.HasPrefix(flags[0], "-") {
+			return r.fail("usage: bctl backlog reopen ID"), true
+		}
+		raw, code := r.call("backlog.reopen", map[string]any{"id": flags[0]})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "open again; its terminal stays open until its next turn"), true
+
 	case "stay-open":
 		var minutes int
 		var err error
@@ -601,6 +614,12 @@ func backlogReadyMCPTools() []mcpTool {
 				}
 				return backlogCall(s, a, "backlog.finish", map[string]any{"id": one, "landed": landed})
 			},
+		},
+		{
+			Name:        "backlog_reopen",
+			Description: "Have a finished item go on in the conversation it had, in a terminal of its own and the same folder; a worktree that was removed is made again from main. For an item whose session closed while something was still to be said to it. Refused while the backlog is paused or full. backlog_retry starts the task anew instead.",
+			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
+			handler:     backlogByID("backlog.reopen"),
 		},
 		{
 			Name:        "backlog_stay_open",
