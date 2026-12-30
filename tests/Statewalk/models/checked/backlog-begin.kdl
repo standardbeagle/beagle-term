@@ -1,0 +1,91 @@
+// A started backlog agent begins, or stands at a page and is said not to have begun (BacklogBegin, BacklogBeginNotices;
+// docs/design/backlog/DESIGN.md §5.6).
+//
+// Claude Code and Antigravity can stop at a page of their own before the first turn: first run, trust, sign-in, a used-up limit.
+// Their terminal looks alive there. Only the agent's own report says that it has begun. Every tick looks at the agents that have not:
+// past the limit one is marked and one notice is posted; when it begins after all, or ends, both go.
+//
+// Safety: once a tick has run past the limit, an agent that stands is marked and told of (`standing-is-told`), one that has begun is not
+// (`begun-is-not-marked`), and no notice outlives what it says (`notice-goes`).
+// The unprotected variant takes what the screen shows for a beginning, as before: the agent stands and nobody is told.
+//
+// Check and TLC only: the agents' own first pages are not something the daemon's driver can host. BacklogNotBegunTests drives the cases.
+model "backlog-begin"
+fixture "a-started-backlog-item"
+
+actor "user" role="user"
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "Agent" {
+    state "Standing" initial=#true observe="it has reported no work since it started"
+    state "Begun" terminal=#true observe="it reported a turn or activity"
+    state "Ended" terminal=#true observe="its terminal has exited"
+    instance "a"
+
+    action "begin" environment=#true description="it reports its first work: at once, or once the user got it past its page" {
+        move from="Standing" to="Begun"
+        roles "agent"
+        effect instance="t" from="Told" to="Due"
+    }
+    action "exit" environment=#true description="its terminal ends" {
+        move from="Standing" to="Ended"
+        move from="Begun" to="Ended"
+        roles "agent"
+        effect instance="t" from="Told" to="Due"
+    }
+}
+
+machine "Limit" {
+    state "Within" initial=#true terminal=#true observe="it started less than three minutes ago"
+    state "Past" terminal=#true observe="it should have reported by now"
+    instance "l"
+
+    action "pass" environment=#true description="three minutes go by" {
+        move from="Within" to="Past"
+        roles "daemon"
+        effect instance="t" from="Told" to="Due"
+    }
+}
+
+machine "Mark" {
+    state "Running" initial=#true terminal=#true observe="the item is shown as running, or as ended"
+    state "NotBegun" observe="the item is shown as not begun, with what its screen waits for"
+    instance "m"
+}
+
+machine "Notice" {
+    state "None" initial=#true terminal=#true observe="no notice of this start was posted"
+    state "Open" observe="the Inbox has the notice of this start"
+    state "Gone" terminal=#true observe="it was taken back; this start gets no other"
+    instance "n"
+}
+
+machine "Tick" {
+    state "Told" initial=#true terminal=#true observe="item and Inbox say what the daemon last saw"
+    state "Due" observe="something changed since the last tick"
+    instance "t"
+
+    action "mark" description="the agent should have begun and has not" {
+        move from="Due" to="Told"
+        roles "daemon"
+        requires "a is Standing and l is Past" bound=#true
+        effect instance="m" from="Running" to="NotBegun"
+        effect instance="n" from="None" to="Open"
+    }
+    action "clear" description="the agent has begun, or ended" {
+        move from="Due" to="Told"
+        roles "daemon"
+        requires "a is Begun or a is Ended" bound=#true
+        effect instance="m" from="NotBegun" to="Running"
+        effect instance="n" from="Open" to="Gone"
+    }
+}
+
+invariant "standing-is-told" "(t is Told and l is Past and a is Standing) => (m is NotBegun and n is Open)"
+invariant "begun-is-not-marked" "(t is Told and a is Begun) => m is Running"
+invariant "notice-goes" "(t is Told and n is Open) => m is NotBegun"
+
+variant "unprotected" expect="standing-is-told" description="its screen is taken for work, and nobody is told" {
+    remove "Tick.mark" "effect" instance="m" from="Running"
+}

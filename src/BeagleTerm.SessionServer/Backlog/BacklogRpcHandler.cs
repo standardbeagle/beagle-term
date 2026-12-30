@@ -72,6 +72,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells the user that planning ended; null: nobody is told here (tests).</summary>
     internal BacklogPlanNotices? PlanNotices { get; init; }
 
+    /// <summary>Tells the user of an agent that has not begun; null: nobody is told here (tests).</summary>
+    internal BacklogBeginNotices? BeginNotices { get; init; }
+
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
 
@@ -113,6 +116,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         {
             Questions?.SyncAll();
             PlanNotices?.SyncAll();
+            BeginNotices?.SyncAll();
         };
         Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
@@ -238,6 +242,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // A running item whose agent is not working: whether it still counts towards the running cap, whether it
             // is done, since when it is idle, and the words to show (DESIGN.md §5.2). Null while it works.
             slot = slot is null ? null : new { held = !slot.Free, finished = slot.Finished, idleSince = slot.Since, text = slot.Text },
+            // Its agent runs and has done nothing yet: what its screen waits for, and since when it does. Null for every other.
+            notBegun = i.NotBegun is { } begin ? new { since = begin.StartedAt, text = begin.Screen!.Text } : null,
             // What becomes of the session of one that is finished, in words to show: what keeps it open, or that it closed itself (§5.4).
             close = i.Close is { } c ? new { step = Camel(c.Step.ToString()), reason = c.Keeps is { } k ? Camel(k.By.ToString()) : null, text = c.Text, at = c.At } : null,
             stayOpenUntil = i.StayOpen?.Until,

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
@@ -76,7 +77,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests
         var server = Daemon.CreateIsolatedForTests();
         try
         {
-            var picked = Path.Combine(_bin, "accounts", "ai");
+            var picked = Directory.CreateDirectory(Path.Combine(_bin, "accounts", "ai")).FullName;
+            var normal = server.ProcessHandlerForTests.NormalClaudeConfigFile = Path.Combine(_bin, "normal.json");
+            await File.WriteAllTextAsync(normal, """{"hasCompletedOnboarding":true}""");
             server.ProcessHandlerForTests.AgentAccounts = new(new(_ => "/x/ai-usage", (_, _) => Task.FromResult<BeagleTerm.SessionServer.Capabilities.HostToolOutput?>(
                 new(JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = picked }), 0))));
             await using var client = await DaemonWireClient.ConnectAsync(server);
@@ -84,6 +87,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             string? AccountOf(string pid) => server.ProcessHandlerForTests.TryGetLiveProcess(pid, out var p)
                 ? p.LaunchEnv?.GetValueOrDefault(ClaudeConversationAccount.Variable) : "gone";
             Assert.Equal((picked, null), (AccountOf(thread.Id), AccountOf(thread.Chat)));
+            var ready = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(picked, ".claude.json")))!;
+            Assert.True(ready["hasCompletedOnboarding"]!.GetValue<bool>());
+            Assert.True(Assert.Single(ready["projects"]!.AsObject()).Value!["hasTrustDialogAccepted"]!.GetValue<bool>());
 
             picked = Path.Combine(_bin, "accounts", "other");
             await RestAsync(server, client, thread.Id);

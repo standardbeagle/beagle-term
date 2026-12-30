@@ -94,6 +94,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
   switch (partOf(item)) {
     case 'running': {
       if (item.state === 'starting') return quiet(`${agent}, starting`);
+      if (item.notBegun) return { text: `Not begun: ${item.notBegun}`, tone: 'need' };
       const ask = backlogAsk(item);
       if (ask) return { text: `Asks you: ${ask}`, tone: 'need' };
       const idle = idleText(item, now);

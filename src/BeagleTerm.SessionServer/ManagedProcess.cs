@@ -1189,6 +1189,33 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // silence is expected (ActivityQuiet). Under _activityLock.
     private readonly AgentWork _work = new();
 
+    // What the agent itself said that shows a turn of its, and whether it would say so at all (agy asks what this terminal
+    // understands before it says anything). Under _activityLock.
+    private bool _agentWorked;
+    private bool _askedForStatus;
+
+    /// <summary>
+    /// Whether the agent has begun its work, by its own reports and never by its screen; null: that cannot be told now, because it
+    /// thinks about its first prompt, or does not report such things.
+    /// </summary>
+    internal bool? HasBegun(bool agy)
+    {
+        lock (_activityLock)
+        {
+            // An account handed over by the daemon before this one is of a turn that ended.
+            if (_agentWorked || (_stopAccount ?? AgyAccountLocked()) is not null) return true;
+            if (agy)
+            {
+                var said = _programStatus.Snapshot.Where(r => AgentStatusApps.IsAgents(r.EffectiveApp)).Select(r => r.Record.State).ToList();
+                return said.Any(s => s is ProgramStatusProtocol.Working or ProgramStatusProtocol.Done) ? true : _askedForStatus || said.Count > 0 ? false : null;
+            }
+            return _lifecycle is { State: not ActivityClassifier.Idle } ? null : false;
+        }
+    }
+
+    /// <summary>Whether a hook of the agent's was heard at all.</summary>
+    internal bool HasHookReport { get { lock (_activityLock) return _lifecycle is not null || _agentWorked; } }
+
     /// <summary>
     /// One hook of the agent's, as <c>bctl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
     /// says starts or ends — a tool call, a subagent, the turn, the whole session. It decides no state on its own (the
@@ -1202,6 +1229,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // The agent's own hook, or a subagent's (IsSubagentLocked): an agent_id alone does not say, since a session
             // started as `claude --agent x` carries one on every hook of its own.
             var main = !IsSubagentLocked(hook.AgentId);
+            // Not UserPromptSubmit: a Claude that is not signed in sends that too, and StopFailure at once after it.
+            if (hook.Event is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "PermissionRequest" or "Stop" or "Interrupt")
+                _agentWorked = true;
             switch (hook.Event)
             {
                 case "PreToolUse":
@@ -2142,6 +2172,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     statusChanged = _programStatus.ApplyStatusAlias(st.Text, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Query }:
+                    _askedForStatus = true;
                     ReplyToStatusQuery();
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
@@ -2155,6 +2186,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     statusChanged = _programStatus.Apply(report, saidAt);
                     var app = report.State == ProgramStatusProtocol.Clear ? had : AppOf(report.Id) ?? report.App;
                     _promptHold.Reported(report, app, saidAt);
+                    if (report.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Done && AgentStatusApps.IsAgents(app)) _agentWorked = true;
                     // An agent without hooks says only by this that a turn began.
                     if (_lifecycle is null && report.State == ProgramStatusProtocol.Working && AgentStatusApps.IsAgents(app)) _promptHold.Prompted(saidAt);
                     break;
@@ -2356,6 +2388,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The visible screen's last <paramref name="lines"/> rows as text, or null; unredacted — the caller redacts.</summary>
     internal string? ScreenTextForSummary(int lines) =>
         _pump.HasScreen ? _pump.TryScreenTailAndCursor(lines, StateSummary.ScreenRedactor.MaxChars * 2).Tail : null;
+
+    /// <summary>The same with each line whole that the terminal wrapped, so that a secret in it can be told; unredacted too.</summary>
+    internal string? ScreenLinesUnwrapped(int lines) => _pump.TryScreenTail(lines, StateSummary.ScreenRedactor.MaxChars * 2, joinWrapped: true);
 
     /// <summary>The status badges the program set, in order; empty when none.</summary>
     internal IReadOnlyList<ProcessBadge> Badges
@@ -4195,6 +4230,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
                 Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.SeenAt) : null,
+                Worked = _agentWorked,
+                AskedForStatus = _askedForStatus,
                 Answer = AnsweredPrompt is { Left: false } answer ? new LiveUpgrade.HandedAnswer(answer.PromptId, answer.Fingerprint, answer.SeenAt) : null,
             };
             return activity.IsEmpty ? null : activity;
@@ -4221,6 +4258,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
+            (_agentWorked, _askedForStatus) = (state.Worked, state.AskedForStatus);
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
             _promptHold.Restore(state.NeedsAtPrompt);
             _hasReportedBackground = state.HasReportedBackground;

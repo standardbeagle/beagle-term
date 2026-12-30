@@ -311,6 +311,22 @@ func TestBacklogListNamesAnIdleAgentsSlot(t *testing.T) {
 	}
 }
 
+func TestBacklogListSaysThatAnAgentHasNotBegun(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[
+ {"id":"bl_1","project":"k","title":"New","state":"running","activity":"needs-input","slot":{"held":true,"idleSince":"2026-12-21T14:05:00Z","text":"idle, keeps its slot: x"},"notBegun":{"since":"2026-12-21T14:05:00Z","text":"it stands at its first-run page"}},
+ {"id":"bl_2","project":"k","title":"Old","state":"running","activity":"working","notBegun":null}
+],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":2}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	for _, want := range []string{"not begun ", "it stands at its first-run page", "running/working"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "running/needs-input") || strings.Contains(out, "keeps its slot") {
+		t.Errorf("it is still said to run in\n%s", out)
+	}
+}
+
 func TestBacklogListSaysThatNoLimitIsSet(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[],"paused":{"global":false,"projects":[]},"maxRunning":16,"limitSet":false,"running":3}`}}}
 	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")

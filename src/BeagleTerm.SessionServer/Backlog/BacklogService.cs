@@ -910,6 +910,7 @@ internal sealed partial class BacklogService : IDisposable
                     // agent running (tests/Statewalk/models/checked/backlog-pause.kdl). A server told to end by now starts it
                     // no more (backlog-ending.kdl); one told a moment later may still, as it may any terminal.
                     bool recorded;
+                    var tells = TellsBeginning(next);
                     lock (_gate)
                     {
                         if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
@@ -920,7 +921,7 @@ internal sealed partial class BacklogService : IDisposable
                             throw new BacklogHeldException((BacklogWaits.Behind, "An agent went on in the same files"));
                         next = (_store.Get(next.Id) ?? next) with
                         {
-                            ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
+                            ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now, Begin = tells ? new BacklogBegin(BacklogBeginStep.Awaited, Now) : null,
                             RanIn = worktree?.Path ?? checkout,
                             ToSettle = next.SettlesBranches && Branches?.Last(next.Project) is { } old ? WithLeftovers(next.ToSettle, old) : next.ToSettle,
                             PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null && CanKeepAgyRules(worktree.Path) : null,
@@ -1023,11 +1024,12 @@ internal sealed partial class BacklogService : IDisposable
         if (BackInLine(_store.Get(next.Id) ?? next) == BacklogStates.Entered) asked = null;
         lock (_gate)
         {
+            var begin = _store.Get(next.Id)?.Begin;
             // The item may have been changed meanwhile (reorder, priority): keep those, apply the outcome.
             var current = (_store.Get(next.Id) ?? next) with
             {
                 // Still named: by it another server on the file knows that this one wrote what became of the start.
-                ProcessId = null, DaemonInstanceId = InstanceId, Owner = null, StartedAt = null, RanIn = null,
+                ProcessId = null, DaemonInstanceId = InstanceId, Owner = null, StartedAt = null, RanIn = null, Begin = null,
             };
             if (result.ProcessId is { } pid)
             {
@@ -1035,6 +1037,7 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     State = BacklogStates.Running, ProcessId = pid, DaemonInstanceId = InstanceId, Owner = _owner,
                     StartedAt = Now, EndedAt = null, ExitCode = null, Reason = null, RanIn = worktree?.Path ?? checkout,
+                    Begin = begin is null ? null : begin with { StartedAt = Now },
                     Conversation = ConversationOf(pid) ?? current.Conversation,
                 };
                 _startedProcess = pid;
@@ -1862,7 +1865,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, Begin = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -2081,9 +2084,9 @@ internal sealed partial class BacklogService : IDisposable
     /// record each time, so a daemon that takes over knows it too, and it ends with the record. Under <c>_gate</c>.
     /// </summary>
     private BacklogSlot? SlotFor(BacklogItem item) =>
-        KnownSlot(item) is { } slot
+        SlotNotBegun(item) ?? (KnownSlot(item) is { } slot
             ? item.IsFreed && slot.Kind == BacklogSlotKind.Unsure ? slot with { Free = true } : slot
-            : null;
+            : null);
 
     /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
     private bool HoldsSlot(BacklogItem i) =>
@@ -2099,12 +2102,13 @@ internal sealed partial class BacklogService : IDisposable
     private BacklogSlot? KnownSlot(BacklogItem item) => _away.Contains(item.Id) ? null : _store.RestOf(item)?.Slot;
 
     private bool IsFinishedWaiting(BacklogItem i) =>
-        i.State == BacklogStates.Running && KnownSlot(i) is { Finished: true };
+        i.State == BacklogStates.Running && i.NotBegun is null && KnownSlot(i) is { Finished: true };
 
     /// <summary>Reads every running item's agent, and the chats' threads, and moves the slots on.</summary>
     private void RefreshSlots()
     {
         RecountThreads?.Invoke();
+        LookAtBeginnings();
         ReadSlots();
     }
 

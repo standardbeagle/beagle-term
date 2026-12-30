@@ -231,6 +231,11 @@ internal sealed record BacklogItem
     /// is its work, and how long it took is not measured from this.
     /// </summary>
     public bool Reopened { get; init; }
+    /// <summary>
+    /// Whether the agent of its last start has begun; null: nobody can tell, or it was started by an older build. Moved by
+    /// <see cref="BacklogBegin"/> alone.
+    /// </summary>
+    public BacklogBegin? Begin { get; init; }
     /// <summary>What its agent said last when it was finished, or the end of it: to be read when its terminal is gone.</summary>
     public string? LastMessage { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>
@@ -243,6 +248,10 @@ internal sealed record BacklogItem
     /// <summary>Not started yet, or to be started again.</summary>
     [JsonIgnore]
     public bool IsWaiting => State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready;
+
+    /// <summary>Its agent runs and has done nothing yet: something on its screen waits for the user. Null for every other item.</summary>
+    [JsonIgnore]
+    public BacklogBegin? NotBegun => State == BacklogStates.Running && Begin is { Step: BacklogBeginStep.NotBegun } begin ? begin : null;
 
     /// <summary>Ready, and Entered again when an urgent item needs its files.</summary>
     [JsonIgnore]

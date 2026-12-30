@@ -69,6 +69,8 @@ public sealed class BacklogTerminalStartTests : IDisposable
         string? atStart = null;
         _processes.SpawnBacklogOverride = (_, _, _, _, _) => { atStart = File.ReadAllText(config); throw new IOException("enough"); };
         _processes.AgentAccounts = Accounts(System.Text.Json.JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = account }));
+        // The account is the one the user works with: nothing but the item's own worktree is trusted in it (else: ClaudeAccountSetupTests).
+        _processes.NormalClaudeConfigFile = config;
         var item = _item with { WorktreeState = "active", Worktree = new BacklogWorktree(own ? _dir.Path : _dir.Path + "-other", "bl/1", "c", checkout) };
 
         await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
@@ -89,9 +91,16 @@ public sealed class BacklogTerminalStartTests : IDisposable
     {
         IReadOnlyDictionary<string, string>? given = null;
         _processes.SpawnBacklogOverride = (_, _, _, env, _) => { given = env; throw new IOException("enough"); };
-        _processes.AgentAccounts = Accounts("""{"accounts":[{"id":"a"}],"pick":"a","launch":"/home/dev/.claude-accounts/ai"}""");
+        var account = Directory.CreateDirectory(Path.Combine(_dir.Path, "account")).FullName;
+        _processes.NormalClaudeConfigFile = Path.Combine(_dir.Path, "normal.json");
+        File.WriteAllText(_processes.NormalClaudeConfigFile, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            hasCompletedOnboarding = true,
+            projects = new Dictionary<string, object> { [_dir.Path.Replace('\\', '/')] = new { hasTrustDialogAccepted = true } },
+        }));
+        _processes.AgentAccounts = Accounts(System.Text.Json.JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = account }));
         await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
-        Assert.Equal("/home/dev/.claude-accounts/ai", given![ClaudeConversationAccount.Variable]);
+        Assert.Equal(account, given![ClaudeConversationAccount.Variable]);
 
         await _processes.StartBacklogItemAsync(_item with { Agent = "agy" }, "a: t", _dir.Path, CancellationToken.None);
         Assert.Null(given);
