@@ -160,8 +160,7 @@ internal sealed partial class SurfaceRpcHandler
             foreach (var p in d.EnumerateObject())
                 if (p.Name != "html") obj[p.Name] = JsonNode.Parse(p.Value.GetRawText());
         obj.Remove("page");
-        obj["html"] = html;
-        return (JsonSerializer.SerializeToElement(obj), null);
+        return (PageJson.WithHtml(obj, html!), null);
     }
 
     /// <summary>What <c>data</c> weighs: a page by its own size, not by how JSON spells it (an escaped quote or bracket is up to six bytes).</summary>
