@@ -533,4 +533,49 @@ public class LeftoverWatchTests
         await next.ChooseAsync(HostNotices.ActReapLeftovers);
         Assert.Equal([(91, 15)], host.Signals);
     }
+
+    // ---- ended by proof, never by asking ---------------------------------------------------------------------------
+
+    /// <summary>A named pid, too: the caller read a list, and what runs under the process may have changed since.</summary>
+    [Fact]
+    public async Task CleanUp_OfATreeWithARunningAgentInIt_IsRefused()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        // A script an agent left; the agent it started works on, under the dead one's markers.
+        host.Add(Proc(90, 1, "bash", session: 80, start: 60));
+        host.Add(Proc(91, 90, "claude", session: 80, start: 61));
+        var (reaped, skipped) = await watch.ReapNowAsync([90], CancellationToken.None);
+        Assert.Empty(reaped);
+        Assert.Equal([90], skipped);
+        Assert.Empty((await watch.ReapNowAsync(null, CancellationToken.None)).Reaped);
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace * 5);
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Empty(host.Signals);
+    }
+
+    [Fact]
+    public async Task AServerWhoseAgentEnded_IsEndedAfterTheGrace_WithoutAQuestion()
+    {
+        var (watch, host, time, store) = MakeWithNotices();
+        host.Add(Proc(90, 1, "npm", session: 80, start: 60));
+        host.Add(Proc(91, 90, "node", session: 80, start: 61));
+        host.Add(Proc(92, 91, "tail", session: 80, start: 62));
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(FoundNotices(store));
+        time.Advance(LeftoverWatch.Grace);
+        Assert.Equal([90, 91, 92], (await watch.SweepAsync(CancellationToken.None)).Select(r => r.Pid).Order());
+        Assert.Empty(FoundNotices(store));
+    }
+
+    [Fact]
+    public async Task ADetachedJob_IsLeftAloneWhileItWorks()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        host.Add(Proc(90, 1, "python3", session: 90, start: 60)); // setsid: a session of its own
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace * 2);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Equal((90, "detached"), Assert.Single(watch.List().Select(e => (e.Pid, e.Kind))));
+    }
 }
