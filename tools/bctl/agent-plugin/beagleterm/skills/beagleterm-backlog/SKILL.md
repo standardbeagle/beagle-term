@@ -32,11 +32,12 @@ prints the models and efforts of each agent on that host, and a name that is not
 its effort, so give no `--effort` with it. Name a model only when the user or the task asks for one.
 
 Other options: `--title` (up to 120; default the prompt's first line), `--priority urgent|high|normal|low`
-(default normal), `--desktop D` (the desktop to put its terminal on), `--cores N --mem MB` (what it
+(default normal), `--branch B` (the branch its work starts from and is merged into, see "Where it runs"), `--desktop D` (the desktop to put its terminal on), `--cores N --mem MB` (what it
 will use, so the server can wait until the machine has room), `--source KIND:REF --url URL` (where
 the work came from), `--json` (the whole item).
 
     backlog_add {prompt: "Fix the flaky login test", priority: "high"}
+    backlog_add {prompt: "...", project: "web", branch: "develop"}
     backlog_add {prompt: "...", project: "web", source: {kind: "github", ref: "owner/repo#12"}}
 
 ## Who does it, and where
@@ -114,6 +115,13 @@ An item runs in its `cwd`, else the project's checkout on that host. If another 
 any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
 worktree in `.worktrees` beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree whose
 work is all on main is removed; one that holds work is kept and its state says why (`kept: 2 commits not on main`).
+
+Work starts from the repository's default branch and ends there. Where the code is on another branch, say so: once for the project, or for one item, which goes before
+the project's. Then the plan is written from that branch, the worktree is made from it, and "main" everywhere in this text means that branch. The branch of
+your `--cwd` checkout is not taken for it. A branch the repository does not have is an error that names it; the default never takes its place.
+
+    bctl backlog plans --project web --branch develop    # --branch "" is the default again; plans already written are checked again
+    bctl backlog add --branch release/2 -- Fix the export on the release branch
 
 ## Your work ends on main, or is dropped
 

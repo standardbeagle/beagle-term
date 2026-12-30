@@ -1708,6 +1708,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A test's server does not ask the ai-usage of the computer it runs on.
         var accounts = _processHandler.AgentAccounts = _isolatedStateRoot is null ? new(new()) : null;
         var main = new Backlog.BacklogMain();
+        Backlog.BacklogService? backlog = null;
         var ledger = new Branches.BranchLedger(main, new Branches.BranchDrops(Path.Combine(dir, "branches", "dropped")))
         {
             FoldersOf = key => _projectHandler.Registry.Get(key) is { } p
@@ -1718,6 +1719,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await _projectWorkHandler.Host.GitHub.BackgroundAsync(origin, refresh: false).WaitAsync(ct);
                 return _projectWorkHandler.Host.GitHub.Peek(origin);
             },
+            // Asked only once the backlog is there: it is the backlog that looks at branches.
+            BasesOf = key => backlog?.BaseBranchesIn(key) ?? Branches.BaseBranches.None,
             WorkersOf = WorkersOn,
             Quiet = settings.Now.LeftoverAfter,
         };
@@ -1753,11 +1756,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             FollowedProjects = () => [.. FollowedProjects().Select(p => (p.Key, p.Name))],
             AskAgent = async (pid, text, ct) => (await _messageHandler.SendFromDaemonAsync(pid, "BeagleTerm backlog", text, typed: true, ct)).Delivered,
         };
+        backlog = service;
         service.BranchesSeen = (seen, name) => _hostNotices.BranchesLeft(seen.Project, name, [.. seen.Leftovers.Select(b => b.Facts.Name)], told.News(seen));
         _processHandler.ThreadWorkLeft = async thread =>
         {
             if (thread.Root is not { } root) return null;
-            var (left, problem) = await ledger.LeftAsync(root, name => name == thread.Branch, CancellationToken.None);
+            var (left, problem) = await ledger.LeftAsync(_projectHandler.Registry.FindNow(root, path => _projectHandler.ResolveRepo(path)).Entry?.Key, root, name => name == thread.Branch, CancellationToken.None);
             return problem is not null ? "Whether its work is on main can't be told: " + problem : left is [var work, ..] ? Backlog.BacklogService.LeftText(work) : null;
         };
         FindPlanWriters();

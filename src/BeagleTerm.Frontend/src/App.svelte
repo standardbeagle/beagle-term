@@ -914,7 +914,6 @@
     const stopLeader = leaderStore.initialize();
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
-    ptyStore.initialize();
     // The toast's and the drawer's "Go to source" — resolved where the source is now.
     notificationStore.setSourceFocus({
       resolve: (n) => desktopStore.resolveNotificationTarget(n),

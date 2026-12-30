@@ -37,27 +37,6 @@ export function extractTestResultData(data: Record<string, unknown>): TestResult
 }
 
 /**
- * Get the title text for a test result.
- */
-export function getTestResultTitle(isSuccess: boolean): string {
-	return isSuccess ? 'Tests Passed' : 'Tests Failed';
-}
-
-/**
- * Get the CSS class for the banner based on success state.
- */
-export function getTestResultClass(isSuccess: boolean): string {
-	return isSuccess ? 'success' : 'failure';
-}
-
-/**
- * Calculate the width percentage for the pass bar segment.
- */
-export function getPassBarWidth(passed: number, total: number): number {
-	return total > 0 ? Math.round((passed / total) * 100) : 0;
-}
-
-/**
  * Calculate the width percentage for the fail bar segment.
  */
 export function getFailBarWidth(failed: number, total: number): number {

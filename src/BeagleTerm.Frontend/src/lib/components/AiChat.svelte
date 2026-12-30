@@ -71,8 +71,6 @@
      * shared session has already been settled.
      */
     onStopSettled?: () => void;
-    /** Whether the input should be enabled during processing (an agent asking a question mid-turn). */
-    inputEnabledDuringProcessing?: boolean;
     /**
      * Opts the provider into the daemon's prompt queue (design §6.1): the composer stays open while a turn
      * runs, Enter then QUEUES the prompt and Ctrl+Enter is Interrupt & send. The shell only says which; the
@@ -91,8 +89,6 @@
      * collapsed or scrolled chat still says work is waiting; 0 (or omitted) shows nothing.
      */
     queuedCount?: number;
-    /** Placeholder override when processing. */
-    processingPlaceholder?: string;
     /** The ✕ (and Esc with nowhere else to go): closes the view; the shell keeps the agent running (docks it). */
     onClose?: () => void;
     /** Ends the agent: Ctrl+C twice, as in its CLI. Falls back to onClose where the shell has no separate end. */
@@ -172,7 +168,7 @@
 
   let {
     session, surfaceOwner = null, promptCacheId = null, brief = null, sessionManagerId, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
-    inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
+    onQueueMessage, onNewThread, queuedCount = 0,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, emptyExtra, onLocalCommand, overlays,
@@ -513,7 +509,7 @@
   {/if}
   <ChatComposer bind:this={composer} {session} title={provider.title} chatRoot={rootRef}
     onStop={turnStop.stop} onUserHere={noteSeen} {canCompact} promptCacheId={promptCacheId ?? surfaceOwner}
-    {onSendMessage} {onAbortRequest} {inputEnabledDuringProcessing} {onQueueMessage} {onNewThread} {processingPlaceholder}
+    {onSendMessage} {onAbortRequest} {onQueueMessage} {onNewThread}
     {onClose} {onEnd} {onBackground} {onLocalCommand} {slashCommands} />
 
   {#if intake.dropping}

@@ -96,6 +96,7 @@ internal sealed partial class BacklogRpcHandler
         {
             BranchLedger.DropOutcome.AtWork => ("An agent is at work on it", "at-work"),
             BranchLedger.DropOutcome.OwnFolder => ("It is checked out in the project's own folder; switch that to another branch first", "own-folder"),
+            BranchLedger.DropOutcome.IsBase => ("Work of this project starts from it and ends on it (bctl backlog plans --project P --branch, or an item that names it)", "base-branch"),
             BranchLedger.DropOutcome.NotSaved => ("A copy of the work could not be kept, so nothing was dropped", "not-saved"),
             _ => ("The branch has moved on since you looked at it", "changed"),
         };

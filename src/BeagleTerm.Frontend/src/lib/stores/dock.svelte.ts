@@ -104,7 +104,6 @@ function isTasksColumnMode(v: string): v is TasksColumnMode {
 export const DOCK_DEFAULT_WIDTH = 300;
 export const DOCK_MIN_WIDTH = 180;
 export const DOCK_MAX_WIDTH = 500;
-export const DOCK_COLLAPSED_WIDTH = 40;
 
 /**
  * A process moved between the dock and the panes. `local` is this window's own act (a click on a
@@ -339,11 +338,6 @@ function createDockStore() {
     if (loaded) send('ui:pref:set', { key: KEY_VIEW, value: next });
     if (scope) showColumns(scope);
     if (hidden || collapsed) open();
-  }
-
-  /** The processes docked in one column of a desktop, in dock order. */
-  function dockedInColumn(desktopId: string, columnId: string): string[] {
-    return dockedFor(desktopId).filter((id) => columnOf(desktopId, id) === columnId);
   }
 
   function setProcessColumn(processId: string, column: string | null): void {
@@ -763,10 +757,6 @@ function createDockStore() {
     if (loaded) send('ui:pref:set', { key: KEY_COLLAPSED, value: String(next) });
   }
 
-  function toggleCollapsed(): void {
-    setCollapsed(!collapsed);
-  }
-
   function setTasksColumn(next: TasksColumnMode): void {
     flushSync(() => { tasksColumn = next; });
     if (loaded) send('ui:pref:set', { key: KEY_TASKS_COLUMN, value: next });
@@ -1021,7 +1011,6 @@ function createDockStore() {
     desktopsListed,
     columnsFor,
     columnOf,
-    dockedInColumn,
     applyDockColumns,
     setColumns,
     addColumn,
@@ -1056,7 +1045,6 @@ function createDockStore() {
     setWidth,
     resetWidth,
     setCollapsed,
-    toggleCollapsed,
     initialize,
     cleanup
   };

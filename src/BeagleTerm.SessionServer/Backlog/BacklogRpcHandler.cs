@@ -14,7 +14,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?, files?: [{uploadId}], planNow?, notifyOnPlan?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, baseBranch?, held?, unassignedHost?, projectName?, files?: [{uploadId}], planNow?, notifyOnPlan?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <c>baseBranch</c>: the branch its work starts from and ends on, else its project's, else the repository's default;
 /// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>;
 /// <c>planNow</c>: planned next, as with <c>backlog.planNow</c>, once it is neither held back nor without a host; <c>notifyOnPlan</c>: the user gets a notice when that ended;
 /// <c>files</c>: uploads begun for <see cref="BacklogFiles.UploadKey"/>, which <c>backlog.files {id}</c> then tells of) → <c>{item}</c>.</item>
@@ -33,7 +34,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.limit {most}</c> → <c>{maxRunning}</c>: the most agents at once, kept in <c>backlog.kdl</c>; fewer ends none that runs.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>,
 /// <c>backlog.start {id, revision}</c> (a ready item goes first; from a window also over the running limit), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main; or it was not solved, which may be said while it runs too), <c>backlog.stayOpen {id, minutes}</c> (its terminal does not close by itself for so long, or until its next turn; 0 takes that back), <c>backlog.reopen {id}</c> (a finished one goes on in the conversation and the folder it had; <c>canReopen</c> on the item says whether it can) → <c>{item}</c>;
-/// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
+/// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}], baseBranch?}</c> (an empty <c>baseBranch</c>: the repository's default again) → <c>{plans, baseBranch}</c>, which only reads without changes, and then also names documents to share, as <c>plans.proposedShared</c> (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>, with <c>model?, effort?, rules?: [{tag, agent, model?, effort?}], skipPermissions?</c> (true unless said; once false, true only from
 /// the user's window, and so is removing the source); <c>backlog.updateSource {id, …}</c> changes those of them it names, null for the default, for what is imported from then
@@ -215,6 +216,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // What the user answered to earlier agents of it, which had ended: its next agent is told.
             answers = i.UserAnswers?.Select(a => new { postId = a.PostId, text = a.Text, at = a.At }).ToArray(),
             cwd = i.Cwd,
+            // Said of the item itself. Where it says none, its project's holds (backlog.planSettings).
+            baseBranch = NotEmpty(i.BaseBranch),
             priority = i.Priority,
             rank = i.Rank,
             estimate = i.Estimate is { } e ? new { cores = e.Cores, memMb = e.MemMb } : null,
@@ -248,7 +251,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // Said by its agent or the user: its task is not done, whatever the exit code.
             unsolved = i.Unsolved,
             ranIn = i.RanIn,
-            worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState, baseBranch = w.BaseBranch } : null,
             // Of its earlier starts, kept because they may hold work.
             keptWorktrees = i.KeptWorktrees?.Select(k => new { path = k.Worktree.Path, branch = k.Worktree.Branch, state = k.State }).ToArray(),
             host = Service.Host,
@@ -379,6 +382,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "The folder does not exist on this host", "bad-cwd", ct);
             return;
         }
+        var (readable, baseBranch) = await BaseBranchAsync(client, request, ct);
+        if (!readable) return;
         var desktop = request.GetStringParam("desktop");
         if (desktop is not null && (desktop.Length > MaxDesktopChars || desktop.Any(char.IsControl)))
         {
@@ -466,7 +471,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, asks,
             client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost,
-            Id: attached.ItemId, Files: attached.Files, PlanNow: planNow, NotifyOnPlan: request.GetParam("notifyOnPlan") is { ValueKind: JsonValueKind.True }));
+            Id: attached.ItemId, Files: attached.Files, PlanNow: planNow, NotifyOnPlan: request.GetParam("notifyOnPlan") is { ValueKind: JsonValueKind.True },
+            BaseBranch: NotEmpty(baseBranch)));
         if (outcome == BacklogService.Outcome.Done) attached.Keep();
         if (outcome == BacklogService.Outcome.Duplicate)
         {
@@ -784,6 +790,15 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         else await RefuseAsync(client, request, "No such source", "not-found", ct);
     }
 
+    /// <summary>The <c>baseBranch</c> of a request: null when it has none, empty to take one back. Not <c>Ok</c>: it is no branch name, and that was answered.</summary>
+    private async Task<(bool Ok, string? Name)> BaseBranchAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetParam("baseBranch") is not { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told) return (true, null);
+        if (told.ValueKind == JsonValueKind.String && told.GetString() is { } name && (name.Length == 0 || BacklogBranchName.IsBase(name))) return (true, name);
+        await RefuseAsync(client, request, BacklogBranchName.BaseText, "bad-branch", ct);
+        return (false, null);
+    }
+
     private async Task<string?> RequireIdAsync(ServerClient client, JsonRpcRequest request, string name, CancellationToken ct)
     {
         if (Clean(request.GetStringParam(name), MaxIdChars) is { } id) return id;
@@ -809,6 +824,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.NoHost => RefuseAsync(client, request, "No host was chosen for it, and it is planned where it will run. Choose a host first", "no-host", ct),
             BacklogService.Outcome.HasAnswers => RefuseAsync(client, request, "It carries an answer of yours that its next agent is told here, so it can't go to another host", "has-answers", ct),
             BacklogService.Outcome.HasFiles => RefuseAsync(client, request, "It has attached files, and this window is too old to bring them along. Update it", "has-files", ct),
+            BacklogService.Outcome.HasBranch => RefuseAsync(client, request, "It names the branch its work starts from, and this window is too old to bring that along. Update it", "has-branch", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started, so it can't be changed or moved. End its terminal to stop it, or add another item", "not-queued", ct),

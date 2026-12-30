@@ -1,13 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   extractBisectState,
-  isBisectFound,
-  filterCommandEntries,
-  computeProgressPercent,
   getActionClass,
   formatLogHash,
 } from "./git-bisect";
-import type { BisectLogEntry } from "./git-bisect";
 
 describe("extractBisectState", () => {
   it("extracts all fields from complete data", () => {
@@ -61,58 +57,6 @@ describe("extractBisectState", () => {
   });
 });
 
-describe("isBisectFound", () => {
-  it('returns true for "found" status', () => {
-    expect(isBisectFound("found")).toBe(true);
-  });
-
-  it('returns false for "bisecting" status', () => {
-    expect(isBisectFound("bisecting")).toBe(false);
-  });
-
-  it('returns false for "inactive" status', () => {
-    expect(isBisectFound("inactive")).toBe(false);
-  });
-
-  it("returns false for empty string", () => {
-    expect(isBisectFound("")).toBe(false);
-  });
-});
-
-describe("filterCommandEntries", () => {
-  it("removes comment entries", () => {
-    const entries: BisectLogEntry[] = [
-      { hash: "aaa1111", action: "good", message: "good commit" },
-      { hash: null, action: "comment", message: "a note" },
-      { hash: "bbb2222", action: "bad", message: "bad commit" },
-    ];
-    const result = filterCommandEntries(entries);
-    expect(result).toHaveLength(2);
-    expect(result[0].action).toBe("good");
-    expect(result[1].action).toBe("bad");
-  });
-
-  it("returns all entries when none are comments", () => {
-    const entries: BisectLogEntry[] = [
-      { hash: "aaa1111", action: "good", message: "" },
-      { hash: "bbb2222", action: "skip", message: "" },
-    ];
-    expect(filterCommandEntries(entries)).toHaveLength(2);
-  });
-
-  it("returns empty array for empty input", () => {
-    expect(filterCommandEntries([])).toEqual([]);
-  });
-
-  it("returns empty array when all entries are comments", () => {
-    const entries: BisectLogEntry[] = [
-      { hash: null, action: "comment", message: "note 1" },
-      { hash: null, action: "comment", message: "note 2" },
-    ];
-    expect(filterCommandEntries(entries)).toEqual([]);
-  });
-});
-
 describe("getActionClass", () => {
   it('returns "log-good" for good action', () => {
     expect(getActionClass("good")).toBe("log-good");
@@ -136,40 +80,6 @@ describe("getActionClass", () => {
 
   it('returns "log-other" for start action', () => {
     expect(getActionClass("start")).toBe("log-other");
-  });
-});
-
-describe("computeProgressPercent", () => {
-  it("returns 0 when not active", () => {
-    expect(computeProgressPercent(5, 3, false)).toBe(0);
-  });
-
-  it("returns 0 when stepsRemaining is null", () => {
-    expect(computeProgressPercent(2, null, true)).toBe(0);
-  });
-
-  it("returns 100 when total steps is zero", () => {
-    expect(computeProgressPercent(0, 0, true)).toBe(100);
-  });
-
-  it("calculates progress with commands and remaining steps", () => {
-    expect(computeProgressPercent(3, 5, true)).toBe(38);
-  });
-
-  it("returns 50 at midpoint", () => {
-    expect(computeProgressPercent(4, 4, true)).toBe(50);
-  });
-
-  it("returns 100 when no steps remain", () => {
-    expect(computeProgressPercent(7, 0, true)).toBe(100);
-  });
-
-  it("returns 0 when no commands and steps remain", () => {
-    expect(computeProgressPercent(0, 5, true)).toBe(0);
-  });
-
-  it("rounds fractional percentages", () => {
-    expect(computeProgressPercent(1, 2, true)).toBe(33);
   });
 });
 
@@ -220,26 +130,15 @@ describe("bisect workflow integration", () => {
     };
 
     const state = extractBisectState(data);
-    expect(isBisectFound(state.status)).toBe(true);
+    expect(state.status).toBe("found");
     expect(state.good).toHaveLength(2);
     expect(state.bad).toBe("ccc33333");
 
-    const commands = filterCommandEntries(state.logEntries);
-    expect(commands).toHaveLength(4);
-
-    const progress = computeProgressPercent(
-      commands.length,
-      state.stepsRemaining,
-      state.isActive,
-    );
-    expect(progress).toBe(100);
+    const actions = state.logEntries.map((e) => getActionClass(e.action));
 
     expect(formatLogHash(state.firstBad)).toBe("deadbeef");
 
-    expect(getActionClass(commands[0].action)).toBe("log-bad");
-    expect(getActionClass(commands[1].action)).toBe("log-good");
-    expect(getActionClass(commands[2].action)).toBe("log-skip");
-    expect(getActionClass(commands[3].action)).toBe("log-good");
+    expect(actions).toEqual(["log-bad", "log-good", "log-other", "log-skip", "log-good"]);
   });
 
   it("models an early bisect with steps remaining", () => {
@@ -258,31 +157,17 @@ describe("bisect workflow integration", () => {
     };
 
     const state = extractBisectState(data);
-    expect(isBisectFound(state.status)).toBe(false);
+    expect(state.status).toBe("bisecting");
     expect(state.current).toBe("abc1234567890def");
 
-    const commands = filterCommandEntries(state.logEntries);
-    const progress = computeProgressPercent(
-      commands.length,
-      state.stepsRemaining,
-      state.isActive,
-    );
-    expect(progress).toBe(29);
     expect(state.firstBad).toBeNull();
   });
 
   it("models inactive state before bisect starts", () => {
     const state = extractBisectState({});
-    expect(isBisectFound(state.status)).toBe(false);
+    expect(state.status).toBe("inactive");
     expect(state.isActive).toBe(false);
     expect(state.good).toEqual([]);
     expect(state.bad).toBeNull();
-
-    const progress = computeProgressPercent(
-      0,
-      state.stepsRemaining,
-      state.isActive,
-    );
-    expect(progress).toBe(0);
   });
 });

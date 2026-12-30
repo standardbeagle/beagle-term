@@ -300,9 +300,6 @@ function createAttentionStore() {
   }
 
   return {
-    get anyWaiting() {
-      return Object.values(waiting).some((v) => v.length > 0);
-    },
     isWaiting,
     /**
      * How loud a desktop's light should be: `needs-input` while anything lit there is blocked on

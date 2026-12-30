@@ -66,16 +66,11 @@
   --diff-removed: #f85149;
   --diff-removed-bg: #f8514980;
   --git-modified: #dcdcaa;
-  --git-added: #4ec9b0;
-  --git-deleted: #f44747;
   --git-untracked: #808080;
-  --git-conflict: #ce9178;
   --obj-file: #4ec9b0;
   --obj-dir: #569cd6;
   --obj-process: #ce9178;
-  --obj-generic: #d4d4d4;
   --scrim-overlay: rgba(0, 0, 0, 0.6);
-  --focus-glow: rgba(77, 255, 46, 0.35);
   --surface-hover-scrim: rgba(255, 255, 255, 0.06);
   --on-attention: #1e1e1e;
   --term-bg: #1e1e1e;
@@ -139,7 +134,6 @@
   --state-needs: color-mix(in srgb, var(--intent-warning) 82%, var(--text-primary));
   --state-work: color-mix(in srgb, var(--intent-info) 45%, var(--text-subtle));
   --state-off: color-mix(in srgb, var(--intent-error) 45%, var(--text-subtle));
-  --state-done: var(--intent-success);
   --state-fail: var(--intent-error);
   /* The rail's state colours are the one vocabulary's: amber only for needs-you, blue-grey for working, muted for
      quiet, green only for done (Decision 4). */

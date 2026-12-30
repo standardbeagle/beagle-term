@@ -133,24 +133,6 @@ export function buildJsonPath(parentPath: string, key: string, parentType: 'obje
   return parentPath ? `${parentPath}.${key}` : key;
 }
 
-export function filterTree(node: TreeNodeData, term: string): boolean {
-  const lowerTerm = term.toLowerCase();
-
-  const keyMatch = node.key.toLowerCase().includes(lowerTerm);
-  const valueMatch =
-    node.type !== 'object' &&
-    node.type !== 'array' &&
-    String(node.value).toLowerCase().includes(lowerTerm);
-
-  if (keyMatch || valueMatch) return true;
-
-  if (node.children) {
-    return node.children.some((child) => filterTree(child, term));
-  }
-
-  return false;
-}
-
 export function countNodes(node: TreeNodeData): number {
   let count = 1;
   if (node.children) {

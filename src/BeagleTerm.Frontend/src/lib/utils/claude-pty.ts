@@ -1,20 +1,7 @@
 /**
- * Claude PTY session lifecycle utilities.
- *
- * Extracted from ClaudeChat.svelte to enable unit testing of:
- * - Protocol selection (process vs legacy)
- * - Output line parsing (JSON line splitting)
- * - Input routing (permission/question responses via process or legacy)
+ * The Claude CLI's stream-json protocol: the arguments that start it, the messages sent to it, and the parser of
+ * what it prints.
  */
-
-/**
- * Determines whether to use the process:spawn protocol or legacy claude:* messages.
- * When a sessionManagerId is available, the session server can spawn claude as a PTY
- * process directly, avoiding the legacy claude:create path.
- */
-export function shouldUseProcessProtocol(sessionManagerId: string | undefined): boolean {
-  return !!sessionManagerId;
-}
 
 /**
  * CLI flags that put the Claude CLI into the bidirectional stream-json protocol this
@@ -99,29 +86,6 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_CONTROL_SEQUENCES, '');
 }
 
-/**
- * Parses raw output data into individual JSON message objects.
- * Claude CLI with `--output-format stream-json` emits one JSON object per line.
- * Partial or non-JSON lines are silently skipped (they arrive when a line is split
- * across multiple output events).
- *
- * @returns Array of parsed JSON objects from complete lines.
- */
-export function parseClaudeOutputLines(data: string): unknown[] {
-  const results: unknown[] = [];
-  const lines = stripAnsi(data).split('\n');
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      results.push(JSON.parse(trimmed));
-    } catch {
-      // Partial line or non-JSON content — skip
-    }
-  }
-  return results;
-}
-
 /** A record this app makes of the daemon's plain line about output it could not keep (`PtyOutputPump.NotKeptLocked`). */
 export const OUTPUT_MISSING_SUBTYPE = 'beagleterm_output_missing';
 const OUTPUT_MISSING_LINE = /^\[(earlier output is missing[^\]]*)\]$/;
@@ -137,7 +101,7 @@ const OUTPUT_MISSING_LINE = /^\[(earlier output is missing[^\]]*)\]$/;
  * Live delivery and replay each use one parser for the whole stream.
  *
  * Control sequences are stripped per COMPLETE line, so one split across chunks is still seen
- * whole. CR/LF handling is the same as `parseClaudeOutputLines` (a trailing CR is trimmed).
+ * whole. A trailing CR is trimmed.
  */
 export interface ClaudeOutputParser {
   /** Feeds the next chunk; returns the records it completed. */
@@ -184,27 +148,4 @@ export function createClaudeOutputParser(): ClaudeOutputParser {
       return parseLine(rest);
     },
   };
-}
-
-export interface ClaudeInputTarget {
-  protocol: 'process' | 'legacy';
-  processId?: string;
-  sessionId?: string | null;
-}
-
-/**
- * Resolves the target for sending input to the Claude session.
- * Returns null if no valid target is available (no processId or sessionId yet).
- */
-export function resolveInputTarget(
-  useProcessProtocol: boolean,
-  processId: string | null,
-  sessionId: string | null
-): ClaudeInputTarget | null {
-  if (useProcessProtocol) {
-    if (!processId) return null;
-    return { protocol: 'process', processId };
-  }
-  if (!sessionId) return null;
-  return { protocol: 'legacy', sessionId };
 }

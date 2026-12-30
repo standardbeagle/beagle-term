@@ -35,6 +35,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `model`, `effort` | Optional: what the agent's `--model` and `--effort` get. Null is what its CLI is set to. Checked when the item is added against the one list there is (`BacklogAgents`), because a CLI ends at once on a name it does not know. `backlog.list` and `backlog.sources` answer with that list (`agents`), and no client keeps one of its own. A name of an agy model says its effort, so the two exclude each other there. |
 | `permissions` | Null, or `{skipped, text}` for an item of agy that is not told to ask (§5.3): whether it asks only before risky commands, in words. Null too for one that started before there was such a word: it asks. `asksPermissions` is true for an item told to ask, for a move to another host. |
 | `prompt`, `title` | At most 16,000 characters. The title (at most 120) defaults to the prompt's first line, cut to 60. |
+| `baseBranch` | Optional. The branch its work starts from and ends on. Null means its project's, else the repository's default ([READY.md](READY.md)). Set when it is added. A move to another host takes it along, or is refused. |
 | `cwd` | Optional absolute folder. Null means the main working tree of the project's most recently active checkout on this host, read at start time (`ProjectRegistry.MainCheckoutOf`). Either way this is the item's **checkout**; §5.1 decides whether it runs there or in a worktree of it. |
 | `priority` | `urgent`, `high`, `normal` or `low`. |
 | `rank` | The user's order within a priority band (§3). |
@@ -877,6 +878,8 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
   reads every local branch, every worktree, and the remote branches this machine pushed. A squash and a commit of the same
   title count as merged (`BacklogMain.HasLandedAsync`). Where GitHub answers, a branch has its pull request too; without it, a
   branch is on main or not. What could not be read is said (`untold`), never taken for merged.
+- **A base branch is no leftover** (`BranchLedger.BasesOf`), and can't be dropped, while the project or an item the backlog still knows names it. An item's
+  branch is merged once it is on that item's base branch; one that is no item's, once it is on main or any of them. One that is gone from the remote holds nothing.
 - **Pictures are no work**: a branch that shares no commit with main, has nothing uncommitted, and whose commits touch only pictures and
   videos (those a pull request shows) can never be merged. It is not listed and holds nothing up, whatever its name. One with any other file is a branch like any other.
 - **Left over**: work that is not on main, that no agent is at, and that nobody has touched for `leftover-after` hours

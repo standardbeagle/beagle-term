@@ -18,8 +18,6 @@ export interface DockColumn {
   type: DockColumnType;
 }
 
-export const DOCK_COLUMN_TYPES: readonly DockColumnType[] = ['preview', 'compact'];
-
 /** Mirrors `DockColumns.MaxColumns` (the daemon refuses more). */
 export const MAX_DOCK_COLUMNS = 6;
 
@@ -149,10 +147,6 @@ export function withColumnMoved(columns: readonly DockColumn[], columnId: string
   const [moved] = next.splice(at, 1);
   next.splice(to, 0, moved);
   return next;
-}
-
-export function sameColumns(a: readonly DockColumn[], b: readonly DockColumn[]): boolean {
-  return a.length === b.length && a.every((c, i) => c.id === b[i].id && c.type === b[i].type);
 }
 
 /** How wide each column type is drawn by default, and the range a drag may resize it to (px). */

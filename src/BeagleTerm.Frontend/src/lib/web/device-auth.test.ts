@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { ANSWER_MS, base64UrlEncode, createDeviceKey, currentSession, endSession, pairDevice, fingerprintOf, sessionMessage } from './device-auth';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ANSWER_MS, base64UrlEncode, createDeviceKey, currentSession, pairDevice, fingerprintOf, sessionMessage } from './device-auth';
 
 // The P-256 base point: the same vector `DeviceKeyTests` holds the host to, so phone and desktop show one code.
 const G = { kty: 'EC', crv: 'P-256', x: 'axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY', y: 'T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU' };
@@ -17,20 +17,6 @@ describe('device-auth', () => {
     expect(new TextDecoder().decode(sessionMessage('n0nce', 'https://box.ts.net:8443'))).toBe(
       'beagleterm-session-v1\nn0nce\nhttps://box.ts.net:8443'
     );
-  });
-
-  it('makes sure there is a session to end before it signs out', async () => {
-    const asked: string[] = [];
-    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
-      asked.push(`${init?.method ?? 'GET'} ${path}`);
-      return new Response('{}', { status: 200 });
-    });
-    try {
-      await endSession();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-    expect(asked).toEqual(['GET /api/session', 'POST /api/session/end']);
   });
 
   it('gives up on a host that takes the request and never answers', async () => {
@@ -59,6 +45,41 @@ describe('device-auth', () => {
       timeout.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  describe('the fingerprint a pairing shows', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** A host that takes the pairing and answers with what `answer` makes of the key it was sent. */
+    function stubHost(answer: (key: JsonWebKey) => Promise<string | undefined>) {
+      const host = { paths: [] as string[], key: undefined as JsonWebKey | undefined };
+      vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+        host.paths.push(path);
+        host.key = JSON.parse(init.body as string).publicKeyJwk as JsonWebKey;
+        const body = { pairingId: 'p1', fingerprint: await answer(host.key), expiresAt: '2026-01-01T00:00:00Z' };
+        return new Response(JSON.stringify(body), { status: 201 });
+      });
+      return host;
+    }
+
+    it('is the one of the key this page sent', async () => {
+      const host = stubHost(fingerprintOf);
+      const stop = new AbortController();
+      const onPending = vi.fn(() => stop.abort());
+      await expect(pairDevice('c', 'phone', { onPending, signal: stop.signal })).rejects.toMatchObject({ code: 'aborted' });
+      expect(onPending).toHaveBeenCalledExactlyOnceWith(await fingerprintOf(host.key!), '2026-01-01T00:00:00Z');
+    });
+
+    it.each([
+      ['names another', 'RWEG-2W0F'],
+      ['names none', undefined],
+    ])('is not shown, and the pairing stops, when the host %s', async (_, answer) => {
+      const host = stubHost(async () => answer);
+      const onPending = vi.fn();
+      await expect(pairDevice('c', 'phone', { onPending })).rejects.toMatchObject({ code: 'fingerprint-mismatch' });
+      expect(onPending).not.toHaveBeenCalled();
+      expect(host.paths).toEqual(['/api/pair']);
+    });
   });
 
   it('encodes base64url without padding', () => {

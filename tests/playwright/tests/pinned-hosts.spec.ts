@@ -11,7 +11,7 @@
 import type { Locator, Page } from '@playwright/test';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { checkSshFixture, checkWorkspaceServer, resetAppState, waitForSession } from '../fixtures';
+import { checkSshFixture, checkWorkspaceServer, closeAllSessions, resetAppState, waitForSession } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -70,8 +70,12 @@ test.beforeEach(async ({ localPage }) => {
 
 test.afterEach(async ({ localPage }) => {
   await removeOurProfiles(localPage);
-  // One test leaves this shared page on a desktop bound to the SSH fixture: another window on that host
-  // would hold its connection open while a later spec disconnects it.
+  // One test opens the SSH fixture in this shared page. resetAppState keeps the tab a page's address names, and the
+  // layout is stored, so the shell stayed in front of the console for the specs after this one, on a new backend too.
+  if (new URL(localPage.url()).searchParams.get('auto-session')) {
+    await closeAllSessions();
+    await waitForSession(localPage, '/?auto-session');
+  }
   await resetAppState(localPage);
 });
 

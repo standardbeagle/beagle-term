@@ -490,11 +490,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
     }
   }
 
-  /** Diagnostics and tests: how many desktops' records are held. */
-  function recordedDesktopCount(): number {
-    return recordedByDesktop.size;
-  }
-
   function shutdownBindings(desktopId: string) {
     return Array.from(detachedBindings.get(desktopId) ?? [], ([id, binding]) => ({
       id, sessionId: binding.sessionId, sessionManagerId: binding.sessionManagerId
@@ -3305,7 +3300,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
     forgetDetached,
     forgetDesktop,
     dropAgent,
-    recordedDesktopCount,
     shutdownBindings,
     rebindProcess,
     verifyDesktopPty,

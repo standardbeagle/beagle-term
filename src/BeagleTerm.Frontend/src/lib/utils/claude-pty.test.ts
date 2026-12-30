@@ -1,14 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import {
-  shouldUseProcessProtocol,
-  parseClaudeOutputLines,
   createClaudeOutputParser,
-  resolveInputTarget,
   buildClaudeSpawnArgs,
   buildClaudeUserMessage,
   CLAUDE_STREAM_JSON_ARGS,
   stripAnsi,
 } from './claude-pty';
+
+/** The records of a stream that arrives in one piece. */
+function parseWhole(data: string): unknown[] {
+  const parser = createClaudeOutputParser();
+  return [...parser.push(new TextEncoder().encode(data)), ...parser.flush()];
+}
 
 describe('claude-pty', () => {
   // These two guard the contract that the process:spawn migration silently broke: spawned
@@ -67,7 +70,7 @@ describe('claude-pty', () => {
         '\u001b[?25l\u001b[2J\u001b[m\u001b[H' +
         '{"type":"system","subtype":"init","model":"mock-claude-test"}\r\n';
 
-      expect(parseClaudeOutputLines(line)).toEqual([
+      expect(parseWhole(line)).toEqual([
         { type: 'system', subtype: 'init', model: 'mock-claude-test' },
       ]);
     });
@@ -77,21 +80,21 @@ describe('claude-pty', () => {
         '{"type":"result","subtype":"success"}\r\n' +
         '\u001b]0;C:\\Program Files\\nodejs\\node.exe\u0007';
 
-      expect(parseClaudeOutputLines(line)).toEqual([
+      expect(parseWhole(line)).toEqual([
         { type: 'result', subtype: 'success' },
       ]);
     });
 
     it('handles an OSC sequence terminated by ST instead of BEL', () => {
       const line = '\u001b]0;title\u001b\\{"type":"system"}\n';
-      expect(parseClaudeOutputLines(line)).toEqual([{ type: 'system' }]);
+      expect(parseWhole(line)).toEqual([{ type: 'system' }]);
     });
 
     it('keeps escaped control characters inside JSON string values intact', () => {
       // \u001b inside a JSON string is the six-character escape, not a raw ESC byte,
       // so the stripper must not touch it.
       const line = '{"type":"assistant","text":"\\u001b[31mred\\u001b[0m"}\n';
-      const [parsed] = parseClaudeOutputLines(line) as Array<{ text: string }>;
+      const [parsed] = parseWhole(line) as Array<{ text: string }>;
       expect(parsed.text).toBe('\u001b[31mred\u001b[0m');
     });
 
@@ -101,7 +104,7 @@ describe('claude-pty', () => {
     });
 
     it('still parses clean pipe output that carries no control sequences', () => {
-      expect(parseClaudeOutputLines('{"type":"system"}\n{"type":"result"}\n')).toEqual([
+      expect(parseWhole('{"type":"system"}\n{"type":"result"}\n')).toEqual([
         { type: 'system' },
         { type: 'result' },
       ]);
@@ -136,29 +139,15 @@ describe('claude-pty', () => {
     });
 
     it('round-trips through the output parser', () => {
-      const [parsed] = parseClaudeOutputLines(buildClaudeUserMessage('hi'));
+      const [parsed] = parseWhole(buildClaudeUserMessage('hi'));
       expect(parsed).toEqual({ type: 'user', message: { role: 'user', content: 'hi' } });
     });
   });
 
-  describe('shouldUseProcessProtocol', () => {
-    it('returns true when sessionManagerId is provided', () => {
-      expect(shouldUseProcessProtocol('sm-123')).toBe(true);
-    });
-
-    it('returns false when sessionManagerId is undefined', () => {
-      expect(shouldUseProcessProtocol(undefined)).toBe(false);
-    });
-
-    it('returns false when sessionManagerId is empty string', () => {
-      expect(shouldUseProcessProtocol('')).toBe(false);
-    });
-  });
-
-  describe('parseClaudeOutputLines', () => {
+  describe('createClaudeOutputParser (whole stream)', () => {
     it('parses single JSON line', () => {
       const data = '{"type":"system","subtype":"init","model":"claude-4"}\n';
-      const results = parseClaudeOutputLines(data);
+      const results = parseWhole(data);
       expect(results).toHaveLength(1);
       expect(results[0]).toEqual({ type: 'system', subtype: 'init', model: 'claude-4' });
     });
@@ -169,7 +158,7 @@ describe('claude-pty', () => {
         '{"type":"assistant","message":{"content":[]}}',
         '{"type":"result","total_cost_usd":0.01}',
       ].join('\n');
-      const results = parseClaudeOutputLines(data);
+      const results = parseWhole(data);
       expect(results).toHaveLength(3);
       expect((results[0] as any).type).toBe('system');
       expect((results[1] as any).type).toBe('assistant');
@@ -178,34 +167,32 @@ describe('claude-pty', () => {
 
     it('skips empty lines', () => {
       const data = '{"type":"system"}\n\n\n{"type":"result"}\n';
-      const results = parseClaudeOutputLines(data);
+      const results = parseWhole(data);
       expect(results).toHaveLength(2);
     });
 
     it('skips non-JSON noise lines without throwing', () => {
-      // Whole-string parsing is only for complete input; a record cut across chunks is the
-      // stateful parser's job (see createClaudeOutputParser below), never "skipped as partial".
-      const results = parseClaudeOutputLines('not json\n{"type":"system"}\nplain text\n');
+      const results = parseWhole('not json\n{"type":"system"}\nplain text\n');
       expect(results).toEqual([{ type: 'system' }]);
     });
 
     it('returns empty array for empty input', () => {
-      expect(parseClaudeOutputLines('')).toEqual([]);
+      expect(parseWhole('')).toEqual([]);
     });
 
     it('returns empty array for whitespace-only input', () => {
-      expect(parseClaudeOutputLines('   \n  \n')).toEqual([]);
+      expect(parseWhole('   \n  \n')).toEqual([]);
     });
 
     it('handles lines without trailing newline', () => {
       const data = '{"type":"system"}';
-      const results = parseClaudeOutputLines(data);
+      const results = parseWhole(data);
       expect(results).toHaveLength(1);
     });
 
     it('preserves nested JSON structures', () => {
       const data = '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}\n';
-      const results = parseClaudeOutputLines(data);
+      const results = parseWhole(data);
       expect(results).toHaveLength(1);
       const msg = results[0] as any;
       expect(msg.message.content[0].text).toBe('hello');
@@ -284,33 +271,6 @@ describe('claude-pty', () => {
       const parser = createClaudeOutputParser();
       expect(parser.push(enc.encode('{"type":"sys'))).toEqual([]);
       expect(parser.flush()).toEqual([]);
-    });
-  });
-
-  describe('resolveInputTarget', () => {
-    it('returns process target when using process protocol with valid processId', () => {
-      const target = resolveInputTarget(true, 'proc-1', null);
-      expect(target).toEqual({ protocol: 'process', processId: 'proc-1' });
-    });
-
-    it('returns null when using process protocol without processId', () => {
-      const target = resolveInputTarget(true, null, 'session-1');
-      expect(target).toBeNull();
-    });
-
-    it('returns legacy target when not using process protocol with valid sessionId', () => {
-      const target = resolveInputTarget(false, null, 'session-1');
-      expect(target).toEqual({ protocol: 'legacy', sessionId: 'session-1' });
-    });
-
-    it('returns null when not using process protocol without sessionId', () => {
-      const target = resolveInputTarget(false, null, null);
-      expect(target).toBeNull();
-    });
-
-    it('prefers process protocol even when sessionId is available', () => {
-      const target = resolveInputTarget(true, 'proc-1', 'session-1');
-      expect(target).toEqual({ protocol: 'process', processId: 'proc-1' });
     });
   });
 });

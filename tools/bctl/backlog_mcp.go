@@ -29,6 +29,7 @@ func backlogMCPTools() []mcpTool {
 				"prompt":   str("The agent's task, up to 16000 characters."),
 				"project":  project,
 				"cwd":      str("Directory to start it in (absolute on the host). Default: the project's root."),
+				"branch":   str("The branch its work starts from and is merged into. Default: the project's, else the repository's default branch."),
 				"agent":    {"type": "string", "enum": backlogAgents, "description": "claude | agy. Default: the host picks when it starts: claude, or agy while claude is missing or its account is short. Name one to give a model or an effort."},
 				"model":    model,
 				"effort":   effort,
@@ -42,7 +43,7 @@ func backlogMCPTools() []mcpTool {
 					"description": "Where the work came from: {kind, ref, url}, e.g. {kind: \"github\", ref: \"owner/repo#12\", url}. Default {kind: \"mcp\"}."},
 			}, "prompt"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Agent: strArg(a, "agent"),
+				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Branch: strArg(a, "branch"), Agent: strArg(a, "agent"),
 					Model: strArg(a, "model"), Effort: strArg(a, "effort"),
 					Prompt: strArg(a, "prompt"), Title: strArg(a, "title"), Priority: strArg(a, "priority"),
 					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"},
@@ -75,7 +76,17 @@ func backlogMCPTools() []mcpTool {
 				if err != nil {
 					return "", err
 				}
-				return backlogCall(s, a, "backlog.add", params)
+				said, err := backlogCall(s, a, "backlog.add", params)
+				if err != nil {
+					return "", err
+				}
+				if err := checkBranchKept(json.RawMessage(said), params, func(id string) error {
+					_, err := backlogCall(s, a, "backlog.remove", map[string]any{"id": id})
+					return err
+				}); err != nil {
+					return "", err
+				}
+				return said, nil
 			},
 		},
 		{

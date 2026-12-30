@@ -101,23 +101,6 @@ export interface ModulesListPayload {
   error?: string;
 }
 
-export interface ModuleImportPayload {
-  name: string;
-  version?: string;
-}
-
-export interface ModuleImportResultPayload {
-  name: string;
-  success: boolean;
-  error?: string;
-}
-
-export interface ModuleInstallPayload {
-  name: string;
-  version?: string;
-  scope?: 'CurrentUser' | 'AllUsers';
-}
-
 export interface ModuleInstallResultPayload {
   name: string;
   success: boolean;
@@ -125,10 +108,6 @@ export interface ModuleInstallResultPayload {
   /** `"Name version"` for each dependency installed along with the module. */
   installedDependencies?: string[];
   error?: string;
-}
-
-export interface ModuleUpdatePayload {
-  name: string;
 }
 
 export interface ModuleUpdateResultPayload {
@@ -139,21 +118,6 @@ export interface ModuleUpdateResultPayload {
   alreadyCurrent?: boolean;
   installedDependencies?: string[];
   error?: string;
-}
-
-export interface ModuleRemovePayload {
-  name: string;
-  version?: string;
-}
-
-export interface ModuleRemoveResultPayload {
-  name: string;
-  success: boolean;
-  error?: string;
-}
-
-export interface ModuleSearchPayload {
-  query: string;
 }
 
 export interface ModuleSearchResultPayload {

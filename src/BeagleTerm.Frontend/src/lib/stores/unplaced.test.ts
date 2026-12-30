@@ -23,6 +23,8 @@ vi.mock('./rpc', () => ({
 vi.mock('./host-desktops.svelte', () => ({ connectedHosts: () => [], hostDesktopsStore: { listings: {} } }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers: new Map() } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: () => undefined } }));
+const links = vi.hoisted(() => ({ all: [] as unknown[] }));
+vi.mock('./host-links.svelte', () => ({ hostLinks: links }));
 const inline = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock('./desktop.svelte', () => ({ desktopStore: { desktops: [], inlineTerminalIds: () => inline.ids } }));
 
@@ -34,6 +36,7 @@ describe('unplacedStore', () => {
   beforeEach(() => {
     asked.length = 0;
     inline.ids = [];
+    links.all = [];
     unplacedStore.reset();
     answer = async () => ({ ok: true, value: { status: 'ok', processes: [] } });
   });
@@ -51,6 +54,30 @@ describe('unplacedStore', () => {
 
     stop();
     expect(handlers.has('process:unplacedChanged')).toBe(false);
+  });
+
+  it('a refresh asked for while one runs waits for an answer asked after it: the running one may be from before', async () => {
+    const replies: Array<(processes: unknown[]) => void> = [];
+    answer = () => new Promise((r) => { replies.push((processes) => r({ ok: true, value: { status: 'ok', processes } })); });
+    const first = unplacedStore.refresh();
+    let settled = false;
+    const pressed = unplacedStore.refresh().then(() => { settled = true; });
+    replies[0]([]);
+    await first;
+    await tick();
+    expect(asked).toHaveLength(2);
+    expect(settled).toBe(false);
+    replies[1]([{ processId: 'new', command: 'claude' }]);
+    await pressed;
+    expect(unplacedStore.count).toBe(1);
+  });
+
+  it('asks a host the window is connected to without a tab there, and this computer once', async () => {
+    links.all = [{ connectionKey: 'local', uri: null }, { connectionKey: 'u@box:22', uri: 'workspace://u@box:22', hostLabel: 'box' }];
+    answer = async () => ({ ok: true, value: { status: 'ok', processes: [{ processId: 'p9', command: 'claude' }] } });
+    await unplacedStore.refresh();
+    expect(asked.map((a) => (a as { payload: { host: string | null } }).payload.host)).toEqual([null, 'workspace://u@box:22']);
+    expect(unplacedStore.hosts.map((h) => [h.key, h.label])).toEqual([['local', null], ['u@box:22', 'box']]);
   });
 
   it('keeps which daemon answered with the host', async () => {

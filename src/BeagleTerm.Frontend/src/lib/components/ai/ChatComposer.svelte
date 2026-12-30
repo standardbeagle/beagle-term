@@ -31,10 +31,8 @@
     // The rest is the provider's, as AiChat documents it.
     onSendMessage: (session: AiChatSession, content: string) => void;
     onAbortRequest?: (session: AiChatSession) => string | null | void;
-    inputEnabledDuringProcessing: boolean;
     onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
     onNewThread?: (session: AiChatSession, content: string) => void;
-    processingPlaceholder?: string;
     onClose?: () => void;
     onEnd?: () => void;
     onBackground?: () => void;
@@ -44,7 +42,7 @@
 
   let {
     session, title, chatRoot, onStop, onUserHere, canCompact, promptCacheId,
-    onSendMessage, onAbortRequest, inputEnabledDuringProcessing, onQueueMessage, onNewThread, processingPlaceholder,
+    onSendMessage, onAbortRequest, onQueueMessage, onNewThread,
     onClose, onEnd, onBackground, onLocalCommand, slashCommands
   }: Props = $props();
 
@@ -120,7 +118,7 @@
         return;
       }
     }
-    if (session.isProcessing && !inputEnabledDuringProcessing) return;
+    if (session.isProcessing) return;
     const oneShot = expandOneShot(content, slashCommands);
     if (oneShot?.kind === 'empty') {
       // Nothing to work on: say so where the user is typing, and keep what they typed.
@@ -260,8 +258,8 @@
     });
   });
 
-  /** The composer stays open during a turn: the provider takes input then (Copilot's requests, a queue). */
-  const openDuringTurn = $derived(inputEnabledDuringProcessing || onQueueMessage != null);
+  /** The composer stays open during a turn: the provider queues what is sent. */
+  const openDuringTurn = $derived(onQueueMessage != null);
 
   const inputDisabled = $derived(
     !session.isConnected || (session.isProcessing && !openDuringTurn)
@@ -269,7 +267,7 @@
 
   const placeholder = $derived(
     session.isProcessing && !openDuringTurn
-      ? (processingPlaceholder ?? 'Waiting for response...')
+      ? 'Waiting for response...'
       : session.isProcessing && onQueueMessage
         ? 'Enter queues · Ctrl+Enter interrupts and sends'
         : `Type a message...`

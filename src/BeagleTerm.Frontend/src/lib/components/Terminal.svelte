@@ -35,7 +35,6 @@
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
-  import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { missingFileLine } from '$lib/stores/view-command';
@@ -400,18 +399,7 @@ import type { Execution } from '$lib/types';
 
       case '/workspace': {
         if (!rest) {
-          // /workspace with no args: show connected workspaces
-          const connections = ptyStore.workspaceConnections;
-          if (connections.size === 0) {
-            desktopStore.addCommandInfo(command, 'No workspace connections. Usage: /workspace user@host');
-          } else {
-            const lines: string[] = [];
-            connections.forEach((conn, host) => {
-              const sessionCount = conn.sessions.length;
-              lines.push(`  ${host} (${conn.status}) - ${sessionCount} session${sessionCount !== 1 ? 's' : ''}`);
-            });
-            desktopStore.addCommandInfo(command, lines.join('\n'));
-          }
+          desktopStore.addCommandInfo(command, 'Usage: /workspace user@host');
           return true;
         }
         // /workspace user@host: create PowerShell session via workspace server

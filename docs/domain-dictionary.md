@@ -207,6 +207,10 @@ One prompt in the **backlog**, which starts a new agent terminal when it is read
 What a **backlog item** will change, needs and waits for, written before it may start.
 - Avoid: spec, estimate.
 
+**Base branch**
+The branch the work of a **backlog item** starts from and ends on, where that is not the repository's default. Named by the item or its **project**.
+- Avoid: target branch, main (unless it is the default).
+
 **Agent slot**
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.

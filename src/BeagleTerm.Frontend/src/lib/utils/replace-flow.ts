@@ -133,17 +133,6 @@ export const CAME_BACK_NOTE: Record<ReturnsBy, string> = {
 /** The one-line rule the drain follows, said wherever it shows. */
 export const DRAIN_RULE = 'New terminals wait; running ones continue.';
 
-/** The phase's name, as a label: Drain / Replace / Continue. */
-export function phaseLabel(phase: ReplaceFlowPhase): string {
-  switch (phase) {
-    case 'drain': return 'Drain';
-    case 'replace': return 'Replace';
-    case 'continue': return 'Continue';
-    case 'cancelled': return 'Kept older server';
-    case 'failed': return 'Replace failed';
-  }
-}
-
 /** The host row's phrase: "draining: 3 held, 2 working" / "replacing server" / "continued on the new server". */
 export function hostFlowPhrase(f: Pick<ReplaceFlow, 'phase' | 'held' | 'working' | 'needsInput'>): string | null {
   switch (f.phase) {

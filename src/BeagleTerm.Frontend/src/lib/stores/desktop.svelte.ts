@@ -831,7 +831,6 @@ function createDesktopStore() {
   // --- Build shared context for sub-stores ---
 
   const ctx: DesktopContext = {
-    persistDesktops: () => { /* late-bound below */ },
     // `restore` is created below from this context; the arrow defers the lookup to call time.
     rebindProcess: (processId, byUser) => restore.rebindProcess(processId, byUser),
     getDesktops: () => desktops,
@@ -925,7 +924,6 @@ function createDesktopStore() {
   // Opening each PowerShell process's session, and applying THIS window's answers to it.
   const sessions = createProcessSessions({ ctx, rebindProcess: (id, byUser) => restore.rebindProcess(id, byUser) });
   const core = createDesktopCore(ctx);
-  ctx.persistDesktops = core.persistDesktops;
   const exec = createExecutionActions(ctx, {
     // A clear only ever docks: nothing that follows from it may take another process off the dock.
     dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok),
@@ -2226,7 +2224,6 @@ function createDesktopStore() {
             flushSync(() => {
               removeProcess(desktop.id, p.id);
             });
-            core.persistDesktops();
             return;
           }
         }
@@ -2694,7 +2691,6 @@ function createDesktopStore() {
     cleanup,
     /** Test seam: bus subscriptions this store is holding, one-shots included. */
     get trackedSubscriptionCount() { return unsubscribes.length; },
-    persistDesktops: core.persistDesktops,
     createDesktop: core.createDesktop,
     /** Detaches: the tab closes, the work keeps running, the desktop joins the reconnect list. */
     closeDesktop,

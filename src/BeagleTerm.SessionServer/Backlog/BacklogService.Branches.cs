@@ -303,19 +303,19 @@ internal sealed partial class BacklogService
         if (Branches is not { } ledger) return left;
         // One that settles a branch has no worktree of its own; it is what says that an agent was sent for that commit already.
         foreach (var group in items.Select(i => (Item: i, Checkout: (i.Worktree ?? i.KeptWorktrees?.FirstOrDefault()?.Worktree)?.Checkout ?? (i.Settles is null ? null : ProjectRoot(i.Project))))
-                     .Where(i => i.Checkout is not null).GroupBy(i => i.Checkout!, i => i.Item, StringComparer.Ordinal))
+                     .Where(i => i.Checkout is not null).GroupBy(i => (Checkout: i.Checkout!, i.Item.Project), i => i.Item))
         {
             var branches = group.ToDictionary(i => i.Id, i => Owns(i), StringComparer.Ordinal);
-            var (found, problem) = await ledger.LeftAsync(group.Key, b => branches.Values.Any(own => own(b)), ct).ConfigureAwait(false);
+            var (found, problem) = await ledger.LeftAsync(group.Key.Project, group.Key.Checkout, b => branches.Values.Any(own => own(b)), ct).ConfigureAwait(false);
             foreach (var (id, own) in branches)
                 if (problem is not null) left[id] = "Whether its work is on main can't be told: " + problem;
-                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f);
+                else if (found.FirstOrDefault(f => IsOneOf(own, f)) is { } f) left[id] = LeftText(f, BaseBranchOf(group.First(i => i.Id == id)));
         }
         return left;
     }
 
     /// <summary>Why what names a branch may not go yet, and the two ways on.</summary>
-    internal static string LeftText(BranchFacts f) => $"{Left(f)} on {f.Name}, and not on main. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
+    internal static string LeftText(BranchFacts f, string? baseBranch = null) => $"{Left(f)} on {f.Name}, and not on {baseBranch ?? "main"}. Merge it, or drop it with a reason: bctl branches drop {f.Name}";
 
     /// <summary>
     /// The agent rests with its terminal open and its work is not on main: it is asked to bring it there, once for each commit it got to. Not
@@ -335,8 +335,8 @@ internal sealed partial class BacklogService
         if (work is null || item.AskedToLand == work.Facts.Tip) return;
         // On record first: asked twice is worse than, after a crash, once by the next look at the branch.
         if (Touch(item.Id, i => i.State == BacklogStates.Running && i.ProcessId == pid ? i with { AskedToLand = work.Facts.Tip } : i)?.AskedToLand != work.Facts.Tip) return;
-        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on main. Commit what belongs to the task, push it, "
-            + "open the pull request if there is none and follow it until it is merged. If the work is not wanted after all, drop it on record: "
+        if (!await ask(pid, $"Your task is not finished: {Left(work.Facts)} on {work.Facts.Name}, and not on {BaseBranchOf(item) ?? "main"}. Commit what belongs to the task, push it, "
+            + (BaseBranchOf(item) is { } into ? $"open the pull request into {into} if there is none and " : "open the pull request if there is none and ") + "follow it until it is merged. If the work is not wanted after all, drop it on record: "
             + $"bctl branches drop {work.Facts.Name} --reason \"why\".", ct).ConfigureAwait(false))
             ServerLog.Log($"backlog: the agent of {item.Id} could not be asked to bring its work to main");
     }
@@ -388,6 +388,7 @@ internal sealed partial class BacklogService
                 Priority = BacklogPriority.Urgent, Rank = BacklogOrder.RankAtTop(items, project),
                 State = PlansFirst ? BacklogStates.Ready : BacklogStates.Queued,
                 Source = new BacklogSource("branch", work.Facts.Name, null), Settles = new(work.Facts.Name, work.Facts.Tip),
+                BaseBranch = OwnersBase(project, BranchLedger.NameThere(work.Facts)) ?? PlanSettings.BranchOf(project),
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }

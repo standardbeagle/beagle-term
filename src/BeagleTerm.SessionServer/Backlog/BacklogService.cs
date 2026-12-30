@@ -708,7 +708,7 @@ internal sealed partial class BacklogService : IDisposable
         BacklogItem? elsewhere = null;
         DateTime? asked;
         bool mayPassLimit;
-        string? checkout, agent;
+        string? checkout, agent, baseBranch;
         var now = Now;
         MainLook? look = null;
         if (_toLookAt is { } toLookAt)
@@ -776,6 +776,7 @@ internal sealed partial class BacklogService : IDisposable
             }
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
             checkout = FolderOf(candidate, items);
+            baseBranch = candidate is { Settles: not null, Cwd: not null } ? null : BaseBranchOf(candidate);
             (asked, mayPassLimit) = (candidate.StartAskedAt, candidate.MayPassLimit);
             next = candidate with
             {
@@ -828,6 +829,20 @@ internal sealed partial class BacklogService : IDisposable
             }
             // Room can take long, and the user may have paused meanwhile. Its source is not asked for work that is not to begin.
             if (MayNotBegin(next) is { } held) throw new BacklogHeldException(held);
+            // The branch it was to be brought to is gone: it ends on the default then, or it would wait for ever and hold the project.
+            if (next.IsBranchSettler && BaseBranchOf(next) is { } end && checkout is not null && Main is { } asks
+                && (await asks.ReadAsync(checkout, null, ct, end).ConfigureAwait(false)).NoBranch)
+            {
+                lock (_gate) _store.Put(next = (_store.Get(next.Id) ?? next) with { BaseBranch = "" });
+                baseBranch = null;
+            }
+            // A plan has the commit it was checked against. Without one the branch is read now: it may be there no more.
+            string? from = plansFirst && !next.IsBranchSettler ? next.Plan?.CheckedCommit : null;
+            if (baseBranch is not null && from is null && checkout is not null)
+            {
+                var there = Main is { } main ? await main.ReadAsync(checkout, null, ct, baseBranch).ConfigureAwait(false) : new MainNow(null, []);
+                from = there.Head ?? throw new BacklogNoBaseBranchException(there.Error ?? $"The branch {baseBranch} can't be read");
+            }
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
             var claimed = Claim is { } claim ? await claim(next, ct).ConfigureAwait(false) : BacklogClaim.None;
@@ -859,13 +874,14 @@ internal sealed partial class BacklogService : IDisposable
                 // be had it may still work in the checkout, and is asked.
                 // One that settles a branch works in that branch's own folder, once nobody else is there; without one, always in a new one.
                 var inPlace = next is { Settles: not null, Cwd: not null };
-                bool MustBeApart() => !inPlace && (plansFirst || next.IsBranchSettler) && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
+                bool MustBeApart() => !inPlace && (plansFirst || next.IsBranchSettler || baseBranch is not null) && RepoIdentityResolver.Locate(checkout) is not null || Taken(checkout, next.Id);
                 var apart = MustBeApart();
                 if (inPlace && apart) throw new BacklogFolderTakenException();
                 if (Worktrees is { } worktrees && !inPlace && (apart || MaySkipPermissions(next)))
                 {
-                    bool Record(BacklogWorktree planned)
+                    bool Record(BacklogWorktree made)
                     {
+                        var planned = made with { BaseBranch = baseBranch };
                         lock (_gate)
                         {
                             var named = (_store.Get(next.Id) ?? next) with { Worktree = planned, WorktreeState = "active" };
@@ -874,7 +890,7 @@ internal sealed partial class BacklogService : IDisposable
                             return true;
                         }
                     }
-                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record, plansFirst ? next.Plan?.CheckedCommit : null).ConfigureAwait(false); }
+                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record, from).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is not (OperationCanceledException or BacklogWorktreeNotRecordedException))
                     {
                         if (apart || MustBeApart()) throw new BacklogWorktreeException(ex.Message);
@@ -915,7 +931,7 @@ internal sealed partial class BacklogService : IDisposable
                     else
                     {
                         opening = next.ProcessId;
-                        var note = BacklogFiles.Note(next) + PlanNote(next) + AnswersNote(next) + StartNote(next);
+                        var note = BacklogFiles.Note(next) + BaseBranchNote(next, inPlace ? BaseBranchOf(next) : baseBranch) + OtherBasesNote(next) + PlanNote(next) + AnswersNote(next) + StartNote(next);
                         var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
                         result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
                     }
@@ -933,6 +949,11 @@ internal sealed partial class BacklogService : IDisposable
         catch (BacklogFolderTakenException)
         {
             result = new BacklogStartResult(null, next is { Settles: not null, Cwd: not null } ? BranchFolderTakenText : FolderTakenText, RetryIn: FolderRetry);
+        }
+        catch (BacklogNoBaseBranchException ex)
+        {
+            // Nothing was tried: it waits, says why, and goes once the branch can be read.
+            result = new BacklogStartResult(null, ex.Message, RetryIn: SourceRetry);
         }
         catch (BacklogWorktreeException ex)
         {
@@ -1302,7 +1323,13 @@ internal sealed partial class BacklogService : IDisposable
                 string state;
                 // What it changed is only to be seen while its folder is there.
                 await LookAtWorkAsync(item.Id, CancellationToken.None).ConfigureAwait(false);
-                try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
+                try
+                {
+                    // What was merged into a branch that is gone from the remote is nowhere else for sure.
+                    var gone = wt.BaseBranch is { } its && Main is { } main && Directory.Exists(wt.Path) && (await main.ReadAsync(wt.Path, null, CancellationToken.None, its).ConfigureAwait(false)).NoBranch;
+                    state = gone ? $"kept: the repository has no branch {wt.BaseBranch}"
+                        : BaseBranchesIn(item.Project).All.Contains(wt.Branch) ? $"kept: other work starts from {wt.Branch}" : await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false);
+                }
                 catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
                 ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
                 BacklogItem? updated = null;
@@ -1383,6 +1410,9 @@ internal sealed partial class BacklogService : IDisposable
 
     private sealed class BacklogWorktreeException(string message) : Exception(message);
 
+    /// <summary>The branch the work is to start from can't be read. It never starts from another one instead.</summary>
+    private sealed class BacklogNoBaseBranchException(string message) : Exception(message);
+
     /// <summary>The folder is taken and is not in git: two agents there would overwrite each other's edits.</summary>
     private sealed class BacklogFolderTakenException : Exception;
 
@@ -1438,7 +1468,8 @@ internal sealed partial class BacklogService : IDisposable
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
         string? Model = null, string? Effort = null, bool AsksPermissions = false, string? AddedBy = null,
         bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null, bool UnassignedHost = false,
-        string? Id = null, IReadOnlyList<BacklogFile>? Files = null, bool PlanNow = false, bool NotifyOnPlan = false);
+        string? Id = null, IReadOnlyList<BacklogFile>? Files = null, bool PlanNow = false, bool NotifyOnPlan = false,
+        string? BaseBranch = null);
 
     /// <summary>
     /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
@@ -1478,6 +1509,7 @@ internal sealed partial class BacklogService : IDisposable
                     : BacklogNames.TitleFrom(string.IsNullOrWhiteSpace(r.Prompt) && r.Files is { Count: > 0 } attached ? attached[0].Name : r.Prompt),
                 Files = r.Files is { Count: > 0 } ? r.Files : null,
                 Cwd = r.Cwd,
+                BaseBranch = r.BaseBranch,
                 Priority = r.Priority,
                 Rank = BacklogOrder.RankAtEnd(items, r.Project),
                 Estimate = r.Estimate,
@@ -1510,7 +1542,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, HasAnswers, HasFiles, NoHost }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked, HasAnswers, HasFiles, HasBranch, NoHost }
 
     /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
     /// <param name="move">
@@ -1892,13 +1924,14 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>
     /// A project has another key now: its items, the running ones too, its sources and its measured runs go along. A pause goes
     /// along with items that wait, so that none starts by moving, and to a project that has none of its own; otherwise it ends, so
-    /// that an old one does not stop a project in use. Throws when the file does not take it: nothing is changed then.
+    /// that an old one does not stop a project in use. The base branch goes along where the project has none. Throws when the file does not take it: nothing is changed then.
     /// </summary>
     public void MoveProject(string from, string to, string toName)
     {
         List<BacklogItem> items;
         List<BacklogSourceConfig> sources;
         BacklogPause? pause = null;
+        PlanSettings? plans = null;
         var look = false;
         List<string> doubled;
         lock (_gate)
@@ -1914,10 +1947,15 @@ internal sealed partial class BacklogService : IDisposable
                 if (items.Exists(i => i.IsWaiting || i.State == BacklogStates.Starting) || all.All(i => i.Project != to)) set.Add(to);
                 pause = was with { Projects = set };
             }
+            if (_store.Plans is var settings && settings.BranchOf(from) is { } branch)
+            {
+                plans = settings.WithBranch(from, "");
+                if (settings.BranchOf(to) is null) plans = plans.WithBranch(to, branch);
+            }
             // Before the items: should those not be saved, the next try finds both.
             if (!_store.MoveRuns(from, to)) throw new IOException("the backlog's measured runs could not be saved");
-            if (items.Count + sources.Count > 0 || pause is not null)
-                if (!_store.Commit(put: [.. items.Where(i => !doubled.Contains(i.Id))], sources: sources, pause: pause, remove: doubled)) throw new IOException("the backlog could not be saved");
+            if (items.Count + sources.Count > 0 || pause is not null || plans is not null)
+                if (!_store.Commit(put: [.. items.Where(i => !doubled.Contains(i.Id))], sources: sources, pause: pause, remove: doubled, plans: plans)) throw new IOException("the backlog could not be saved");
             if (_lastStart.Remove(from, out var last) && (!_lastStart.TryGetValue(to, out var other) || other < last)) _lastStart[to] = last;
             // What held them back is still there under the new key: nothing starts beside unfinished work until that is looked at.
             if (items.Count > 0)
@@ -1926,7 +1964,7 @@ internal sealed partial class BacklogService : IDisposable
                 if (_heldByBranches.Contains(from) && !_heldByBranches.Contains(to)) (_heldByBranches, look) = (_heldByBranches.Append(to).ToHashSet(StringComparer.Ordinal), true);
             }
         }
-        if (items.Count + sources.Count == 0 && pause is null) return;
+        if (items.Count + sources.Count == 0 && pause is null && plans is null) return;
         ServerLog.Log($"backlog: {items.Count} items and {sources.Count} sources of {from} moved to {to}");
         foreach (var id in doubled) Gone(id);
         foreach (var item in items.Where(i => !doubled.Contains(i.Id))) Changed?.Invoke(item);

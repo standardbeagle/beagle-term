@@ -11,6 +11,19 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed record PlanSettings(bool OnItsOwn, IReadOnlyDictionary<string, IReadOnlyList<SharedPath>> Shared)
 {
     public static readonly PlanSettings Default = new(true, new Dictionary<string, IReadOnlyList<SharedPath>>(StringComparer.Ordinal));
+
+    /// <summary>Per repository, the base branch the user named; null where a build from before them wrote the settings.</summary>
+    public IReadOnlyDictionary<string, string>? Branches { get; init; }
+
+    public string? BranchOf(string repository) => Branches?.GetValueOrDefault(repository);
+
+    /// <summary>With another base branch for a repository; empty: the repository's default again.</summary>
+    public PlanSettings WithBranch(string repository, string baseBranch)
+    {
+        var all = new Dictionary<string, string>(Branches ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        if (baseBranch.Length == 0) all.Remove(repository); else all[repository] = baseBranch;
+        return this with { Branches = all };
+    }
 }
 
 /// <summary>What the tries at one item's plan have used so far.</summary>

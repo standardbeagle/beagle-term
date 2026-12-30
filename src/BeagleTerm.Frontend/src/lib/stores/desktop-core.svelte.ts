@@ -43,22 +43,16 @@ export function makeDesktop(name: string): Desktop {
   };
 }
 
+/**
+ * Thin renderer: the backend LayoutService owns desktop existence, ordering,
+ * names, and the active desktop. The desktop CRUD functions below issue intent
+ * COMMANDS and do not mutate `desktops`/`activeDesktopId` locally — the
+ * authoritative `desktop:layout` broadcast (applied by applyBackendLayout) is
+ * the single writer of that structural state. This eliminates the old
+ * snapshot-push (which clobbered restore on reload) and the frontend/backend
+ * desktop-id divergence.
+ */
 export function createDesktopCore(ctx: DesktopContext) {
-  /**
-   * Thin renderer: the backend LayoutService owns desktop existence, ordering,
-   * names, and the active desktop. The desktop CRUD functions below issue intent
-   * COMMANDS and do not mutate `desktops`/`activeDesktopId` locally — the
-   * authoritative `desktop:layout` broadcast (applied by applyBackendLayout) is
-   * the single writer of that structural state. This eliminates the old
-   * snapshot-push (which clobbered restore on reload) and the frontend/backend
-   * desktop-id divergence.
-   *
-   * persistDesktops() is retained as a no-op so legacy call sites keep compiling.
-   */
-  function persistDesktops() {
-    /* no-op — layout is owned by the backend and pushed via desktop:layout */
-  }
-
   function getDesktopSessionId(desktopId: string): string | null {
     const d = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!d?.foregroundProcessId) return null;
@@ -424,7 +418,6 @@ export function createDesktopCore(ctx: DesktopContext) {
   }
 
   return {
-    persistDesktops,
     createDesktop,
     closeDesktop,
     reattachDesktop,
