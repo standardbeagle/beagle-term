@@ -157,6 +157,10 @@ $env:BEAGLE_CLAUDE_PATH = "node $([IO.Path]::GetFullPath((Join-Path $playwrightD
 # with a `.mock-claude-keeps` file has the mock keep its conversations in it (claude-resume-list.spec.ts).
 $env:CLAUDE_CONFIG_DIR = Join-Path $root 'claude'
 New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR | Out-Null
+# As somebody who has used Claude here left it: its first page is done and the projects the specs make under the home folder
+# are trusted. Without that the daemon rightly starts no agent in a project's own folder (ClaudeAccountSetup).
+$trusted = @{ hasCompletedOnboarding = $true; projects = @{ $HOME = @{ hasTrustDialogAccepted = $true } } }
+$trusted | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json')
 $env:BEAGLE_ACP_COMMAND = "node $([IO.Path]::GetFullPath((Join-Path $repo 'tests/BeagleTerm.Tests/Fixtures/mock-acp.js')))"
 $env:BEAGLE_E2E_AGENT_SHIMS = Join-Path $playwrightDir 'fixtures/agent-shims'
 

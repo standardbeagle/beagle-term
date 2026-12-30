@@ -155,10 +155,11 @@ alias "testf" {
     mem "2530m"
 }
 
-// The edit-run loop: the unit tests that mention what changed (uncommitted changes, else the
-// last commit), through testf and `vitest related`. A narrowing, not the gate.
+// The edit-run loop, and the one command before a push: the unit tests that mention what changed (uncommitted
+// changes, else the last commit), `vitest related`, and the rules over the whole tree that a pull request is held
+// to (scripts/ci/checks.txt). It ends with the checks it did not run. A narrowing, not the gate.
 //   tman affected                     tman affected -List
-//   tman affected -Since main         tman affected src/BeagleTerm.Core/Foo.cs
+//   tman affected -Since origin/main  tman affected src/BeagleTerm.Core/Foo.cs
 alias "affected" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/test-affected.ps1"

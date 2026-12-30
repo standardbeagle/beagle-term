@@ -39,6 +39,19 @@ async function isCommandAvailable(command: string): Promise<boolean> {
   }
 }
 
+/**
+ * The history is back after htop. The list folds an earlier command to one row that still shows its last line;
+ * unfolded, its output is there.
+ */
+async function expectHistoryBack(page: Page): Promise<void> {
+  const earlier = page.locator('.execution-block', { hasText: 'Write-Output "before-htop"' }).first();
+  await expect(earlier).toBeVisible({ timeout: 5_000 });
+  await earlier.getByRole('button', { name: 'Expand the output' }).click();
+  const output = earlier.locator('.output-block').first();
+  await expect(output).toBeVisible({ timeout: 5_000 });
+  await expect(output).toContainText('before-htop', { timeout: 5_000 });
+}
+
 test.describe('htop (via /x PTY)', () => {
   test('htop exits cleanly and restores shell with history', async ({ localPage: page }) => {
     let htopCmd: string;
@@ -88,14 +101,7 @@ test.describe('htop (via /x PTY)', () => {
     await expect.poll(async () => (await exitedBlock.boundingBox())?.height ?? Infinity,
       { message: 'the exited htop block kept its full height', timeout: 10_000 }).toBeLessThan(80);
 
-    // The history is back. The list folds an earlier command to one row that still shows its last line; unfolded, its
-    // output is there.
-    const earlier = page.locator('.execution-block', { hasText: 'Write-Output "before-htop"' }).first();
-    await expect(earlier).toBeVisible({ timeout: 5_000 });
-    await earlier.getByRole('button', { name: 'Expand the output' }).click();
-    const firstOutput = earlier.locator('.output-block').first();
-    await expect(firstOutput).toBeVisible({ timeout: 5_000 });
-    await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+    await expectHistoryBack(page);
   });
 });
 
@@ -287,9 +293,7 @@ test.describe('PTY keystroke handling', () => {
 });
 
 // ── Workspace session htop tests (own contexts — run AFTER all local-page tests) ──
-// NOTE: These must come LAST. The beforeAll calls gotoAppWithConnection which calls
-// closeAllSessions(), killing the local page's session. Running them last ensures
-// vim, nano, and PTY tests complete before the local session is interrupted.
+// They come last: each opens a host's desktop beside the shared page's own.
 
 /** Shared helper: launch htop without /x, verify auto-PTY, quit, check shell+history restored. */
 async function runHtopAutoptyTest(p: Page) {
@@ -311,20 +315,19 @@ async function runHtopAutoptyTest(p: Page) {
   await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
 
-  const firstOutput = p.locator('.output-block').first();
-  await expect(firstOutput).toBeVisible({ timeout: 5_000 });
-  await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+  await expectHistoryBack(p);
 }
 
 test.describe('htop (auto-PTY in workspace sessions)', () => {
-  // These describe blocks need their own connections — each navigates once in beforeAll.
+  // Each has a connection of its own, opened after the reset of the shared page above: the pages share one layout, and
+  // that reset closes every desktop but its own, the host's too.
 
   test.describe('WSL htop', () => {
     let wslCtx: BrowserContext;
     let wslPage: Page;
     let htopInWsl = false;
 
-    test.beforeAll(async ({ browser }) => {
+    test.beforeEach(async ({ browser }) => {
       if (!isWindows) return;
       try {
         const { execSync } = await import('child_process');
@@ -350,7 +353,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
       }
     });
 
-    test.afterAll(async () => {
+    test.afterEach(async () => {
       await wslCtx?.close();
     });
 
@@ -368,7 +371,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
     let sshAvailable = false;
     let workspaceServerDeployed = false;
 
-    test.beforeAll(async ({ browser }) => {
+    test.beforeEach(async ({ browser }) => {
       sshAvailable = await checkSshFixture();
       if (!sshAvailable) return;
 
@@ -388,7 +391,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
       }
     });
 
-    test.afterAll(async () => {
+    test.afterEach(async () => {
       await sshCtx?.close();
     });
 
