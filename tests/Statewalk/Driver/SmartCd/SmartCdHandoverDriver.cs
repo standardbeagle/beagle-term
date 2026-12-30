@@ -187,6 +187,7 @@ sealed class SmartCdHandoverDriver : IScenarioDriver
     public void Dispose()
     {
         SeamControl.Actor = null;
+        _donor.StagedForTests = null; // before the queued save goes on, or it would be held again
         _seams.Dispose();
         _staged?.Set();
         _donor.Flush(Bound);
