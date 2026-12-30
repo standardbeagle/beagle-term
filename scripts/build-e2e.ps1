@@ -92,7 +92,7 @@ function Get-Outputs {
 # The build's inputs at HEAD, as one hash: `git ls-tree` of every top-level entry except what no build reads,
 # with the frontend left out of a backend-only build (its sources are vite's; terminal-identity.json is embedded).
 $notInputs = @('tests', 'scripts', '.github', '.claude', '.claude-plugin', 'site', 'examples', 'AGENTS.md', 'CLAUDE.md',
-               'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', '.tman.kdl', '.agnt.kdl', '.lci.kdl', 'run.sh', 'run.ps1', 'start-beagle.sh')
+               'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', '.tman.kdl', '.agnt.kdl', '.lci.kdl', 'run.sh')
 function Get-InputKey([string]$Scope) {
     $top = @(& git ls-tree HEAD 2>$null | Where-Object { ($_ -split "`t", 2)[1] -notin $notInputs })
     $srcRows = @()
