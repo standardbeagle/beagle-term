@@ -65,7 +65,8 @@ test.describe('Cross-connection folder tests', () => {
     try {
       await waitForSession(page, '/?auto-session');
       await runCommand(page, `cd (Split-Path ${PS_HOME_DIR}); ls`);
-      await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
+      // The last: the desktop is a restored one, and what earlier tests left on it may be collapsed.
+      await expect(executionOutput(page).last()).toBeVisible({ timeout: 15_000 });
     } finally {
       await context.close();
     }
