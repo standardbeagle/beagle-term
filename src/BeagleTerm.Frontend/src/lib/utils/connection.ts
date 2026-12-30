@@ -49,6 +49,11 @@ export function learnConnectionKey(uri: unknown, connectionKey: unknown): void {
   if (learnedKeys.get(uri) !== connectionKey) learnedKeys.set(uri, connectionKey);
 }
 
+/** The backend's own key for a URI, once it has reported one; never a parse. */
+export function learnedConnectionKey(uri: string): string | undefined {
+  return learnedKeys.get(uri);
+}
+
 /** Test seam. */
 export function resetLearnedConnectionKeys(): void {
   learnedKeys.clear();

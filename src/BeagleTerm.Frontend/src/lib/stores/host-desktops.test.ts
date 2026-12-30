@@ -23,6 +23,7 @@ vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (
 
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
+import { learnConnectionKey, resetLearnedConnectionKeys } from '$lib/utils/connection';
 import { knownConnections, hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
@@ -38,6 +39,7 @@ beforeEach(() => {
   pinned.list = [];
   openTabs.list = [];
   resetGoneDesktops();
+  resetLearnedConnectionKeys();
   hostDesktopsStore.reset();
 });
 
@@ -273,6 +275,93 @@ describe('hostDesktopsStore', () => {
     hostStates.set(KEY, { state: 'connected' });
     hostDesktopsStore.refreshConnected();
     expect(hostDesktopsStore.listings[KEY].stale).toBeFalsy();
+  });
+
+  it('lists a host once, though it was first listed under the address typed for it', async () => {
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
+    const uri = 'workspace://me@alias';
+    // Connected, and its connection key not reported yet: the address stands in for it.
+    sessionManagers.set('s', { connectionKind: 'ssh', connectionUri: uri, state: 'connected' });
+    hostStates.set('me@alias', { state: 'connected' });
+    await hostDesktopsStore.refreshConnected();
+    expect(Object.keys(hostDesktopsStore.listings)).toEqual(['me@alias']);
+
+    learnConnectionKey(uri, 'me@alias:2232');
+    sessionManagers.set('s', { connectionKind: 'ssh', connectionUri: uri, connectionKey: 'me@alias:2232', state: 'connected' });
+    hostStates.set('me@alias:2232', { state: 'connected' });
+    await hostDesktopsStore.refreshConnected();
+    expect(Object.keys(hostDesktopsStore.listings)).toEqual(['me@alias:2232']);
+    expect(hostDesktopsStore.liveHosts().map((h) => h.key)).toEqual(['me@alias:2232']);
+  });
+
+  describe('a host whose connection key arrives after it was listed', () => {
+    const uri = 'workspace://me@alias';
+    const typed = 'me@alias';
+    const key = 'me@alias:2232';
+    const listed = (...ids: string[]) => ({ ok: true, value: { status: 'ok', desktops: ids.map((id) => rec(id, 'x')) } });
+    const keys = () => Object.keys(hostDesktopsStore.listings);
+
+    beforeEach(async () => {
+      tryRequest.mockResolvedValue(listed('a'));
+      await hostDesktopsStore.refresh(typed, { uri });
+      expect(keys()).toEqual([typed]);
+    });
+
+    it('stands under the key at once, with its desktops, and keeps them when it cannot be asked again', async () => {
+      learnConnectionKey(uri, key);
+      expect(keys()).toEqual([key]);
+      tryRequest.mockResolvedValue({ ok: false, error: new Error('no answer') });
+      await hostDesktopsStore.refresh(key, { uri });
+      expect(keys()).toEqual([key]);
+      expect(hostDesktopsStore.listings[key]).toMatchObject({ key, status: 'unreachable' });
+      expect(hostDesktopsStore.listings[key].desktops.map((d) => d.id)).toEqual(['a']);
+    });
+
+    it('is joined with a listing already made under the key', async () => {
+      hostDesktopsStore.setClock(() => Date.now() + 1000);
+      tryRequest.mockResolvedValue(listed('a', 'b'));
+      await hostDesktopsStore.refresh(key, { uri: 'workspace://me@alias:2232' });
+      hostDesktopsStore.setClock(() => Date.now());
+      expect(keys()).toHaveLength(2);
+      learnConnectionKey(uri, key);
+      expect(keys()).toEqual([key]);
+      expect(hostDesktopsStore.listings[key].desktops.map((d) => d.id)).toEqual(['a', 'b']);
+    });
+
+    it('takes the answer to a question asked before the key was known', async () => {
+      let answer!: (v: unknown) => void;
+      tryRequest.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const asked = hostDesktopsStore.refresh(typed, { uri });
+      learnConnectionKey(uri, key);
+      answer(listed('b'));
+      await asked;
+      expect(keys()).toEqual([key]);
+      expect(hostDesktopsStore.listings[key].desktops.map((d) => d.id)).toEqual(['b']);
+    });
+
+    it('stays one listing when a desktop was just created on it', async () => {
+      vi.useFakeTimers();
+      try {
+        hostDesktopsStore.createOn(uri);
+        learnConnectionKey(uri, key);
+        await vi.advanceTimersByTimeAsync(600);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(keys()).toEqual([key]);
+    });
+
+    it('stays one listing, no longer attaching, when the key arrives during an attach', async () => {
+      let answer!: (v: unknown) => void;
+      tryRequest.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const attached = hostDesktopsStore.attach(typed, 'a');
+      learnConnectionKey(uri, key);
+      expect(hostDesktopsStore.listings[key].attaching).toBe('a');
+      answer({ ok: true, value: { desktops: [rec('a')] } });
+      expect(await attached).toBe(true);
+      expect(keys()).toEqual([key]);
+      expect(hostDesktopsStore.listings[key].attaching).toBeNull();
+    });
   });
 
   it('keeps the last listing when the host cannot be asked', async () => {
