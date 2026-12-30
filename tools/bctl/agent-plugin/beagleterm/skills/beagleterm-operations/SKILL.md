@@ -328,14 +328,18 @@ Read `gaps` to learn when one was. `events_emit` raises a custom event.
 
 ## Leftover processes: what you leave behind is cleaned up
 
-A `tail -F` you started to follow a log, the `grep` it feeds, a backgrounded tool shell: when your session ends, the
-session server finds the ones that carry your terminal and your agent's pid and ends them (after a two-minute grace, at
-once when your terminal itself ends). Followers only - a server or build you started is reported to the user, never
-ended for you, and a job you detached (`nohup`, `setsid`) owns whatever it starts after you end: its helpers are its
-live work, never yours to clean up. The user is asked once per job, as one entry with what runs under it.
-`bctl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
-`bctl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
-belongs in `bctl op start` or a tman run, which own their processes.
+When your session ends, the session server ends what you left running, with everything under it: servers and builds
+as well as a `tail -F`. It knows your processes by your terminal and your agent's pid, waits two minutes (none when your
+terminal itself ends), and asks nobody. What has a running agent or an open terminal in it is never touched.
+
+- **Something that must outlive you** belongs in `bctl op start`, `bctl service` or a tman run, which own their processes.
+- **A job you detach** (`nohup`, `setsid`) is left alone while it works. It counts as over after 30 minutes without
+  processor time and without an established connection; listening on a port alone does not count as work.
+- **A detached job that waits longer than that** (a long `sleep`, a watcher) needs its end given when it starts:
+  `BEAGLE_UNTIL=2027-01-05T18:00:00Z nohup ./watch.sh &`. It is left alone until then, and ended after it.
+
+`bctl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why, and what was ended;
+`bctl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now.
 
 ## Add-ons: something that starts with the session server
 

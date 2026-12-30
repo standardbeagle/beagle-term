@@ -50,8 +50,8 @@ Tools for inspecting and driving PTY terminals owned by the session server.
 | `terminal_kill` | destructive | End a terminal and its process (supports `force`). |
 | `terminal_rename` | | Set a terminal's display name on its daemon (shown in tabs, Inbox, phone, and `terminal_list`). |
 | `shells_list` | read-only | List the Windows shells a WSL host can open (PowerShell 7, Windows PowerShell 5.1, and Command Prompt), or report why one is unavailable. |
-| `leftover_list` | read-only | List processes left running by ended agents or terminals, with each process marked as `clear` or `uncertain`. |
-| `leftover_reap` | | Immediately end every leftover process that `leftover_list` marks `clear`, leaving uncertain ones alone. |
+| `leftover_list` | read-only | List processes left running by ended agents or terminals, each marked `clear` (the server ends it), `detached` (left alone while it works) or `unproven` (left alone), and the last ones the server ended. |
+| `leftover_reap` | | Immediately end every leftover process that `leftover_list` marks `clear`, leaving the others alone. |
 | `terminal_split` | | Show a terminal beside the foreground one (`off=true` closes), or start an agent `template` with a `task` in a new pane beside yours. |
 
 ## Operations, templates, and secrets
