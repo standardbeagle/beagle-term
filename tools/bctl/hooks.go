@@ -238,8 +238,8 @@ func hookConfig(cli string) (string, bool) {
 # SessionStart -> how to resume this conversation (OSC 7577, 'bctl resume claude-hook'; needs
 # bctl on PATH, does nothing outside a BeagleTerm terminal that offers resume).
 # Writes to the controlling terminal (/dev/tty): macOS, Linux, WSL, SSH; with none (a headless
-# session) it does nothing and still succeeds. For Claude on native Windows use
-# 'bctl activity report --state ...' instead (it reads BEAGLE_PROCESS_ID).
+# session) it does nothing and still succeeds. For Claude on native Windows use the
+# BeagleTerm agent plugin instead: its hooks run 'bctl activity hook <event>'.
 {
   "hooks": {
     "UserPromptSubmit": [

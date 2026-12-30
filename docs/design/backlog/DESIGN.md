@@ -441,6 +441,7 @@ What keeps a finished one open is on the item (`close.reason`), and every client
 |---|---|
 | `unsolved` | it was said that its task is not solved |
 | `stay` | somebody asked for it, until a time |
+| `needsInput` | its agent said that it needs the user to type at its prompt |
 | `mail` | a message it has not read |
 | `typing`, `window` | the user has begun a line in it, or a window holds it |
 | `conversation` | its conversation is not known, so it could not be opened again |
@@ -461,6 +462,15 @@ What keeps a finished one open is on the item (`close.reason`), and every client
   conversation, its agent and the folder it ran in. The conversation itself stays on disk. The worktree is cleaned up as after any end (§5.1).
 - **To keep one open:** `backlog.stayOpen {id, minutes}` (`bctl backlog stay-open`, `backlog_stay_open`), at most 1440 minutes. It ends with its time or
   with the agent's next turn; 0 takes it back.
+- **An agent that needs words typed at its own prompt** says so with the state it has for that: `bctl activity report --state needs-input` from its own terminal, or `blocked`
+  (OSC 7501) from a program in it. The activity state shows that report until the next output or hook. The word itself is kept beside it (`PromptHold`), over the end of the turn and a live
+  upgrade, until the user's own next prompt. A line the daemon typed, an answered card, or the hook of a permission dialog neither makes nor ends it. What the closing message says is never read for this.
+- **Reopen:** `backlog.reopen {id}` ("Reopen" on the finished item, `bctl backlog reopen`, `backlog_reopen`) has a finished item go on in the conversation it had, in a new terminal and the same
+  folder. A worktree that was removed is made again at the same path, on a branch from main as it is now. In a window it is the user's act, so it waits for no room and no pause; from anybody else it is refused while
+  the backlog is paused or full. The item runs again and has a word to stay open for a day, or until the user's own next prompt: a turn for a waiting message does not end it. Until that prompt its agent counts as at rest,
+  so it holds no place. Nobody can remove, clear or retry the item meanwhile (`starting`). The wire's `canReopen` says whether it can: the conversation is known, and the agent can go on with one by its id (Claude). It is refused while
+  that conversation is open in another terminal, or another agent works in that folder. A reopen that fails leaves the item as it was.
+- **Why and when:** the window and `bctl backlog` show `close.text` with the time of the close.
 - **A worktree kept with "its branch could not be read"** is looked at again, up to five times while the daemon runs, each time a minute later than the last: a git that gave no answer says
   nothing of the worktree.
 - The models: [backlog-close](../../states/backlog-close.md), and `checked/backlog-close-race.kdl` for who turns up in the last moment.
@@ -766,6 +776,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.pause` / `backlog.resume` | `{project?}` |
 | `backlog.limit` | `{most}`: the most agents at once, 1 to 64, written to `backlog.kdl`; replies `{maxRunning}`. Same callers as `backlog.pause` |
 | `backlog.retry` | `{id}` |
+| `backlog.reopen` | `{id}`: §5.4; refused as `not-reopened`, with the reason in words |
 | `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
@@ -779,9 +790,9 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`bctl backlog`** has the verbs `add`, `assign`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry` and `clear`.
+**`bctl backlog`** has the verbs `add`, `assign`, `list`, `remove`, `move`, `pause`, `resume`, `limit`, `retry`, `reopen` and `clear`.
 The MCP tools are `backlog_add`, `backlog_assign`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
-`backlog_resume`, `backlog_limit`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
+`backlog_resume`, `backlog_limit`, `backlog_retry`, `backlog_reopen` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
 **The window.** The rail has a **Backlog** lens. It shows:

@@ -550,14 +550,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
+        // An inline terminal: the console process it is for, so that a shutdown before its window has recorded it ends it too.
+        using var inline = TileStarts.StartingInline(asked.GetStringParam("ownerProcessId"));
+#if STATEWALK_SEAMS
+        if (inline is not null) StatewalkSeams.At("process.spawn.inline");
+#endif
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
             start => StartForThreadAsync(client, asked,
-                (ask, begun, account) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, cancellationToken, begun, account),
+                (ask, begun, account) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, inline, cancellationToken, begun, account),
                 cancellationToken), cancellationToken);
     }
 
     private async Task StartProcessAsync(ServerClient client, JsonRpcRequest request, JsonRpcRequest autoContinueAsk,
-        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken,
+        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, TileStarts.InlineStart? inline, CancellationToken cancellationToken,
         Action<ManagedProcess>? begun = null, string? account = null)
     {
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
@@ -573,7 +578,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
         if (AsksForRemoteTerminal(request))
         {
-            await StartRemoteTerminalAsync(client, request, ContinueOf(autoContinueAsk), sm, start, cols, rows, begun, cancellationToken);
+            await StartRemoteTerminalAsync(client, request, ContinueOf(autoContinueAsk), sm, start, inline, cols, rows, begun, cancellationToken);
             return;
         }
 
@@ -764,6 +769,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             StatewalkSeams.At("process.spawn.recorded");
 #endif
         }
+        inline?.Begin(processId);
         var bound = false;
 
         try
@@ -775,6 +781,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId,
                 cell: CellPixelSize.FromRequest(request));
             bound = true;
+            inline?.Keep();
             admission.Bind(managed.Id);
             // A title the caller or its template gave wins; a command wrapped in tman is otherwise named
             // for what it runs, not for the tman in front of it.
@@ -896,6 +903,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         {
             RpcErrorScrub.LogFault("process.spawn", unsure);
             start?.Unsure(unsure.Message);
+            inline?.Keep();
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
                 new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
         }
@@ -1468,7 +1476,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 if (turnTasks is null) managed.ReportLifecycle(state, lifecycle, evidence, at, fired, wakeUps, asked, said);
                 else managed.ReportTurnEnd(state, lifecycle, evidence, at, fired, turnTasks, claudeHook ? ClaudeHookScope.Agent : null, wakeUps, asked, said);
             }
-            else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
+            else
+            {
+                var at = ActivityClock.GetUtcNow().UtcDateTime;
+                managed.ReportActivity(state, evidence, at);
+                // Anybody may report a state; only the terminal's own word outlasts its turn.
+                if (hookEvent is null && CallerIdentity.Of(client, request).ProcessId == processId) managed.ReportOwnWord(state, evidence, at);
+            }
             ActivityNudge?.Invoke();
         }
 
@@ -2719,7 +2733,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
-        OnChatExited(processId);
+        OnChatExited(processId, lostWithHost);
         var resting = OnRestingChatExited(processId, exiting);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);

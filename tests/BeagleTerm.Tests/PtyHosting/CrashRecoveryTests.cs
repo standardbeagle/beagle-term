@@ -156,7 +156,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     /// What the host lists for a terminal, found by the note its server left; null when it lists none. A host too busy to
     /// answer within the client's own few seconds is asked again: that says nothing about the terminal.
     /// </summary>
-    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId, CancellationToken limit)
+    internal static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId, CancellationToken limit)
     {
         while (true)
         {
@@ -184,7 +184,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     private static void SkipUnlessShell() =>
         Skip.IfNot(OperatingSystem.IsWindows() || File.Exists("/bin/bash"), "needs bash (Linux) or Windows PowerShell");
 
-    private static async Task<Daemon> StartAsync(Daemon daemon)
+    internal static async Task<Daemon> StartAsync(Daemon daemon)
     {
         daemon.CrashRecovery = true;
         daemon.TakesCrashLeftovers = true;
@@ -193,7 +193,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>The server goes as a killed process does, and is then cleaned up in this process (which ends nothing: it holds nothing).</summary>
-    private static async Task CrashAsync(Daemon daemon)
+    internal static async Task CrashAsync(Daemon daemon)
     {
         await daemon.CrashForTestsAsync();
         daemon.KeepStateRootOnDisposeForTests = true;
@@ -735,7 +735,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
     }
 
-    private static async Task TakenOverAsync(Daemon server)
+    internal static async Task TakenOverAsync(Daemon server)
     {
         while (server.LeftRunning is { StillRunning.Count: > 0 } or { Unnamed: true })
         {

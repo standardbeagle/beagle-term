@@ -63,6 +63,12 @@ needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` 
 that ranks records, an RPC report and the screen classifier. Never add a second place to read a
 program's self-report; add an alias that maps onto the records instead.
 
+**One word outlasts its turn, and it is not the activity state.** A terminal's own `needs-input` report, or a program's `blocked`, is
+also kept as a prompt hold (`PromptHold`) until the user's own next prompt, through Stop and a live upgrade. Only what would end the
+terminal reads it (`BacklogCloseRule`); the verdict above never does. Input that is not the user's (`WriteInput` with neither
+`fromUser` nor `fromDevice`) must not end it, nor may an
+agent's later `working` or `idle`: hooks report those in the same way. The agent's word and a program's are kept apart; the program's ends with its record.
+
 **A record must not outlive its work.** Programs do not always close what they open: Claude Code
 opens an OSC 7501 child record per background shell and subagent and never clears one, and a Claude
 terminal showed "working" for days on ten long-finished shells. The record set therefore has guards

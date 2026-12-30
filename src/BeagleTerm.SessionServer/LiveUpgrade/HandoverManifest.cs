@@ -263,7 +263,9 @@ internal sealed record HandedShellResume
 /// agent, so without the donor's last one every agent that only waits took its slot again after an upgrade.
 /// The slot itself is in <c>backlog.db</c> (<see cref="Backlog.RestingAgent"/>).
 /// </summary>
-internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWaitWatch.Seen? Waits)
+/// <param name="SlotKept">Of a chat: what <c>backlog.db</c> says of its slot is the donor's last word. Null from an older build, which
+/// keeps none: a row there is from before it had the chat, and the chat may have worked since.</param>
+internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWaitWatch.Seen? Waits, bool? SlotKept = null)
 {
     /// <summary>
     /// How old the looks in a crash note may get. The next daemon allows no more CPU for a long gap than for two minutes
@@ -277,7 +279,7 @@ internal sealed record HandedRest(Backlog.HostUse.Look? Host, Backlog.BacklogWai
         var looks = new[] { Host?.At, Waits?.Beside?.At }.Concat(Waits?.Uses?.Values.Select(u => (DateTime?)u.At) ?? []);
         var last = looks.Max() ?? default;
         return new(new(TimeSpan.Zero, new DateTime(last.Ticks - last.Ticks % NoteAge.Ticks, DateTimeKind.Utc), Host?.QuietSince),
-            new(new(TimeSpan.Zero, default, Waits?.Beside?.QuietSince), null, null, null));
+            new(new(TimeSpan.Zero, default, Waits?.Beside?.QuietSince), null, null, null), SlotKept);
     }
 }
 
@@ -291,6 +293,8 @@ internal sealed record HandedActivity
 {
     public HandedLifecycle? Lifecycle { get; init; }
     public HandedReport? Reported { get; init; }
+    /// <summary>What the agent said it needs the user to do at its prompt; null also from a build that did not keep it.</summary>
+    public PromptHold.Needs? NeedsAtPrompt { get; init; }
     public bool HasReportedBackground { get; init; }
     public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
     /// <summary>The rest of the agent's Stop account; null from a build that did not keep it: "not told".</summary>
@@ -352,7 +356,7 @@ internal sealed record HandedActivity
     public HandedAnswer? Answer { get; init; }
 
     [JsonIgnore]
-    internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
+    internal bool IsEmpty => Lifecycle is null && Reported is null && NeedsAtPrompt is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
         && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null;

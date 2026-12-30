@@ -31,6 +31,24 @@ internal interface IThreadSlots
     /// <summary>Frees the slots of running threads whose process <paramref name="lives"/> says is gone.</summary>
     void KeepLive(Func<string, bool> lives);
 
+    /// <summary>
+    /// The slot of a running thread whose agent rests, kept over a restart and a live upgrade as the backlog's are; null: it works, or
+    /// nothing is known of its rest.
+    /// </summary>
+    BacklogSlot? RestOf(string processId);
+
+    /// <summary>Keeps what a look at a thread saw. Null when it does not rest: it works, has ended, or can't be told.</summary>
+    void KeepRest(string processId, BacklogSlot? slot);
+
+    /// <summary>
+    /// Whether the next server finds in the file what this one last saw of the thread. When it does not, an older look there says
+    /// nothing any more: the thread may have worked since.
+    /// </summary>
+    bool KeepsRest(string processId);
+
+    /// <summary>Completes once <see cref="RestOf"/> can answer: a server that takes over has yet to read what the one before it kept.</summary>
+    Task ServingAsync(CancellationToken ct);
+
     /// <summary>Books room with the capacity provider for an agent the daemon starts itself. Throws when there is none.</summary>
     Task<IBacklogGrant?> BookAsync(CancellationToken ct);
 }
@@ -53,7 +71,7 @@ internal sealed partial class BacklogService : IThreadSlots
     /// <summary>A slot may be free: whoever waits for one asks again. Called outside <c>_gate</c>.</summary>
     public Action? RoomChanged { get; set; }
 
-    /// <summary>Has every thread that went on counted again (<see cref="Hold"/>). Called outside <c>_gate</c>, before the slots are read.</summary>
+    /// <summary>Has every thread that needs its slot counted (<see cref="Hold"/>). Called outside <c>_gate</c>, before the slots are read.</summary>
     public Action? RecountThreads { get; set; }
 
     /// <summary>The threads among <see cref="RunningCount"/>.</summary>
@@ -140,6 +158,35 @@ internal sealed partial class BacklogService : IThreadSlots
         lock (_gate) running = _threads.Where(t => t.Value).Select(t => t.Key).ToArray();
         foreach (var id in running)
             if (!lives(id)) Free(id);
+    }
+
+    /// <summary>
+    /// What was seen of threads before the file could be read (<see cref="Hold"/>): what this server read at its start is old. It is
+    /// newer than what the file says of them, and goes into it then. Under <c>_gate</c>.
+    /// </summary>
+    private readonly Dictionary<string, BacklogSlot?> _restsMeanwhile = new(StringComparer.Ordinal);
+
+    public BacklogSlot? RestOf(string processId)
+    {
+        lock (_gate) return _queueIsOld ? _restsMeanwhile.GetValueOrDefault(processId) : _store.ThreadSlotOf(processId);
+    }
+
+    public void KeepRest(string processId, BacklogSlot? slot)
+    {
+        lock (_gate)
+        {
+            if (_queueIsOld) _restsMeanwhile[processId] = slot;
+            else _store.SetThreadSlot(processId, slot);
+        }
+    }
+
+    public bool KeepsRest(string processId) => !_unread && _store.KeepsThreadSlot(processId);
+
+    /// <summary>The file was read. Under <c>_gate</c>.</summary>
+    private void SaveRestsMeanwhile()
+    {
+        foreach (var (id, slot) in _restsMeanwhile) _store.SetThreadSlot(id, slot);
+        _restsMeanwhile.Clear();
     }
 
     public async Task<IBacklogGrant?> BookAsync(CancellationToken ct)
