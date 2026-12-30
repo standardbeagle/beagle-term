@@ -1,0 +1,171 @@
+// When a chat's thread still holds its slot, over a restart of the session server too (BacklogSlotRule, ProcessRpcHandler.LookAtThread,
+// BacklogStore.SetThreadSlot; docs/design/chat-threads.md §3.8). Threads count together with the backlog's items and follow the same rule,
+// but have no item: what is known of their rest is kept by the process their CLI runs as.
+//
+// One thread with a claude, its turn under way, fixture: chat-thread-slot. Its agent ends the turn in six ways, the user prompts it
+// again, and a grace passes in two halves, so that one under way is seen as such. At any moment a newer session server takes over
+// (`restart`), or this one crashes (`crash`) and the thread's terminal does not answer the next one yet, which looks at its threads
+// meanwhile (`looksWithoutIt`) and takes the terminal over late (`takenOver`).
+//
+// Safety: a thread that only waits holds no slot on the next server either (`a-question-on-a-card-holds-no-slot`): nothing but what the last
+// one kept can say so, for the look right after a takeover starts no grace again. One that works, whose job used this host while
+// the servers changed (`restartAfterWork`), that worked under an older build, which kept nothing of it (`workedUnderOlder`), or whose state can't be told holds its slot (`only-a-thread-at-rest-gives-its-slot-up`). One that ended leaves
+// nothing behind (`an-ended-thread-holds-nothing`).
+// A finished thread is stopped when its grace is over; here that can't be done, since its conversation is not known, and it only gives its
+// slot up. Stopping it and starting it again: checked/thread-wake.kdl. The backlog's items: backlog-slot.
+// `restart-forgets-the-rest` keeps nothing over a restart: stopCarded, restart. `any-idle-thread` frees the slot of one that does not say.
+model "thread-slot"
+fixture "chat-thread-slot"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Working" initial=#true observe="nothing is kept of a rest: its agent works"
+    state "Done" observe="its Stop said: nothing runs, nothing scheduled, nothing asked"
+    state "Asked" observe="its closing message ends on a question"
+    state "Carded" observe="its turn is over, and a card holds the question"
+    state "Behind" observe="its turn is over, a background job still runs on this host"
+    state "Elsewhere" observe="its turn is over, its background job uses nothing of this host"
+    state "Unsaid" observe="its Stop carried no account"
+    state "Ended" observe="its CLI has ended"
+    instance "turn"
+
+    action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
+        move from="Done" to="Working"
+        move from="Asked" to="Working"
+        move from="Carded" to="Working"
+        move from="Behind" to="Working"
+        move from="Elsewhere" to="Working"
+        move from="Unsaid" to="Working"
+        roles "agent"
+        requires "server is Serves" bound=#true
+        effect instance="slot" from="Half" to="Held"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
+        move from="Working" to="Done"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "stopAsked" environment=#true description="Stop: the closing message ends on a question" {
+        move from="Working" to="Asked"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "stopCarded" environment=#true description="Stop, with a question it posted still open: nothing goes on until the user answers" {
+        move from="Working" to="Carded"
+        roles "agent"
+        requires "server is Serves" bound=#true
+        effect instance="slot" from="Held" to="Free"
+    }
+    action "stopBehind" environment=#true description="Stop: a background shell still runs" {
+        move from="Working" to="Behind"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "stopElsewhere" environment=#true description="Stop: a background shell waits for a run on another machine" {
+        move from="Working" to="Elsewhere"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "stopUnsaid" environment=#true description="Stop without background_tasks, session_crons or a closing message" {
+        move from="Working" to="Unsaid"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "restartAfterWork" environment=#true description="another session server takes over, and the job it waits for ran on this host meanwhile" {
+        move from="Elsewhere" to="Behind"
+        roles "agent"
+        requires "server is Serves" bound=#true
+        effect instance="slot" from="Half" to="Held"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "workedUnderOlder" environment=#true description="a server that keeps nothing of a thread's rest has it for a while: it works there, an error cuts its turn off, so nobody says when it came to rest (a job it named before still runs), and a newer server takes over again" {
+        move from="Done" to="Unsaid"
+        move from="Asked" to="Unsaid"
+        move from="Carded" to="Unsaid"
+        move from="Elsewhere" to="Elsewhere"
+        roles "agent"
+        requires "server is Serves" bound=#true
+        effect instance="slot" from="Half" to="Held"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "ends" environment=#true description="its CLI ends" {
+        move from="Working" to="Ended"
+        move from="Done" to="Ended"
+        move from="Asked" to="Ended"
+        move from="Carded" to="Ended"
+        move from="Behind" to="Ended"
+        move from="Elsewhere" to="Ended"
+        move from="Unsaid" to="Ended"
+        roles "agent"
+        requires "server is Serves" bound=#true
+        effect instance="slot" from="Held" to="None"
+        effect instance="slot" from="Half" to="None"
+        effect instance="slot" from="Free" to="None"
+    }
+}
+
+machine "Slot" {
+    state "Held" initial=#true observe="the thread counts, and no half of a grace has passed"
+    state "Half" observe="it counts, and rests for half its grace already"
+    state "Free" observe="it does not count"
+    state "None" observe="nothing is kept of it"
+    instance "slot"
+
+    action "halfTheGrace" environment=#true description="half the time passes that a thread at rest like this keeps its slot" {
+        move from="Held" to="Half"
+        roles "agent"
+        requires "server is Serves and (turn is Done or turn is Asked or turn is Elsewhere)" bound=#true
+    }
+    action "restOfTheGrace" environment=#true description="the other half passes, on whichever server" {
+        move from="Half" to="Free"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+    action "timePassesHeld" environment=#true description="twenty minutes pass while it works, its job works here, or it does not say" {
+        move from="Held" to="Held"
+        roles "agent"
+        requires "server is Serves and (turn is Working or turn is Behind or turn is Unsaid)" bound=#true
+    }
+    action "restart" environment=#true description="another session server takes over the terminal, and goes on from what this one kept" {
+        move from="Held" to="Held"
+        move from="Half" to="Half"
+        move from="Free" to="Free"
+        move from="None" to="None"
+        roles "agent"
+        requires "server is Serves" bound=#true
+    }
+}
+
+machine "Server" {
+    state "Serves" initial=#true observe="the session server has the thread's terminal, or the thread has ended"
+    state "Without" observe="a server started after a crash, and the terminal does not answer it yet: the thread is not counted, and what was kept of it stays"
+    instance "server"
+
+    action "crash" environment=#true description="the session server dies, and the next one gets no answer from the terminal" {
+        move from="Serves" to="Without"
+        roles "agent"
+        requires "slot is Held or slot is Half or slot is Free" bound=#true
+    }
+    action "looksWithoutIt" environment=#true description="it looks at its threads, three times" {
+        move from="Without" to="Without"
+        roles "agent"
+    }
+    action "takenOver" environment=#true description="the terminal answers, and is taken over" {
+        move from="Without" to="Serves"
+        roles "agent"
+    }
+}
+
+invariant "only-a-thread-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or turn is Carded)"
+invariant "a-question-on-a-card-holds-no-slot" "turn is Carded => slot is Free"
+invariant "an-ended-thread-holds-nothing" "turn is Ended => slot is None"
+
+variant "restart-forgets-the-rest" expect="a-question-on-a-card-holds-no-slot" description="a session server that takes over has seen no thread rest, so each holds a slot until its grace is over again" {
+    change "Slot.restart" "move" from="Free" to="Held"
+}
+
+variant "any-idle-thread" expect="only-a-thread-at-rest-gives-its-slot-up" description="a grace passes for every idle thread, whatever it said about its turn" {
+    change "Slot.halfTheGrace" "requires" from="server is Serves and (turn is Done or turn is Asked or turn is Elsewhere)" to="server is Serves and (turn is Done or turn is Asked or turn is Elsewhere or turn is Unsaid)"
+}

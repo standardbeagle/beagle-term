@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Terminal;
 
@@ -12,7 +11,6 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     private readonly ClaudeThreadRests _rests = new();
-    private readonly ConcurrentDictionary<string, BacklogSlot> _threadSlots = new(StringComparer.Ordinal);
     private ITimer? _restTimer;
     private int _restTicking;
 
@@ -60,32 +58,17 @@ internal sealed partial class ProcessRpcHandler
         if (Interlocked.Exchange(ref _restTicking, 1) == 1) return;
         try
         {
-            var now = ActivityClock.GetUtcNow().UtcDateTime;
-            foreach (var chatId in _queuedChats.Keys)
+            if (ThreadSlots is not { } slots) return;
+            // Taking over: what the last server kept of the threads' rest is not read yet, and without it each would count again.
+            await slots.ServingAsync(CancellationToken.None).ConfigureAwait(false);
+            foreach (var managed in LiveThreads())
             {
-                var thread = _chatQueue.IsThread(chatId);
-                if ((!thread && !CameFromAnother(chatId)) || !TryGetLiveProcess(chatId, out var managed))
-                {
-                    _threadSlots.TryRemove(chatId, out _);
-                    continue;
-                }
-                if (BacklogFactsOf(chatId) is not { } facts)
-                {
-                    _threadSlots.TryRemove(chatId, out _);
-                    ThreadSlots?.Hold(chatId);
-                    continue;
-                }
-                var slot = BacklogSlot.Next(_threadSlots.GetValueOrDefault(chatId),
-                    facts with { OpenQuestion = HasOpenQuestion(chatId) }, now, ThreadRestAfter);
-                if (slot is null) _threadSlots.TryRemove(chatId, out _);
-                else _threadSlots[chatId] = slot;
-                // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Any
-                // other counts, also one the user started again by hand.
-                if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
-                else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
-                else if (!thread || !await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
+                var chatId = managed.Id;
+                if (LookAtThread(chatId, slots) is not { Free: true, Finished: true }) continue;
+                // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Looked at again: it may have gone on.
+                if (!_chatQueue.IsThread(chatId) || !await RestThreadAsync(managed).ConfigureAwait(false)) LookAtThread(chatId, slots, staysUp: true);
             }
-            ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
+            slots.KeepLive(id => TryGetLiveProcess(id, out _));
             RetryWaitingThreads();
         }
         catch (Exception ex) { RpcErrorScrub.LogFault("thread rest", ex); }
@@ -93,23 +76,61 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>A copy, or a thread that was resumed: it counts while it works, and is never stopped, for no chat lists it.</summary>
-    private bool CameFromAnother(string chatId) => _links.Get(_claudeQueue.SessionIdOf(chatId) ?? "")?.Parent is not null;
+    private bool CameFromAnother(ManagedProcess chat) => _links.Get(ConversationOf(chat) ?? "")?.Parent is not null;
+
+    /// <summary>The threads and copies whose CLI runs here. One on its way into its rest or out of it sees to its slot itself.</summary>
+    private List<ManagedProcess> LiveThreads()
+    {
+        var threads = new List<ManagedProcess>();
+        foreach (var chatId in _queuedChats.Keys)
+            if (_rests.PhaseOf(chatId) is not (ClaudeRestPhase.Stopping or ClaudeRestPhase.Waking)
+                && TryGetLiveProcess(chatId, out var managed) && (_chatQueue.IsThread(chatId) || CameFromAnother(managed))) threads.Add(managed);
+        return threads;
+    }
+
+    /// <summary>One look at a time: what an older one saw is never written over a newer one. Taken before the slots' own lock.</summary>
+    private readonly Lock _threadLooks = new();
 
     /// <summary>
-    /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be
-    /// taken for free any more.
+    /// Moves a thread's kept slot on (<see cref="IThreadSlots.RestOf"/>), whichever server saw it rest first, and counts the thread unless
+    /// its slot is free now, also one the user started again by hand. One that only waits gives its slot back at once: its CLI stays, and it
+    /// counts again when it goes on. A finished one is to be stopped first, unless it <paramref name="staysUp"/>.
     /// </summary>
-    internal void HoldThreadsAtWork()
+    private BacklogSlot? LookAtThread(string chatId, IThreadSlots slots, bool staysUp = false)
     {
-        foreach (var (chatId, slot) in _threadSlots)
+        lock (_threadLooks)
         {
-            if (!slot.Free) continue;
+            BacklogSlot? slot = null;
             try
             {
-                if (BacklogFactsOf(chatId) is { } facts && BacklogSlotRule.Decide(facts).Kind == BacklogSlotKind.Working) ThreadSlots?.Hold(chatId);
+                if (BacklogFactsOf(chatId) is not { } facts) return null; // it has ended meanwhile, and its slot went with it
+                slot = BacklogSlot.Next(slots.RestOf(chatId), facts with { OpenQuestion = HasOpenQuestion(chatId) },
+                    ActivityClock.GetUtcNow().UtcDateTime, ThreadRestAfter);
             }
-            catch (Exception ex) { RpcErrorScrub.LogFault("thread recount", ex); }
+            // Unread is not idle: it keeps its slot.
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread look", ex); }
+            slots.KeepRest(chatId, slot);
+            // Under the same lock as the look: a newer one that saw the thread go on is not undone.
+            if (slot is not { Free: true }) slots.Hold(chatId);
+            else if (staysUp || !slot.Finished) slots.Free(chatId);
+            return slot;
         }
+    }
+
+    /// <summary>Nothing is known of the thread's rest any more: it ended, started, or was in the hands of a server that kept none.</summary>
+    private void ForgetThreadRest(string chatId)
+    {
+        lock (_threadLooks) ThreadSlots?.KeepRest(chatId, null);
+    }
+
+    /// <summary>
+    /// Counts every thread that needs its slot: right after a takeover, and before a start opens its terminal, when the slot of a
+    /// thread that has gone on must not be taken for free any more.
+    /// </summary>
+    internal void LookAtThreads()
+    {
+        if (ThreadSlots is not { } slots) return;
+        foreach (var managed in LiveThreads()) LookAtThread(managed.Id, slots);
     }
 
     /// <summary>Stops one finished thread's CLI. False when it could not be: then the thread simply runs on.</summary>
@@ -168,7 +189,6 @@ internal sealed partial class ProcessRpcHandler
             return false;
         }
 
-        _threadSlots.TryRemove(chatId, out _);
         // The slot goes back before anyone can start the thread again: later, it would be the slot of that start.
         if (!_rests.TryMove(chatId, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, _ => ThreadSlots?.Free(chatId))) return false;
         ServerLog.Log($"thread rest: {chatId} finished and was stopped");

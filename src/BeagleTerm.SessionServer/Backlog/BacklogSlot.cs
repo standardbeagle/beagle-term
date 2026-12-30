@@ -164,3 +164,6 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
 /// item's when this was seen: an older build that ran since took the item over and did not look after its slot, so the two differ then.
 /// </summary>
 internal sealed record RestingAgent(string ItemId, string ProcessId, string? Daemon, BacklogSlot Slot);
+
+/// <summary>The same of a chat's thread, which has no item: it is known by the process its agent runs as.</summary>
+internal sealed record RestingThread(string ProcessId, BacklogSlot Slot);

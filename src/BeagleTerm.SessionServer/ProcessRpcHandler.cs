@@ -2727,7 +2727,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
-        OnChatExited(processId);
+        OnChatExited(processId, lostWithHost);
         var resting = OnRestingChatExited(processId, exiting);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
