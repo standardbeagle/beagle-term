@@ -30,6 +30,7 @@ machine "Turn" {
         move from="Stopped" to="Working"
         roles "agent"
         effect instance="slot" from="Free" to="Held"
+        effect instance="word" from="Unclosed" to="None"
     }
     action "finish" environment=#true description="done, with the first line of a closing statement" {
         move from="Working" to="Done"
@@ -62,7 +63,15 @@ machine "Slot" {
         move from="Held" to="Free"
         roles "agent"
         clock by="PT15M"
-        requires "turn is Done or turn is Asked" bound=#true
+        requires "turn is Done" bound=#true
+        effect instance="next" from="Queued" to="Started"
+        effect instance="word" from="None" to="Unclosed"
+    }
+    action "quarterPassesAsked" environment=#true description="the same for one that asked: it waits for the user, and is not reminded" {
+        move from="Held" to="Free"
+        roles "agent"
+        clock by="PT15M"
+        requires "turn is Asked" bound=#true
         effect instance="next" from="Queued" to="Started"
     }
     action "quarterPassesHeld" environment=#true description="a quarter of an hour passes while it works, was stopped, or asks for permission and uses the host" {
@@ -71,6 +80,12 @@ machine "Slot" {
         clock by="PT15M"
         requires "turn is Working or turn is Stopped or turn is Blocked" bound=#true
     }
+}
+
+machine "Word" {
+    state "None" initial=#true observe="it was not reminded to say how it ended"
+    state "Unclosed" observe="it was reminded twice, five minutes apart, and is shown as ended without closing"
+    instance "word"
 }
 
 machine "Next" {
@@ -91,9 +106,10 @@ machine "Next" {
 }
 
 invariant "only-a-finished-turn-gives-its-slot-up" "slot is Free => (turn is Done or turn is Asked)"
+invariant "only-a-finished-turn-is-reminded" "word is Unclosed => turn is Done"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
 
 variant "unprotected" expect="only-a-finished-turn-gives-its-slot-up" description="every agy idle at its prompt is taken for finished, one stopped with Esc too" {
-    change "Slot.quarterPassesFree" "requires" from="turn is Done or turn is Asked" to="turn is Done or turn is Asked or turn is Stopped"
+    change "Slot.quarterPassesFree" "requires" from="turn is Done" to="turn is Done or turn is Stopped"
     change "Slot.quarterPassesHeld" "requires" from="turn is Working or turn is Stopped or turn is Blocked" to="turn is Working or turn is Blocked"
 }

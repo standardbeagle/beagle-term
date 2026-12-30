@@ -76,21 +76,31 @@ internal sealed partial class BacklogService
     {
         if (Cheap(id, pid) is not { } first)
         {
-            _workLooks.Remove(id);
+            if (!await RemindUntoldAsync(id, pid, ct).ConfigureAwait(false)) _workLooks.Remove(id);
             Move(id, pid, BacklogCloseEvent.Works);
             return;
         }
         KeepLastMessage(id, pid, first.Facts.Said);
-        if (first.Keeps is { } known)
+        var owesWord = OwesWord(first.Item);
+        // A window on it, or a conversation nobody knows, is no reason not to ask its agent how it ended.
+        if (first.Keeps is { } known && !(owesWord && known.By is BacklogKeepsOpen.Window or BacklogKeepsOpen.Conversation))
         {
             _workLooks.Remove(id);
             Move(id, pid, BacklogCloseEvent.Looked, known);
             return;
         }
-        // What git said a moment ago stands: an answer against closing is not asked for again at every tick.
-        if (_workLooks.TryGetValue(id, out var last) && last.Keeps is not null && IsWithin(last.At, CloseLookEvery)) return;
-        var keeps = await WorkKeepsAsync(first.Item, ct).ConfigureAwait(false);
-        _workLooks[id] = (Now, keeps);
+        // What git said a moment ago stands: an answer against closing is not asked for again at every tick, nor any while its agent owes a word.
+        var isKnown = _workLooks.TryGetValue(id, out var last) && IsWithin(last.At, CloseLookEvery);
+        if (isKnown && !owesWord && last.Keeps is not null) return;
+        // A reminder is not sent on what git said before.
+        if (!isKnown || !owesWord || BacklogClosingWord.IsShownByWork(first.Item, nothingLeft: last.Keeps is null) || MayRemind(first.Item, pid)) _workLooks[id] = last = (Now, await WorkKeepsAsync(first.Item, ct).ConfigureAwait(false));
+        var keeps = first.Keeps ?? last.Keeps;
+        if (owesWord && !BacklogClosingWord.IsShownByWork(first.Item, nothingLeft: last.Keeps is null))
+        {
+            // What becomes of an open pull request will say how it ended.
+            if (last.Keeps is not { By: BacklogKeepsOpen.Request }) await RemindAsync(id, pid, ct).ConfigureAwait(false);
+            keeps ??= new(BacklogKeepsOpen.Word, "its agent has not said how it ended");
+        }
         if (keeps is not null)
         {
             Move(id, pid, BacklogCloseEvent.Looked, keeps);
@@ -151,6 +161,9 @@ internal sealed partial class BacklogService
         if (said is not null) Touch(id, i => i.ProcessId != pid || i.LastMessage == said ? i : i with { LastMessage = said });
     }
 
+    /// <summary>Commits of its own were seen: once they are on main, they say how it ended.</summary>
+    private void KeepWorked(string id) => Touch(id, i => i.Worked ? i : i with { Worked = true });
+
     /// <summary>What git and GitHub say of the item's work that keeps its session open; what they can't tell does too.</summary>
     private async Task<BacklogKept?> WorkKeepsAsync(BacklogItem item, CancellationToken ct)
     {
@@ -184,12 +197,14 @@ internal sealed partial class BacklogService
             var behind = await ledger.LeftBehindAsync(folder, began, ct, baseBranch).ConfigureAwait(false);
             if (behind.Problem is { } silent) return Untold(silent);
             if (!behind.Any && isNew) return Untold("git keeps no record of what was committed in its folder");
+            if (behind.Loose is not null) KeepWorked(item.Id);
             if (behind.Loose is { } loose) return new(BacklogKeepsOpen.Work, $"commit {loose} is on no branch, and not on {main}");
             made.UnionWith(behind.Names);
         }
         var isOwn = Owns(item, made);
         var (left, problem) = await ledger.LeftAsync(item.Project, folder, isOwn, ct).ConfigureAwait(false);
         if (problem is not null) return Untold(problem);
+        if (left.Any(b => b.Commits > 0)) KeepWorked(item.Id);
         var (open, unheard) = await ledger.OpenRequestAsync(item.Project, isOwn, ct).ConfigureAwait(false);
         if (open is not null)
             return new(BacklogKeepsOpen.Request, $"pull request #{open.Number} is {(open.Draft ? "a draft" : "open")}");
@@ -327,7 +342,7 @@ internal sealed partial class BacklogService
             {
                 State = BacklogStates.Running, Reopened = true, Begin = null, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
                 RanIn = ended.RanIn ?? folder, WorktreeState = i.Worktree is null ? i.WorktreeState : "active",
-                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, Unsolved = false,
+                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, WentOnAfterWord = false, Silence = null, Unsolved = false,
                 StayOpen = new(Now + BacklogStayOpen.Most, Now, UntilTyped: true),
             });
             if (opening is not null) (_startUnderWay, _startedProcess) = (true, opening.ProcessId);
@@ -350,7 +365,7 @@ internal sealed partial class BacklogService
                 : left with
                 {
                     State = ended.State, Reopened = ended.Reopened, ProcessId = ended.ProcessId, DaemonInstanceId = ended.DaemonInstanceId, Owner = ended.Owner, RanIn = ended.RanIn,
-                    EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid,
+                    EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid, WentOnAfterWord = ended.WentOnAfterWord, Silence = ended.Silence,
                     Unsolved = ended.Unsolved, StayOpen = ended.StayOpen,
                 });
             var said = result.Reason ?? "its terminal could not be opened";

@@ -246,6 +246,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             notBegun = i.NotBegun is { } begin ? new { since = begin.StartedAt, text = begin.Screen!.Text } : null,
             // What becomes of the session of one that is finished, in words to show: what keeps it open, or that it closed itself (§5.4).
             close = i.Close is { } c ? new { step = Camel(c.Step.ToString()), reason = c.Keeps is { } k ? Camel(k.By.ToString()) : null, text = c.Text, at = c.At } : null,
+            // Its agent ended and gave no closing word: words to show. Its task is not done, and not given back either. Null: nothing is missing.
+            unclosed = Service.UnclosedText(i),
             stayOpenUntil = i.StayOpen?.Until,
             canReopen = BacklogService.CanReopen(i) ? true : (bool?)null,
             lastMessage = i.LastMessage,

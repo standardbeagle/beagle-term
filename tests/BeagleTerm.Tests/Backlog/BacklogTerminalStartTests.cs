@@ -202,6 +202,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
         await backlog.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, backlog.Store.Get(id)!.State);
 
+        if (succeeded) Assert.Equal(BacklogService.Outcome.Done, backlog.SetLanding(id, BacklogLanding.Landed, "p-bl"));
         pty.End();
         Assert.False(processes.TryGetLiveProcess("p-bl", out _)); // its end is known
         await backlog.TickAsync(CancellationToken.None);
@@ -232,7 +233,7 @@ public sealed class BacklogTerminalStartTests : IDisposable
         process.AttachAndStartReading(null);
         backlog.Store.Put(_item with
         {
-            State = BacklogStates.Running, StartedAt = DateTime.UtcNow, DaemonInstanceId = backlog.InstanceId,
+            State = BacklogStates.Running, StartedAt = DateTime.UtcNow, DaemonInstanceId = backlog.InstanceId, LandingSaid = BacklogLanding.Landed,
             Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, DateTime.UtcNow),
         });
 

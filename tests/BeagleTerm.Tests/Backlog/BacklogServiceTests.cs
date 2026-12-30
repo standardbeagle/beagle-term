@@ -836,6 +836,7 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Empty(s.Store.Runs());
 
         _time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed, "p-" + item.Id));
         s.OnExited(pid, 0);
         s.OnExited(pid, 0);
         var run = Assert.Single(s.Store.Runs());
@@ -1109,6 +1110,7 @@ public sealed class BacklogServiceTests : IDisposable
             Title = "renamed", Lease = Lease(),
         });
 
+        Assert.Equal(BacklogService.Outcome.Done, serving.SetLanding(running.Id, BacklogLanding.Landed, running.ProcessId));
         _live.Clear();
         displaced.OnExited(running.ProcessId!, 0);
         var ended = InFile(running.Id)!;
@@ -1655,6 +1657,7 @@ public sealed class BacklogServiceTests : IDisposable
         var doneA = Add(s, "a");
         var doneB = Add(s, "b");
         await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(doneA.Id, BacklogLanding.Landed, "p-" + doneA.Id));
         s.OnExited("p-" + doneA.Id, 0);
         s.OnExited("p-" + doneB.Id, 1);
         var runningA = Add(s, "a");
@@ -2296,6 +2299,7 @@ public sealed class BacklogServiceTests : IDisposable
         var successor = NewService(Db, instance: "daemon-2");
         successor.Hold();
         await donor.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.Done, donor.SetLanding(item.Id, BacklogLanding.Landed, "p-" + item.Id));
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
         donor.Store.LetGo();
         Sql("PRAGMA user_version = 99");

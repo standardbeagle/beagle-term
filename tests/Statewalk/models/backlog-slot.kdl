@@ -39,6 +39,7 @@ actor "agent" role="agent"
 machine "Turn" {
     state "Working" initial=#true observe="the item has no slot note: its agent works"
     state "Done" observe="its Stop said: nothing runs, nothing scheduled, nothing asked"
+    state "Silent" observe="the same, and it did not say how its item ended"
     state "Asked" observe="its closing message ends on a question"
     state "Behind" observe="its turn is over, a background job still runs on this host"
     state "Elsewhere" observe="its turn is over, its background job runs on another machine and uses nothing here"
@@ -52,6 +53,7 @@ machine "Turn" {
 
     action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
         move from="Done" to="Working"
+        move from="Silent" to="Working"
         move from="Asked" to="Working"
         move from="Behind" to="Working"
         move from="Elsewhere" to="Working"
@@ -62,8 +64,14 @@ machine "Turn" {
         effect instance="slot" from="Free" to="Held"
         effect instance="run" from="Goes" to="None"
         effect instance="work" from="OnMain" to="Open"
+        effect instance="word" from="Once" to="None"
+        effect instance="word" from="Twice" to="None"
     }
-    action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
+    action "stopSilent" environment=#true description="Stop: no background task, no wake-up, a closing statement, and no word of how its item ended" {
+        move from="Working" to="Silent"
+        roles "agent"
+    }
+    action "stopDone" environment=#true description="backlog.finish, then Stop: no background task, no wake-up, a closing statement" {
         move from="Working" to="Done"
         roles "agent"
     }
@@ -130,6 +138,7 @@ machine "Turn" {
     }
     action "reminder" environment=#true description="Notification: Claude Code repeats that it sits idle" {
         move from="Done" to="Done"
+        move from="Silent" to="Silent"
         move from="Asked" to="Asked"
         move from="Behind" to="Behind"
         move from="Elsewhere" to="Elsewhere"
@@ -141,6 +150,7 @@ machine "Turn" {
     action "lateStop" environment=#true description="a Stop of the turn before, that said it was done, lands only now" {
         move from="Working" to="Working"
         move from="Done" to="Done"
+        move from="Silent" to="Silent"
         move from="Asked" to="Asked"
         move from="Behind" to="Behind"
         move from="Elsewhere" to="Elsewhere"
@@ -164,6 +174,14 @@ machine "Slot" {
         requires "turn is Done or turn is Elsewhere" bound=#true
         effect instance="next" from="Queued" to="Started"
     }
+    action "minutesPassSilent" environment=#true description="five minutes pass for one that did not say how its item ended: it is reminded" {
+        move from="Held" to="Free"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Silent" bound=#true
+        effect instance="next" from="Queued" to="Started"
+        effect instance="word" from="None" to="Once"
+    }
     action "quarterPassesAsked" environment=#true description="a quarter of an hour passes and nobody answers it" {
         move from="Held" to="Free"
         roles "agent"
@@ -181,6 +199,20 @@ machine "Slot" {
         move from="Held" to="Held"
         move from="Free" to="Free"
         roles "agent"
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true observe="its agent was not reminded"
+    state "Once" observe="it was reminded to say how its item ended"
+    state "Twice" observe="it was reminded again"
+    instance "word"
+
+    action "minutesPassReminded" environment=#true description="five more minutes pass without an answer, whichever server is there now" {
+        move from="Once" to="Twice"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Silent and slot is Free" bound=#true
     }
 }
 
@@ -226,11 +258,12 @@ machine "Next" {
     }
 }
 
-invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked or turn is WaitsForRun or turn is WaitsInTurn or turn is Closed or work is OnMain)"
+invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Silent or turn is Elsewhere or turn is Asked or turn is WaitsForRun or turn is WaitsInTurn or turn is Closed or work is OnMain)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"
 invariant "an-agent-that-only-waits-holds-no-slot" "(turn is WaitsForRun or turn is WaitsInTurn) => slot is Free"
 invariant "a-returning-agent-goes-on" "(turn is WaitsForRun or turn is WaitsInTurn) => run is Goes"
 invariant "an-agent-at-work-is-counted" "turn is Working => slot is Held"
+invariant "only-a-silent-agent-is-reminded" "(word is Once or word is Twice) => turn is Silent"
 invariant "a-session-closes-only-once-its-slot-is-free" "turn is Closed => slot is Free"
 
 variant "unprotected" expect="only-an-agent-at-rest-gives-its-slot-up" description="every agent idle at its prompt gives its slot up, whatever it said about its turn" {

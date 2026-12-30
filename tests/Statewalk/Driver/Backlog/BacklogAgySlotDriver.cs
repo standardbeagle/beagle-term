@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Branches;
 using Microsoft.Extensions.Time.Testing;
 
 namespace BeagleTerm.Statewalk;
@@ -18,10 +19,10 @@ namespace BeagleTerm.Statewalk;
 ///   finish / finishAsking     state=done with the first line of the answer
 ///   escape                    state=idle
 ///   askPermission             state=blocked:kind=permission
-///   quarterPasses…            the test clock moves on fifteen minutes, in half minutes with a tick after each; the terminal's
+///   quarterPasses…            the test clock moves on fifteen minutes, in half minutes with a tick and BacklogService.CloseFinishedAsync after each; the terminal's
 ///                             processes use a whole core meanwhile
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
-/// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
+/// Observed: the item's slot (BacklogService.SlotOf), the reminders its agent had (counted at BacklogService.AskAgent), the state of the item behind it, and the count both give.
 /// </summary>
 sealed class BacklogAgySlotDriver : IScenarioDriver
 {
@@ -37,7 +38,7 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
     private readonly HashSet<string> _others = [];
     private string _item = "", _next = "";
     private TimeSpan _cpu;
-    private int _marker;
+    private int _marker, _reminders;
 
     public BacklogAgySlotDriver()
     {
@@ -51,6 +52,7 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
         }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => [], StatusClock = _time };
         _term.AttachAndStartReading(null);
         _processes.SeedProcessForTest(_term);
+        var main = new BacklogMain(_time);
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
         {
             NudgeOnChange = false,
@@ -58,6 +60,9 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
             ProjectRoot = _ => _folder,
             IsLive = pid => _others.Contains(pid) || _processes.BacklogFactsOf(pid) is not null,
             FactsOf = _processes.BacklogFactsOf,
+            Main = main, Branches = new BranchLedger(main, new BranchDrops(Path.Combine(_folder, "drops"), _time), _time),
+            CloseFactsOf = _processes.CloseFactsOf, CloseTerminal = (_, _) => throw new InvalidOperationException("agy never says that it is finished"),
+            AskAgent = (_, _, _) => { _reminders++; return Task.FromResult(true); },
         };
         _backlog.Start = (item, _, _, _) =>
         {
@@ -95,18 +100,24 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
         Reply? fault = null;
         switch (r.Action)
         {
-            case "prompt" or "permit": fault = await SayAsync("working"); break;
+            case "prompt":
+                _term.WriteInput(Convert.ToBase64String("go on\r"u8), fromUser: true);
+                fault = await SayAsync("working");
+                _reminders = 0;
+                break;
+            case "permit": fault = await SayAsync("working"); break;
             case "finish": fault = await SayAsync("done", "Merged and deployed."); break;
             case "finishAsking": fault = await SayAsync("done", "Both versions work. Which one should I merge?"); break;
             case "escape": fault = await SayAsync("idle"); break;
             case "askPermission": fault = await SayAsync("blocked:kind=permission", "npm test"); break;
-            case "quarterPassesFree" or "quarterPassesHeld":
+            case "quarterPassesFree" or "quarterPassesAsked" or "quarterPassesHeld":
                 var step = TimeSpan.FromSeconds(30);
                 for (var passed = TimeSpan.Zero; passed < TimeSpan.FromMinutes(15); passed += step)
                 {
                     _time.Advance(step);
                     _cpu += step;
                     await TickAsync();
+                    await _backlog.CloseFinishedAsync(CancellationToken.None);
                 }
                 break;
             case "endsWhileHeld" or "endsWhileFree":
@@ -154,6 +165,9 @@ sealed class BacklogAgySlotDriver : IScenarioDriver
                 BacklogSlotKind.Unsure => facts.TurnEnded ? "Done" : "Stopped",
                 _ => facts.Activity == "needs-input" ? "Blocked" : "Asked",
             }),
+            "Word" => item.Silence?.Reminders is { } on && on != _reminders ? Reply.Fault($"{on} reminders on record, {_reminders} sent")
+                : item.Silence is null ? _reminders == 0 ? Reply.Ok("None") : Reply.Fault("reminded, and not on record")
+                : item.Silence is { Step: BacklogSilenceStep.Unclosed, Reminders: 2 } ? Reply.Ok("Unclosed") : Reply.Fault($"reminded {_reminders} times in a quarter of an hour"),
             "Slot" => Reply.Ok(held ? "Held" : "Free"),
             "Next" => Reply.Ok(started ? "Started" : "Queued"),
             _ => Reply.Unsupported($"no observation for {machine}"),

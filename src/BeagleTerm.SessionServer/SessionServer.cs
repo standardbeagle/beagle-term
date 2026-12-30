@@ -1749,6 +1749,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             TellsBeginning = _processHandler.TellsBeginning,
             CloseFactsOf = _processHandler.CloseFactsOf,
             CloseTerminal = _processHandler.CloseFinishedAsync,
+            AtLimit = _processHandler.StandsAtLimit,
             ProjectRoot = _processHandler.CheckoutOf,
             Worktrees = new Backlog.GitBacklogWorktrees { Main = main },
             CanKeepAgyRules = folder => Backlog.AgyAutoRules.CanBeKept(folder, _processHandler.AgySettingsFile, OperatingSystem.IsWindows()),

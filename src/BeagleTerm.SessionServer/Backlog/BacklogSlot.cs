@@ -114,9 +114,10 @@ internal static class BacklogSlotRule
 /// <paramref name="Since"/> is when it went idle, for people. <paramref name="Free"/>: it does not count towards the
 /// running cap, because it is <paramref name="Finished"/> or has long been waiting for something that is not work here.
 /// <paramref name="MidTurn"/>: it stopped at a prompt, or sits in a wait, within a turn, which may have changed files already.
+/// <paramref name="Untold"/>: its turn is over and nothing goes on, but it never says whether it asked something (<see cref="BacklogSlotRule.EndedUntold"/>).
 /// </summary>
 internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished,
-    bool Free = false, bool Asks = false, bool MidTurn = false)
+    bool Free = false, bool Asks = false, bool MidTurn = false, bool Untold = false)
 {
     /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet: two looks (<see cref="HostUse"/>).</summary>
     internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(1);
@@ -155,7 +156,7 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         // A free slot is not taken back because the same rest goes on for another reason: a question dismissed (its agent then
         // says nothing of how the turn ended), a job that ended.
         var free = was is { Free: true } && !newRest ? wait is not null || kind == BacklogSlotKind.Unsure : now - seen >= wait;
-        return new BacklogSlot(kind, why, since, seen, finished, free, asks, MidTurn: facts is { Activity: "needs-input" } or { Activity: "working", InBackground: false });
+        return new BacklogSlot(kind, why, since, seen, finished, free, asks, MidTurn: facts is { Activity: "needs-input" } or { Activity: "working", InBackground: false }, Untold: kind == BacklogSlotKind.Unsure && BacklogSlotRule.EndedUntold(facts));
     }
 }
 

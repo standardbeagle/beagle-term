@@ -2,9 +2,12 @@
 // before its last output has been read; its exit code is told after that. The backlog's tick also ends items whose terminal is gone
 // without a word, as after a restart.
 //
+// A program that exits with 0 says nothing of its task: solved is what its agent said, or what its merged work shows. One that ends without
+// either, or on an open question, ended without closing (BacklogClosingWord.AtEnd).
+//
 // The protection: a terminal whose end is still to be told is not gone, and the tick leaves its item alone.
 //
-// Safety: `a-result-is-not-lost`: an item whose program ended here says how, and its task is completed or given back by that.
+// Safety: `silence-is-not-done` and `a-result-is-not-lost`: an item whose program ended here says how, and its task is completed or given back by that.
 // Without the protection (variant `unprotected`) statewalk check finds: exit, tickEndsIt.
 // Checked only: BacklogTerminalStartTests forces the order with a terminal whose output stays open.
 model "backlog-end"
@@ -27,8 +30,14 @@ machine "Terminal" {
     action "tell" description="the last output has been read: OnExited" {
         move from="Ending" to="Told"
         roles "daemon"
-        requires "i is Running" bound=#true
+        requires "i is Running and s is Known" bound=#true
         effect instance="i" from="Running" to="FinishedWithResult"
+    }
+    action "tell-silent" description="the same, and nobody knows how it ended" {
+        move from="Ending" to="Told"
+        roles "daemon"
+        requires "i is Running and not (s is Known)" bound=#true
+        effect instance="i" from="Running" to="Unclosed"
     }
     action "restart" description="the daemon was killed and its terminals with it" {
         move from="Running" to="Lost"
@@ -36,9 +45,33 @@ machine "Terminal" {
     }
 }
 
+machine "Said" {
+    state "Nothing" initial=#true terminal=#true observe="its agent gave no closing word, and no work of its is on main"
+    state "Known" terminal=#true observe="it gave its word, or its work is on main"
+    state "Asks" terminal=#true observe="a question of its waits for the user"
+    instance "s"
+
+    action "say" environment=#true description="backlog.finish, or its work gets to main" {
+        move from="Nothing" to="Known"
+        roles "agent"
+        requires "t is Running" bound=#true
+    }
+    action "ask" environment=#true description="it posts a question" {
+        move from="Nothing" to="Asks"
+        roles "agent"
+        requires "t is Running" bound=#true
+    }
+    action "answered" environment=#true description="the user answers" {
+        move from="Asks" to="Nothing"
+        roles "agent"
+        requires "t is Running" bound=#true
+    }
+}
+
 machine "Item" {
     state "Running" initial=#true terminal=#true observe="backlog.list: running"
     state "FinishedWithResult" terminal=#true observe="finished, with its exit code; the task was completed or given back by it"
+    state "Unclosed" terminal=#true observe="finished without closing: its task is neither done nor given back until somebody says how it ended"
     state "Interrupted" terminal=#true observe="finished without one: its terminal is gone"
     state "ResultLost" terminal=#true observe="finished without one, though its program ended here; a done task is given back"
     instance "i"
@@ -51,6 +84,11 @@ machine "Item" {
 }
 
 invariant "a-result-is-not-lost" "count(Item, ResultLost) == 0"
+invariant "silence-is-not-done" "i is FinishedWithResult => s is Known"
+
+variant "exit-code-is-enough" expect="silence-is-not-done" description="an agent that exited counts by its exit code alone" {
+    change "Terminal.tell" "requires" from="i is Running and s is Known" to="i is Running"
+}
 
 variant "unprotected" expect="a-result-is-not-lost" description="a terminal counts as gone as soon as its program has exited" {
     add "Terminal" {

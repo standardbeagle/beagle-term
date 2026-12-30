@@ -216,6 +216,10 @@ internal sealed partial class ProcessRpcHandler
             : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said,
                 p.NeedsAtPrompt is { } need ? new(need.Words is { } words ? ProcessTokens.Redact(words) : null) : null);
 
+    /// <summary>Whether the last thing a terminal's screen says is that its account's usage limit is used up.</summary>
+    internal bool StandsAtLimit(string processId) => TryGetLiveProcess(processId, out var p)
+        && BacklogStartScreen.Read(p.ScreenLinesUnwrapped(BacklogStartScreen.Lines)).Page == BacklogStartPage.Limit;
+
     private static string MarkOf(ManagedProcess p) => $"{p.Draft.UserInputSeq}.{p.Draft.OtherInputSeq}.{p.RestAccount.Stop?.At.Ticks}";
 
     /// <summary>

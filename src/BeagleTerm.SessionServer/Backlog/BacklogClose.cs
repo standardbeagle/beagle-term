@@ -32,6 +32,8 @@ internal enum BacklogKeepsOpen
     /// <summary>Its conversation is not known, so it could not be opened again.</summary>
     Conversation,
     Request,
+    /// <summary>Its agent gave no closing word, and is being reminded (<see cref="BacklogSilence"/>).</summary>
+    Word,
     /// <summary>Commits that are not on main, or files nobody committed.</summary>
     Work,
     /// <summary>Whether work is left can't be told now.</summary>

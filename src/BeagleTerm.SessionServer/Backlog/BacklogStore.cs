@@ -393,6 +393,7 @@ internal sealed class BacklogStore
             ["ranIn"] = item.RanIn, ["mayBeRunning"] = item.MayBeRunning, ["worktreeState"] = item.WorktreeState,
             ["conversation"] = item.Conversation, ["lastMessage"] = item.LastMessage,
             ["close"] = item.Close is null ? null : JsonSerializer.SerializeToNode(item.Close, WithNulls),
+            ["silence"] = item.Silence is null ? null : JsonSerializer.SerializeToNode(item.Silence, WithNulls),
         };
         // Claimed for a start that had no terminal on record yet: whoever serves the path renews it, or gives it back.
         if (startedAt is null && item.Lease is { } lease) run["lease"] = JsonSerializer.SerializeToNode(lease, WithNulls);

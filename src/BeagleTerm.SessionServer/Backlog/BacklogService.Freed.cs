@@ -32,7 +32,7 @@ internal sealed partial class BacklogService
 
     /// <summary>What its agent said within its turn (<see cref="SetLanding"/>), once that is over; null: nothing to carry out now. Under <c>_gate</c>.</summary>
     private BacklogItem? CarryOutWord(BacklogItem? item, BacklogSlot? slot) =>
-        BacklogClosingWord.AtTurnEnd(item) is { } said && RestsFor(slot, IdleGrace) ? said : null;
+        PlansFirst && BacklogClosingWord.AtTurnEnd(item) is { } said && RestsFor(slot, IdleGrace) ? said : null;
 
     /// <summary>
     /// Whether the items that need its work may go by it. One freed with nothing to show, while it waits for an answer or for something it

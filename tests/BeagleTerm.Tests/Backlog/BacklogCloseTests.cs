@@ -586,6 +586,7 @@ public sealed class BacklogCloseTests : IDisposable
     {
         using var s = await NewService();
         var item = await Finished(s);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed, item.ProcessId));
         var gone = false;
         var (facts, close) = (s.FactsOf!, s.CloseFactsOf!);
         s.FactsOf = pid => gone ? null : facts(pid);
@@ -608,7 +609,8 @@ public sealed class BacklogCloseTests : IDisposable
     {
         using var s = await NewService();
         var item = await Finished(s);
-        if (closing) s.Store.Put(item with { Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, DateTime.UtcNow) });
+        Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed, item.ProcessId));
+        if (closing) s.Store.Put(s.Store.Get(item.Id)! with { Close = BacklogClose.Next(null, BacklogCloseEvent.Looked, DateTime.UtcNow) });
         _live.Clear();
         await s.TickAsync(CancellationToken.None);
         await s.CleanupsSettled();
@@ -674,6 +676,7 @@ public sealed class BacklogCloseTests : IDisposable
         {
             var item = await Finished(s);
             id = item.Id;
+            Assert.Equal(BacklogService.Outcome.Done, s.SetLanding(item.Id, BacklogLanding.Landed, item.ProcessId));
             Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
             await s.CleanupsSettled();
         }
