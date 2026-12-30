@@ -177,7 +177,7 @@ and `web` (the web UI base, for the link back).
 The server pulls each source about once a minute and queues every claimable task as an item with
 the source's agent (`--agent`, default claude; `--model`, `--effort`), or with that of the first `--rule` whose tag the task has.
 `source set` (`backlog_source_update`) changes these for later imports: `--rule` replaces all rules, `--no-rules` removes them,
-`--model default` goes back to the CLI's own. agy runs without permission questions, always in a worktree of its own, and asks where
+`--model default` goes back to the CLI's own. agy asks only before risky commands (sudo, force push, publishing, deletes outside, secrets), always in a worktree of its own, and each time where
 none can be made (`permissions` on the item says which). `--ask-permissions` has a source's agy ask, for what it imported
 already too; after that only the user, in the window, can end it or remove the source (`window-only`). In the list an imported item carries `source` (kind, ref, url) and, once
 it starts, `lease`. Pause, priority and removal work on imported items as on any other.
