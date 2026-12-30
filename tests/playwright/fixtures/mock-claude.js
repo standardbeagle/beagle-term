@@ -168,6 +168,9 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 //   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
 //   /fail        a turn that ends at once with an error result (is_error: true) and its reason
 //   /tools       a turn as the real CLI sends one: text, a tool call, text, the blocks of a message under one id
+//   /work        a turn of work: thinking, an edit, a command that fails, a long output, two subagents, prices in the answer
+//   /write <ms>  an answer written word by word, <ms> apart, as pieces (`stream_event`, with --include-partial-messages) and
+//                then whole. An interrupt cuts it off as the real CLI does: the part it has with `aborted`, a result of zeroes
 //   /stream <n> <ms>  the real CLI's subscription report (rate_limit_event, a window resetting in 5h), then n
 //                assistant paragraphs <ms> apart, then the result: a long answer arriving, as the perf specs need
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
@@ -187,6 +190,67 @@ function emitText(text, stopReason) {
       content: [{ type: 'text', text }], stop_reason: stopReason === undefined ? 'end_turn' : stopReason },
     session_id: sessionId,
   });
+}
+
+const block = (id, content, extra) => emit({ type: 'assistant', message: { model, id, type: 'message', role: 'assistant',
+  content: [content], stop_reason: null }, parent_tool_use_id: null, session_id: sessionId, timestamp: new Date().toISOString(), ...extra });
+const piece = (event) => {
+  if (process.argv.includes('--include-partial-messages')) emit({ type: 'stream_event', event, parent_tool_use_id: null, session_id: sessionId });
+};
+const toolResult = (id, content, extra, own) => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...own }] },
+  parent_tool_use_id: null, session_id: sessionId, timestamp: new Date().toISOString(), ...extra });
+
+let writing = null;      // { id, text } of the answer being written word by word
+
+function work() {
+  const n = ++seq;
+  const id = (name) => `toolu_mock_${n}_${name}`;
+  const use = (name, tool, input, extra) => block(`msg_mock_${n}`, { type: 'tool_use', id: id(name), name: tool, input }, extra);
+  block(`msg_mock_${n}`, { type: 'thinking', thinking: 'The total ignores the quantity.' }, { thinking_duration_ms: 2000 });
+  block(`msg_mock_${n}`, { type: 'text', text: 'I will fix the total.' });
+  use('edit', 'Edit', { file_path: '/tmp/shop/cart.js', old_string: 'return price', new_string: 'return price * quantity' });
+  toolResult(id('edit'), 'The file has been updated.', { tool_use_result: { filePath: '/tmp/shop/cart.js',
+    structuredPatch: [{ oldStart: 3, oldLines: 2, newStart: 3, newLines: 2, lines: [' // the total', '-return price', '+return price * quantity'] }] } });
+  use('test', 'Bash', { command: 'npm test' });
+  toolResult(id('test'), 'Exit code 1\n1 test failed', { tool_use_result: 'Error: Exit code 1' }, { is_error: true });
+  use('log', 'Bash', { command: 'git log --oneline' });
+  toolResult(id('log'), lines('commit'));
+  for (const [name, what] of [['read', 'read the cart'], ['count', 'count the tests']]) {
+    use(name, 'Agent', { description: what, subagent_type: 'Explore', prompt: `Please ${what}.` });
+    emit({ type: 'system', subtype: 'task_started', task_id: id(name), tool_use_id: id(name), description: what, session_id: sessionId });
+    use(name + '_inner', 'Read', { file_path: `/tmp/shop/${name}.js` }, { parent_tool_use_id: id(name) });
+  }
+  for (const name of ['read', 'count']) {
+    toolResult(id(name + '_inner'), 'x', { parent_tool_use_id: id(name) });
+    emit({ type: 'system', subtype: 'task_notification', task_id: id(name), tool_use_id: id(name), status: 'completed', summary: `Report of ${name}`, session_id: sessionId });
+    toolResult(id(name), [{ type: 'text', text: 'wrapped' }]);
+  }
+  const text = 'A $55 order with FOLD10 drops to $49.50.';
+  block(`msg_mock_${n}_end`, { type: 'text', text });
+  emitResult(text);
+}
+
+function write(ms) {
+  const words = 'This answer is written one word after the other until all of it is there.'.split(' ');
+  writing = { id: 'msg_mock_' + (++seq), text: '' };
+  piece({ type: 'message_start', message: { id: writing.id, model } });
+  piece({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  const next = () => {
+    if (!writing) return;
+    const word = words.shift();
+    if (word === undefined) {
+      const { id, text } = writing;
+      writing = null;
+      block(id, { type: 'text', text });
+      emitResult(text);
+      return;
+    }
+    const more = (writing.text ? ' ' : '') + word;
+    writing.text += more;
+    piece({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: more } });
+    setTimeout(next, ms);
+  };
+  next();
 }
 
 let slowTimer = null;
@@ -248,7 +312,14 @@ function onControlRequest(msg) {
     pending = null;
   }
   emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
-  if (turnOpen) {
+  if (writing) {
+    block(writing.id, { type: 'text', text: writing.text }, { aborted: true });
+    writing = null;
+    turnOpen = false;
+    emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] }, session_id: sessionId });
+    emit({ type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming', num_turns: 1,
+      session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+  } else if (turnOpen) {
     emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] }, session_id: sessionId });
     emitResult('interrupted');
   }
@@ -324,9 +395,11 @@ function onUserMessage(content) {
       } else { slowTimer = null; emitText('Stream: done'); emitResult('Stream: done'); }
     };
     next();
+  } else if (content === '/work') {
+    work();
+  } else if (content.startsWith('/write ')) {
+    write(Number(content.slice(7)) || 200);
   } else if (content === '/tools') {
-    const block = (id, b) => emit({ type: 'assistant', message: { model, id, type: 'message', role: 'assistant', content: [b],
-      stop_reason: null }, parent_tool_use_id: null, session_id: sessionId });
     const first = 'msg_mock_' + (++seq);
     block(first, { type: 'text', text: 'Before the tool.' });
     block(first, { type: 'tool_use', id: 'toolu_mock_' + seq, name: 'Bash', input: { command: 'echo hi' } });

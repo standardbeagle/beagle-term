@@ -8,10 +8,11 @@ import { recordAgentAttachment } from './agent-attachment';
 import { createAgentChatLifecycle, watchCreateOn } from './agent-chat-lifecycle';
 import { closeClaudeProcess } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { endStreaming, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
+import type { AiChatInit, AiChatSession } from './ai-chat.svelte';
 import {
   applyAttachedQueue, applyQueueNotification, chatQueueStateOf, holdEarly, takeEarly, type QueueNews
 } from './chat-queue-state.svelte';
+import { agentGone, endTurn } from './chat-turns';
 import type { ClaudeControls } from './claude-controls.svelte';
 import { createClaudeInput } from './claude-input';
 import type { ClaudePrompts } from './claude-prompts.svelte';
@@ -21,7 +22,6 @@ import type { ClaudeStream } from './claude-stream';
 import { on, send, onConnectionChange } from './messages';
 import { processStore } from './process.svelte';
 import { openedWith } from './user-open';
-import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
 import { freshConversationNotice } from '$lib/utils/auto-resume';
 import { base64ToBytes } from '$lib/utils/base64';
 import { buildInterruptRequest } from '$lib/utils/claude-messages';
@@ -133,7 +133,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     if (turn && !session.turnAbandoned) {
       session.isProcessing = turn.running;
       if (!turn.running) {
-        session.messages = endStreaming(session.messages);
+        session.messages = endTurn(session.messages);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
       }
       flushSync();
@@ -365,8 +365,6 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
   // --- The bound process, from its first byte to its exit ---
 
   let unsubProcessOutput: (() => void) | null = null;
-  /** The shell's, from the setup that runs now. */
-  let helpers: AiChatHelpers;
 
   /** Binds this chat to its process: id, output stream, and the desktop linkage a reload uses. */
   function bindProcess(pid: string) {
@@ -395,7 +393,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
       // session.messages/status mutation in parseOutputLines must paint live, not on next click.
       flushSync(() => {
-        parts.stream.parseOutputLines(parser, data, helpers);
+        parts.stream.parseOutputLines(parser, data);
       });
     });
   }
@@ -581,25 +579,26 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
       // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
       session.pendingPermission = null;
       session.pendingQuestion = null;
+      session.messages = agentGone(session.messages);
       // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
       session.updateStatus(parts.recovery.inTerminal ? 'In a terminal' : exitCode === null ? 'Ended' : `Exited (${exitCode})`, session.lastResponse);
     });
   }
 
   /** Shows a stream the host kept, as history. `goesOn`: the chat is not over, so what comes after it is live. */
-  function renderStored(chunks: string[], goesOn: boolean, given: AiChatHelpers) {
+  function renderStored(chunks: string[], goesOn: boolean) {
     replaying = true;
     // One parser for the whole transcript: chunk boundaries fall anywhere, mid-record and
     // mid-character, and the parser is what stitches them back together.
     const parser = createClaudeOutputParser();
     for (const chunk of chunks) {
       try {
-        parts.stream.parseOutputLines(parser, base64ToBytes(chunk), given);
+        parts.stream.parseOutputLines(parser, base64ToBytes(chunk));
       } catch {
         // One undecodable chunk does not cost the transcript.
       }
     }
-    parts.stream.parseOutputLines(parser, null, given);
+    parts.stream.parseOutputLines(parser, null);
     if (goesOn) replaying = false;
   }
 
@@ -619,8 +618,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
   }
 
   /** Starts the chat's CLI, or goes on with the one it has. Returns the teardown. */
-  function setup(_session: AiChatSession, given: AiChatHelpers): () => void {
-    helpers = given;
+  function setup(): () => void {
     if (!chat.sessionManagerId) {
       throw new Error('ClaudeChat requires sessionManagerId');
     }
@@ -665,7 +663,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
           session.isConnected = false;
           session.updateStatus('Reading the saved record...', session.lastResponse);
         });
-        void parts.recovery.loadRecoveredTranscript(chat.attachProcessId, helpers);
+        void parts.recovery.loadRecoveredTranscript(chat.attachProcessId);
       } else if (claudeRests.of(chat.attachProcessId)) {
         flushSync(() => parts.recovery.showRest());
       }

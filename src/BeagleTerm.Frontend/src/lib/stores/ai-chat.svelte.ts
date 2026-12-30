@@ -13,6 +13,7 @@ import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { ChatAttachments } from './chat-attachments.svelte';
 import { tryRequest } from './rpc';
+import { endTurn, interruptTurn } from './chat-turns';
 import { clearedAsks } from './cleared-asks.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
@@ -30,6 +31,10 @@ interface TranscriptEntry {
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
+  /** The last entry of a turn the agent has ended (chat-turns.ts). */
+  endsTurn?: true;
+  /** The user stopped the turn here, or overtook it with another message. */
+  interrupted?: true;
 }
 
 /** What somebody said: the user, the agent, or this app about the chat. */
@@ -42,6 +47,8 @@ export interface ProseMessage extends TranscriptEntry {
   segKey?: string;
   /** The `/claude` CLI's id for the message this is: its later parts are added to it. */
   cliMessageId?: string;
+  /** How much of `content` is certain. What follows came in pieces, and the record that says it whole takes its place. */
+  recorded?: number;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
@@ -59,8 +66,51 @@ export interface WorkMarker extends TranscriptEntry {
   turnKey?: string;
 }
 
+/** How far a tool call or a thought is. Waiting for the user is not among them: that is the prompt's to say. */
+export type WorkState = 'running' | 'done' | 'failed' | 'interrupted';
+
+/** What a call changes in a file. The lines begin with `+`, `-` or a space. */
+export interface FileChange {
+  path: string;
+  hunks: { oldStart?: number; newStart?: number; lines: string[] }[];
+}
+
+/** The subagent a call started. Its state is the call's. */
+export interface SubagentInfo {
+  name: string;
+  assignment: string;
+  /** It works on after the call that started it is answered. */
+  background?: boolean;
+  /** What it does now, in its agent's words. */
+  doing?: string;
+}
+
+/** A tool the agent used, in its place in the transcript: `id` is the call's, `content` what came back. */
+export interface ToolCallEntry extends TranscriptEntry {
+  role: 'tool';
+  name: string;
+  input: Record<string, unknown>;
+  state: WorkState;
+  endedAt?: Date;
+  /** The call that started the subagent this one belongs to. */
+  parentId?: string;
+  subagent?: SubagentInfo;
+  change?: FileChange;
+  /** Lines of a file it read. */
+  fileLines?: number;
+  /** How much text its input holds, for {@link MAX_CHAT_CHARS}. */
+  size: number;
+}
+
+/** A stretch of thinking before the agent went on. `content` is empty where its model keeps it to itself. */
+export interface ThinkingEntry extends TranscriptEntry {
+  role: 'thinking';
+  state: WorkState;
+  endedAt?: Date;
+}
+
 /** One entry of a chat's transcript, told apart by `role`. Each kind has its own renderer (ChatTranscript). */
-export type ChatMessage = ProseMessage | WorkMarker;
+export type ChatMessage = ProseMessage | WorkMarker | ToolCallEntry | ThinkingEntry;
 
 /** The transcript with nothing in it still being written: what was streaming is finished, or will never be. */
 export function endStreaming(messages: ChatMessage[]): ChatMessage[] {
@@ -239,7 +289,11 @@ export interface AiChatSession {
   applyTurnFold(fold: ChatTurnFold): void;
   /** Which folds the user opened. On the session, not the DOM: a desktop switch must not close them. */
   readonly openFolds: Record<string, boolean>;
-  toggleFold(turnKey: string): void;
+  toggleFold(key: string): void;
+  /** Whether a fold is open: a turn's work (by its key), a tool call or a thought (by its id). */
+  isFoldOpen(key: string): boolean;
+  /** Opens every fold, those still to come too, or folds them all again (Ctrl+O). */
+  toggleAllFolds(): void;
 
   /**
    * Ends the running turn HERE, without the agent's word: the user pressed Stop and the agent did
@@ -329,8 +383,8 @@ export interface AiChatSession {
 
 /**
  * Ceilings on what one chat keeps on screen, by count and by text. A chat lives as long as its
- * agent, which is days on a page left open; every message stayed in `messages` (and in the DOM, one
- * node per message) for all of it, and a provider's per-token work — finding the streaming message,
+ * agent, which is days on a page left open; every message and tool call stayed in `messages` (and in the
+ * DOM, a node for each) for all of it, and a provider's per-token work — finding the streaming message,
  * closing it at turn end — walked the whole list. The OLDEST go, behind one marker that says how
  * many; the newest message is always kept, however large.
  *
@@ -338,7 +392,7 @@ export interface AiChatSession {
  * the `/claude` pipe's transcript), which this never touches, and there is no export of it. So a
  * trim is what this page shows, never what the agent's host keeps.
  */
-export const MAX_CHAT_MESSAGES = 1_000;
+export const MAX_CHAT_MESSAGES = 3_000;
 /** Folds kept past which those whose turn is no longer on screen are dropped. */
 export const MAX_TURN_FOLDS = 200;
 export const MAX_CHAT_CHARS = 4_000_000;
@@ -355,6 +409,8 @@ function trimmedMarker(count: number): ChatMessage {
   };
 }
 
+const textSize = (m: ChatMessage): number => m.content.length + (m.role === 'tool' ? m.size : 0);
+
 /**
  * Applies {@link MAX_CHAT_MESSAGES} / {@link MAX_CHAT_CHARS} to a transcript. `alreadyTrimmed` is
  * how many earlier trims removed; the result's `trimmed` is the new running total. Returns the
@@ -369,11 +425,11 @@ export function trimChatMessages(
   const maxChars = limits.maxChars ?? MAX_CHAT_CHARS;
   const body = messages[0]?.id === TRIMMED_MARKER_ID ? messages.slice(1) : messages;
   let chars = 0;
-  for (const m of body) chars += m.content.length;
+  for (const m of body) chars += textSize(m);
   let drop = 0;
   // The newest is never dropped: it may be the one streaming.
   while (body.length - drop > 1 && (body.length - drop > maxMessages || chars > maxChars)) {
-    chars -= body[drop].content.length;
+    chars -= textSize(body[drop]);
     drop++;
   }
   if (drop === 0) return { messages, trimmed: alreadyTrimmed };
@@ -397,6 +453,12 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
       timestamp: new Date()
     }
   ];
+}
+
+/** The status as the chat's header says it: while the agent waits for the user it does nothing else, whatever it said last. */
+export function chatStatusText(session: Pick<AiChatSession, 'status' | 'blockedOnUser' | 'pendingPermission'>): string {
+  if (!session.blockedOnUser) return session.status;
+  return session.pendingPermission ? `Waiting for you: ${session.pendingPermission.tool}` : 'Waiting for you';
 }
 
 /** Says something in the transcript that neither the user nor the agent wrote. */
@@ -465,7 +527,8 @@ export function createAiChatSession(
   let _status = $state(defaultStatus);
   let _lastResponse = $state('');
 
-  let _messages: ChatMessage[] = $state([]);
+  // Raw: an entry is replaced, never written to, so an unchanged one is known by its identity and not painted again.
+  let _messages: ChatMessage[] = $state.raw([]);
   // Plain: how many messages the cap has trimmed so far (the marker's count).
   let _trimmed = 0;
   function setMessages(v: ChatMessage[]) {
@@ -506,6 +569,7 @@ export function createAiChatSession(
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
   let _turnFolds: Record<string, ChatTurnFold> = $state({});
   let _openFolds: Record<string, boolean> = $state({});
+  let _allFoldsOpen = $state(false);
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
   const _stats = new AgentStats();
@@ -568,6 +632,7 @@ export function createAiChatSession(
     _bridgeFailure = null;
     _turnFolds = {};
     _openFolds = {};
+    _allFoldsOpen = false;
     _stats.reset();
     _attachments.clear();
   }
@@ -685,8 +750,13 @@ export function createAiChatSession(
       }
     },
     get openFolds() { return _openFolds; },
-    toggleFold(turnKey: string) {
-      _openFolds = { ..._openFolds, [turnKey]: !_openFolds[turnKey] };
+    isFoldOpen(key: string) { return _openFolds[key] ?? _allFoldsOpen; },
+    toggleFold(key: string) {
+      _openFolds = { ..._openFolds, [key]: !(_openFolds[key] ?? _allFoldsOpen) };
+    },
+    toggleAllFolds() {
+      _allFoldsOpen = !_allFoldsOpen;
+      _openFolds = {};
     },
 
     settleTurnLocally(message: string) {
@@ -698,7 +768,7 @@ export function createAiChatSession(
       _turnAbandoned = true;
       syncStats();
       setMessages([
-        ...endStreaming(_messages),
+        ...endTurn(interruptTurn(_messages)),
         { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
       ]);
       _status = 'Stopped';
@@ -746,6 +816,7 @@ export function createAiChatSession(
       _bridgeFailure = null;
       _turnFolds = {};
       _openFolds = {};
+      _allFoldsOpen = false;
       _stats.reset();
       _attachments.clear();
     },

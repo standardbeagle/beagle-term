@@ -338,7 +338,7 @@ export function statItems(s: AgentStatsSnapshot, now: number, compact = false, c
   if (s.toolCalls > 0) {
     items.push({
       key: 'tools',
-      text: `🔧 ${s.toolCalls}${s.toolsRunning > 0 ? ` (${s.toolsRunning} running)` : ''}`,
+      text: `🔧 ${s.toolCalls}${s.toolsRunning > 0 ? ` (${s.toolsRunning} open)` : ''}`,
       title: `Tool calls: ${s.toolCalls}${s.lastTool ? `; last: ${s.lastTool}` : ''}`
     });
   }

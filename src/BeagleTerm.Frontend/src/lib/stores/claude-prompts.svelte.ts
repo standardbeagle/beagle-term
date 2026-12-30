@@ -108,7 +108,10 @@ export function createClaudePrompts(chat: ClaudeChatContext, parts: Pick<ClaudeC
     session.pendingPermission = null;
     if (!request) return;
     const correlationId = answerPermission(request, allowed, always);
-    if (correlationId) answeredPrompt = { correlationId, permission: request };
+    if (correlationId) {
+      answeredPrompt = { correlationId, permission: request };
+      if (allowed) session.updateStatus(`Using ${request.tool}...`, session.lastResponse);
+    }
     else noteUndelivered('permission answer');
   }
 

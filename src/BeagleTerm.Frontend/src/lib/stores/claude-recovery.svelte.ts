@@ -5,7 +5,8 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { closeClaudeProcess } from './agent-close';
-import { endStreaming, systemNote, type AiChatInit } from './ai-chat.svelte';
+import { systemNote, type AiChatInit } from './ai-chat.svelte';
+import { agentGone } from './chat-turns';
 import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte';
 import {
   parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode, type ClaudeHandover
@@ -15,7 +16,6 @@ import { claudeRests, type RestPayload } from './claude-rests.svelte';
 import { on } from './messages';
 import { chatRestart, recordFits } from './resume-records';
 import { tryRequest } from './rpc';
-import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
 import { shouldAutoResume } from '$lib/utils/auto-resume';
 import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
 
@@ -72,7 +72,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
   /** Shows a chat at rest: its conversation, and a composer that works. What is typed waits in the queue, which wakes it. */
   function showRest() {
     if (!rest) return;
-    session.messages = endStreaming(session.messages);
+    session.messages = agentGone(session.messages);
     session.isConnected = true;
     session.isProcessing = false;
     session.pendingPermission = null;
@@ -248,7 +248,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     claudeSessionId ??= session.daemonRestarted?.agentSessionId ?? null;
     resumeRecord ??= parseResumeRecord(session.daemonRestarted?.resume);
     // Whatever was streaming is history: nothing will finish it.
-    session.messages = endStreaming(session.messages);
+    session.messages = agentGone(session.messages);
     session.isConnected = false;
     session.agentMayRun = false;
     session.isProcessing = false;
@@ -300,7 +300,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
    * is rebuilt by the one parser rather than a second one. Not found is stated, not hidden: the
    * record stays until the user closes the chat, which is the act that forgets it.
    */
-  async function loadRecoveredTranscript(pid: string, helpers: AiChatHelpers) {
+  async function loadRecoveredTranscript(pid: string) {
     const outcome = await tryRequest<{
       result?: {
         found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown;
@@ -335,13 +335,13 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     // A recovered transcript is all history — and there is no process behind it to answer, so an
     // auto-approve here would write into a pipe that no longer exists.
     flushSync(() => {
-      parts.link.renderStored(result?.chunks ?? [], resting, helpers);
+      parts.link.renderStored(result?.chunks ?? [], resting);
       if (resting) {
         showRest();
         return;
       }
       // Whatever the parser left streaming is history: nothing will finish it.
-      session.messages = endStreaming(session.messages);
+      session.messages = agentGone(session.messages);
       session.isConnected = false;
       session.isProcessing = false;
       session.pendingPermission = null;

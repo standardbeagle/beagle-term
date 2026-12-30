@@ -1,18 +1,18 @@
 /**
- * What Claude says on its stream, put in the chat: the transcript, the tool it uses, compaction, the turn's end and its
+ * What Claude says on its stream, put in the chat: the transcript, the status, compaction, the turn's end and its
  * figures. What it asks the user goes to `claude-prompts.svelte.ts`, its settings to `claude-controls.svelte.ts`. Live
  * output, a replayed ring and a stored transcript all come through here.
  */
 import { systemNote } from './ai-chat.svelte';
-import { applyClaudeRecord, claudeProse } from './claude-transcript';
+import { runningCall, subagentOf } from './chat-turns';
+import { createClaudeTranscript, type ClaudeTranscriptRecord } from './claude-transcript';
 import { HANDOVER_MARKER_SUBTYPE } from './claude-handover';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
-import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
 import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 import { buildControlErrorResponse, classifyClaudeMessage, claudeRateLimitLabel } from '$lib/utils/claude-messages';
 import type { ClaudeStreamMessage, ClaudeTurnFailure } from '$lib/utils/claude-messages';
+import { modelName, sameModel } from '$lib/utils/claude-model';
 import { OUTPUT_MISSING_SUBTYPE, CLAUDE_INPUT_EOL, type ClaudeOutputParser } from '$lib/utils/claude-pty';
-import { summarizeToolArgs } from '$lib/utils/tools';
 
 const MAX_FAILURE_CHARS = 500;
 
@@ -30,6 +30,34 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
   /** The CLI said the user stopped the running turn: the error its `result` then reports is not a failure. */
   let turnInterrupted = false;
 
+  const transcript = createClaudeTranscript();
+
+  /** Puts a record in the transcript, and what the chat does now in its status. */
+  function show(msg: ClaudeTranscriptRecord) {
+    session.messages = transcript.apply(session.messages, msg);
+  }
+
+  /** The model that answered last though another is chosen: said once, until it changes. */
+  let toldModel: string | null = null;
+
+  /** Claude may answer with another model than the chat runs (in plan mode, or when one is overloaded): said in words. */
+  function noteAnsweringModel(model: string) {
+    const chosen = parts.controls.runningModel;
+    if (!chosen || sameModel(chosen, model)) { toldModel = null; return; }
+    if (toldModel === model) return;
+    toldModel = model;
+    const planning = parts.controls.cliPermissionMode === 'plan' ? ' in plan mode' : '';
+    systemNote(session, `Claude answers with ${modelName(model)}${planning}, not with ${modelName(chosen)}, the model this chat is set to.`);
+  }
+
+  /** What Claude does now: the call without a result, else what it says or thinks. */
+  function showStatus() {
+    const call = runningCall(session.messages);
+    const last = session.messages.findLast((m) => m.role !== 'user');
+    session.updateStatus(
+      call ? `Using ${call.name}...` : last?.role === 'assistant' ? 'Responding...' : 'Thinking...', session.lastResponse);
+  }
+
   /** Says in the transcript that a turn failed, and why. */
   function noteTurnFailed({ reason }: ClaudeTurnFailure) {
     // A refused API call arrives as Claude's own message and again as the reason.
@@ -38,7 +66,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
     systemNote(session, reason && reason !== said ? `This turn failed: ${short}` : 'This turn failed.');
   }
 
-  function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
+  function processClaudeJson(msg: ClaudeStreamMessage) {
     switch (msg.type) {
       case 'system':
         if (msg.permissionMode) parts.controls.applyCliPermissionMode(msg.permissionMode);
@@ -77,7 +105,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
           if (msg.sessionId) parts.recovery.noteConversation(msg.sessionId);
           if (msg.model) parts.controls.noteModel(msg.model);
           session.stats.recordModel(msg.model);
-          parts.link.cliReady(msg.model || 'unknown');
+          parts.link.cliReady(msg.model);
         }
         break;
 
@@ -89,25 +117,29 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
           const blocks = msg.message.content;
           const toolUses = blocks.filter((c) => c.type === 'tool_use');
           for (const t of toolUses) session.stats.recordToolStart(t.name, t.id);
-          session.stats.recordModel(msg.message.model);
+          if (!msg.parentToolUseId) session.stats.recordModel(msg.message.model);
           // A model call's input side is the whole conversation it was sent: the context fill.
           const u = msg.message.usage;
-          if (u?.input_tokens !== undefined && !msg.subagent) {
+          if (u?.input_tokens !== undefined && !msg.parentToolUseId) {
             session.stats.recordContext(u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0));
           }
-          if (toolUses.length > 0) {
-            const lastTool = toolUses[toolUses.length - 1];
-            const toolName = lastTool.name || 'tool';
-            helpers.setActiveTool({ name: toolName, args: summarizeToolArgs(lastTool.input) });
-            session.updateStatus(`Using ${toolName}...`, session.lastResponse);
-          }
-
-          if (claudeProse(msg)) {
-            helpers.setActiveTool(null);
-            session.updateStatus('Responding...', session.lastResponse);
-            session.messages = applyClaudeRecord(session.messages, msg);
-          }
+          if (!msg.parentToolUseId && msg.message.model) noteAnsweringModel(msg.message.model);
+          show(msg);
+          // A subagent in the background works on after the turn: the chat itself does nothing then.
+          if (!msg.parentToolUseId) showStatus();
         }
+        break;
+
+      case 'partial':
+        if (session.turnAbandoned) break;
+        show(msg);
+        showStatus();
+        break;
+
+      // What a subagent does counts as life, whichever turn started it.
+      case 'task':
+        show(msg);
+        session.noteActivity();
         break;
 
       case 'permission_request':
@@ -132,10 +164,11 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         break;
 
       case 'user':
-        session.messages = applyClaudeRecord(session.messages, msg);
+        show(msg);
         if (msg.interrupted) turnInterrupted = true;
-        parts.prompts.settleReplayedPrompts(msg.toolResultIds);
-        for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
+        parts.prompts.settleReplayedPrompts(msg.toolResults.map((r) => r.id));
+        for (const _ of msg.toolResults) session.stats.recordToolEnd();
+        if (msg.toolResults.some((r) => !subagentOf(session.messages, r.id)) && !session.turnAbandoned) showStatus();
         break;
 
       case 'rate_limit':
@@ -169,9 +202,8 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.
         session.pendingPermission = null;
         session.pendingQuestion = null;
-        helpers.setActiveTool(null);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
-        session.messages = applyClaudeRecord(session.messages, msg);
+        show(msg);
 
         if (msg.total_cost_usd) {
           session.totalCost = msg.total_cost_usd;
@@ -197,9 +229,9 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
    * parser carries the decoder and the unterminated tail between chunks — a record or a UTF-8
    * character cut by a chunk boundary is completed by the next one, not lost.
    */
-  function parseOutputLines(parser: ClaudeOutputParser, data: Uint8Array | null, helpers: AiChatHelpers) {
+  function parseOutputLines(parser: ClaudeOutputParser, data: Uint8Array | null) {
     for (const raw of data ? parser.push(data) : parser.flush()) {
-      processClaudeJson(classifyClaudeMessage(raw), helpers);
+      processClaudeJson(classifyClaudeMessage(raw));
     }
   }
 

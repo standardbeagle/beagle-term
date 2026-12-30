@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { userChunkText, withUserChunk } from './acp-user-chunk';
 import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
 
-const msg = (role: ChatMessage['role'], content: string, isStreaming = false): ChatMessage =>
+const msg = (role: 'user' | 'assistant' | 'system', content: string, isStreaming = false): ChatMessage =>
   ({ id: content, role, content, timestamp: new Date(0), isStreaming });
 
 describe('userChunkText', () => {

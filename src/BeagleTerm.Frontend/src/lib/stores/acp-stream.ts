@@ -9,8 +9,8 @@ import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
 import { endStreaming, type AiChatSession } from './ai-chat.svelte';
 import { applyQueueNotification } from './chat-queue-state.svelte';
+import { endTurn, interruptTurn } from './chat-turns';
 import { parseTurnFold } from './chat-turn-fold';
-import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
 import { readSignIn } from '$lib/utils/acp-sign-in';
 import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
 import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
@@ -27,7 +27,7 @@ const TURN_UPDATE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Shows the agent's stream in the chat until the returned function is called. */
-export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifecycle, helpers: AiChatHelpers): () => void {
+export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifecycle): () => void {
   const kept = acpChatStateOf(sess);
   const { activity, terminals } = kept;
 
@@ -45,14 +45,15 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
       // Output means a turn is running, whatever this chat believed: after a reattach to an
       // agent mid-answer nothing had set this, so the composer accepted a second prompt.
       sess.isProcessing = true;
-      helpers.setActiveTool(null);
       sess.updateStatus('Responding...', sess.lastResponse);
       // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
       // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
       const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
-      const existing = sess.messages.find((m) => m.role === 'assistant' && m.isStreaming);
+      const at = sess.messages.findLastIndex((m) => m.role === 'assistant' && m.isStreaming);
+      const existing = sess.messages[at];
       if (existing?.role === 'assistant' && existing.segKey === segKey) {
-        existing.content += payload.content;
+        // Replaced, not written to: the transcript is painted at the user's refresh rate.
+        sess.messages = sess.messages.with(at, { ...existing, content: existing.content + payload.content });
       } else {
         sess.messages = [
           ...endStreaming(sess.messages),
@@ -97,7 +98,6 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     // flushSync: finalizes streaming state + status from a WS handler — paint now.
     flushSync(() => {
       sess.isProcessing = false;
-      helpers.setActiveTool(null);
       // Nothing the finished turn asked can be answered now.
       kept.pendingPermission = null;
       // The turn is over, so any outstanding block is over with it. A stale flag would
@@ -105,7 +105,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
       activity.noteUserResponded();
       kept.reasoningContent = '';
       sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
-      sess.messages = endStreaming(sess.messages);
+      sess.messages = endTurn(sess.messages);
     });
   });
   
@@ -132,6 +132,8 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     const fold = parseTurnFold(payload.fold);
     if (!fold || (fold.state === 'running' && (lifecycle.replaying || sess.turnAbandoned))) return;
     sess.applyTurnFold(fold);
+    // The turn's last snapshot, sent before its idle: the answer it cut off says so too.
+    if (fold.state === 'stopped') sess.messages = interruptTurn(sess.messages);
     // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
     flushSync();
   });
@@ -154,7 +156,6 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
     flushSync(() => {
       kept.signedOut = signIn;
       sess.isProcessing = false;
-      helpers.setActiveTool(null);
       sess.updateStatus('Signed out', sess.lastResponse);
     });
   });

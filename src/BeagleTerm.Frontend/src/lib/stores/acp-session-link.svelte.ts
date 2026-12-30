@@ -21,7 +21,6 @@ import { parseTurnFold } from './chat-turn-fold';
 import { send, onConnectionChange } from './messages';
 import { chatInitFromRecord, chatRestart } from './resume-records';
 import { openedWith } from './user-open';
-import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
 import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
 import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
 import { parseResumeRecord } from '$lib/utils/process-resume';
@@ -262,10 +261,10 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
   });
 
   /** Starts the chat's agent, or goes on with the one it has. Returns the teardown. */
-  function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
+  function setup(sess: AiChatSession): () => void {
     // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
     let boundTurnKey: string | null = sess.sessionId ?? null;
-    const unlistenStream = listenToAcpStream(sess, lifecycle, helpers);
+    const unlistenStream = listenToAcpStream(sess, lifecycle);
     const unlistenPrompts = prompts.listen(lifecycle);
 
     const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string; queues?: boolean; permission?: string }>('acp:created', (payload) => {
@@ -339,15 +338,14 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
       // or reports it exited and restore forgets it. Only the user's Close forgets here.
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
-        markExited(sess, helpers, !sess.sessionId);
+        markExited(sess, !sess.sessionId);
       });
     });
 
-    function markExited(sess: AiChatSession, helpers: AiChatHelpers, duringStart: boolean) {
+    function markExited(sess: AiChatSession, duringStart: boolean) {
       sess.isConnected = false;
       sess.agentMayRun = false;
       sess.isProcessing = false;
-      helpers.setActiveTool(null);
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       kept.pendingPermission = null;
       kept.answeredPermission = null;
@@ -424,7 +422,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
                 restartLabel: 'Continue in /claude'
               } : {})
             };
-            markExited(sess, helpers, false);
+            markExited(sess, false);
             return;
           }
           const restart = chatRestart('acp', record, {
@@ -445,11 +443,11 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
             } : {})
           };
           autoResumeIfCutOff(payload.continuable, restart.resumes);
-          markExited(sess, helpers, false);
+          markExited(sess, false);
           return;
         }
         if (payload.exited) {
-          markExited(sess, helpers, false);
+          markExited(sess, false);
           return;
         }
         sess.isProcessing = !!payload.busy;
@@ -473,7 +471,6 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         sess.isConnected = false;
         sess.agentMayRun = true;
         sess.isProcessing = false;
-        helpers.setActiveTool(null);
         // The question now belongs to the window that took the agent: an answer from here is
         // refused, and the refusal's handler left this chat stuck on "processing".
         kept.pendingPermission = null;
@@ -516,7 +513,6 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
         // A failed permission answer leaves the agent blocked on the question the chat just
         // dismissed; the message says so, and the turn is still running.
         sess.isProcessing = !!payload.requestId;
-        helpers.setActiveTool(null);
         if (unbound) {
           // The create or attach itself failed: there is no agent behind this panel.
           sess.isConnected = false;

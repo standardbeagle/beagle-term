@@ -239,7 +239,9 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     /// what was known of the lost one until the next pass describes it: at no moment does it name both, or neither.
     /// </summary>
     /// <param name="screenOf">The terminal whose saved screen the new one shows, when it shows one.</param>
-    public void MoveTo(string id, string now, string? screenOf)
+    /// <param name="described">What the new one is. Written when nothing here was known of the lost one, which an update of BeagleTerm
+    /// can leave in the shutdown ledger alone: until the next pass only this leads to the saved screen (statewalk model restart-screen).</param>
+    public void MoveTo(string id, string now, string? screenOf, RestartEntry? described = null)
     {
         lock (_gate)
         {
@@ -248,7 +250,7 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
             if (screenOf is not null && !_closed.Contains(now)) _shows[now] = screenOf;
             using var held = LockFile();
             if (held is null || Load(fresh: true) is not { } servers) return;
-            var was = servers.OrderByDescending(s => s.Value.WrittenAt).Select(s => s.Value.Entries.GetValueOrDefault(id)).FirstOrDefault(e => e is not null);
+            var was = servers.OrderByDescending(s => s.Value.WrittenAt).Select(s => s.Value.Entries.GetValueOrDefault(id)).FirstOrDefault(e => e is not null) ?? described;
             if (was is null) return;
             foreach (var server in servers.Values) server.Entries.Remove(id);
             foreach (var empty in servers.Where(s => s.Key != _instance && s.Value.Entries.Count == 0).ToList()) servers.Remove(empty.Key);

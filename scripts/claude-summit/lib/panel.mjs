@@ -89,14 +89,10 @@ export function panelDriver(ev, {url}) {
       return d.approve();
     },
     async openFolds() {
-      const folds = chat.getByTestId('turn-fold-toggle');
-      for (let i = 0; i < await folds.count(); i++) {
-        if (await folds.nth(i).getAttribute('aria-expanded') === 'false') await d.click(folds.nth(i), 'the fold of a turn\'s work');
-      }
-      if (!await folds.count()) return ev.note('the finished turn shows no fold and no list of the tools it used');
-      const rows = chat.locator('.row-toggle[aria-expanded="false"]');
-      if (await rows.count()) await d.click(rows.first(), 'the first row in the fold');
-      else ev.note('no row in the fold can be opened');
+      if (!await chat.getByTestId('chat-work').count()) return ev.note('the finished turn shows nothing of the tools it used');
+      await d.click(box, 'the message box');
+      await d.press('Control+o');
+      if (!await chat.getByTestId('chat-work-detail').count()) ev.note('Ctrl+O opened none of the work');
     },
     async aria(label) { ev.note(`accessibility tree of ${label}:\n\n\`\`\`yaml\n${(await chat.ariaSnapshot()).slice(-3500)}\n\`\`\``); },
   };
