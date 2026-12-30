@@ -4,10 +4,13 @@
 // restart the row still names the process before. A stop that goes by the rows alone leaves the new one running, on no
 // desktop.
 //
-// One desktop, `demo`, with one terminal tile. The tile's session also takes `guest`, a pane that another desktop shows.
+// One desktop, `demo`, with a PowerShell tab, whose console starts `inline`, an inline terminal, and with one terminal tile
+// that runs in the tab's session. The session also takes `guest`, a pane that another desktop shows.
 //
 // The protection: the daemon knows itself which process each tile was started as (TileStarts), so the stop ends that one and
-// not only the row's, and it looks again just before the rows go: a tile can be started again after its own stop. A terminal
+// not only the row's, and it looks again just before the rows go: a tile can be started again after its own stop. An inline
+// terminal has no row at all until the window has recorded it, so the daemon notes the console it is started for before its
+// process exists, and the stop ends what is noted for the desktop's consoles. A terminal
 // that is still starting has no process to end, so the desktop is kept, and the user is told to try again. A start that was
 // asked for and waits (for an agent slot, say) is refused when its session goes, so it holds the desktop only where the
 // session stays for another desktop. The session is closed to new processes in the same step as the look at what runs in it,
@@ -16,18 +19,19 @@
 // Safety: a forgotten desktop leaves no terminal behind (`nothing-left-behind`), and a shutdown never ends what another
 // desktop shows (`guest-survives`). Without the protection, statewalk check finds both.
 //
-// Driven with two pause points in the daemon: `session.stop.read`, where the stop has looked at what runs in the session and
-// has not decided, and `process.spawn.claimed`, where a start has the tile and nothing was started. A start that is under
+// Driven with three pause points in the daemon: `session.stop.read`, where the stop has looked at what runs in the session and
+// has not decided, `process.spawn.claimed`, where a start has the tile and nothing was started, and `process.spawn.inline`,
+// where an inline terminal was asked for and nothing was started. A start that is under
 // way is held in the driver's own fake terminal. A session starts one program at a time.
 //
-// Not modelled: a start that is asked for after the desktop is gone; an inline terminal of a tab whose record is not written
-// yet (it is kept, as another desktop's would be); work on other hosts, `expected`, `stopped`, `abandoned` and `force`
+// Not modelled: a start that is asked for after the desktop is gone; an inline terminal that an older window starts, which names
+// no console; a tile with a session of its own (DesktopShutdownRpcTests); work on other hosts, `expected`, `stopped`, `abandoned` and `force`
 // (DesktopShutdownRpcTests); a program that cannot be ended (the same tests); a pane that is split or respawned: a respawned
 // one is its tile's like a start (TileStartsTests), and a split one that no window has given a tile yet is on no desktop, and
 // is listed as unplaced; an inline terminal that was restarted (DesktopShutdownRpcTests). A pane that another desktop starts in
 // this session also holds the desktop, for as long as its start is under way: it has no id yet to say whose it is.
 model "desktop-shutdown-race"
-fixture "a-desktop-with-one-tile"
+fixture "a-desktop-with-a-tab-and-a-tile"
 
 actor "daemon" role="daemon"
 
@@ -37,23 +41,25 @@ machine "Desktop" {
     state "Gone" terminal=#true observe="desktop.list no longer has it"
     instance "demo"
 
-    action "shutdown" description="desktop.shutdown {id}: ends the tile's process, whether its row names it yet or not; a desktop that is gone, nothing to end" {
+    action "shutdown" description="desktop.shutdown {id}: ends the tile's process and the inline terminal, whether a row names them yet or not; a desktop that is gone, nothing to end" {
         move from="Open" to="Ending"
         move from="Gone" to="Gone"
         roles "daemon"
         effect machine="Tile" from="Unsaid" to="Ended"
         effect machine="Tile" from="Running" to="Ended"
+        effect machine="Inline" from="Unsaid" to="Ended"
+        effect machine="Inline" from="Running" to="Ended"
         refusal "in-progress" from="Ending" reason="state" text="Desktop shutdown is already in progress"
     }
     action "forgets" environment=#true description="everything of the desktop has ended: its rows go" {
         move from="Ending" to="Gone"
         roles "daemon"
-        requires "count(Tile, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running)" bound=#true
+        requires "count(Tile, Starting, Unsaid, Running) == 0 and count(Inline, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running) and not (inline is Asked and guest is Running)" bound=#true
     }
     action "keeps" environment=#true description="a terminal started meanwhile, or still starts: the desktop is kept, and the user is told" {
         move from="Ending" to="Open"
         roles "daemon"
-        requires "count(Tile, Starting, Unsaid, Running) == 1 or guest is Starting or (tile is Asked and guest is Running)" bound=#true
+        requires "count(Tile, Starting, Unsaid, Running) == 1 or count(Inline, Starting, Unsaid, Running) == 1 or guest is Starting or (tile is Asked and guest is Running) or (inline is Asked and guest is Running)" bound=#true
     }
 }
 
@@ -75,7 +81,7 @@ machine "Tile" {
     action "start" environment=#true description="the start gets its turn" {
         move from="Asked" to="Starting"
         roles "daemon"
-        requires "not (demo is Gone) and not (guest is Starting)" bound=#true
+        requires "not (demo is Gone) and not (guest is Starting) and not (inline is Starting)" bound=#true
     }
     action "tooLate" environment=#true description="the start gets its turn after the desktop is gone, and is refused" {
         move from="Asked" to="Ended"
@@ -97,6 +103,40 @@ machine "Tile" {
     }
 }
 
+machine "Inline" {
+    state "Unstarted" initial=#true terminal=#true observe="nothing was started for it"
+    state "Asked" observe="its start was asked for, and waits"
+    state "Starting" observe="its start is under way"
+    state "Unsaid" observe="its process runs, and no row names it"
+    state "Running" terminal=#true observe="its process runs, and the desktop records it"
+    state "Ended" terminal=#true observe="its process is over"
+    instance "inline"
+
+    action "type" environment=#true description="process.spawn {ownerProcessId}: a command typed in the tab's console needs a terminal" {
+        move from="Unstarted" to="Asked"
+        roles "daemon"
+        requires "demo in (Open, Ending)" bound=#true
+    }
+    action "startInline" environment=#true description="the start gets its turn" {
+        move from="Asked" to="Starting"
+        roles "daemon"
+        requires "not (demo is Gone) and not (guest is Starting) and not (tile is Starting)" bound=#true
+    }
+    action "inlineTooLate" environment=#true description="the start gets its turn after the desktop is gone, and is refused" {
+        move from="Asked" to="Ended"
+        roles "daemon"
+        requires "demo is Gone" bound=#true
+    }
+    action "inlineOpens" environment=#true description="its program runs" {
+        move from="Starting" to="Unsaid"
+        roles "daemon"
+    }
+    action "inlineRecorded" environment=#true description="desktop.recordAttachment: the window records the terminal on the desktop" {
+        move from="Unsaid" to="Running"
+        roles "daemon"
+    }
+}
+
 machine "Guest" {
     state "Absent" initial=#true terminal=#true observe="no other desktop has a pane in this session"
     state "Starting" observe="the pane's start is under way"
@@ -107,7 +147,7 @@ machine "Guest" {
     action "split" environment=#true description="process.spawn in the tile's session, for a tile on another desktop" {
         move from="Absent" to="Starting"
         roles "daemon"
-        requires "not (demo is Gone) and not (tile is Starting)" bound=#true
+        requires "not (demo is Gone) and not (tile is Starting) and not (inline is Starting)" bound=#true
     }
     action "splitOpens" environment=#true description="the pane's program runs" {
         move from="Starting" to="Running"
@@ -115,13 +155,22 @@ machine "Guest" {
     }
 }
 
-invariant "nothing-left-behind" "demo is Gone => count(Tile, Starting, Unsaid, Running) == 0 and not (tile is Asked and guest is Running)"
+invariant "nothing-left-behind" "demo is Gone => count(Tile, Starting, Unsaid, Running) == 0 and count(Inline, Starting, Unsaid, Running) == 0 and not (tile is Asked and guest is Running) and not (inline is Asked and guest is Running)"
 invariant "guest-survives" "not (guest is Killed)"
 
 variant "unprotected" expect="guest-survives nothing-left-behind" description="the stop ends what the desktop's rows name and forgets them, and the session is stopped on what an earlier look found in it" {
     remove "Desktop.shutdown" "effect" machine="Tile" from="Unsaid"
-    remove "Desktop.forgets" "requires" from="count(Tile, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running)"
+    remove "Desktop.shutdown" "effect" machine="Inline" from="Unsaid"
+    remove "Desktop.forgets" "requires" from="count(Tile, Starting, Unsaid, Running) == 0 and count(Inline, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running) and not (inline is Asked and guest is Running)"
     add "Desktop.forgets" {
         effect machine="Guest" from="Running" to="Killed"
+    }
+}
+
+variant "inline-by-its-record" expect="nothing-left-behind" description="the stop knows an inline terminal only by the record its window writes: one that was started a moment before runs on, and only a start that is under way holds the desktop" {
+    remove "Desktop.shutdown" "effect" machine="Inline" from="Unsaid"
+    remove "Desktop.forgets" "requires" from="count(Tile, Starting, Unsaid, Running) == 0 and count(Inline, Starting, Unsaid, Running) == 0 and not (guest is Starting) and not (tile is Asked and guest is Running) and not (inline is Asked and guest is Running)"
+    add "Desktop.forgets" {
+        requires "count(Tile, Starting, Unsaid, Running) == 0 and not (inline is Starting) and not (guest is Starting) and not (tile is Asked and guest is Running)" bound=#true
     }
 }
