@@ -171,9 +171,11 @@
     const next = moveBy(ids, id, e.key === 'ArrowUp' ? -1 : 1);
     if (next.join('\u001f') === ids.join('\u001f')) return;
     onReorder(next, id);
-    // Keep the keyboard on the item that moved.
+    // Keep the keyboard on the item that moved, unless another key has taken it elsewhere before the frame.
     const focused = document.activeElement as HTMLElement | null;
-    requestAnimationFrame(() => focused?.focus());
+    requestAnimationFrame(() => {
+      if (!document.activeElement || document.activeElement === document.body) focused?.focus();
+    });
   }
 
   $effect(() => () => {

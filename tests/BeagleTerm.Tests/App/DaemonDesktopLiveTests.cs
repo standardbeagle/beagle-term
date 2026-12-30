@@ -600,6 +600,29 @@ public sealed class DaemonDesktopLiveTests
             c => Assert.Equal("moved", c.Args.GetProperty("reason").GetString()));
     }
 
+    /// <summary>A console's shells stay on their desktop: between two owners neither daemon sees both rows, so this refuses.</summary>
+    [Theory]
+    [InlineData("cli", false)]
+    [InlineData("cli", true)]
+    [InlineData("machine-shell", false)]
+    public async Task AShellOfAConsole_IsNotMovedToAnotherOwnersDesktop(string role, bool viaReAdd)
+    {
+        var (backend, local, remote, _) = Make();
+        var here = Desktop("here", "p1", "proc-1").Replace("\"id\":\"p1\"", $"\"id\":\"p1\",\"role\":\"{role}\"");
+        Assert.Contains(role, here);
+        local.DesktopsJson = $"[{here}]";
+        remote.DesktopsJson = $"[{Desktop("there", "p2", "proc-2")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+
+        await Assert.ThrowsAsync<DesktopHostException>(() => viaReAdd
+            ? backend.AddProcessAsync("there", new BeagleTerm.Store.DesktopProcess { Id = "p1", DesktopId = "there", Name = "shell", Type = "powershell" })
+            : backend.MoveProcessAsync("p1", "there"));
+
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "desktop.addProcess");
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.removeProcess");
+    }
+
     [Fact]
     public async Task AMoveWithinOneOwner_IsOneMoveProcessCall()
     {

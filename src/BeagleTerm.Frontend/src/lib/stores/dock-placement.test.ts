@@ -171,6 +171,10 @@ let daemon: Daemon;
 let stopSync: () => void = () => {};
 
 const shell = (id: string): Row => ({ id, type: 'powershell', name: id, command: 'pwsh' });
+/** A terminal tile as its record has it: its own session, its program running. */
+const terminal = (id: string): Row => ({
+  id, type: 'pty', name: id, command: 'htop', args: [], sessionKey: id, daemonProcessId: `run-${id}`, daemonInstanceId: 'daemon-A'
+});
 const chat = (id: string): Row => ({ id, type: 'agent', name: id, command: 'acp', sessionKey: `chat-${id}` });
 const page = (id: string): Row => ({ id, type: 'browser', name: id, command: 'http://127.0.0.1/' });
 
@@ -301,11 +305,11 @@ afterEach(() => {
 /** One desktop with every kind of process on it, and a second one beside it. */
 async function everyKind(): Promise<void> {
   await open([
-    { id: 'd1', rows: [shell('S1'), shell('S2'), chat('A1'), page('B1')] },
+    { id: 'd1', rows: [shell('S1'), terminal('S2'), chat('A1'), page('B1')] },
     { id: 'd2', rows: [shell('S3')] }
   ]);
   tile('T1');            // a session of its own: it comes off the dock as a tile
-  tile('M1', 'd1', 'S2'); // runs in S2's session: it goes back into S2's transcript
+  tile('M1', 'd1', 'S1'); // runs in S1's session: it goes back into S1's transcript
   invariants('the starting desktop');
 }
 
@@ -391,21 +395,21 @@ describe('undocking: only the one asked for leaves the dock', () => {
 
   it('a terminal whose shell is on the desktop goes back into that shell, and nothing else moves', async () => {
     await everyKind();
-    for (const id of ['S1', 'A1', 'M1', 'T1']) desktopStore.dockProcess('d1', id);
+    for (const id of ['S2', 'A1', 'M1', 'T1']) desktopStore.dockProcess('d1', id);
     await settle();
-    await act('M1 back into S2', () => paneActions.toggleDock('d1', 'M1'), { M1: 'gone' });
-    expect(front()).toBe('S2');
+    await act('M1 back into S1', () => paneActions.toggleDock('d1', 'M1'), { M1: 'gone' });
+    expect(front()).toBe('S1');
     expect(desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs).filter((o) => o.type === 'pty'))
       .toEqual([expect.objectContaining({ attachSessionId: 'run-M1' })]);
   });
 
   it('a terminal whose shell is itself docked comes out as a tile: undocking one never undocks the other', async () => {
     await everyKind();
-    for (const id of ['S2', 'M1', 'T1']) desktopStore.dockProcess('d1', id);
+    for (const id of ['S1', 'M1', 'T1']) desktopStore.dockProcess('d1', id);
     await settle();
     await act('M1 off the dock', () => paneActions.toggleDock('d1', 'M1'), { M1: 'd1:pane' });
     expect(front()).toBe('M1');
-    expect(dockStore.dockedFor('d1')).toEqual(['S2', 'T1']);
+    expect(dockStore.dockedFor('d1')).toEqual(['S1', 'T1']);
   });
 });
 
@@ -573,10 +577,18 @@ describe('two desktops', () => {
 
   it('moving the front hands it to an undocked process, never to a card', async () => {
     await everyKind();
-    for (const id of ['S2', 'T1', 'M1']) desktopStore.dockProcess('d1', id);
-    desktopStore.foregroundProcess('d1', 'S1');
-    await act('move S1', () => desktopStore.moveProcess('S1', 'd2'), { S1: 'd2:pane' });
+    for (const id of ['S1', 'T1', 'M1']) desktopStore.dockProcess('d1', id);
+    desktopStore.foregroundProcess('d1', 'S2');
+    await act('move S2', () => desktopStore.moveProcess('S2', 'd2'), { S2: 'd2:pane' });
     expect(['A1', 'B1']).toContain(front());
+  });
+
+  it('the console stays on its desktop, whichever way it is moved', async () => {
+    await everyKind();
+    await act('move S1', () => desktopStore.moveProcess('S1', 'd2'), {});
+    await act('S1 dropped on S3', () => desktopStore.dropProcessOnPane('d1', 'S1', 'd2', 'S3', { dir: 'h' }), {});
+    desktopStore.dockProcess('d1', 'S1');
+    await act('docked S1 dropped on S3', () => desktopStore.dropProcessOnPane('d1', 'S1', 'd2', 'S3', { dir: 'h' }), {});
   });
 
   it('closed and reattached, a desktop has the dock and the front it had', async () => {
@@ -690,6 +702,7 @@ describe('a random walk over dock, undock, focus, split, move, close', () => {
       if (all.length === 0) { tile(`N${++made}`, d); continue; }
       const p = pick(all);
       const docked = dockStore.isDocked(d, p.id);
+      const stays = p.type === 'powershell'; // a console does not leave its desktop
       const move = pick(['dock', 'header', 'foreground', 'chord', 'tile', 'unsplit', 'elsewhere', 'move', 'drop', 'column', 'columns', 'view', 'hide', 'show', 'close', 'new']);
       const why = () => `seed ${seed}: ${steps.join(' > ')}`;
       const to = (place: Place, on = d) => ({ [p.id]: `${on}:${place}` });
@@ -724,11 +737,11 @@ describe('a random walk over dock, undock, focus, split, move, close', () => {
         case 'tile': await act(why(), () => desktopStore.tileProcess(d, p.id), to('pane')); break;
         case 'unsplit': await act(why(), () => desktopStore.closeSplit(d), {}); break;
         case 'elsewhere': await act(why(), () => daemon.byAnotherClient(p.id, docked ? 'pane' : 'drawer'), to(docked ? 'pane' : 'drawer')); break;
-        case 'move': await act(why(), () => desktopStore.moveProcess(p.id, other), to(docked ? 'drawer' : 'pane', other)); break;
+        case 'move': await act(why(), () => desktopStore.moveProcess(p.id, other), stays ? {} : to(docked ? 'drawer' : 'pane', other)); break;
         case 'drop': {
           const onto = front(other);
           if (!onto || dockStore.isDocked(other, onto)) break;
-          await act(why(), () => desktopStore.dropProcessOnPane(d, p.id, other, onto, { dir: 'v' }), to('pane', other));
+          await act(why(), () => desktopStore.dropProcessOnPane(d, p.id, other, onto, { dir: 'v' }), stays ? {} : to('pane', other));
           break;
         }
         case 'column': await act(why(), () => dockStore.moveToColumn(d, p.id, pick(dockStore.columnsFor(d)).id), to('drawer')); break;

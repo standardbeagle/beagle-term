@@ -13,23 +13,31 @@ The desktop owner's daemon decides; the window sends facts and renders the answe
 
 | Fact or decision | Owner | Wire |
 |---|---|---|
-| Which row is the desktop's CLI | `CliRoles` in the daemon's `LayoutService` | `role` on each process row: `cli`, `extra-shell`, `machine-shell` |
+| Which row is the desktop's CLI | `CliRoles` in the daemon's `LayoutService` | `role` on each process row: `cli`, `machine-shell` |
 | The CLI's machines, their sticky numbers, its target and shell | the CLI's row (`console_json`) | `console` on the CLI's process row |
 | The one cross-machine order of commands | `desktop.consoleAccept` (`console_queue`, `console_next_seq`) | `seq` on the accepted row and on the command's history entry |
 | Where a moved item is | `desktop.recordConsoleMove` (`console_moved`) | move records |
 
 ## The CLI on each desktop (migration 22)
 
-`LayoutService.Load` assigns the CLI once per desktop (`CliRoles.Assign`), and never deletes, stops or merges
-anything:
+A desktop has exactly one command window. `LayoutService.Load` assigns the CLI once per desktop (`CliRoles.Assign`)
+and carries every other shell of the desktop into it. It never deletes or stops anything (model:
+[one-console](../states/one-console.md)):
 
 1. A console is a `powershell` row that is not another console's machine shell.
 2. If one console is marked `is_cli`, it is the CLI. If several are (a cross-host move from an older build), the one
-   earliest in the desktop's process order keeps the mark and the others become extra shells; the demotion is
-   logged.
+   earliest in the desktop's process order keeps the mark; the demotion is logged.
 3. If none is marked, the first console in process order (the leftmost tab) is marked. Once a row is marked this
    never picks again, so reordering tabs later does not move the CLI.
-4. Every other console is an **extra shell**: a pane that keeps its session, history and running work.
+4. Every other console becomes the CLI's shell on its machine (`CarryShellsLocked`): the same row and session, its
+   history, its running commands, and the commands waiting in it, which join the CLI's one order. This also holds for
+   a shell any client adds later. Nothing is asked and nothing restarts.
+   - Where the CLI already has a shell on that machine, the carried one is a **spare**: it is kept, under a closed
+     machine entry that names it. Once connected, the window asks its daemon to merge it (`sm.mergeShell`): its history
+     joins the other shell's, and its session ends only when nothing runs in it. Until then what runs in it stays in
+     the console's list. The window then has the row forgotten by name (`forgetSpareShell`).
+   - From an older daemon, a window takes such a row the same way: it never draws a second command window.
+   - A shell does not move to another desktop (`cli-not-movable`, `machine-shell-not-movable`).
 5. A desktop with no console reports `needsCli`, and restore makes a fresh CLI on this computer's default shell.
 
 A new desktop's first shell is its CLI as it is added. A re-add from the window (a rename, a move) never clears the
@@ -42,11 +50,12 @@ a tab. The CLI's home machine (where it was opened) is number 1 and is the CLI's
 
 | Op (`desktop.{op}` on the daemon, `desktop:{op}` from the window) | Does |
 |---|---|
-| `ensureConsole {consoleId, homeHostKey, shell?}` | Makes the CLI's settings on first use, seeding the shell from the window's old per-desktop choice. |
+| `ensureConsole {consoleId, homeHostKey, shell?}` | Makes the CLI's settings on first use. The shell is `ps-bash` when none is stored; an older window still sends its old per-desktop choice, which is taken once. |
 | `addMachineShell {consoleId, homeHostKey, hostKey, process, target?}` | Adds the machine with the next sticky number and its shell row, and targets it. Idempotent per machine: two quick adds answer one shell. |
 | `closeMachineShell {consoleId, hostKey}` | The user's own act. Retires the number (it leaves a gap), forgets the shell row, cancels the machine's waiting commands, and answers the row so the window ends its session. The home machine cannot be closed. |
 | `setConsoleTarget {consoleId, homeHostKey, hostKey?, shell?, ifTarget?}` | Sets the sticky target and the shell (`pwsh` or `ps-bash`). With `ifTarget` it is refused (`target-moved`) unless the target is still that machine. |
-| `foldIntoCli {processId, homeHostKey, hostKey}` | Makes an extra shell the CLI's shell for its machine (same session, nothing restarts). Refused (`machine-taken`) when the CLI already has a shell there. |
+| `foldIntoCli {processId, homeHostKey, hostKey}` | For older windows, which still offer it: answers the shell's machine, since the shell is the CLI's already. Refused (`machine-taken`) for a spare. |
+| `forgetSpareShell {consoleId, processId}` | Forgets a spare's row once its session was merged and ended. Refused (`not-spare`) for any other shell. |
 
 Refusals are fixed text with a `reason` word (`not-cli`, `unknown-console`, `unknown-machine`, `home-machine`,
 `machine-taken`, `too-many-machines`, `invalid`).
@@ -83,10 +92,9 @@ An older daemon answers the ops with MethodNotFound, which the window reports as
 
 ## The entry's target (machine · shell)
 
-The entry starts with one quiet button, `{machine} · {shell} ▾` (for example `buildhost3 · ps-bash ▾`), which replaced
-the old `PS` / `bash` toggle. It is drawn only while the desktop's CLI is in front; an extra shell in front keeps
-its own minimal entry (its own shell and the old toggle), so a migrated desktop never has a shell you cannot type
-into.
+The entry starts with one quiet button, `{machine} · {shell} ▾` (for example `buildhost3 · ps-bash ▾`). It is the one
+place where the machine and the shell are chosen. With an older daemon, which has no console ops, it still chooses
+the shell, for as long as the page is open.
 
 - The desktop's own machine is plain text; another machine gets the bordered chip; a connecting shell shows a turning
   arc; a shell that could not connect shows `⊘`; `ps-bash` where PsBash failed to load shows `⚠` with the load
@@ -100,8 +108,8 @@ into.
   another machine…* (the Connection picker). Typing filters; `1–9` jump to a number only while the filter is empty.
   Choosing another machine adds it to the CLI (`desktop:addMachineShell`); it connects in the background and the
   entry stays usable.
-- **Shell** is per console, saved on the CLI's row (`setConsoleTarget`), and seeded once from the desktop's old
-  toggle. `pwsh` runs the line as typed; `ps-bash` transpiles it with PsBash onto the same runspace.
+- **Shell** is per console, saved on the CLI's row (`setConsoleTarget`), `ps-bash` when none is stored.
+  `pwsh` runs the line as typed; `ps-bash` transpiles it with PsBash onto the same runspace.
 - `Ctrl+Alt+1…9` retargets to machine N, keeping the shell. It matches on the typed character, so AltGr+7 typing
   `{` is never taken.
 
@@ -260,7 +268,7 @@ The states are in [console-clear](../states/console-clear.md).
 
 `ConsoleIcon.svelte` draws the console wherever it is listed or headed: the sidebar (every lens and the filter), the dock's
 cards and icons, the pane's header and tab, Go to, the desktop overview, the process picker and the phone. It is a prompt sign
-on a tile of its own. Only the row with role `cli` wears it: an extra shell, a machine shell and any terminal show a boxed
+on a tile of its own. Only the row with role `cli` wears it: a machine shell and any terminal show a boxed
 prompt or their own letters. Its state, or that its machine is connecting or not connected, is a small still badge on that icon (`consoleBadge` in `console-face.ts`) and never
 takes the sign's place: needs you, disconnected, failed or ended first, then connecting, then working; at rest there is none.
 
@@ -300,7 +308,7 @@ reader, and it cannot be renamed. It is listed first on its desktop.
 - **Entry at the top.** A `ResizeObserver` keeps the list anchored at the top through every height change while the
   reader is there; scrolled away, the browser's scroll anchoring keeps their place.
 
-## Moving by keyboard, extra shells, and making desktops
+## Moving by keyboard, and making desktops
 
 - **`m`** on a focused block, or **`Ctrl+Alt+M`** from anywhere (an inline terminal included), opens `Move to` for the
   focused (else the newest) live inline terminal: `New pane right (r)`, `New pane below (b)`, `Dock (d)`,
@@ -316,10 +324,9 @@ reader, and it cannot be renamed. It is listed first on its desktop.
   (in a split the middle keeps its swap). **`New pane below`** (menu, `b`, the bar) is a real split of the console's
   pane under it, and `New pane right` one to its right (desktop-panes `movePane`, tmux join-pane). Each leaves the stub
   and the undo offer.
-- **An extra shell** in front shows a notice: `This desktop's console is "<name>". This shell keeps its history and
-  running work.` with **Fold into the console** — its session becomes the console's shell for its machine and its rows
-  join the console's list marked `order approximate`; nothing restarts — disabled with its reason when the console
-  already has a shell on that machine, and **Close this shell…** (asks when it still runs something).
+- **Whatever asks for a shell on a desktop that has its console adds a machine to it** (`openInConsole`): a new tab, a
+  connect to a host, a profile, an attached session. An attached session on a machine the console already has a shell
+  on is refused with that reason. An older daemon, without console ops, gets a desktop of its own for it.
 - **The rail's `+`** makes a desktop at once with the name prompt, like `Ctrl+T`. The connection picker it used to
   open is reached from the target dialog's `Connect to another machine…`.
 - **The Connection picker adds to the current console.** A host typed into the Host box, a saved SSH or WSL profile, a
@@ -327,8 +334,8 @@ reader, and it cannot be renamed. It is listed first on its desktop.
   path `/wsl`, `/workspace` and *Other machines* take — `console-add.ts`) and becomes its target; Enter on the empty
   box targets this computer. A profile connects through the profile (`profile:connect {into: "console"}` validates it
   and records it under Recent; the reply opens no tab). No desktop and no tab are made. A profile with no session
-  server behind it (Docker, PowerShell remoting), or a desktop whose daemon has no console ops, keeps the old path: a
-  desktop with a connected tab.
+  server behind it (Docker, PowerShell remoting), or a desktop whose daemon has no console ops, gets a desktop of its
+  own, with its own console.
 - **Connecting, failed, cancelled** are the machine's states, shown where the console's machines are: the target
   button (turning arc, `⊘`) and the machine's row in the target dialog — `connecting… · will start in ~ · Cancel`,
   `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). The console's own machine has Retry
@@ -345,5 +352,6 @@ reader, and it cannot be renamed. It is listed first on its desktop.
   a host row's `New desktop on …` — still make that desktop.
 
 A page opened with a local `?auto-session` uses (and connects) the desktop's console when the desktop has one,
-leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` still opens a tab on that
-machine.
+leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` opens that
+machine's desktop: the open one whose console is on it, else the active one while it has no console, else a new one.
+A new one whose connect fails is removed again, and the toast says why.

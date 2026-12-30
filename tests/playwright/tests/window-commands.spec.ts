@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, statusMenu } from '../fixtures';
+import { addTerminalBeside, resetAppState, textarea, runCommand } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 test.describe.configure({ mode: 'serial' });
@@ -60,26 +60,7 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
-async function addSecondProcess(page: import('@playwright/test').Page) {
-  const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
-  await statusMenu(page, 'new');
-  const auto = page.locator('.autocomplete-input');
-  await expect(auto).toBeVisible({ timeout: 5_000 });
-  await auto.fill('local');
-  await auto.press('Enter');
-  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(before + 1, { timeout: 30_000 });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-}
 
-async function processIds(page: import('@playwright/test').Page): Promise<string[]> {
-  return page.evaluate(async () => {
-    // The full `.svelte.ts` path: the bare module id resolves to a second instance of the store.
-    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { activeDesktop?: { processes: { id: string }[] } };
-    };
-    return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
-  });
-}
 
 test('bctl report opens the problem-report form in the window', async ({ localPage: page }) => {
   expect(ctl('report')).toBe('ok');
@@ -117,12 +98,9 @@ test('bctl term rename names a terminal, and the window shows the name', async (
 
 test('bctl term split and split --off drive the split view', async ({ localPage: page }) => {
   await runCommand(page, 'echo FIRST_MARK');
-  await addSecondProcess(page);
-  await runCommand(page, 'echo SECOND_MARK');
-  const [first] = await processIds(page);
-  expect(first).toBeTruthy();
+  const { terminal } = await addTerminalBeside(page);
 
-  expect(ctl('term', 'split', first)).toBe('ok');
+  expect(ctl('term', 'split', terminal)).toBe('ok');
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 10_000 });
   expect(ctl('term', 'split', '--off')).toBe('ok');
   await expect(page.getByTestId('split-panes')).toHaveCount(0, { timeout: 10_000 });

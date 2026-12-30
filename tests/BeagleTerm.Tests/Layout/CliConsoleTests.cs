@@ -93,15 +93,16 @@ public sealed class CliConsoleTests
     }
 
     [Fact]
-    public void Migration_SeveralConsoles_FirstInProcessOrderIsTheCli_OthersAreExtraShells_NothingDeleted()
+    public void Migration_SeveralConsoles_FirstInProcessOrderIsTheCli_OthersAreItsHiddenShells_NothingDeleted()
     {
         using var fixture = V21With(("b", "powershell", 1), ("a", "powershell", 0), ("c", "powershell", 2), ("t", "pty", 3));
         var store = fixture.OpenStore();
         var layout = new LayoutService(store);
 
         Assert.Equal(CliRoles.Cli, RoleOf(layout, "d1", "a"));
-        Assert.Equal(CliRoles.ExtraShell, RoleOf(layout, "d1", "b"));
-        Assert.Equal(CliRoles.ExtraShell, RoleOf(layout, "d1", "c"));
+        Assert.Equal(CliRoles.MachineShell, RoleOf(layout, "d1", "b"));
+        Assert.Equal(CliRoles.MachineShell, RoleOf(layout, "d1", "c"));
+        Assert.Equal("a", store.GetDesktopProcess("b")!.ConsoleOf);
         Assert.Null(RoleOf(layout, "d1", "t"));
         Assert.Equal(4, Desktop(layout, "d1").Processes.Count);
         Assert.True(store.GetDesktopProcess("a")!.IsCli);
@@ -125,22 +126,21 @@ public sealed class CliConsoleTests
         }
         var again = new LayoutService(store);
         Assert.Equal(CliRoles.Cli, RoleOf(again, "d1", "a"));
-        Assert.Equal(CliRoles.ExtraShell, RoleOf(again, "d1", "b"));
+        Assert.Equal(CliRoles.MachineShell, RoleOf(again, "d1", "b"));
     }
 
     [Fact]
-    public void TwoMarkedRows_TheEarlierKeepsIt_TheOtherIsAnExtraShell_AndIsKept()
+    public void TwoMarkedRows_TheEarlierKeepsIt_TheOtherIsItsShell_AndIsKept()
     {
         var (store, layout, d) = Fresh();
         using var _ = store;
         layout.AddProcess(d, Proc("a", d));
-        layout.AddProcess(d, Proc("b", d));
-        // An older window's cross-host move brought a second CLI here.
-        store.SetProcessIsCli("b", true);
+        // An older build's cross-host move brought a second CLI here.
+        store.UpsertDesktopProcess(Proc("b", d) with { IsCli = true });
 
         var fresh = new LayoutService(store);
         Assert.Equal(CliRoles.Cli, RoleOf(fresh, d, "a"));
-        Assert.Equal(CliRoles.ExtraShell, RoleOf(fresh, d, "b"));
+        Assert.Equal(CliRoles.MachineShell, RoleOf(fresh, d, "b"));
         Assert.False(store.GetDesktopProcess("b")!.IsCli);
         Assert.NotNull(store.GetDesktopProcess("b"));
     }
@@ -233,20 +233,205 @@ public sealed class CliConsoleTests
         Assert.Equal("unknown-console", Assert.Throws<ConsoleOpException>(() => layout.EnsureConsole("nope", "local")).Reason);
     }
 
+    // -- One command window per desktop: every other shell is carried into it --------------------------
+
+    private static ConsoleSettings Console(SessionStore store, string id) => store.GetDesktopProcess(id)!.Console!;
+
+    private static int Clis(LayoutService layout, string desktop) =>
+        Desktop(layout, desktop).Processes.Count(p => p.Type == CliRoles.ConsoleType && p.Role != CliRoles.MachineShell);
+
     [Fact]
-    public void FoldIntoCli_MakesTheExtraShellTheCliShellForItsMachine_UnlessTheCliHasOne()
+    public void AStoredShellOnAnotherMachine_BecomesThatMachineOfTheCli_WithItsSessionAndTheTargetUnchanged()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        store.UpsertDesktopProcess(Proc("site", d, uri: "workspace://u@site") with { SourceKind = "ssh", SessionKey = "sm-7", Cwd = "/srv", IsForeground = true });
+
+        var loaded = new LayoutService(store);
+        Assert.Equal(CliRoles.MachineShell, RoleOf(loaded, d, "site"));
+        Assert.Equal("cli", Desktop(loaded, d).ForegroundProcessId);
+        var row = store.GetDesktopProcess("site")!;
+        Assert.Equal(("cli", "sm-7", "/srv"), (row.ConsoleOf, row.SessionKey, row.Cwd));
+        var host = Console(store, "cli").Hosts.Single(h => h.ProcessId == "site");
+        Assert.Equal(("u@site", 2, false), (host.HostKey, host.Number, host.Closed));
+        Assert.Equal("local", Console(store, "cli").Target);
+        Assert.Equal(1, Clis(loaded, d));
+    }
+
+    [Fact]
+    public void AStoredShellOnAMachineTheCliHas_IsKeptAsASpare_NeverDeleted_AndNeverTakesItsPlace()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddMachineShell("cli", "local", "u@site:22", Proc("main", d));
+        store.UpsertDesktopProcess(Proc("home2", d));
+        store.UpsertDesktopProcess(Proc("site2", d, uri: "workspace://u@site") with { SourceKind = "ssh" });
+
+        var loaded = new LayoutService(store);
+        Assert.Equal(CliRoles.MachineShell, RoleOf(loaded, d, "home2"));
+        Assert.Equal(CliRoles.MachineShell, RoleOf(loaded, d, "site2"));
+        var settings = Console(store, "cli");
+        Assert.True(settings.Hosts.Single(h => h.ProcessId == "home2").Closed);
+        Assert.True(settings.Hosts.Single(h => h.ProcessId == "site2").Closed);
+        Assert.Equal("main", settings.Open("u@site")!.ProcessId);
+        Assert.Null(settings.Open("local")!.ProcessId);
+        // Loading again carries nothing twice.
+        var before = settings.ToJson();
+        new LayoutService(store).ListDesktops();
+        Assert.Equal(before, Console(store, "cli").ToJson());
+    }
+
+    [Fact]
+    public void ACarryOver_NeverStopsAtTheMachineLimit()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        for (var i = 0; i < ConsoleSettings.MaxHosts + 3; i++)
+            store.UpsertDesktopProcess(Proc($"s{i}", d, uri: $"workspace://u@h{i}") with { SourceKind = "ssh" });
+        var loaded = new LayoutService(store);
+        Assert.Equal(1, Clis(loaded, d));
+        Assert.Equal(ConsoleSettings.MaxHosts + 4, Console(store, "cli").Hosts.Count);
+    }
+
+    [Fact]
+    public void ASecondCli_BringsItsQueueItsMovesAndItsMachines()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AcceptConsoleCommand("cli", "local", "mine", "local", "ls", ConsolePlaces.Inline);
+        var other = layout.CreateDesktop("Other");
+        layout.AddProcess(other, Proc("second", other, uri: "workspace://u@site") with { SourceKind = "ssh" });
+        layout.EnsureConsole("second", "u@site:22", ConsoleSettings.Pwsh);
+        layout.AddMachineShell("second", "u@site:22", "u@b3:22", Proc("b3", other));
+        layout.AcceptConsoleCommand("second", "u@site:22", "r1", "u@site:22", "make", ConsolePlaces.Inline);
+        layout.AcceptConsoleCommand("second", "u@site:22", "r2", "u@b3:22", "make test", ConsolePlaces.Inline);
+        var now = DateTime.UtcNow;
+        layout.RecordConsoleMove(new ConsoleMove("p:1", "second", "x1", "u@b3:22", 1, "top", new ConsoleMovePlace(other, "dock"), null, null, null, now, now));
+        // What an older build could leave: both marked, on one desktop.
+        foreach (var id in new[] { "second", "b3" })
+            store.UpsertDesktopProcess(store.GetDesktopProcess(id)! with { DesktopId = d });
+
+        var loaded = new LayoutService(store);
+        Assert.Equal(1, Clis(loaded, d));
+        Assert.Equal("cli", store.GetDesktopProcess("b3")!.ConsoleOf);
+        var (_, queue, moves) = loaded.ReadConsole("cli");
+        Assert.Equal(["mine", "r1", "r2"], queue.Select(q => q.RequestId));
+        Assert.Equal([1L, 2L, 3L], queue.Select(q => q.Seq));
+        Assert.All(queue, q => Assert.NotNull(Console(store, "cli").Open(q.HostKey)));
+        Assert.All(queue, q => Assert.Equal(ConsoleQueueStates.Waiting, q.State));
+        Assert.Equal("p:1", Assert.Single(moves).DaemonProcessId);
+        Assert.Empty(store.ReadConsoleQueue("second"));
+        Assert.Equal(4, loaded.AcceptConsoleCommand("cli", "local", "r3", "local", "pwd", ConsolePlaces.Inline).Entry.Seq);
+    }
+
+    [Fact]
+    public void AShellAddedToADesktopThatHasACli_JoinsIt()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddProcess(d, Proc("tab", d) with { IsForeground = true });
+        layout.AddProcess(d, Proc("wsl", d, uri: "wsl://") with { SourceKind = "wsl" });
+
+        Assert.Equal(1, Clis(layout, d));
+        Assert.Equal("cli", Desktop(layout, d).ForegroundProcessId);
+        Assert.True(Console(store, "cli").Hosts.Single(h => h.ProcessId == "tab").Closed);
+        Assert.Equal("default", Console(store, "cli").Hosts.Single(h => h.ProcessId == "wsl").HostKey);
+        // An older window that still draws it as a tab puts it in front: the console is what is in front.
+        layout.SetForeground(d, "tab");
+        Assert.Equal("cli", Desktop(layout, d).ForegroundProcessId);
+        // A re-add (a rename) changes no number.
+        layout.AddProcess(d, Proc("wsl", d, uri: "wsl://") with { SourceKind = "wsl", Name = "renamed" });
+        Assert.Equal(3, Console(store, "cli").Hosts.Count);
+    }
+
+    [Fact]
+    public void MachineShellsLeftByARemovedCli_JoinTheNextOne()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddMachineShell("cli", "local", "u@b3:22", Proc("b3", d, uri: "workspace://u@b3") with { SourceKind = "ssh" });
+        layout.RemoveProcess("cli");
+        Assert.True(Desktop(layout, d).NeedsCli);
+
+        layout.AddProcess(d, Proc("next", d));
+        Assert.Equal(CliRoles.Cli, RoleOf(layout, d, "next"));
+        Assert.Equal("next", store.GetDesktopProcess("b3")!.ConsoleOf);
+        Assert.False(Console(store, "next").Hosts.Single(h => h.ProcessId == "b3").Closed);
+    }
+
+    [Fact]
+    public void RemovingAMachineShellsRow_ClosesItsMachine()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddMachineShell("cli", "local", "u@b3:22", Proc("b3", d));
+        layout.AcceptConsoleCommand("cli", "local", "r1", "u@b3:22", "make", ConsolePlaces.Inline);
+        // An older window closes the tab it still draws for it.
+        layout.RemoveProcess("b3");
+        Assert.Null(Console(store, "cli").Open("u@b3:22"));
+        Assert.Equal("local", Console(store, "cli").Target);
+        Assert.Equal(ConsoleQueueStates.Cancelled, layout.ReadConsole("cli").Queue.Single().State);
+    }
+
+    [Fact]
+    public void TheOldShellChoice_IsTakenOnce_FromAWindowThatStillHoldsIt()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddProcess(d, Proc("tab", d));
+        Assert.Null(Console(store, "cli").Shell);
+        Assert.Equal(ConsoleSettings.Pwsh, layout.EnsureConsole("cli", "local", ConsoleSettings.Pwsh).Settings.Shell);
+        Assert.Equal(ConsoleSettings.Pwsh, layout.EnsureConsole("cli", "local", ConsoleSettings.PsBash).Settings.Shell);
+    }
+
+    [Fact]
+    public void WithNoOldChoice_TheShellIsPsBash()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddProcess(d, Proc("tab", d));
+        Assert.Equal(ConsoleSettings.PsBash, layout.EnsureConsole("cli", "local").Settings.Shell);
+    }
+
+    [Fact]
+    public void ASpare_IsForgottenOnlyWhenAskedByName_AndAMachinesOwnShellNeverIs()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddMachineShell("cli", "local", "u@b3:22", Proc("b3", d));
+        layout.AddProcess(d, Proc("spare", d));
+
+        Assert.Equal("not-spare", Assert.Throws<ConsoleOpException>(() => layout.ForgetSpareShell("cli", "b3")).Reason);
+        Assert.Equal("not-spare", Assert.Throws<ConsoleOpException>(() => layout.ForgetSpareShell("cli", "cli")).Reason);
+        Assert.Equal("spare", layout.ForgetSpareShell("cli", "spare").Removed!.Id);
+        Assert.Null(store.GetDesktopProcess("spare"));
+        Assert.DoesNotContain(Console(store, "cli").Hosts, h => h.ProcessId == "spare");
+        // Asked again (another window, a retry): nothing left to do.
+        Assert.Null(layout.ForgetSpareShell("cli", "spare").Removed);
+    }
+
+    [Fact]
+    public void FoldIntoCli_StaysAnsweredForOlderWindows()
     {
         var (store, layout, d) = Fresh();
         using var _ = store;
         layout.AddProcess(d, Proc("cli", d));
         layout.AddProcess(d, Proc("same", d));
-        layout.AddProcess(d, Proc("other", d, uri: "workspace://u@site"));
+        layout.AddProcess(d, Proc("other", d, uri: "workspace://u@site") with { SourceKind = "ssh" });
 
         Assert.Equal("machine-taken", Assert.Throws<ConsoleOpException>(() => layout.FoldIntoCli("same", "local", "local")).Reason);
-        var folded = layout.FoldIntoCli("other", "local", "u@site:22");
-        Assert.Equal("other", folded.Host.ProcessId);
-        Assert.Equal(CliRoles.MachineShell, RoleOf(layout, d, "other"));
-        Assert.Equal(CliRoles.ExtraShell, RoleOf(layout, d, "same"));
+        Assert.Equal("other", layout.FoldIntoCli("other", "local", "u@site:22").Host.ProcessId);
+        Assert.Equal("not-extra-shell", Assert.Throws<ConsoleOpException>(() => layout.FoldIntoCli("cli", "local", "local")).Reason);
     }
 
     // -- One machine under two keys ----------------------------------------------------------------
@@ -385,15 +570,19 @@ public sealed class CliConsoleTests
     }
 
     [Fact]
-    public void TheCliCannotBeMovedToAnotherDesktop_OtherShellsCan()
+    public void NoShellOfAConsoleMovesToAnotherDesktop_HoweverItIsAsked()
     {
         var (store, layout, d) = Fresh();
         using var _ = store;
         layout.AddProcess(d, Proc("cli", d));
-        layout.AddProcess(d, Proc("extra", d));
+        layout.AddMachineShell("cli", "local", "u@b3:22", Proc("b3", d));
         var other = layout.CreateDesktop("Other");
-        Assert.Equal("cli-not-movable", Assert.Throws<ConsoleOpException>(() => layout.MoveProcess("cli", other)).Reason);
-        Assert.Equal(d, layout.MoveProcess("extra", other));
+        foreach (var (id, reason) in new[] { ("cli", "cli-not-movable"), ("b3", "machine-shell-not-movable") })
+        {
+            Assert.Equal(reason, Assert.Throws<ConsoleOpException>(() => layout.MoveProcess(id, other)).Reason);
+            Assert.Equal(reason, Assert.Throws<ConsoleOpException>(() => layout.AddProcess(other, Proc(id, other))).Reason);
+            Assert.Equal(d, store.GetDesktopProcess(id)!.DesktopId);
+        }
     }
 
     // -- Moves ---------------------------------------------------------------------------------------

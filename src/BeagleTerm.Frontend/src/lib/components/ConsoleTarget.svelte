@@ -4,7 +4,7 @@
    * Decision 1). The machine and the shell are chosen independently; the Shell column comes FIRST, so a tap on a
    * machine — which applies at once — never loses a shell choice made before it. Nothing changes until applied.
    *
-   * It replaces the old PS / bash toggle and takes no more width than it did.
+   * It is the only place a shell is chosen. A console whose daemon is an older build has its own machine only.
    */
   import { onDestroy, tick } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -30,8 +30,6 @@
     oneShot?: ConsoleMachine | null;
     /** An `@word` that names no machine: the button reads `@word ?`. */
     unknownOneShot?: string | null;
-    /** The old per-desktop toggle, for a daemon that has no console ops. */
-    fallbackBash: boolean;
     psBashLoaded: boolean;
     psBashError?: string | null;
     /** The entry is at the top: the dialog opens downward, toward the list. */
@@ -43,16 +41,14 @@
     leaveOut?: 'nothing' | 'once' | 'shell';
     /** Applied: the one-shot token (if any) is removed from the line, and the live region says what changed. */
     onApplied?: (announcement: string) => void;
-    /** The old toggle, for an older daemon. */
-    onToggleBash?: () => void;
     /** Connect to another machine…: the Connection picker's Host box. */
     onConnectOther?: () => void;
     onClosed?: () => void;
   }
 
   let {
-    cli, oneShot = null, unknownOneShot = null, fallbackBash, psBashLoaded, psBashError = null,
-    entryAtTop = false, leaveOut = 'nothing', touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
+    cli, oneShot = null, unknownOneShot = null, psBashLoaded, psBashError = null,
+    entryAtTop = false, leaveOut = 'nothing', touch: touchAsked, onApplied, onConnectOther, onClosed
   }: Props = $props();
 
   // Derived, not a prop's default: a default is read once, and the user changes between mouse and finger.
@@ -61,7 +57,7 @@
   const labels = $derived(displayLabels(machines));
   const sticky = $derived(consoleStore.targetOf(cli));
   const effective = $derived(oneShot ?? sticky);
-  const shell = $derived(consoleStore.shellOf(cli, fallbackBash));
+  const shell = $derived(consoleStore.shellOf(cli));
   const status = $derived(consoleStore.statusOf(effective, cli));
   const unsupported = $derived(consoleStore.isUnsupported(cli?.id));
   const bashWarning = $derived(shell === 'ps-bash' && !psBashLoaded);
@@ -92,7 +88,6 @@
 
   export function openDialog(): void {
     if (!cli) return;
-    if (unsupported) { onToggleBash?.(); return; }
     pendingHost = sticky?.hostKey ?? null;
     pendingShell = shell;
     pendingOther = null;
@@ -120,6 +115,7 @@
 
   async function loadOthers(): Promise<void> {
     listAbort?.abort();
+    if (unsupported) { others = []; return; }
     const abort = (listAbort = new AbortController());
     const outcome = await tryRequest<{ connections: { kind: string; name: string; uri?: string; detail?: string; disabled?: boolean }[] }>(
       'connections:list', {}, { signal: abort.signal });

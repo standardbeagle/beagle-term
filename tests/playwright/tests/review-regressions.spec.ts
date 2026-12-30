@@ -8,7 +8,7 @@ import {
   answerShutdown,
   addDesktop, checkSshFixture, cmContent, desktopSidebar, editorCloseBtn,
   editorSaveBtn, executionOutput, fileEditor, resetAppState, runCommand, tabs,
-  textarea, xtermContainer, statusMenu} from '../fixtures';
+  textarea, xtermContainer, addTerminalBeside } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -91,24 +91,19 @@ test('local: editor saves to its original owner after a same-desktop foreground 
   writeFileSync(join(otherDir, 'same.txt'), 'other-untouched');
   try {
     await addDesktop(page, 'local');
-    await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
-    await statusMenu(page, 'new');
-    const autocomplete = page.locator('.autocomplete-input');
-    await expect(autocomplete).toBeVisible();
-    await autocomplete.fill('local');
-    await page.locator('.autocomplete-item').first().click();
-    await expect(processTabs(page)).toHaveCount(2, { timeout: 30_000 });
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    // The terminal is opened while the console is in the other folder, which has a file of the same name.
     await runCommand(page, `Set-Location -LiteralPath ${psQuote(otherDir)}`);
-    await processTabs(page).nth(0).click();
+    const { terminal } = await addTerminalBeside(page);
+    await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
     await textarea(page).fill('/edit same.txt');
     await textarea(page).press('Enter');
     await expect(cmContent(page)).toHaveText('owner-original', { timeout: 15_000 });
     await cmContent(page).click();
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.insertText('owner-saved-after-switch');
-    await processTabs(page).nth(1).click();
-    await expect(processTabs(page).nth(1)).toHaveClass(/foreground/);
+    const row = processTabs(page).and(page.locator(`[data-process-id="${terminal}"]`));
+    await row.click();
+    await expect(row).toHaveClass(/foreground/);
     await expect(fileEditor(page)).toBeVisible();
     await expect(cmContent(page)).toHaveText('owner-saved-after-switch');
     await expect(editorSaveBtn(page)).toBeEnabled();
@@ -119,17 +114,15 @@ test('local: editor saves to its original owner after a same-desktop foreground 
     expect(readFileSync(join(otherDir, 'same.txt'), 'utf8')).toBe('other-untouched');
     await editorCloseBtn(page).click();
   } finally {
-    // Release both working directories before deleting the fixture on Windows.
+    // Release the working directory before deleting the fixture on Windows.
     if (await fileEditor(page).isVisible()) {
       if (await fileEditor(page).locator('.modified-indicator').isVisible()) {
         page.once('dialog', dialog => dialog.accept());
       }
       await editorCloseBtn(page).click();
     }
-    for (let index = 0; index < await processTabs(page).count(); index++) {
-      await processTabs(page).nth(index).click();
-      await runCommand(page, 'Set-Location -LiteralPath ([IO.Path]::GetTempPath())');
-    }
+    await processTabs(page).first().click();
+    await runCommand(page, 'Set-Location -LiteralPath ([IO.Path]::GetTempPath())');
     rmSync(root, { recursive: true, force: true });
   }
 });

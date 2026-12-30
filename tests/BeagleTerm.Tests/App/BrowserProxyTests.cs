@@ -20,7 +20,7 @@ public sealed class BrowserProxyTests : IAsyncLifetime
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly HttpListener _target = new();
+    private HttpListener _target = null!;
     private readonly CancellationTokenSource _stop = new();
     private BrowserProxy _proxy = null!;
     private HttpClient _http = null!;
@@ -28,12 +28,20 @@ public sealed class BrowserProxyTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        _targetPort = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        _target.Prefixes.Add($"http://127.0.0.1:{_targetPort}/");
-        _target.Start();
+        // HttpListener cannot bind port 0, and another process can take the probed port before it is bound: then try a fresh one.
+        for (var attempt = 1; ; attempt++)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            _targetPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{_targetPort}/");
+            try { listener.Start(); }
+            catch (HttpListenerException) when (attempt < 10) { continue; } // a listener whose Start failed holds nothing
+            _target = listener;
+            break;
+        }
         _ = Task.Run(ServeTargetAsync);
         _proxy = BrowserProxy.Start(new Uri($"http://127.0.0.1:{_targetPort}/"));
         _http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Bound };

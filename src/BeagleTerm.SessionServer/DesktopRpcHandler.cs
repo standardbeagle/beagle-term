@@ -840,7 +840,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (!LaunchLimits.Fits(command, args ?? prior?.Args)) throw TooLong("args");
         RefuseOverTotal(desktop, LineChars(command, args ?? prior?.Args),
             from == desktopId ? LineChars(prior?.Command, prior?.Args) : 0, "the command line");
-        _layout.AddProcess(desktopId, new DesktopProcess
+        var added = new DesktopProcess
         {
             Id = processId,
             DesktopId = desktopId,
@@ -862,7 +862,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             Args = args,
             NameSource = ProcessNameSources.Normalize(JsonString(el, "nameSource", 16)),
             Place = ProcessPlaces.Normalize(JsonString(el, "place", ProcessPlaces.MaxChars)),
-        });
+        };
+        try { _layout.AddProcess(desktopId, added); }
+        catch (ConsoleOpException refused) { throw new Invalid(refused.Message, refused.Reason); }
         return new Outcome(Ok, new Change(from is null || from == desktopId ? [desktopId] : [desktopId, from], null,
             ProcessField(processId)), from is null || from == desktopId ? null : [from]);
     }
@@ -926,7 +928,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             throw new Invalid("Process limit reached", "desktop-full");
         string from;
         try { from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process"); }
-        catch (ConsoleOpException refused) { throw new Invalid(refused.Message); }
+        catch (ConsoleOpException refused) { throw new Invalid(refused.Message, refused.Reason); }
         return new Outcome(new { ok = true, fromDesktopId = from },
             new Change(from == toDesktopId ? [toDesktopId] : [toDesktopId, from], null,
                 new Dictionary<string, object?> { ["processId"] = processId, ["fromDesktopId"] = from }),

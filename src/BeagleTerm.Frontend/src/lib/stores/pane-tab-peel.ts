@@ -140,8 +140,11 @@ export function isFromSidePanel(processId: string): boolean {
 export function moveTargets(processId: string): { id: string; label: string }[] {
   const found = findProcess(processId);
   if (!found) return [];
+  const dock = dockStore.isDocked(found.desktopId, processId) ? [] : [{ id: 'dock', label: 'Dock' }];
+  // The console stays on its desktop (docs/features/cli.md).
+  if (found.process.type === 'powershell') return dock;
   return [
-    ...(dockStore.isDocked(found.desktopId, processId) ? [] : [{ id: 'dock', label: 'Dock' }]),
+    ...dock,
     ...desktopStore.desktops.filter((d) => d.id !== found.desktopId).map((d) => ({ id: `desktop:${d.id}`, label: d.name })),
     { id: 'new-desktop', label: 'New desktop' }
   ];
@@ -152,6 +155,7 @@ export function moveTo(processId: string, target: string): void {
   const found = findProcess(processId);
   if (!found) return;
   if (target === 'dock') desktopStore.dockProcess(found.desktopId, processId);
+  else if (found.process.type === 'powershell') return;
   else if (target === 'new-desktop') desktopStore.moveProcess(processId, desktopStore.createDesktop());
   else if (target.startsWith('desktop:')) desktopStore.moveProcess(processId, target.slice('desktop:'.length));
 }

@@ -25,7 +25,6 @@
   import { assistOn, assistParameterHints, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { parameterHints, withParameter } from './assist/assist-model';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
@@ -89,8 +88,7 @@
   // to show it, which read confusingly as global state across desktops.
   const promptProcess = $derived(desktopStore.activeForegroundProcess);
   // The desktop's CLI (docs/features/cli.md). When it is in front, the entry runs the next command on its target
-  // machine, in that machine's shell; an extra shell in front keeps its own minimal entry (its own shell, the old
-  // PS / bash toggle).
+  // machine, in that machine's shell.
   // THIS bar's desktop, not the one in front: every desktop keeps its bar mounted, and a line that waited for its host
   // still belongs to the console it was typed in.
   const cli = $derived(cliOf(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : desktopStore.activeDesktop));
@@ -290,13 +288,6 @@
     ((command: string, target: ExecutionTarget) => PtyRouteHandler) | undefined
   >('terminal-pty-route');
 
-  const overlayManager = getOverlayManager();
-
-  /** This desktop's own bash toggle; the desktop in front can be another one by the time a waiting line is sent. */
-  function ownBashMode(): boolean {
-    return (desktopId ? overlayManager.getOrCreateOverlay(desktopId) : overlayManager.activeOverlay)?.bashMode ?? false;
-  }
-
   /** The page's own link to the backend. Down, a command cannot run anywhere, so none is taken. */
   const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
   /** The line that was submitted while the link was down. It stays in the entry; only the user runs it. */
@@ -401,10 +392,8 @@
     const target = from ?? submitTarget();
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
-    // Bash mode preference from this desktop's overlay, read at the same moment for the same
-    // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
-    // rather than silently enabling bash transpilation.
-    const bashMode = ownBashMode();
+    // The console's shell, read at the same moment for the same reason.
+    const bashMode = consoleStore.shellOf(cli) === 'ps-bash';
 
     // Clear input immediately for instant feedback — don't wait for async resolution
     if (!from) desktopStore.setInput('');
@@ -474,11 +463,10 @@
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
   function enhanceQuestion(line: string) {
     const token = isCli ? parseOneShot(line) : null;
-    const bashPreference = overlayManager.activeOverlay?.bashMode ?? false;
     return {
       sessionManagerId: promptSmId,
       command: token?.kind === 'token' && oneShot ? token.rest : line,
-      bashMode: isCli ? consoleStore.shellOf(cli, bashPreference) === 'ps-bash' : bashPreference
+      bashMode: consoleStore.shellOf(cli) === 'ps-bash'
     };
   }
 
@@ -620,7 +608,7 @@
   async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, enhance: EnhanceKey | null, asPwsh = false, typed = command) {
     const cliRow = cli;
     if (!cliRow || !machine) return;
-    const bash = consoleStore.shellOf(cliRow, ownBashMode()) === 'ps-bash';
+    const bash = consoleStore.shellOf(cliRow) === 'ps-bash';
     const status = consoleStore.statusOf(machine, cliRow);
     if (status === 'failed') {
       // Runs nothing, and never re-routes it: the user picks.
@@ -1567,19 +1555,16 @@
     }
   }
 
-  const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
-  const bashWarning = $derived(bashMode && !psBashLoaded);
-  // The language the line is completed in: the console's shell on its CLI row (as runOnCliMachine runs it), else the toggle.
-  const completeAsBash = $derived(isCli && cli ? consoleStore.shellOf(cli, bashMode) === 'ps-bash' : bashMode);
+  // The language the line is completed in: the console's shell, as runOnCliMachine runs it.
+  const completeAsBash = $derived(consoleStore.shellOf(cli) === 'ps-bash');
   let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
   let announcement = $state('');
 
-  // The CLI's settings exist on its daemon from first sight, seeded with this desktop's old toggle (once).
+  // The CLI's settings exist on its daemon from first sight.
   $effect(() => {
     const c = cli;
     if (!c || !isCli) return;
-    const seed = overlayManager.activeOverlay?.bashMode ?? true;
-    untrack(() => void consoleStore.ensure(c, seed));
+    untrack(() => void consoleStore.ensure(c));
   });
 
   // Ctrl+Alt+H / Ctrl+Alt+1…9 reach the active desktop's entry from anywhere (App.svelte → consoleUi).
@@ -1604,14 +1589,6 @@
       announcement = `@${had.name} removed; ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
     } else {
       announcement = text;
-    }
-    inputElement?.focus();
-  }
-
-  function toggleBashMode() {
-    const overlay = overlayManager.activeOverlay;
-    if (overlay) {
-      overlay.bashMode = !overlay.bashMode;
     }
     inputElement?.focus();
   }
@@ -1708,32 +1685,20 @@
     </div>
   {/if}
   <div class="bar-context">
-  {#if isCli && !consoleStore.isUnsupported(cli?.id)}
+  {#if isCli}
     <ConsoleTarget
       bind:this={targetRef}
       {cli}
       {oneShot}
       {unknownOneShot}
-      fallbackBash={bashMode}
       {psBashLoaded}
       {psBashError}
       entryAtTop={settingsStore.inputPosition === 'top'}
       leaveOut={buttonLeavesOut}
       onApplied={onTargetApplied}
-      onToggleBash={toggleBashMode}
       onConnectOther={() => consoleUi.connectOther()}
       onClosed={() => inputElement?.focus()}
     />
-  {:else}
-  <button
-    class="mode-toggle"
-    class:bash-active={bashMode}
-    class:bash-warning={bashWarning}
-    onclick={toggleBashMode}
-    title={bashWarning ? `PsBash module failed to load: ${psBashError ?? 'unknown error'}` : bashMode ? 'Bash mode ON — click to switch to pure PowerShell' : 'PowerShell mode — click to enable bash transpilation'}
-  >
-    {bashMode ? 'bash' : 'PS'}
-  </button>
   {/if}
   <div class="place">
   {#if targetWithoutShell}
@@ -2432,36 +2397,6 @@
     .focus-hint kbd { padding: 0; border: 0; }
     .focus-hint.beside-line, .param-hints, .enhanced-hint { display: none; }
     .input-wrapper:has(> [data-testid='focus-hint']) > .entry-placeholder { visibility: hidden; }
-  }
-
-  .mode-toggle {
-    padding: 1px 4px;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    background-color: transparent;
-    color: var(--fg-muted);
-    font-family: var(--font-mono);
-    font-size: 0.7em;
-    cursor: pointer;
-    white-space: nowrap;
-    line-height: 1.4;
-    margin-top: var(--spacing-xs);
-    transition: color 0.15s ease, border-color 0.15s ease;
-  }
-
-  .mode-toggle:hover {
-    color: var(--fg-primary);
-    border-color: var(--fg-muted);
-  }
-
-  .mode-toggle.bash-active {
-    color: var(--accent-orange);
-    border-color: var(--accent-orange);
-  }
-
-  .mode-toggle.bash-warning {
-    color: var(--intent-error);
-    border-color: var(--intent-error);
   }
 
   .input-wrapper {

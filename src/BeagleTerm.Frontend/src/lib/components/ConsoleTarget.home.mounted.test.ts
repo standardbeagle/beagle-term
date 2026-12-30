@@ -37,7 +37,7 @@ const rebind = vi.fn((..._args: unknown[]) => Promise.resolve(null));
 
 async function open(over: Partial<DesktopProcess> = {}) {
   const cli: DesktopProcess = { id: 'cli', type: 'powershell', name: 'Console', command: 'pwsh', state: 'running', startedAt: '', cliRole: 'cli', ...over };
-  mounted = mount(ConsoleTarget, { target: host, props: { cli, fallbackBash: false, psBashLoaded: true } }) as Record<string, unknown>;
+  mounted = mount(ConsoleTarget, { target: host, props: { cli, psBashLoaded: true } }) as Record<string, unknown>;
   host.querySelector<HTMLButtonElement>('[data-testid="console-target"]')!.click();
   await tick();
 }

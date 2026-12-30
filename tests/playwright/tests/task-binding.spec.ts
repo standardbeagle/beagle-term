@@ -13,14 +13,14 @@ import {
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop, statusMenu, foregroundHostLabel, hostLabelPattern } from '../fixtures';
+  unfoldActiveDesktop, statusMenu, hostLabelPattern } from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
 /**
  * A task reads ITS OWN host (tasks.svelte.ts, "Which host a restored task reads").
  *
- * One desktop holds a local process and a WSL process, each with a `/task` whose worker commits a
+ * One desktop's console holds this computer and a WSL machine, each with a `/task` whose worker commits a
  * different number of files (local 1, WSL 3). Restore used to bind every task on a desktop to the
  * desktop's first process to connect, so after a reload in which the hosts connected in the
  * "wrong" order, the WSL task's Diff ran `git diff` against the LOCAL daemon — and a path that does
@@ -34,7 +34,7 @@ import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type
  *  2. detach the desktop and reattach it: the same;
  *  3. reload with the WSL connect never sent: the WSL task says which host to connect and sends no
  *     git request for its worktree, while the local one still works;
- *  4. close the WSL owner, open another WSL process, reload: the task is adopted by it.
+ *  4. end the WSL machine's shell, add the machine again, reload: the task is adopted by it.
  */
 test.describe.configure({ mode: 'serial' });
 
@@ -134,9 +134,8 @@ function tasksOf(d: PersistedDesktop) {
   return (d.attachments ?? []).filter((a) => a.kind === 'task');
 }
 
-/** Open a process on `uri` in the active desktop (the status bar's new-process popup). */
-async function addProcess(page: Page, uri: string, hostLabel: string): Promise<void> {
-  const before = await processTabs(page).count();
+/** Adds the machine at `uri` to the active desktop's console (the status bar's New session popup) and targets it. */
+async function addMachine(page: Page, uri: string, hostLabel: string): Promise<void> {
   await statusMenu(page, 'new');
   const input = page.locator('.autocomplete-input');
   await expect(input).toBeVisible({ timeout: 5_000 });
@@ -146,8 +145,7 @@ async function addProcess(page: Page, uri: string, hostLabel: string): Promise<v
   const entry = page.locator('.autocomplete-item').filter({ hasText: uri }).first();
   await expect(entry, `${uri} is not among the listed connections`).toBeVisible({ timeout: 30_000 });
   await entry.click();
-  await expect(processTabs(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
-  await expect(foregroundHostLabel(page)).toContainText(hostLabel, { timeout: 150_000 });
+  await expect(page.locator(active).getByTestId('console-target')).toContainText(hostLabelPattern(hostLabel), { timeout: 150_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 150_000 });
 }
 
@@ -231,7 +229,7 @@ test.describe('task binding across hosts', () => {
     await textarea(page).press('Enter');
     await expect(workerBlock(page, LOCAL_MARK)).toHaveCount(1, { timeout: 60_000 });
 
-    await addProcess(page, `wsl://${distro}`, distro);
+    await addMachine(page, `wsl://${distro}`, distro);
     await seedGitRepository(page, 'wsl');
     await textarea(page).fill(taskLine('WSL work', 3, WSL_MARK));
     await textarea(page).press('Enter');
@@ -332,15 +330,17 @@ test.describe('task binding across hosts', () => {
     await activate(page, desktopId);
     await expectDiff(page, distro, 3);
 
-    // Close the WSL owner, open another WSL process on the same desktop.
-    // The desktop's processes are [local, WSL], in the order they were opened.
-    await unfoldActiveDesktop(page); // the rail starts folded after a reload
-    await expect(processTabs(page)).toHaveCount(2);
-    const wslTab = processTabs(page).nth(1);
-    await wslTab.click({ button: 'right' });
-    await page.locator('.context-menu .context-menu-item', { hasText: /^Close$/ }).click();
+    // End the console's shell on WSL, then add the machine again: another shell on the same host.
+    const refused = await page.evaluate(async (id) => {
+      const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+      const { consoleStore } = await import('/src/lib/stores/console.svelte.ts' as string);
+      const cli = desktopStore.activeDesktop.processes.find((p: { cliRole?: string }) => p.cliRole === 'cli');
+      const machine = consoleStore.machinesOf(cli).find((m: { processId?: string }) => m.processId === id);
+      return consoleStore.closeMachine(cli, machine.hostKey) as Promise<unknown>;
+    }, pids.wsl);
+    expect(refused).toBeNull();
     await waitForLayoutPersisted(page, (ds) => !ds.find((x) => x.id === desktopId)?.processes.some((p) => p.id === pids.wsl), 30_000);
-    await addProcess(page, `wsl://${distro}`, distro);
+    await addMachine(page, `wsl://${distro}`, distro);
     const adopter = processIds(await ourDesktop(page, desktopId)).wsl;
     expect(adopter).not.toBe(pids.wsl);
     pids = { ...pids, wsl: adopter };

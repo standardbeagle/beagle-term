@@ -246,8 +246,11 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
       return;
     }
     const fgIndex = d.processes.findIndex((p) => p.id === d.foregroundProcessId);
-    if (fgIndex < 0 || d.processes.length < 2) return;
-    splitWith(desktopId, d.processes[(fgIndex + 1) % d.processes.length].id);
+    if (fgIndex < 0) return;
+    // The next process after it that can be a pane: paired with a docked one, the split was stored and never drawn.
+    const partner = [...d.processes.slice(fgIndex + 1), ...d.processes.slice(0, fgIndex)]
+      .find((p) => !deps.isDocked?.(desktopId, p.id));
+    if (partner) splitWith(desktopId, partner.id);
   }
 
   /** The two panes (left first) of a desktop showing exactly two; null otherwise. */

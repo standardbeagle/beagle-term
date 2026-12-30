@@ -17,16 +17,18 @@ test.describe('the order of the docked cards', () => {
 
   test.afterAll(async ({ localPage }) => {
     await closeDockedProcesses(localPage);
-    // The console was docked too: the next spec gets a shell again, not an empty desktop.
+    // The next spec gets a console in front, whatever was docked here.
     await waitForSession(localPage, '/?auto-session');
   });
 
   test('docked cards sort by dragging the card or its handle, and the order survives a reload', async ({ localPage: page }) => {
     test.setTimeout(150_000);
 
+    // Two terminals, so two cards of one height: a card passes another when its middle does.
     await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
+    await addSecondProcess(page);
     await contextMenuAction(page, 1, /Dock to right rail/);
+    await contextMenuAction(page, 2, /Dock to right rail/);
     await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
     const ids = () => dockCards(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
     const [first, second] = await ids();

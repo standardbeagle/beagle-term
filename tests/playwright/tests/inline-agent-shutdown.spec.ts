@@ -16,7 +16,7 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { resolve } from 'node:path';
-import { closeAllSessions, runCommand, waitForSession, readXtermContent, textarea, statusMenu } from '../fixtures';
+import { addTerminalBeside, closeAllSessions, runCommand, waitForSession, readXtermContent, textarea } from '../fixtures';
 
 const MOCK_TUI = resolve(__dirname, '../fixtures/mock-tui.js').replace(/\\/g, '/');
 const activeDesktop = (page: Page) => page.locator('.desktop-content:not(.hidden)');
@@ -102,15 +102,9 @@ test.describe('Shutting down an inline agent terminal', () => {
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
       expect(alive(pid)).toBe(true);
 
-      // Another shell in front, so the agent's block is not on screen (its terminal not mounted).
-      const before = await processRows(page).count();
-      await statusMenu(page, 'new');
-      const autocomplete = page.locator('.autocomplete-input');
-      await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-      await autocomplete.fill('local');
-      await page.locator('.autocomplete-item').first().click();
-      await expect(processRows(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      // A terminal in front, so the agent's block is not on screen (its own terminal not mounted).
+      await addTerminalBeside(page, 'terminal');
+      await expect(processRows(page)).toHaveCount(2, { timeout: 30_000 });
 
       // Close the agent's shell from the rail: the user's end of everything it shows.
       page.on('dialog', (d) => void d.accept());

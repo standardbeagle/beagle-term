@@ -56,14 +56,17 @@ function emit(type: string, payload: unknown) {
 const proc = (id: string, name: string) => ({
   id, name, type: 'powershell', state: 'running', isForeground: false, sourceKind: 'local'
 });
+const terminal = (id: string, name: string) => ({
+  ...proc(id, name), type: 'pty', command: name, args: [], daemonProcessId: `dp-${id}`, daemonInstanceId: 'i1'
+});
 
 function restore() {
   emit('desktop:restored', {
     desktops: [
       { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: 'pA1',
-        processes: [proc('pA1', 'build'), proc('pA2', 'logs')], attachments: [] },
+        processes: [proc('pA1', 'build'), terminal('pA2', 'logs')], attachments: [] },
       { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: 'pB1',
-        processes: [proc('pB1', 'server'), proc('pB2', 'build-watch')], attachments: [] }
+        processes: [proc('pB1', 'server'), terminal('pB2', 'build-watch')], attachments: [] }
     ]
   });
   flushSync();

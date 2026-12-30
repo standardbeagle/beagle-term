@@ -79,7 +79,11 @@ A shell or program with a screen, owned by a **session server** and known by one
 
 **Console**
 The one place on a **desktop** where commands for any of its machines are typed and their results stay. It is listed first, called "Console" with the machine it points at, and has an icon of its own: a prompt sign.
-- Avoid: CLI (the code's and the design's word), command panel, shell (an extra shell is not the console).
+- Avoid: CLI (the code's and the design's word), command panel, shell (the console has one on each of its machines).
+
+**Spare shell**
+A second shell of a **console** on a machine it has a shell on already, left by an older build. It is kept until its history is merged and nothing runs in it.
+- Avoid: extra shell, second console.
 
 **Pane**
 One area of a **desktop**'s layout, showing a terminal, a chat or a **panel**, or several as tabs.

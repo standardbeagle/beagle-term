@@ -5,7 +5,7 @@
  * each lands in its own pane.
  */
 import { test, expect } from '../fixtures/shared';
-import { leaveOneShell, resetAppState, textarea, runCommand, statusMenu } from '../fixtures';
+import { addTerminalBeside, leaveOneShell, readXtermContent, resetAppState, textarea, runCommand } from '../fixtures';
 
 /** The rail starts folded after a reload; unfold the active desktop so its process rows exist. */
 async function unfoldActiveDesktop(page: import('@playwright/test').Page) {
@@ -66,7 +66,7 @@ async function endAll(page: import('@playwright/test').Page, rows: import('@play
 // and a split across two of them. The next spec on the page then saw the other pane's blocks as
 // executions of ITS desktop (ssh-output-routing: "local desktop A should have no executions").
 // End what was added and leave one terminal, unsplit.
-// Before as well: the split is made with the desktop's NEXT process, so shells an earlier spec left on this
+// Before as well: the split is made with the desktop's NEXT process, so terminals an earlier spec left on this
 // page (focus, dock-columns) took the place of the one these tests add.
 test.beforeAll(async ({ localPage: page }) => {
   test.setTimeout(120_000);
@@ -78,33 +78,26 @@ test.afterAll(async ({ localPage: page }) => {
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
 });
 
-async function addSecondProcess(page: import('@playwright/test').Page) {
-  // The app state outlives a test, so count what is there rather than assume one terminal.
-  // The taskbar is hidden while there is a single terminal, so 0 tabs means 1 terminal.
-  const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
-  // New session… opens the connection picker; `local` in its autocomplete adds a local terminal.
-  await statusMenu(page, 'new');
-  const auto = page.locator('.autocomplete-input');
-  await expect(auto).toBeVisible({ timeout: 5_000 });
-  await auto.fill('local');
-  await auto.press('Enter');
-  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(before + 1, { timeout: 30_000 });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+/** The terminal pane, clicked: it has the keyboard, and the console (the left pane) is the unfocused one. */
+async function focusTerminalPane(page: import('@playwright/test').Page) {
+  await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') }).click({ position: { x: 20, y: 60 } });
+  await expect(page.getByTestId('pane-split')).toHaveClass(/focused/);
 }
 
 test('a split shows both terminals, and a click moves the input between them', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
-  await addSecondProcess(page);
-  await runCommand(page, 'echo RIGHT_MARK');
+  await addTerminalBeside(page);
 
   await page.keyboard.press('Control+Alt+s');
   const panes = page.getByTestId('split-panes');
   await expect(panes).toBeVisible({ timeout: 5_000 });
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
-  await expect(page.getByTestId('pane-split')).toContainText('RIGHT_MARK');
+  await focusTerminalPane(page);
+  await page.keyboard.type('echo RIGHT_MARK\n');
+  await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('RIGHT_MARK');
   await expect(page.getByTestId('pane-main')).not.toContainText('RIGHT_MARK');
 
-  // The foreground (where the second process was typed) is the right pane; click the left one.
+  // The right pane has the keyboard; click the left one.
   // An unfocused pane may be drawn as a glance (live panes, 4f9d61ef): its blocks stay mounted but
   // hidden, so the click goes to the pane's column, which is what takes the pointer.
   await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') }).click({ position: { x: 10, y: 10 } });
@@ -134,9 +127,10 @@ test('a shell shown alone has a header, and its Split right opens a terminal bes
 
 test('a pane header splits THAT pane: Split down opens a new terminal below it, focused', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
-  await addSecondProcess(page);
+  await addTerminalBeside(page);
   await page.keyboard.press('Control+Alt+s');
   await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 5_000 });
+  await focusTerminalPane(page);
 
   // The LEFT pane's header, not the focused (right) one: the split goes where it was pressed.
   const left = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') });
@@ -162,7 +156,7 @@ test('a pane header splits THAT pane: Split down opens a new terminal below it, 
 
 test('a pane dragged by its title onto another pane\'s bottom band goes below it, with a preview while it is held', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
-  await addSecondProcess(page);
+  await addTerminalBeside(page);
   await page.keyboard.press('Control+Alt+s');
   await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 5_000 });
 
@@ -219,8 +213,7 @@ test('a pane dragged by its title onto another pane\'s bottom band goes below it
 
 test('the divider resizes the panes, and the split and its width survive a reload', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
-  await addSecondProcess(page);
-  await runCommand(page, 'echo RIGHT_MARK');
+  await addTerminalBeside(page);
   await page.keyboard.press('Control+Alt+s');
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
 
@@ -235,9 +228,9 @@ test('the divider resizes the panes, and the split and its width survive a reloa
   await page.keyboard.press('ArrowRight');
   await expect.poll(() => widthOf('pane-main')).toBeGreaterThan(before + 20);
 
-  // The process in front (the right pane): a split is drawn only while its foreground is one of
-  // its panes, and the reload's own fresh terminal may come up in front instead.
-  const front = await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') })
+  // The process in front (the console, the left pane): a split is drawn only while the desktop's foreground is
+  // one of its panes.
+  const front = await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') })
     .getAttribute('data-process-id');
   await page.reload();
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
@@ -247,15 +240,14 @@ test('the divider resizes the panes, and the split and its width survive a reloa
     await page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${front}"]`).click();
   }
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 30_000 });
-  // The reload opens a fresh terminal beside the restored one; the first stays in its pane.
   await expect(page.getByTestId('pane-main')).toContainText('LEFT_MARK');
   expect(await widthOf('pane-main')).toBeGreaterThan(before + 20);
 });
 
 test('the window never scrolls sideways: splits, several terminals and a narrowed window', async ({ localPage: page }) => {
   await runCommand(page, 'echo LEFT_MARK');
-  await addSecondProcess(page);
-  await addSecondProcess(page);
+  await addTerminalBeside(page);
+  await addTerminalBeside(page);
   await runCommand(page, "'W' * 600");
   await page.keyboard.press('Control+Alt+s');
   await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
@@ -269,8 +261,8 @@ test('the window never scrolls sideways: splits, several terminals and a narrowe
     // Programmatic focus moves were what panned an overflowing shell; drive a few.
     // Through the panes' columns: an unfocused pane may be a glance, its blocks hidden (no box).
     const column = (id: string) => page.getByTestId('layout-pane').filter({ has: page.getByTestId(id) });
-    await column('pane-main').click({ position: { x: 10, y: 10 } });
     await column('pane-split').click({ position: { x: 10, y: 10 } });
+    await column('pane-main').click({ position: { x: 10, y: 10 } });
     await textarea(page).focus();
 
     const probe = () => page.evaluate(() => {

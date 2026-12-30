@@ -237,8 +237,8 @@ public class LayoutServiceTests : IDisposable
         var a = svc.GetLayout().Desktops[0].Id;
         var b = svc.CreateDesktop("B");
 
-        svc.AddProcess(a, Proc("p1", a));
-        svc.AddProcess(b, Proc("p1", b));
+        svc.AddProcess(a, Proc("p1", a, type: "pty"));
+        svc.AddProcess(b, Proc("p1", b, type: "pty"));
 
         var layout = svc.GetLayout();
         Assert.Empty(layout.Desktops.Single(x => x.Id == a).Processes);
@@ -280,12 +280,12 @@ public class LayoutServiceTests : IDisposable
         var svc = new LayoutService(_store);
         var a = svc.GetLayout().Desktops[0].Id;
         var b = svc.CreateDesktop("B");
-        svc.AddProcess(a, Proc("p1", a));
+        svc.AddProcess(a, Proc("p1", a, type: "pty"));
 
         var before = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
         Thread.Sleep(5);
 
-        svc.AddProcess(b, Proc("p1", b)); // moves p1 from a to b
+        svc.AddProcess(b, Proc("p1", b, type: "pty")); // moves p1 from a to b
 
         var after = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
         Assert.NotEqual(before, after);
@@ -313,7 +313,7 @@ public class LayoutServiceTests : IDisposable
         var svc = new LayoutService(_store);
         var d = svc.GetLayout().Desktops[0].Id;
         svc.AddProcess(d, Proc("p1", d));
-        svc.AddProcess(d, Proc("p2", d));
+        svc.AddProcess(d, Proc("p2", d, type: "pty"));
 
         svc.SetForeground(d, "p2");
 
@@ -365,7 +365,7 @@ public class LayoutServiceTests : IDisposable
         var d = svc.GetLayout().Desktops[0].Id;
         svc.RenameDesktop(d, "one");
         var e = svc.CreateDesktop("two");
-        foreach (var id in new[] { "p1", "p2", "p3", "p4" }) svc.AddProcess(d, Proc(id, d));
+        foreach (var id in new[] { "p1", "p2", "p3", "p4" }) svc.AddProcess(d, Proc(id, d, type: id == "p1" ? "powershell" : "pty"));
         svc.AddProcess(e, Proc("q1", e));
         svc.SetForeground(d, "p4");
 
@@ -413,14 +413,15 @@ public class LayoutServiceTests : IDisposable
         var d = svc.GetLayout().Desktops[0].Id;
         svc.RenameDesktop(d, "one");
         var e = svc.CreateDesktop("two");
-        // The desktop's console (its CLI) is never moved (docs/features/cli.md): it comes first, and p1 is a second shell.
-        foreach (var id in new[] { "cli", "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d));
+        // The desktop's console is never moved (docs/features/cli.md): p1 is a terminal beside it.
+        svc.AddProcess(d, Proc("cli", d));
+        foreach (var id in new[] { "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d) with { Type = "pty" });
         svc.AddProcess(e, Proc("q1", e));
         svc.SetPlacement("p1", ProcessPlacement.Drawer);
         svc.SetPlacement("p2", ProcessPlacement.Drawer);
 
         if (byMove) svc.MoveProcess("p1", e);
-        else svc.AddProcess(e, Proc("p1", e));
+        else svc.AddProcess(e, Proc("p1", e) with { Type = "pty" });
 
         Assert.Equal("one:cli=pane one:p2=drawer one:p3=pane two:q1=pane two:p1=drawer", PlacesOnDisk());
     }

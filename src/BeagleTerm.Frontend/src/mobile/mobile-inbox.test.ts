@@ -427,7 +427,7 @@ describe('mobile inbox store', () => {
             name: 'web-client',
             processes: [{ id: 'layout-1', name: 'pwsh', daemonProcessId: 'p-tile' },
               { id: 'layout-2', name: 'pwsh', role: 'cli', console: { target: 'ssh://buildhost1' } },
-              { id: 'layout-3', name: 'pwsh', role: 'extra-shell' }],
+              { id: 'layout-3', name: 'pwsh', role: 'machine-shell' }],
             attachments: [{ id: 'p-inline', kind: 'pty', command: '/x claude --continue' }]
           }]
         });
@@ -438,7 +438,7 @@ describe('mobile inbox store', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(listings).toBe(1);
     expect(store.place('p-tile')).toEqual({ name: 'pwsh', given: null, desktop: 'web-client' });
-    // The desktop's console, by its role and the machine it points at; an extra shell is not one.
+    // The desktop's console, by its role and the machine it points at; its shell on another machine is not one.
     expect(store.place('layout-2')?.console).toEqual({ target: 'ssh://buildhost1' });
     expect(store.place('layout-3')?.console).toBeUndefined();
     expect(store.place('p-inline')).toMatchObject({ name: 'claude', desktop: 'web-client' });

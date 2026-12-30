@@ -212,6 +212,42 @@ public sealed class UnreadTypingDaemonTests
         Assert.Equal("echo next\n", await rig.TakeAsync(id));
     }
 
+    /// <summary>Numbered keys that were on their way when the program ended: each is kept, not only the first one refused.</summary>
+    [SkippableFact]
+    public async Task NumberedKeysThatArriveAsTheProgramEnds_AllComeBack()
+    {
+        SkipUnlessLinux();
+        await using var rig = await Rig.StartAsync();
+        using var ending = new ManualResetEventSlim();
+        using var typed = new ManualResetEventSlim();
+        var processes = rig.Server.ProcessHandlerForTests;
+        var before = processes.ExitObserved;
+        // The program has ended and its end is still to be told: the terminal can be asked for by its id until this returns.
+        processes.ExitObserved = (id, code) =>
+        {
+            ending.Set();
+            typed.Wait(TestTimeouts.Hang);
+            before?.Invoke(id, code);
+        };
+        var id = await rig.RunAsync("echo ready");
+        Assert.True(await Task.Run(() => ending.Wait(TestTimeouts.Hang)), "the program did not end");
+
+        var codes = new List<string?>();
+        try
+        {
+            foreach (var (key, seq) in new[] { ("echo n", 1), ("ex", 2), ("t", 3) })
+                codes.Add((await rig.Window.RequestAsync("process.input", new
+                {
+                    processId = id, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(key)), typist = Me, typed = new { run = 1, seq },
+                })).GetProperty("error").GetProperty("data").GetProperty("code").GetString());
+        }
+        finally { typed.Set(); }
+        await rig.ExitedAsync(id);
+
+        Assert.Equal(["process-exited", "process-exited", "process-exited"], codes);
+        Assert.Equal("echo next", await rig.TakeAsync(id));
+    }
+
     /// <summary>Windows says nothing about echo, so what was typed is told of and never handed out.</summary>
     [SkippableFact]
     public async Task KeysAfterTheEnd_OnWindows_AreToldOf_AndNotReturned()

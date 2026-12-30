@@ -70,11 +70,11 @@ export interface ProcessSource {
 export interface DesktopProcess {
   id: string;
   /**
-   * What this row is to the desktop's one CLI, as its owner's daemon decided (docs/features/cli.md): `cli` (the
-   * desktop's console; the window marks the first shell it adds the same way), `extra-shell` (a console from before one-CLI-per-desktop; a pane that keeps its history and
-   * work). Absent for anything else and from a daemon that predates the CLI. Machine shells are never rows here.
+   * What this row is to the desktop's one CLI, as its owner's daemon decided (docs/features/cli.md): `cli`, the
+   * desktop's console (the window marks the first shell it adds the same way). Absent for anything else and from a
+   * daemon that predates the CLI. Its other shells are the console's machines, never rows here.
    */
-  cliRole?: 'cli' | 'extra-shell';
+  cliRole?: 'cli';
   /** The CLI's machines, target and shell, as its row carries them. */
   console?: import('../utils/console-target').ConsoleSettings;
   sessionId?: string;

@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
-import { clearQuestions, dismissQuestions, showQuestion, questionQueue as queue } from '../fixtures/questions';
+import { clearQuestions, dismissQuestions, putAllAway, showQuestion, questionQueue as queue } from '../fixtures/questions';
 import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
@@ -90,7 +90,9 @@ const onScreen = (page: Page, text: string) => expect(queue(page).locator('[data
 
 test.describe('question panels: the next one opens, and Skip', () => {
   test.setTimeout(240_000);
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // The update is only to be read, or its dismissal on the phone was still on its way: the next spec's window would open with it.
+    await putAllAway(page).catch((e) => console.log(`[question-advance] not put away: ${e}`));
     await closeAllSessions().catch(() => {});
   });
 
@@ -279,7 +281,9 @@ test('dismissQuestions copes with a panel that closes by itself', async ({ page 
 
 test.describe('question panels on the phone', () => {
   test.setTimeout(240_000);
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // The update is only to be read, or its dismissal on the phone was still on its way: the next spec's window would open with it.
+    await putAllAway(page).catch((e) => console.log(`[question-advance] not put away: ${e}`));
     await closeAllSessions().catch(() => {});
   });
 

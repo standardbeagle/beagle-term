@@ -367,3 +367,19 @@ test('a command is seen to run when a terminal ends just before Enter and its ro
   await expect(blocks.last()).toContainText('after-the-fold');
   expect(await blocks.count(), 'the terminal ended and an older row was folded away').toBeLessThan(shown + 1);
 });
+
+test('a desktop has one command window, and its one selector chooses the machine and the shell', async ({ localPage: page }, testInfo) => {
+  const desktop = page.locator('.desktop-content:not(.hidden)');
+  await expect(desktop.locator('.command-input')).toHaveCount(1, { timeout: 15_000 });
+  await expect(desktop.getByTestId('console-target')).toHaveCount(1);
+
+  // Machine and shell, both shells offered, in the one dialog.
+  await desktop.getByTestId('console-target').click();
+  const dialog = page.getByTestId('console-target-dialog');
+  await expect(dialog.getByTestId('console-shell-pwsh')).toBeVisible();
+  await expect(dialog.getByTestId('console-shell-ps-bash')).toBeVisible();
+  await expect(dialog.getByTestId('console-machine-row')).toHaveCount(1);
+  await page.screenshot({ path: testInfo.outputPath('one-command-window.png') });
+  await page.keyboard.press('Escape');
+  await expect(desktop.locator('.command-input')).toHaveCount(1);
+});

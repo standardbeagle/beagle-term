@@ -5,8 +5,8 @@
  */
 import { test, expect } from '../fixtures/shared';
 import {
-  resetAppState, textarea, focusXterm, xtermContainer, addDesktop, checkWslFixture, getDefaultWslDistro,
-  unfoldActiveDesktop, localBashUnavailable, statusMenu,
+  addTerminalBeside, resetAppState, textarea, focusXterm, xtermContainer, addDesktop, checkWslFixture, getDefaultWslDistro,
+  unfoldActiveDesktop, localBashUnavailable,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -135,28 +135,13 @@ test('a finished block keeps its exit-status bars when its process is switched a
   const fail = page.locator('.desktop-content:not(.hidden) .cmd-status.cmd-fail');
   await expect(ok).toHaveCount(1);
 
-  // A second process on this desktop becomes the foreground; the first one's blocks unmount.
+  // A terminal beside it becomes the foreground; the first one's blocks unmount.
   await unfoldActiveDesktop(page); // the rail starts folded after a reload
-  const processTabs = page.locator('.children[data-active] [data-testid="process-row"]');
-  const before = Math.max(1, await processTabs.count());
-  // The process that ran bash: the row in front now, when there are rows (a reset can leave more
-  // than one terminal, so it is not always the first); with a single terminal there are none, and
-  // it is then the one row the new process is not.
-  const ranBash = (await processTabs.count())
-    ? await page.locator('.children[data-active] [data-testid="process-row"].foreground').getAttribute('data-process-id')
-    : null;
-  await statusMenu(page, 'new');
-  const auto = page.locator('.autocomplete-input');
-  await expect(auto).toBeVisible({ timeout: 5_000 });
-  await auto.fill('local');
-  await auto.press('Enter');
-  await expect(processTabs).toHaveCount(before + 1, { timeout: 30_000 });
+  const { console: ranBash } = await addTerminalBeside(page, 'terminal');
   await expect(ok).toHaveCount(0);
-  await expect(xtermContainer(page)).toHaveCount(0);
+  await expect(page.locator('.desktop-content:not(.hidden)')).not.toContainText('DONE-SWITCH');
 
-  await (ranBash
-    ? page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${ranBash}"]`)
-    : page.locator('.children[data-active] [data-testid="process-row"]:not(.foreground)')).click();
+  await page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${ranBash}"]`).click();
 
   await expect(xtermContainer(page)).toContainText('DONE-SWITCH', { timeout: 10_000 });
   await expect(ok).toHaveCount(1, { timeout: 10_000 });

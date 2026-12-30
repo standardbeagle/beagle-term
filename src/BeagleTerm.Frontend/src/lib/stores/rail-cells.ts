@@ -128,7 +128,7 @@ export interface DesktopLike {
     state: ProcessState;
     connectionStatus?: string;
     daemonProcessId?: string;
-    cliRole?: 'cli' | 'extra-shell';
+    cliRole?: 'cli';
   }>;
 }
 

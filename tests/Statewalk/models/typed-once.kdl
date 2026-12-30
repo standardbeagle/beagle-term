@@ -4,17 +4,18 @@
 //
 // Two keys, a and then b, each sent any number of times, by a window that heard no answer. Meanwhile another program may come to
 // the front, the session server may be upgraded or end without a word, and the window may give the two keys up and type
-// something else.
+// something else. Or the program ends with the two on their way: the session server keeps them for the window (unread-typing.kdl).
 //
 // Safety: a key reaches the program once (`once`), b never before a (`in-order`), and neither reaches a program it was not
-// meant for (`only-where-meant`). An upgraded session server has the record of its predecessor, which
+// meant for (`only-where-meant`). No key that came too late for the program is lost (`nothing-lost`). An upgraded session server has the record of its predecessor, which
 // types nothing more once it has written that down (HandoverGate.DescribingAsync). One that took over after a
 // crash has none: it types nothing that was sent before, as it cannot know whether that was typed. A window that reconnects is
 // another client to the session server; its keys keep their numbers, as those belong to the page and not to the connection.
 // The unprotected variants, for which statewalk check finds the fault: typed-once-double (no numbers), typed-once-reordered (a
 // gap is ignored), typed-once-wrong-program (the program is not named), typed-once-new-client (the numbers are kept by
 // connection), typed-once-upgrade-forgets (the record is lost and nobody says so),
-// typed-once-late-record (keys are still typed after the record was written down).
+// typed-once-late-record (keys are still typed after the record was written down), typed-once-end-forgets (a key kept for an
+// ended program is not counted, so the next one looks like one ahead of its turn).
 //
 // Driven: process.input at a terminal whose program only notes what it is given; the window's half is typing-queue.kdl.
 model "typed-once"
@@ -28,12 +29,18 @@ machine "First" {
     state "Typed" terminal=#true observe="the program has one a"
     state "Twice" terminal=#true observe="the program has two"
     state "Misdirected" terminal=#true observe="another program has it"
+    state "Held" terminal=#true observe="the program had ended: the session server keeps it for the window"
     instance "a"
 
     action "sendA" environment=#true description="process.input with the first number; the program meant is in front" {
         move from="NotTyped" to="Typed"
         roles "window"
-        requires "front is Meant and run is Open and record is Kept" bound=#true
+        requires "front is Meant and run is Open and record is Kept and program is Running" bound=#true
+    }
+    action "sendAEnded" environment=#true description="the program has ended: refused with process-exited, and kept for the window" {
+        move from="NotTyped" to="Held"
+        roles "window"
+        requires "program is Ended" bound=#true
     }
     action "sendAAgain" environment=#true description="the same once more: answered, not typed" {
         move from="Typed" to="Typed"
@@ -68,6 +75,8 @@ machine "First" {
 machine "Second" {
     state "NotTyped" initial=#true terminal=#true observe="the program has no b"
     state "Typed" terminal=#true observe="the program has one b"
+    state "Held" terminal=#true observe="the program had ended: the session server keeps it for the window"
+    state "Lost" terminal=#true observe="nobody has it, and the window believes that the session server does"
     instance "b"
 
     action "sendBEarly" environment=#true description="a never arrived: refused with typed-gap" {
@@ -78,7 +87,12 @@ machine "Second" {
     action "sendB" environment=#true description="process.input with the second number" {
         move from="NotTyped" to="Typed"
         roles "window"
-        requires "a is Typed and front is Meant and run is Open and record is Kept" bound=#true
+        requires "a is Typed and front is Meant and run is Open and record is Kept and program is Running" bound=#true
+    }
+    action "sendBEnded" environment=#true description="the program has ended: refused with process-exited, and kept for the window" {
+        move from="NotTyped" to="Held"
+        roles "window"
+        requires "program is Ended and (a is Typed or a is Held)" bound=#true
     }
     action "sendBAgain" environment=#true description="the same once more: answered, not typed" {
         move from="Typed" to="Typed"
@@ -95,6 +109,19 @@ machine "Front" {
     action "comesToFront" environment=#true description="another program comes to the front" {
         move from="Meant" to="Other"
         roles "host"
+        requires "program is Running" bound=#true
+    }
+}
+
+machine "Program" {
+    state "Running" initial=#true terminal=#true observe="the program the keys were typed for runs"
+    state "Ended" terminal=#true observe="it has ended, and the window has not been told yet"
+    instance "program"
+
+    action "ends" environment=#true description="the program ends with keys still on their way" {
+        move from="Running" to="Ended"
+        roles "host"
+        requires "front is Meant and run is Open and record is Kept" bound=#true
     }
 }
 
@@ -111,6 +138,7 @@ machine "Record" {
     action "describe" environment=#true description="a live upgrade: the terminal is frozen, and what was taken is written down for the next session server" {
         move from="Kept" to="Described"
         roles "host"
+        requires "program is Running" bound=#true
     }
     action "callOff" environment=#true description="the next one does not start: this one goes on" {
         move from="Described" to="Kept"
@@ -119,6 +147,7 @@ machine "Record" {
     action "crash" environment=#true description="another one takes it over, without" {
         move from="Kept" to="Lost"
         roles "host"
+        requires "program is Running" bound=#true
     }
 }
 
@@ -130,6 +159,7 @@ machine "Client" {
     action "reconnect" environment=#true description="the window's connection ends, and it connects again" {
         move from="First" to="Another"
         roles "window"
+        requires "program is Running" bound=#true
     }
 }
 
@@ -141,19 +171,24 @@ machine "Run" {
     action "giveUp" environment=#true description="the window begins a new run" {
         move from="Open" to="GivenUp"
         roles "window"
-        requires "not (record is Described)" bound=#true
+        requires "not (record is Described) and program is Running" bound=#true
     }
 }
 
 invariant "once" "count(First, Twice) == 0"
 invariant "in-order" "b is Typed => a is Typed"
 invariant "only-where-meant" "count(First, Misdirected) == 0"
+invariant "nothing-lost" "count(Second, Lost) == 0"
 
 variant "double" expect="in-order once" description="the session server keeps no numbers, so a key sent again is typed again" {
     change "First.sendAAgain" "move" from="Typed" to="Twice"
     change "First.sendAClosed" {
         description "a late copy after the window gave the keys up: refused with typed-closed"
     }
+}
+
+variant "end-forgets" expect="nothing-lost" description="a key kept for an ended program is not counted: the next one is refused as ahead of its turn, and kept nowhere" {
+    change "Second.sendBEnded" "move" from="NotTyped" to="Lost"
 }
 
 variant "late-record" expect="once" description="a session server goes on typing after it wrote its record down" {

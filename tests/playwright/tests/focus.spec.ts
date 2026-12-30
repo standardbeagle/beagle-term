@@ -26,7 +26,7 @@ import {
   statusMenu,
   tabs,
   textarea,
-  waitForSession, addShellProcess } from '../fixtures';
+  waitForSession, addTerminalBeside } from '../fixtures';
 import { dockCards, dockSidebar, unfoldDock } from '../fixtures/dock';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
@@ -528,40 +528,6 @@ test.describe('b. processes the user starts', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
   });
 
-  test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
-    const processes = (): Promise<string[]> => page.evaluate(async () => {
-      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-        desktopStore: { activeDesktop?: { processes: { id: string }[] } } };
-      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
-    });
-    const d1 = await activeDesktopId(page);
-    const before = await processes();
-    await startMockTui(page);
-    await page.keyboard.press('Control+Shift+Tab');
-    await addShellProcess(page);
-    await expect.poll(async () => (await processes()).length, { timeout: 30_000 }).toBe(before.length + 1);
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    await page.reload();
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
-    // The other tab's terminal is back, mounted and hidden, before this one is started.
-    await expect(page.locator('.desktop-content:not(.hidden) .exec-slot.parked .xterm')).toHaveCount(1, { timeout: 30_000 });
-
-    await startMockTui(page, 'beside-sentinel');
-    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
-    await page.keyboard.type('live-beside\n');
-    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-beside');
-
-    // The worker page goes on without the tab added here, or either terminal.
-    await page.keyboard.type('exit\n');
-    await page.evaluate(async (keep) => {
-      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string;
-        activeDesktop: { processes: { id: string }[] }; killProcess(d: string, p: string): void; clear(): void } };
-      for (const p of m.desktopStore.activeDesktop.processes) if (!keep.includes(p.id)) m.desktopStore.killProcess(m.desktopStore.activeDesktopId, p.id);
-      m.desktopStore.clear();
-    }, before);
-    await expect.poll(async () => (await processes()).length, { timeout: 15_000 }).toBe(before.length);
-  });
-
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
     await runCommand(page, 'Write-Output "plain"');
@@ -672,18 +638,12 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
   test('an agent splits the window while the user types', async ({ localPage: page }) => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
-    await addShellProcess(page);
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    const { terminal } = await addTerminalBeside(page);
     await textarea(page).click();
     const typed = 'typing-through-the-split';
-    const ids: string[] = await page.evaluate(async () => {
-      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-        desktopStore: { activeDesktop?: { processes: { id: string }[] } };
-      };
-      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
-    });
-    await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', ids[0])]);
-    await expect(page.locator('.desktop-content:not(.hidden) [data-testid="pane-split"]')).toBeVisible({ timeout: 10_000 });
+    await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', terminal)]);
+    // The pane, not its terminal: one too narrow for it, without the focus, shows a glance of it.
+    await expect(page.locator(`.desktop-content:not(.hidden) [data-testid="layout-pane"][data-process-id="${terminal}"]`)).toBeVisible({ timeout: 10_000 });
     expect(await focusedWhere(page)).toMatch(new RegExp(`^input:${d1}$`));
     await expect.poll(() => textarea(page).inputValue()).toBe(typed);
     await ctlAsync('term', 'split', '--off');

@@ -266,7 +266,17 @@ public class MemoryTrimTests
 
         Assert.True(ran);
         Assert.True(MemoryTrim.Completed > completed);
+        Assert.True(MemoryTrim.LiveAfterLast > 0);
         Assert.False(MemoryTrim.TryRunNow("test, again at once"));
+    }
+
+    [Fact]
+    public void ATrim_SaysWhatItFreed_AndHowLongItTook()
+    {
+        const long mb = 1024 * 1024;
+        Assert.Equal("memory trim (lull) in 150ms, paused 140ms (longest 182ms): freed 95 MB, managed 361 -> 266 MB, working set 600 -> 480 MB, malloc_trim=released",
+            MemoryTrim.Describe("lull", TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(140), TimeSpan.FromMilliseconds(182),
+                (361 * mb, 266 * mb), (600 * mb, 480 * mb), "released"));
     }
 
     [Theory]
@@ -334,6 +344,100 @@ public class IdleMemoryTrimmerTests
         await Task.Delay(Quiet * 6);
 
         Assert.Equal(0, Volatile.Read(ref calls));
+    }
+}
+
+/// <summary>A trim while clients are attached: in a lull, when it is worth it, and never one that would stop the daemon for long.</summary>
+public class LullTrimTests
+{
+    private const long Mb = 1024 * 1024;
+    private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(100);
+
+    // 200 MB live after the last trim; the heap has grown to 300 since, 260 of it in use.
+    private static GcFigures Worth(long allocated = 0) => new(allocated, 260 * Mb, 300 * Mb, 200 * Mb);
+
+    private static LullRule.Verdict Judge(GcFigures now, double perSecond = 0, bool typing = false, TimeSpan? pause = null, TimeSpan? sinceLast = null) =>
+        LullRule.Judge(now, perSecond, typing, pause ?? Short, sinceLast ?? TimeSpan.MaxValue);
+
+    [Fact]
+    public void ALullWithMuchToFree_Trims() =>
+        Assert.Equal(LullRule.Verdict.Trim, Judge(Worth(), 5 * Mb));
+
+    [Fact]
+    public void SomebodyTyping_OrMuchAllocated_HoldsItBack()
+    {
+        Assert.Equal(LullRule.Verdict.Typing, Judge(Worth(), typing: true));
+        Assert.Equal(LullRule.Verdict.Busy, Judge(Worth(), LullRule.QuietBytesPerSecond + 1));
+    }
+
+    [Theory]
+    [InlineData(100, 163, 120, false)]  // under 64 MB
+    [InlineData(100, 164, 120, true)]
+    [InlineData(100, 120, 164, true)]   // in use now, more than was committed at the last collection
+    [InlineData(400, 499, 450, false)]  // under a quarter of a large heap
+    [InlineData(400, 500, 450, true)]
+    [InlineData(400, 300, 300, false)]  // less than was live: nothing to give back
+    public void OnlyWhatIsWorthIt_IsTrimmed(long live, long committed, long managed, bool trims) =>
+        Assert.Equal(trims ? LullRule.Verdict.Trim : LullRule.Verdict.LittleToFree,
+            Judge(new GcFigures(0, managed * Mb, committed * Mb, live * Mb)));
+
+    [Fact]
+    public void ABusyHeapThatHasGrownBack_IsNotTrimmedAgainAtOnce()
+    {
+        var pause = TimeSpan.FromMilliseconds(150);
+        Assert.Equal(LullRule.Verdict.TooSoon, Judge(Worth(), pause: pause, sinceLast: TimeSpan.FromSeconds(299)));
+        Assert.Equal(LullRule.Verdict.Trim, Judge(Worth(), pause: pause, sinceLast: TimeSpan.FromSeconds(300)));
+    }
+
+    [Fact]
+    public void APauseOverTheLimit_IsNotBegun()
+    {
+        Assert.Equal(LullRule.Verdict.Trim, Judge(Worth(), pause: LullRule.LongestPause));
+        Assert.Equal(LullRule.Verdict.PauseTooLong, Judge(Worth(), pause: LullRule.LongestPause + TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
+    public void TheExpectedPause_FollowsTheTrimsThatRan_AndTwoSlowOnesAtTheStartDoNotDecide()
+    {
+        var pauses = new TrimPauses();
+        Assert.True(pauses.Expect(361 * Mb) < LullRule.LongestPause);
+
+        pauses.Add(200 * Mb, TimeSpan.FromMilliseconds(900));
+        pauses.Add(200 * Mb, TimeSpan.FromMilliseconds(800));
+        Assert.True(pauses.Expect(200 * Mb) < LullRule.LongestPause);
+        Assert.Equal(900, pauses.Longest.TotalMilliseconds);
+
+        for (var i = 0; i < 4; i++) pauses.Add(200 * Mb, TimeSpan.FromMilliseconds(440));
+        Assert.Equal(440, pauses.Expect(200 * Mb).TotalMilliseconds, 3);
+        Assert.Equal(240, pauses.Expect(100 * Mb).TotalMilliseconds, 3);
+
+        // Too long to trim now, so nothing is measured any more: what was is forgotten after a while.
+        pauses.Forget();
+        Assert.True(pauses.Expect(200 * Mb) < LullRule.LongestPause);
+    }
+
+    [Fact]
+    public void TheSampler_TakesTheRateBetweenTwoLooks_AndAKeyHoldsBackOnlyTheLookAfterIt()
+    {
+        List<string> trims = [];
+        using var trimmer = new IdleMemoryTrimmer(() => false, trims.Add);
+        LullRule.Verdict? Look(long allocatedMb, long seconds) =>
+            trimmer.Sample(Worth(allocatedMb * Mb), seconds * 1000, _ => Short, TimeSpan.MaxValue, trims.Add);
+
+        Assert.Null(Look(1000, 0));
+        Assert.Equal(LullRule.Verdict.Busy, Look(2000, 5));
+        trimmer.Typed();
+        Assert.Equal(LullRule.Verdict.Typing, Look(2010, 10));
+        Assert.Empty(trims);
+        Assert.Equal(LullRule.Verdict.Trim, Look(2020, 15));
+        Assert.Equal("lull, 2.0 MB/s allocated, about 100 MB to free", Assert.Single(trims));
+    }
+
+    [Fact]
+    public void TheRuntimesFigures_AreReadWithoutACollection()
+    {
+        var now = GcFigures.Read();
+        Assert.True(now.Allocated > 0 && now.Managed > 0 && now.Live >= 0 && now.Committed >= 0, now.ToString());
     }
 }
 

@@ -172,13 +172,13 @@
       // broadcast every window receives; adopting it from the bus opened the tab in all of them.
       const created = outcome.value as { type?: string } & Parameters<typeof desktopStore.adoptAttachedSession>[0];
       if (created?.type === 'ps') {
-        // Null: the reply could not name the session to reconnect to (no key, no connected
-        // manager for the host). Opening a tab anyway would connect a fresh shell under the
-        // attached one's name — say so instead.
-        if (desktopStore.adoptAttachedSession(created) === null) {
+        // Refused: the reply could not name the session to reconnect to (no key, no connected manager for the
+        // host), or the console has a shell on that machine. A fresh shell under its name would be a lie.
+        const adopted = await desktopStore.adoptAttachedSession(created);
+        if ('refused' in adopted) {
           attaching = null;
           attachFailedFor = session;
-          attachError = 'The host did not identify the session to attach.';
+          attachError = adopted.refused;
           flushSync();
           return;
         }

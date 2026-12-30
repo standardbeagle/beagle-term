@@ -5,16 +5,16 @@ namespace BeagleTerm.Layout;
 /// <summary>
 /// The one rule for "which row is this desktop's CLI" (docs/features/cli.md, Decision 7). Every desktop has
 /// exactly one console, the CLI; the daemon that owns the desktop decides which, and the window renders the
-/// answer (<see cref="ProcessSnapshot.Role"/>). Nothing here deletes, stops or merges anything.
+/// answer (<see cref="ProcessSnapshot.Role"/>). Nothing here deletes or stops anything.
 ///
 /// <list type="number">
 /// <item><description>A console is a <c>powershell</c> row that is not a machine shell of another console.</description></item>
 /// <item><description>One row marked <c>is_cli</c> is the CLI. If several are (a cross-host move from an older
-/// build), the one earliest in the desktop's process order keeps the mark; the others become extra shells.</description></item>
+/// build), the one earliest in the desktop's process order keeps the mark.</description></item>
 /// <item><description>No row marked: the first console in process order (the leftmost tab) becomes the CLI. That is
 /// the once-per-desktop migration: once a row is marked, this never picks again.</description></item>
-/// <item><description>Every other console is an <c>extra-shell</c>: a pane that keeps its session, history and
-/// running work, and loses only its own entry. A migration state, never something the user can create.</description></item>
+/// <item><description>Every other console is carried into the CLI as a machine shell, with its session and
+/// everything in it (<c>LayoutService.CarryShellsLocked</c>): a desktop never has a second command window.</description></item>
 /// <item><description>No console at all: the desktop <see cref="Assignment.NeedsCli"/>, and restore makes a fresh
 /// CLI on this computer's default shell. Nothing else on the desktop changes.</description></item>
 /// </list>
@@ -22,7 +22,6 @@ namespace BeagleTerm.Layout;
 public static class CliRoles
 {
     public const string Cli = "cli";
-    public const string ExtraShell = "extra-shell";
     public const string MachineShell = "machine-shell";
     public const string ConsoleType = "powershell";
 
@@ -64,6 +63,18 @@ public static class CliRoles
     public static string? RoleOf(DesktopProcess p, string? cliId) =>
         !string.IsNullOrEmpty(p.ConsoleOf) ? MachineShell
         : p.Id == cliId ? Cli
-        : IsConsole(p) ? ExtraShell
         : null;
+
+    /// <summary>
+    /// The machine a shell's row is on, keyed as a window keys a process that has not connected (<c>connectionKeyFromUri</c>
+    /// in <c>utils/connection.ts</c>); a URI the window cannot key is its own key.
+    /// </summary>
+    public static string HostKeyOf(DesktopProcess p)
+    {
+        var uri = DesktopHomeHost.KeyOf(p) ?? DesktopHomeHost.Local;
+        if (uri == "wsl://") return "default";
+        foreach (var scheme in new[] { "wsl://", "workspace://", "ssh://" })
+            if (uri.StartsWith(scheme, StringComparison.Ordinal) && uri.Length > scheme.Length) return uri[scheme.Length..];
+        return uri;
+    }
 }

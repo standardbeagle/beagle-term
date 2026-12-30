@@ -73,11 +73,11 @@ export function connectionKeyFromUri(uri?: string): string | undefined {
   if (!uri) return undefined;
   const learned = learnedKeys.get(uri);
   if (learned) return learned;
-  const match = uri.match(/^(workspace|wsl|ssh):\/\/(.*)$/);
+  const match = uri.match(/^(workspace|wsl|ssh):\/\/(.*)$/i);
   if (!match) return undefined;
   // `wsl://` names the default distro, which the backend keys as "default". Reading it as "no
   // key" made a default-distro WSL tab follow the LOCAL daemon's connection state.
-  if (match[1] === 'wsl') return match[2] || 'default';
+  if (match[1].toLowerCase() === 'wsl') return match[2] || 'default';
   return match[2] || undefined;
 }
 
