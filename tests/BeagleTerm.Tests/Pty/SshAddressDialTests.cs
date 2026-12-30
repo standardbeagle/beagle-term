@@ -49,6 +49,13 @@ public sealed class SshAddressDialTests
         => Assert.True(SshAddressDial.EnsureInstalled());
 
     [Fact]
+    public async Task AnIPv4AddressInIPv6Form_IsDialledAsIPv4()
+    {
+        using var hang = TestTimeouts.HangToken();
+        Assert.Equal([Answering], await Dial().AddressesAsync("::ffff:192.0.2.3", hang.Token));
+    }
+
+    [Fact]
     public async Task ASilentFirstAddress_IsPassedAfterTheStagger_AndNotBefore()
     {
         using var hang = TestTimeouts.HangToken();

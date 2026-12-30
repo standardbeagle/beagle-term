@@ -59,9 +59,15 @@ internal sealed class SshAddressDial(
     /// </summary>
     internal readonly record struct Outcome(Socket? Socket, IPAddress? Address, Failure Failure);
 
-    /// <summary>The host's addresses in resolve order; an address given as the host is its own.</summary>
-    public Task<IPAddress[]> AddressesAsync(string host, CancellationToken ct)
-        => IPAddress.TryParse(host, out var literal) ? Task.FromResult<IPAddress[]>([literal]) : resolve(host, ct);
+    /// <summary>
+    /// The host's addresses in resolve order; an address given as the host is its own. An IPv4 address
+    /// in IPv6 form (<c>::ffff:10.0.0.7</c>) is given as the IPv4 one, which is how it is dialled.
+    /// </summary>
+    public async Task<IPAddress[]> AddressesAsync(string host, CancellationToken ct)
+    {
+        var addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await resolve(host, ct).ConfigureAwait(false);
+        return addresses.Select(a => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a).Distinct().ToArray();
+    }
 
     /// <summary>
     /// Tries the addresses until one answers, all have failed, or <paramref name="ct"/> ends the

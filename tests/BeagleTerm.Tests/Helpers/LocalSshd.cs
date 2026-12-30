@@ -13,6 +13,7 @@ namespace BeagleTerm.Tests.Helpers;
 public sealed class LocalSshd : IDisposable
 {
     private const string Sshd = "/usr/sbin/sshd";
+    private const string SshKeygen = "/usr/bin/ssh-keygen";
     private readonly Process _process;
     private readonly StringBuilder _log = new();
 
@@ -34,7 +35,7 @@ public sealed class LocalSshd : IDisposable
 
     public static async Task<LocalSshd?> TryStart(string directory, string passphrase = "")
     {
-        if (OperatingSystem.IsWindows() || !File.Exists(Sshd)) return null;
+        if (OperatingSystem.IsWindows() || !File.Exists(Sshd) || !File.Exists(SshKeygen)) return null;
         var hostKey = Path.Combine(directory, "host_key");
         var loginKey = Path.Combine(directory, "login_key");
         await Keygen(hostKey, "");
@@ -59,7 +60,7 @@ public sealed class LocalSshd : IDisposable
 
                 """);
             var process = Process.Start(new ProcessStartInfo(Sshd, ["-D", "-e", "-f", config])
-                { RedirectStandardError = true, RedirectStandardInput = true })!;
+                { WorkingDirectory = directory, RedirectStandardError = true, RedirectStandardInput = true })!;
             var server = new LocalSshd(process, port, loginKey);
             if (await server.Listens()) return server;
             var log = server.Log;
@@ -84,7 +85,8 @@ public sealed class LocalSshd : IDisposable
     private static async Task Keygen(string path, string passphrase)
     {
         using var hang = TestTimeouts.HangToken();
-        using var keygen = Process.Start(new ProcessStartInfo("ssh-keygen", ["-q", "-t", "ed25519", "-N", passphrase, "-C", "test", "-f", path]))!;
+        using var keygen = Process.Start(new ProcessStartInfo(SshKeygen, ["-q", "-t", "ed25519", "-N", passphrase, "-C", "test", "-f", path])
+            { WorkingDirectory = Path.GetDirectoryName(path)! })!;
         await keygen.WaitForExitAsync(hang.Token);
         if (keygen.ExitCode != 0) throw new InvalidOperationException($"ssh-keygen exited with {keygen.ExitCode}");
     }
