@@ -88,6 +88,32 @@ async function droppedCorrelation(page: Page, type: string): Promise<string> {
   return (await handle.jsonValue()) as string;
 }
 
+test('Rescan plugins in Settings ends in an error when nothing answers, and a second press works', async ({ localPage: page }) => {
+  test.setTimeout(90_000);
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/settings-dialog.svelte.ts' as string)) as { settingsDialog: { open(r: object): void } };
+    m.settingsDialog.open({ category: 'addons' });
+  });
+  const rescan = page.getByTestId('plugins-rescan');
+  await expect(rescan).toBeVisible({ timeout: 30_000 });
+  await dropOutbound(page, ['plugins:refresh']);
+  await scaleSilence(page);
+  try {
+    await rescan.click();
+    await expect(page.getByTestId('plugins-rescan-error'), 'Rescan kept waiting with no answer coming').toBeVisible({ timeout: 30_000 });
+    await expect(rescan).toBeEnabled();
+  } finally {
+    await clearSilenceScale(page);
+    await dropOutbound(page, []);
+  }
+
+  // Requests flow again: the same button does it.
+  await rescan.click();
+  await expect(page.getByTestId('addons-settings').getByText(/^Plugins found: \d+$/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('plugins-rescan-error')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close settings' }).click();
+});
+
 test('the connection doctor ends a silent run in an error, and Run Again runs it', async ({ localPage: page }) => {
   test.setTimeout(180_000);
   const doctor = page.locator('.doctor-panel');
