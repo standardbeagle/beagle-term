@@ -321,8 +321,11 @@ test('what a plan asks is a question like any other: answered in the panel, on t
       fs.writeFileSync(file, JSON.stringify({ commit, summary: `${w.title}, in one small file.`, touches: [`src/${w.file}.ts`], testedBy: 'npm test', questions: [w.question] }));
       return [`$id = [regex]::Match((${bc} add --title ${psQuote(w.title)} -- ${psQuote(w.title)} | Out-String), 'bl_\\w+').Value`, `${bc} set-plan $id --file ${psQuote(file)}`];
     })].join('; ');
+    // Held until each has its plan: with plans off, an item starts as soon as there is room, and one at work asks nothing.
+    await request(page, 'backlog:pause');
     await inTile(page, script);
     for (const w of work) await expect.poll(async () => (await itemOf(page, w.title))?.planning?.asks, { timeout: 90_000 }).toBe(true);
+    await request(page, 'backlog:resume');
     const [orders, mail, exported] = work.map((w) => w.title);
 
     await filmed(browser, baseURL, 'panel', false, async (p) => {
@@ -382,6 +385,7 @@ test('what a plan asks is a question like any other: answered in the panel, on t
     // Nobody is asked again.
     for (const w of work) expect((await itemOf(page, w.title)).planning.asks).toBe(false);
   } finally {
+    await request(page, 'backlog:resume').catch(() => {});
     for (const w of work) {
       const i = await itemOf(page, w.title).catch(() => null);
       if (i) await request(page, 'backlog:remove', { id: i.id }).catch(() => {});
