@@ -60,6 +60,23 @@ describe('SortableList', () => {
     expect(onReorder).toHaveBeenCalledTimes(1); // already last: nothing to report
   });
 
+  it('gives the moved item the keyboard back when the move took it, and leaves it where the user went meanwhile', async () => {
+    render(rows);
+    await tick();
+    const button = (id: string) => itemEl(id).querySelector('button')!;
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    button('b').focus();
+    button('b').dispatchEvent(alt('ArrowUp'));
+    button('b').blur(); // as the browser does when the item is moved in the page
+    await frame();
+    expect(document.activeElement).toBe(button('b'));
+
+    button('b').dispatchEvent(alt('ArrowUp'));
+    button('c').focus(); // the next arrow key, before the frame
+    await frame();
+    expect(document.activeElement).toBe(button('c'));
+  });
+
   it('is not sortable with one item, or when disabled', async () => {
     const onReorder = render([rows[0]]);
     await tick();
