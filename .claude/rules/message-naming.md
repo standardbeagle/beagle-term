@@ -24,10 +24,10 @@ paths:
 |-------------|-----------|---------|
 | `process:spawn` | 前 → 後 | 造 PTY／pipes 程|
 | `process:spawned` | 後 → 前 | 程已立（含 correlationId）|
-| `pty:input` | 前 → 後 | PTY 輸入 |
-| `pty:output` | 後 → 前 | PTY 輸出 |
+| `process:input` | 前 → 後 | 程輸入 |
+| `process:output` | 後 → 前 | 程輸出 |
 | `process:resize` | 前 → 後 | 調終端大小|
-| `pty:exited` | 後 → 前 | PTY 程歿 |
+| `process:exited` | 後 → 前 | 程歿 |
 | `sm:exec` | 前 → 後 | 執命|
 | `desktop:reattached` | 後 → 前 | 答 `desktop:reattach`；唯真復附時發，否則 `desktop:reattach:error` |
 | `session:created` | 後 → 前 | 會話備 |
