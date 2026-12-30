@@ -22,7 +22,7 @@ public sealed class GitHubReposTests
 
     private static string Pr(string contexts = Passed, string extra = "", string mergeable = "MERGEABLE") => $$$$"""
         {"number":12,"title":"Fix login","url":"https://github.com/acme/web/pull/12","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
-         "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
+         "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","baseRefName":"develop","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
          "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
          "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u","closed":false,"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}},null,{"number":5,"title":"Done","url":"v","closed":true,"milestone":{"title":"0.9","dueOn":"2026-01-01T00:00:00Z"}}]},{{{{extra}}}}
          "first":{"nodes":[{"commit":{"committedDate":"2026-12-01T08:00:00Z"}}]},
@@ -32,7 +32,7 @@ public sealed class GitHubReposTests
     private static string Work(string prs, int remaining = 4900, string errors = "", int cost = 4, string? after = null) => $$$$"""
         {"data":{"rateLimit":{"cost":{{{{cost}}}},"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web","defaultBranchRef":{"name":"main"},
          "open":{"totalCount":70,"pageInfo":{"hasNextPage":{{{{(after is null ? "false" : "true")}}}},"endCursor":"{{{{after}}}}"},"nodes":[{{{{prs}}}}]},
-         "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","isCrossRepository":true,"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
+         "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","headRefOid":"def","baseRefName":"trial","isCrossRepository":true,"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
            "commits":{"nodes":[{"commit":{"committedDate":"2026-11-30T23:00:00Z"}}]}}]},
          "issues":{"totalCount":1,"nodes":[{"number":4,"title":"Login fails","url":"u","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z",
            "author":{"login":"ann"},"labels":{"nodes":[]},"assignees":{"nodes":[{"login":"bo"}]},"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}}]}}}{{{{errors}}}}}
@@ -86,6 +86,7 @@ public sealed class GitHubReposTests
         Assert.Equal(30, pr.ClosesTotal);
         Assert.Equal("main", work.DefaultBranch);
         Assert.True(work.Merged[0].FromFork);
+        Assert.Equal(("develop", "trial", "def"), (pr.Base, work.Merged[0].Base, work.Merged[0].HeadCommit));
         Assert.Equal((long)TimeSpan.FromHours(2).TotalMilliseconds, work.PullRequests[0].CreatedAt - work.PullRequests[0].FirstCommitAt!.Value);
         Assert.Equal((long)TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);
         Assert.Equal(("1.0", "bo"), (work.Issues[0].Milestone, work.Issues[0].Assignees[0]));

@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
 /// The branches of a project (docs/design/backlog/DESIGN.md §11):
-/// <c>backlog.branches {project}</c> → <c>{project, at, problem?, branches, dropped}</c>, looked at now;
+/// <c>backlog.branches {project}</c> → <c>{project, at, problem?, branches, dropped}</c>, looked at now; a branch's <c>target</c> is what its commits are counted against, null for the default;
 /// <c>backlog.mergeBranch {project, branch}</c> → <c>{item}</c>, the item that brings it to main, first in the queue;
 /// <c>backlog.settleBranches {project}</c> → <c>{item, already}</c>, the one item that settles all that is left over;
 /// <c>backlog.dropBranch {project, branch, tip, reason}</c> → <c>{drop, later}</c>, where <c>tip</c> is the commit the caller saw.
@@ -112,13 +112,13 @@ internal sealed partial class BacklogRpcHandler
         return null;
     }
 
-    /// <summary>The named branch as it is now, or refused: there is none with work that is not on main.</summary>
+    /// <summary>The named branch as it is now, or refused: there is none with work that is not merged.</summary>
     private async Task<BranchWork?> SeenBranchAsync(ServerClient client, JsonRpcRequest request, (string Key, string Name) project, CancellationToken ct)
     {
         var name = Clean(request.GetStringParam("branch"), MaxKeyChars);
         var seen = await Service.Branches!.LookAsync(project.Key, ct).ConfigureAwait(false);
         if (seen.NotOnMain.FirstOrDefault(b => b.Facts.Name == name) is { } work) return work;
-        await RefuseAsync(client, request, "No branch of that name has work that is not on main", "unknown-branch", ct);
+        await RefuseAsync(client, request, "No branch of that name has work that is not merged", "unknown-branch", ct);
         return null;
     }
 
@@ -140,6 +140,7 @@ internal sealed partial class BacklogRpcHandler
         },
         commits = b.Facts.Commits,
         uncommitted = b.Facts.Uncommitted,
+        target = b.Facts.Target,
         changedAt = Ms(b.Facts.ChangedAt),
         by = b.Agent ?? b.Facts.By,
         worktree = b.Facts.Worktree,

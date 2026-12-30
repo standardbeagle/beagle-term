@@ -274,7 +274,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     {
         _busy = ["web"];
         // The branch its agent is on was merged before: whether newer work is on it, only git on this host knows.
-        _gh.Inner.Body = _gh.Inner.Body.Replace("\"headRefName\":\"old\",\"isCrossRepository\":true", "\"headRefName\":\"topic\",\"isCrossRepository\":false");
+        _gh.Inner.Body = _gh.Inner.Body.Replace("\"headRefName\":\"old\",\"headRefOid\":\"def\",\"baseRefName\":\"trial\",\"isCrossRepository\":true", "\"headRefName\":\"topic\",\"isCrossRepository\":false");
         var git = new TaskCompletionSource<BranchStarts.Start>(TaskCreationOptions.RunContinuationsAsynchronously);
         _start = git.Task;
         ReadNow();

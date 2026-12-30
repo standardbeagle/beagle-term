@@ -55,7 +55,7 @@
   const idleHere = $derived(groups.idle.filter((p) => !isAway(p)));
   const idleAway = $derived(groups.idle.filter(isAway));
 
-  /** Projects with work that nobody brings to main: nothing new starts in them. */
+  /** Projects with work that nobody merges: nothing new starts in them. */
   const leftOver = $derived(backlogStore.hosts.flatMap((h) => (h.branches ?? []).filter((b) => b.leftovers > 0)
     .map((b) => ({ key: windowKeyOf(b.project, h.hostKey), name: b.name, count: b.leftovers }))));
 
@@ -160,7 +160,7 @@
     {#each cautions(o, sources) as c (c)}<p class="caution" data-testid="plan-caution">{c}</p>{/each}
 
     {#if leftOver.length > 0}
-      <p class="caution" data-testid="plan-left-over">Work left on branches that are not on main, so nothing new starts there:
+      <p class="caution" data-testid="plan-left-over">Work left on branches that are not merged, so nothing new starts there:
         {#each leftOver as p, i (`${p.key} ${i}`)}<button type="button" class="plan-link" onclick={() => planView.open('project', { projectKey: p.key, section: 'project-branches' })}>{p.name} ({count(p.count)})</button>{' '}{/each}
       </p>
     {/if}

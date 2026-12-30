@@ -10,21 +10,23 @@ import (
 	"time"
 )
 
-// The branches of a project whose work is not on main (docs/design/backlog/DESIGN.md §11). The host's session server knows
-// them and decides what holds new work up; this prints them, and asks to bring one to main or to drop it.
+// The branches of a project whose work is not merged (docs/design/backlog/DESIGN.md §11). The host's session server knows
+// them and decides what holds new work up; this prints them, and asks to merge one or to drop it.
 
-const branchesUsage = `bctl branches — the work of a project that is not on main
+const branchesUsage = `bctl branches — the work of a project that is not merged
 
 Usage:
   bctl branches [list] [--project P] [--json]
-                                    Every branch with work that is not on main: what is on it, its pull
-                                    request, and whether somebody works on it. One that nobody has
+                                    Every branch with work that is not merged: what is on it, its pull
+                                    request, and whether somebody works on it. Its work belongs on
+                                    main, or on the branch its pull request or its item names; one
+                                    whose pull request was merged is finished. One that nobody has
                                     touched for a day is left over: no new item of the project starts
                                     until it is merged or dropped. A branch that only keeps
                                     pictures or videos and shares no commit with main (those a pull
                                     request shows) is not listed and holds nothing up
   bctl branches merge BRANCH [--project P]
-                                    Queue an agent, before all others, that brings it to main
+                                    Queue an agent, before all others, that merges it
   bctl branches drop BRANCH --reason WHY [--tip COMMIT] [--project P]
                                     Give its work up, on record: the worktree, the branch and its
                                     copy on the remote go at once, and a copy of the commits and
@@ -43,6 +45,8 @@ type projectBranch struct {
 	ChangedAt   *int64  `json:"changedAt"`
 	By          *string `json:"by"`
 	Worktree    *string `json:"worktree"`
+	// Target is the branch its commits are counted against; nil: the default one.
+	Target      *string `json:"target"`
 	RequestTold bool    `json:"requestTold"`
 	Request     *struct {
 		Number int     `json:"number"`
@@ -64,7 +68,7 @@ type projectBranches struct {
 
 var branchStandings = map[string]string{"leftover": "left over", "proposed": "pull request open", "at-work": "being worked on", "untold": "could not be read"}
 
-// holds says what is on a branch that is not on main.
+// holds says what is on a branch that is not merged.
 func (b projectBranch) holds() string {
 	var parts []string
 	count := func(n *int, one, many string) {
@@ -78,6 +82,9 @@ func (b projectBranch) holds() string {
 	}
 	count(b.Commits, "commit", "commits")
 	count(b.Uncommitted, "file not committed", "files not committed")
+	if target := deref(b.Target); target != "" {
+		parts = append(parts, "not on "+target)
+	}
 	switch {
 	case b.Request != nil:
 		parts = append(parts, fmt.Sprintf("#%d %s", b.Request.Number, b.Request.State))
@@ -92,7 +99,7 @@ func printBranches(out io.Writer, r projectBranches, when func(int64) string) {
 		fmt.Fprintln(out, "Not everything could be read:", *r.Problem)
 	}
 	if len(r.Branches) == 0 && r.Problem == nil {
-		fmt.Fprintln(out, "All its work is on main")
+		fmt.Fprintln(out, "All its work is merged")
 	}
 	for _, b := range r.Branches {
 		standing, ok := branchStandings[b.Standing]
@@ -254,7 +261,7 @@ func branchesCall(c caller, verb, project, branch, tip, reason string) (json.Raw
 				}
 			}
 			if tip == "" {
-				return nil, fmt.Errorf("no branch %s with work that is not on main", branch)
+				return nil, fmt.Errorf("no branch %s with work that is not merged", branch)
 			}
 		}
 		return call("backlog.dropBranch", map[string]any{"branch": branch, "tip": tip, "reason": reason})

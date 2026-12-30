@@ -125,12 +125,12 @@ your `--cwd` checkout is not taken for it. A branch the repository does not have
 
 ## Your work ends on main, or is dropped
 
-An item is finished when its work is on main. End with work left on a branch and you are asked to go on; once your terminal is gone,
+An item is finished when its work is on main, or its pull request was merged, into whatever branch. Commits made after that merge are unfinished again. End with work left on a branch and you are asked to go on; once your terminal is gone,
 a branch that nobody touches for a day (an open pull request too) is left over: an item that settles it is queued, and no new item of
 the project starts until it is merged or dropped. `remove`, `clear` and closing a thread are refused meanwhile.
 
-    bctl branches                                    # what is not on main, and who is on it
-    bctl branches merge bl/3f9a0c1d2e                # queue an agent that brings it there
+    bctl branches                                    # what is not merged, where it belongs, and who is on it
+    bctl branches merge bl/3f9a0c1d2e                # queue an agent that merges it
     bctl branches drop bl/3f9a0c1d2e --reason "main has it by another way"   # keeps the commits for 90 days
     bctl backlog add --settles-branches --project web                        # one agent for all that is left over
 

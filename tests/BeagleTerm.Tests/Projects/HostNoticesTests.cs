@@ -111,7 +111,7 @@ public sealed class HostNoticesTests
         {
             var now = new ProjectBranches("p", _time.GetUtcNow().UtcDateTime, [.. left.Select(l => new BranchWork(
                 new BranchFacts(l.Name, l.Tip, true, null, null, 1, 0, _time.GetUtcNow().UtcDateTime, "Ada"), null, true, null, BranchStanding.Leftover))], null, []);
-            notices.BranchesLeft("p", "app", [.. left.Select(l => l.Name)], told.News(now));
+            notices.BranchesLeft("p", "app", [.. left.Select(l => l.Name)], "not on main", told.News(now));
         }
 
         See(("bl/a", "1"));

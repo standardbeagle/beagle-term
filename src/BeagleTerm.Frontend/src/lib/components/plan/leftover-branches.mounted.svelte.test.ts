@@ -76,6 +76,14 @@ describe('the branches that are not on main', () => {
     expect((await axe.run(host, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } })).violations).toEqual([]);
   });
 
+  it('names the branch the work is for, where that is not main', async () => {
+    world.branches = [{ ...left, target: 'trial' }, busy];
+    await show();
+    expect(words(host.querySelector('.sec'))).toBe('Not merged2 branches, 1 left over');
+    expect(all('[data-testid="branch"]').map((b) => words(b.querySelector('small')))).toEqual([
+      'Left over. 2 commits, 1 file not committed, not on trial, #7 closed, changed 2 days ago, by Fix login', 'Being worked on. 1 commit']);
+  });
+
   it('are not asked for where all is on main, or the host follows none', async () => {
     await show([]);
     expect(host.querySelector('section')).toBeNull();

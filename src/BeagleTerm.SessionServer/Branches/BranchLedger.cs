@@ -11,6 +11,7 @@ namespace BeagleTerm.SessionServer.Branches;
 internal sealed record ProjectBranches(string Project, DateTime At, IReadOnlyList<BranchWork> Branches, string? Problem, IReadOnlyList<string> Dropped, bool Unread = false)
 {
     public IEnumerable<BranchWork> Leftovers => Branches.Where(b => b.Standing == BranchStanding.Leftover);
+    /// <summary>Those with work that is not finished: neither on main, or the branch it ends on, nor merged by a pull request.</summary>
     public IEnumerable<BranchWork> NotOnMain => Branches.Where(b => b.Standing != BranchStanding.Merged);
 }
 
@@ -24,7 +25,7 @@ internal sealed record BranchWorkers(IReadOnlyList<string> AtWork, bool InUse, s
 }
 
 /// <summary>
-/// The one owner of the question "which work of this project is not on main?" (statewalk model <c>branch-lifecycle</c>). It reads every
+/// The one owner of the question "which work of this project is not finished?": on main, or merged by a pull request into the branch it was for (statewalk model <c>branch-lifecycle</c>). It reads every
 /// branch and worktree of the project's repositories on this host (<see cref="BranchReader"/>), what GitHub was last heard to say of their
 /// requests, and who is at work, and judges each by <see cref="BranchRule"/>. Every client and the backlog ask here.
 /// <para>
@@ -79,7 +80,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             var pending = drops.Pending(repository);
             // Compared with main as it is there now; where that can't be had, with the last one known, and it says so.
             if ((await main.ReadAsync(folder, null, ct).ConfigureAwait(false)).Error is { } stale) problem = stale;
-            var (bases, unasked) = await BasesInAsync(project, folder, ct).ConfigureAwait(false);
+            var (bases, unasked) = await BasesInAsync(project, folder, repository, requests, null, ct).ConfigureAwait(false);
             problem = unasked ?? problem;
             var read = await _reader.ReadAsync(folder, ct, bases: bases).ConfigureAwait(false);
             if (read.Error is { } error)
@@ -127,12 +128,17 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         if (!IsRepository(folder)) return ([], null);
         if (await RepositoryGit.CommonAsync(folder, ct).ConfigureAwait(false) is not { } common) return ([], "git can't read the repository");
         // One whose copy on the remote holds more than the branch here is listed twice, there as origin/name.
-        var bases = project is null ? BaseBranches.None : (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases;
-        var read = await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..]), bases).ConfigureAwait(false);
+        var read = await ReadThemAsync(null).ConfigureAwait(false);
+        // Its request may have been merged since the last look: asked only then, since GitHub can take its time.
+        if (project is not null && read.Branches.Any(b => b.Commits is null or > 0) && await RequestsOf(project, ct).ConfigureAwait(false) is { } requests)
+            read = await ReadThemAsync(requests).ConfigureAwait(false);
         // Without a main there is none that the work could be missing from.
         if (read.Error is { } error) return ([], error == BranchReader.NoMain ? null : error);
         var pending = drops.Pending(common);
         return ([.. read.Branches.Where(b => (named(b.Name) || named(NameThere(b))) && b is not { Commits: 0, Uncommitted: 0 } && DropOf(pending, b) is null)], null);
+
+        async Task<BranchReader.Read> ReadThemAsync(GitHubWork? heard) => await _reader.ReadAsync(folder, ct, n => named(n) || n.IndexOf('/') is > 0 and var slash && named(n[(slash + 1)..]),
+            (await BasesInAsync(project, folder, common, heard, named, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -150,7 +156,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
             // On no branch, git writes down the whole commit.
             var detached = on is { Length: 40 or 64 } && on.All(char.IsAsciiHexDigitLower);
             if (on is not null && !detached) names.Add(on);
-            if (await main.HasLandedAsync(folder, tip, ct, baseBranch).ConfigureAwait(false)) continue;
+            if (await main.HasLandedAsync(folder, tip, ct, baseBranch, on is null || detached ? null : b => b == on).ConfigureAwait(false)) continue;
             if (await BranchReader.HoldersOfAsync(folder, tip, ct).ConfigureAwait(false) is not { } holders) return (names, null, true, "git can't tell which branch has a commit");
             names.UnionWith(holders);
             // One that a branch had and has no more was amended, rebased or taken back there.
@@ -161,14 +167,24 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
 
     /// <summary>
     /// The project's base branches that this one of its repositories has, as they are on the remote now; one that is gone there holds nothing for sure.
-    /// <c>Problem</c>: one could not be asked for, and counts as it was last seen.
+    /// With them, the branches that the pull requests of its branches go into. <c>Problem</c>: one could not be asked for, and counts as it was last seen.
     /// </summary>
-    private async Task<(BaseBranches Bases, string? Problem)> BasesInAsync(string project, string folder, CancellationToken ct)
+    /// <param name="project">Null: only the pull requests say.</param>
+    /// <param name="requests">What GitHub says now; null: what was heard before counts.</param>
+    /// <param name="named">The branches that matter; null: all.</param>
+    private async Task<(BaseBranches Bases, string? Problem)> BasesInAsync(string? project, string folder, string repository, GitHubWork? requests, Func<string, bool>? named, CancellationToken ct)
     {
-        var bases = BasesOf(project);
+        var requested = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (await BranchReader.NamesAsync(folder, ct).ConfigureAwait(false) is { } here)
+        {
+            main.Merged.Hear(repository, requests, here);
+            foreach (var branch in here.Where(b => named?.Invoke(b) != false))
+                if (main.Merged.IntoOf(repository, branch) is { Told: true } request) requested[branch] = request.Into;
+        }
+        var bases = (project is null ? BaseBranches.None : BasesOf(project)) with { Requested = requested };
         var gone = new List<string>();
         string? problem = null;
-        foreach (var name in bases.All)
+        foreach (var name in bases.All.Union(requested.Values.OfType<string>()))
         {
             var now = await main.ReadAsync(folder, null, ct, name).ConfigureAwait(false);
             if (now.NoBranch) gone.Add(name);
@@ -207,7 +223,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var name = NameThere(facts);
         if (work.PullRequests.FirstOrDefault(p => !p.FromFork && p.Branch == name) is { } open)
             return (AsOpen(open), true);
-        if (work.Merged.FirstOrDefault(p => p.Branch == name) is { } merged) return (new(merged.Number, "merged", null, null), true);
+        if (work.Merged.FirstOrDefault(p => !p.FromFork && p.Branch == name) is { } merged) return (new(merged.Number, "merged", null, null), true);
         return (null, !work.Partial && work.PullRequestsTotal <= work.PullRequests.Count);
     }
 
@@ -230,7 +246,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     // ---- the two ways a branch goes -----------------------------------------------------------------------------------
 
     /// <summary>
-    /// Removes what needs nobody any more: a branch whose work is on main, of those that go by themselves (<paramref name="ours"/>), and one
+    /// Removes what needs nobody any more: a branch whose work is finished, of those that go by themselves (<paramref name="ours"/>), and one
     /// that was dropped while its folder was in use or its remote out of reach. With it go its worktree and its copy on the remote where it
     /// was pushed from here. Each only as it was judged: git refuses the removal of one that moved on since. Returns how many went.
     /// </summary>
@@ -239,7 +255,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         var gone = 0;
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             var pending = drops.Pending(repository);
             foreach (var facts in read.Branches)
             {
@@ -278,7 +294,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     {
         foreach (var (folder, repository) in (await RepositoriesAsync(project, ct).ConfigureAwait(false)).Repositories)
         {
-            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
+            var read = await _reader.ReadAsync(folder, ct, bases: (await BasesInAsync(project, folder, repository, null, null, ct).ConfigureAwait(false)).Bases).ConfigureAwait(false);
             if (read.Branches.FirstOrDefault(b => b.Name == branch) is not { } facts) continue;
             if (facts.Tip != tip) return (DropOutcome.Changed, null);
             // Other work starts from it, and what was merged into it may be nowhere else.
