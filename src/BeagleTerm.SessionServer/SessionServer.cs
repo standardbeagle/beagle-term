@@ -806,6 +806,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
+        _processHandler.TileStarts.HasConsole = _desktopHandler.HasProcess;
         _desktopHandler.TerminalRecorded = _processHandler.TileStarts.Recorded;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
@@ -944,6 +945,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
+        _processHandler.TileStarts.HasConsole = _desktopHandler.HasProcess;
         _desktopHandler.TerminalRecorded = _processHandler.TileStarts.Recorded;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's

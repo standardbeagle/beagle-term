@@ -233,6 +233,23 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.Contains("typed", Strings(reply.GetProperty("result").GetProperty("keptForOtherDesktops")));
     }
 
+    /// <summary>A record for a desktop that is gone writes no row, so the daemon's note stays the only thing that leads to the terminal.</summary>
+    [Fact]
+    public async Task ATerminalIsRecorded_OnlyWhenItsDesktopIsThere()
+    {
+        await Desktop("desktop.create", new { id = "work", name = "Work" });
+        await AddProcess("work", new { id = "shell", name = "pwsh", type = "powershell" });
+        var recorded = new List<string>();
+        _desktops.TerminalRecorded = recorded.Add;
+
+        await Desktop("desktop.recordAttachment", new { desktopId = "gone", id = "t1", kind = "pty", ownerProcessId = "shell" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "work", id = "t2", kind = "pty", ownerProcessId = "shell" });
+
+        Assert.Equal(["t2"], recorded);
+        Assert.True(_desktops.HasProcess("shell"));
+        Assert.False(_desktops.HasProcess("elsewhere"));
+    }
+
     private static TileStarts InlineStarts(string processId)
     {
         var starts = new TileStarts();

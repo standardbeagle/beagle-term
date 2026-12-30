@@ -168,6 +168,9 @@ internal sealed class TileStarts
     /// <summary>The tile whose row names a process: a pane's tile is made by the window, so no start here names it.</summary>
     internal Func<string, string?>? RowTile { get; set; }
 
+    /// <summary>Whether a desktop of this daemon has a console process. One on another daemon's desktop is recorded and shut down there.</summary>
+    internal Func<string, bool>? HasConsole { get; set; }
+
     /// <summary>This daemon, on what it starts.</summary>
     internal string Instance { get; set; } = SessionServer.InstanceId;
 
@@ -262,10 +265,10 @@ internal sealed class TileStarts
         }
     }
 
-    /// <summary>An inline terminal is asked for, for this console process; null for a request that names none.</summary>
+    /// <summary>An inline terminal is asked for, for this console process; null for a request that names none, or one on no desktop here.</summary>
     internal InlineStart? StartingInline(string? console)
     {
-        if (console is not { Length: > 0 and <= 128 }) return null;
+        if (console is not { Length: > 0 and <= 128 } || HasConsole?.Invoke(console) == false) return null;
         lock (_gate) _inlineUnderWay[console] = _inlineUnderWay.GetValueOrDefault(console) + 1;
         return new InlineStart(this, console);
     }
@@ -283,9 +286,14 @@ internal sealed class TileStarts
 
     /// <summary>
     /// A window recorded the terminal on a desktop: from now on its row says whose it is, also when that is taken away again.
-    /// Written with the next start or end: a note that outlives a crash is of a terminal that has a row.
+    /// Written at once: the next daemon must not take it for one that was never recorded.
     /// </summary>
-    internal void Recorded(string processId) { lock (_gate) ForgetInline(processId); }
+    internal void Recorded(string processId)
+    {
+        lock (_gate)
+            if (!ForgetInline(processId)) return;
+        Save();
+    }
 
     private void NoteInline(string processId, string console)
     {

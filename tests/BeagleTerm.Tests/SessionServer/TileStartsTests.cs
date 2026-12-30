@@ -336,6 +336,32 @@ public class TileStartsTests : IDisposable
         Assert.Empty(_starts.InlineOf("tab").ProcessIds);
     }
 
+    /// <summary>The user may have taken a recorded terminal off its desktop since: the next daemon must not find its old note.</summary>
+    [Fact]
+    public void AnInlineTerminalThatWasRecorded_HasNoNoteOnTheNextDaemon()
+    {
+        var first = Daemon("A");
+        using (var start = first.StartingInline("tab")!)
+        {
+            start.Begin("p1");
+            start.Keep();
+        }
+        first.Recorded("p1");
+        var next = Daemon("B");
+        next.Load();
+        Assert.Empty(next.InlineOf("tab").ProcessIds);
+    }
+
+    /// <summary>A console on another daemon's desktop: its terminals are recorded there, so a note here would never end.</summary>
+    [Fact]
+    public void AConsoleOnNoDesktopHere_GetsNoNote()
+    {
+        _starts.HasConsole = id => id == "tab";
+        Assert.Null(_starts.StartingInline("elsewhere"));
+        using var here = _starts.StartingInline("tab");
+        Assert.NotNull(here);
+    }
+
     [Fact]
     public void AnInlineTerminalThatDidNotStart_LeavesNoNote()
     {
