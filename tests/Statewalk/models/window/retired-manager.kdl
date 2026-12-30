@@ -12,7 +12,6 @@
 // tell, then readAfter.
 //
 // Not covered: a manager that ended while the page had no link to the backend; nothing says so to the page.
-// Checked only: session-manager.test.ts and port-forward.test.ts drive it.
 model "retired-manager"
 fixture "one-replaced-server"
 

@@ -6,9 +6,8 @@
 // showed "Connection lost" over a reconnect that was going on.
 //
 // Safety: the window never ends a reconnect the user asked for after the Cancel (`the-cancel-ends-only-what-it-cancelled`).
-//
-// Checked only: this is the window's own state; session-manager.test.ts drives the order.
 model "reconnect-after-cancel"
+fixture "a-session-that-is-reconnecting"
 
 actor "user" role="user"
 actor "window" role="window"
@@ -35,6 +34,11 @@ machine "Session" {
         roles "window"
         requires "t is Armed"
         effect instance="t" from="Armed" to="Idle"
+    }
+    action "tenSecondsPass" description="ten seconds with no word, and no Cancel waits: the reconnect goes on" {
+        move from="Reconnecting" to="Reconnecting"
+        roles "window"
+        requires "t is Idle"
     }
 }
 
