@@ -56,7 +56,10 @@ internal sealed class LeftoverContext
 
 internal enum LeftoverKind
 {
-    /// <summary>Not this daemon's to judge: another user's, another instance's, started outside BeagleTerm, or a supervisor's (tman, a container).</summary>
+    /// <summary>
+    /// Not this daemon's to judge: another user's, another instance's, started outside BeagleTerm, a supervisor's (tman, a container),
+    /// or of a terminal this daemon never knew.
+    /// </summary>
     NotOurs,
 
     /// <summary>Its terminal or its agent is still running: live work.</summary>
@@ -65,7 +68,7 @@ internal enum LeftoverKind
     /// <summary>Its owner has ended and it is a follower (a tail, its filter, an agent's tool shell): reaped in auto mode.</summary>
     Clear,
 
-    /// <summary>Its owner has ended, or cannot be shown to be running, but what it is says it may have been meant to outlive it: reported only.</summary>
+    /// <summary>Its owner has ended, but what it is says it may have been meant to outlive it: reported only.</summary>
     Uncertain,
 }
 
@@ -94,7 +97,7 @@ internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string?
 /// Then its OWNER decides. An agent's tool processes carry <c>CLAUDE_PID</c> (Claude Code sets it for every child): the
 /// agent is running when a process has that pid and started no later than the one judged — a pid reused since is not the
 /// agent. Without an agent marker the terminal is the owner: running when the daemon has it live, ended when the daemon
-/// saw it end. A terminal the daemon never knew (a daemon restarted without a handover) proves nothing either way.
+/// saw it end. A terminal the daemon never knew (a daemon restarted without a handover) proves nothing, so it is never a leftover.
 /// Anything below a running terminal's root is live, whatever it carries.
 /// </para>
 /// <para>
@@ -204,7 +207,7 @@ internal static class LeftoverRules
         }
         else if (ctx.LiveTerminals.Contains(terminal)) return new(LeftoverKind.Live, "its terminal is running", terminal, session);
         else if (ctx.EndedTerminals.Contains(terminal)) ended = "its terminal has ended";
-        else return new(LeftoverKind.Uncertain, "its terminal is not one this server knows (started before a restart?)", terminal, session);
+        else return new(LeftoverKind.NotOurs, "its terminal is not one this server knows, so nothing shows that it ended", terminal, session);
 
         return IsFollower(p)
             ? new(LeftoverKind.Clear, ended, terminal, session)

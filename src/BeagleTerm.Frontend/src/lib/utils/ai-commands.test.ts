@@ -4,7 +4,10 @@ import {
 	getAllSlashCommandNames,
 	isSlashCommandShape,
 	classifyUnknownSlashCommand,
+	slashHelpText,
 } from './ai-commands';
+
+const terminal = (import.meta.glob<string>('/src/lib/components/Terminal.svelte', { query: '?raw', import: 'default', eager: true }))['/src/lib/components/Terminal.svelte'];
 
 describe('getSlashCommandCompletions', () => {
 	it('returns all commands for "/" prefix', () => {
@@ -42,6 +45,25 @@ describe('getSlashCommandCompletions', () => {
 		expect(getSlashCommandCompletions('/pi')).toEqual([]);
 		expect(getSlashCommandCompletions('/cop')).toEqual([]);
 		expect(getSlashCommandCompletions('/summ')).toEqual([]);
+	});
+
+	it.each([
+		'/sessions', '/ls', '/attach', '/fg', '/detach', '/kill', '/rename', '/bg',
+	])('%s is gone: an unknown command like any other, offered nowhere', (removed) => {
+		for (const typed of [removed, `${removed} build`, removed.toUpperCase()]) {
+			// Not null is what keeps it from the shell: Terminal.svelte answers an unknown command itself.
+			const unknown = classifyUnknownSlashCommand(typed);
+			expect(unknown?.name).toBe(typed.split(' ')[0]);
+			expect(unknown?.suggestions).not.toContain(removed);
+		}
+		expect(getAllSlashCommandNames()).not.toContain(removed);
+		expect(slashHelpText()).not.toMatch(new RegExp(`${removed}\\b`));
+	});
+
+	it('knows every command Terminal.svelte acts on', () => {
+		const acted = [...terminal.matchAll(/case '(\/[a-z]+)'/g)].map((m) => m[1]);
+		expect(acted).toContain('/help');
+		expect(acted.filter((c) => !getAllSlashCommandNames().includes(c))).toEqual([]);
 	});
 
 	it('is case-insensitive', () => {

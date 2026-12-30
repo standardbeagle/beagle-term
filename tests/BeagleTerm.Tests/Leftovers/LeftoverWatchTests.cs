@@ -447,4 +447,90 @@ public class LeftoverWatchTests
         var second = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
         Assert.Equal(LeftoverMode.Report, second.Mode);
     }
+
+    /// <summary>A terminal's own shell, whose session agents and tools run under: no agent marker, its parent init since the server that started it was replaced.</summary>
+    private static ProcFacts Shell(int pid, string terminal) =>
+        new(pid, 1, 1000, 60, "/bin/bash", ["--norc"], null, new Dictionary<string, string>
+        {
+            ["BEAGLE_PROCESS_ID"] = terminal, ["BEAGLETERM_INSTANCE"] = "default",
+        }, pid);
+
+    /// <summary>
+    /// The hub, 30 Dec 2026: a live upgrade handed 36 terminals over, and the server that was ending swept once more 1.3 s later. It had
+    /// none left, so it asked the user to clean up every running session.
+    /// </summary>
+    [Fact]
+    public async Task AServerThatHandedItsTerminalsOver_JudgesNothing()
+    {
+        var host = new FakeHost();
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 30, 16, 43, 45, TimeSpan.Zero));
+        var store = new PostStore(null, time);
+        var live = new HashSet<string> { "t1", "t2" };
+        var handed = false;
+        var watch = new LeftoverWatch(host, () => live, () => new HashSet<int>(), instance: "default", time: time, handedOver: () => handed)
+            { Notices = new HostNotices(store, time, "box") };
+        host.Add(Shell(80, "t1"));
+        host.Add(Server(90, "t2", agentPid: 50)); // a real leftover, asked about before the upgrade
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Contains("1 leftover", Assert.Single(FoundNotices(store)).Title);
+
+        handed = true;
+        live.Clear();
+        watch.OnTerminalEnded("t1"); // whatever it still hears
+        time.Advance(LeftoverWatch.Grace * 2);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(watch.List());
+        await watch.ChooseAsync(HostNotices.ActReapLeftovers);
+        Assert.Equal([80, 90], (await watch.ReapNowAsync([80, 90], CancellationToken.None)).Skipped);
+        Assert.Empty(host.Signals);
+        Assert.Contains("1 leftover", Assert.Single(FoundNotices(store)).Title); // the next server's to correct
+    }
+
+    [Fact]
+    public async Task ATerminalTheServerDoesNotKnow_IsNoLeftover()
+    {
+        var (watch, host, time, store) = MakeWithNotices();
+        host.Add(Shell(80, "from-before-a-restart"));
+        host.Add(new ProcFacts(81, 80, 1000, 61, "claude", [], null, Shell(80, "from-before-a-restart").Env, 80));
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace * 2);
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Empty(watch.List());
+        Assert.Empty(FoundNotices(store));
+        Assert.Empty(host.Signals);
+    }
+
+    [Fact]
+    public async Task ANoticeOfTheServerBefore_IsWithdrawnWhenNothingIsLeftOver()
+    {
+        var (before, host, time, store) = MakeWithNotices();
+        host.Add(Server(90, "t1", agentPid: 50));
+        await before.SweepAsync(CancellationToken.None);
+        Assert.Single(FoundNotices(store));
+
+        host.Table.Clear();
+        var next = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", time: time)
+            { Notices = new HostNotices(store, time, "box") };
+        await next.SweepAsync(CancellationToken.None);
+        Assert.Empty(FoundNotices(store));
+    }
+
+    /// <summary>The next server has not shown what the notice lists, so a press ends nothing; it brings the notice up to date instead.</summary>
+    [Fact]
+    public async Task CleanUpOnANoticeOfTheServerBefore_EndsNothing_AndAsksAnew()
+    {
+        var (before, host, time, store) = MakeWithNotices();
+        host.Add(Server(90, "t1", agentPid: 50));
+        host.Add(Server(91, "t1", agentPid: 50));
+        await before.SweepAsync(CancellationToken.None);
+        host.Table.Remove(90);
+
+        var next = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", time: time)
+            { Notices = new HostNotices(store, time, "box") };
+        await next.ChooseAsync(HostNotices.ActReapLeftovers);
+        Assert.Empty(host.Signals);
+        Assert.Contains("1 leftover", Assert.Single(FoundNotices(store)).Title);
+        await next.ChooseAsync(HostNotices.ActReapLeftovers);
+        Assert.Equal([(91, 15)], host.Signals);
+    }
 }

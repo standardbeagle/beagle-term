@@ -25,20 +25,16 @@ export interface AiChatInit {
   [key: string]: unknown;
 }
 
-/** Chat message stored in the session state. */
-export interface ChatMessage {
+interface TranscriptEntry {
   id: string;
-  /**
-   * `tools` is a marker, not text: where a turn's work began on the wire. AiChat draws the turn's
-   * work fold (design §4.6) there, or earlier — before the first prose the fold names
-   * (chat-turn-fold.ts `layoutTranscript`).
-   */
-  role: 'user' | 'assistant' | 'system' | 'tools';
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
-  /** Set on `tools` markers: whose turn's fold (a key of {@link AiChatSession.turnFolds}). */
-  turnKey?: string;
+}
+
+/** What somebody said: the user, the agent, or this app about the chat. */
+export interface ProseMessage extends TranscriptEntry {
+  role: 'user' | 'assistant' | 'system';
   /**
    * The daemon's name for the text segment this prose is (`segKey` on `acp:delta`). The turn's fold
    * says by it whether the passage is short narration folded with the work.
@@ -51,6 +47,24 @@ export interface ChatMessage {
     outputTokens?: number;
     costUsd?: number;
   };
+}
+
+/**
+ * A marker, not text: where a turn's work began on the wire. AiChat draws the turn's work fold (design §4.6)
+ * there, or earlier — before the first prose the fold names (chat-turn-fold.ts `layoutTranscript`).
+ */
+export interface WorkMarker extends TranscriptEntry {
+  role: 'tools';
+  /** Whose turn's fold (a key of {@link AiChatSession.turnFolds}). */
+  turnKey?: string;
+}
+
+/** One entry of a chat's transcript, told apart by `role`. Each kind has its own renderer (ChatTranscript). */
+export type ChatMessage = ProseMessage | WorkMarker;
+
+/** The transcript with nothing in it still being written: what was streaming is finished, or will never be. */
+export function endStreaming(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
 }
 
 export interface AiChatSession {
@@ -375,7 +389,7 @@ export function trimChatMessages(
  */
 export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count: number): void {
   session.messages = [
-    ...session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+    ...endStreaming(session.messages),
     {
       id: crypto.randomUUID(),
       role: 'system',
@@ -662,7 +676,7 @@ export function createAiChatSession(
       // Bounded like the transcript: a fold whose turn has been trimmed off the view goes with it.
       const keys = Object.keys(next);
       if (keys.length > MAX_TURN_FOLDS) {
-        const shown = new Set(_messages.filter((m) => m.turnKey).map((m) => m.turnKey));
+        const shown = new Set(_messages.flatMap((m) => (m.role === 'tools' && m.turnKey ? [m.turnKey] : [])));
         for (const k of keys) if (k !== key && !shown.has(k)) delete next[k];
       }
       _turnFolds = next;
@@ -684,7 +698,7 @@ export function createAiChatSession(
       _turnAbandoned = true;
       syncStats();
       setMessages([
-        ..._messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+        ...endStreaming(_messages),
         { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
       ]);
       _status = 'Stopped';

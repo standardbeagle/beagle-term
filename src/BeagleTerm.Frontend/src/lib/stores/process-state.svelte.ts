@@ -755,60 +755,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   function renameProcess(desktopId: string, processId: string, name: string) {
     name = clipName(name);
-    // Every caller names the process on purpose (Rename, /rename, a pane title, the CLI): a chosen
+    // Every caller names the process on purpose (Rename, a pane title, the CLI): a chosen
     // name, which leads over the project wherever the process is listed (`chosenName`).
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name, nameSource: 'user' }));
     // Persisted: the rename used to live in this store alone, so the process came back under its
     // old name on every reload.
     sendLayoutCommand('desktop:updateProcess', { processId, name, nameSource: 'user' });
-  }
-
-  // --- PTY-specific session management ---
-
-  function findPtyProcessBySessionId(sessionId: string): { desktopId: string; processId: string } | undefined {
-    for (const desktop of ctx.getDesktops()) {
-      const proc = desktop.processes.find((p) => p.type === 'pty' && p.sessionId === sessionId);
-      if (proc) return { desktopId: desktop.id, processId: proc.id };
-    }
-    return undefined;
-  }
-
-  function closePtySession(sessionId: string): void {
-    const match = findPtyProcessBySessionId(sessionId);
-    if (!match) return;
-    send('pty:close', { sessionId });
-    killProcess(match.desktopId, match.processId);
-  }
-
-  function detachPtySession(sessionId: string): void {
-    const match = findPtyProcessBySessionId(sessionId);
-    if (!match) return;
-    send('pty:detach', { sessionId });
-    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, state: 'detached' }));
-  }
-
-  function reattachPtySession(sessionId: string): void {
-    send('pty:foreground', { sessionId });
-  }
-
-  function renamePtySession(sessionId: string, name: string): void {
-    const match = findPtyProcessBySessionId(sessionId);
-    if (!match) return;
-    name = clipName(name);
-    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name, nameSource: 'user' }));
-    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name, nameSource: 'user' });
-    send('session:rename', { sessionId, name });
-  }
-
-  function dockPtySession(sessionId: string): void {
-    const match = findPtyProcessBySessionId(sessionId);
-    if (!match) return;
-    // dockProcess tells the backend; sending it here as well announced it twice.
-    dockProcess(match.desktopId, match.processId);
-  }
-
-  function foregroundPtySession(sessionId: string): void {
-    send('pty:foreground', { sessionId });
   }
 
   // --- Convenience methods for foreground process ---
@@ -1020,12 +972,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     liveInlineDaemonIds,
     dismissProcess,
     renameProcess,
-    closePtySession,
-    detachPtySession,
-    reattachPtySession,
-    renamePtySession,
-    dockPtySession,
-    foregroundPtySession,
     killForegroundProcess,
     killAllProcesses
   };

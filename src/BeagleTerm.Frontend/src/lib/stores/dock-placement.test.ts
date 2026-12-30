@@ -319,7 +319,7 @@ const KINDS: Array<[string, string]> = [
 
 describe('docking: every way in, every kind, with others already docked', () => {
   const WAYS: Array<[string, (id: string) => unknown]> = [
-    ['dockProcess (Ctrl+Shift+D, /detach)', (id) => desktopStore.dockProcess('d1', id)],
+    ['dockProcess (Ctrl+Shift+D)', (id) => desktopStore.dockProcess('d1', id)],
     ['a header\'s Dock', (id) => paneActions.toggleDock('d1', id)],
     ['dockStore directly (a window call, a column move)', (id) => dockStore.moveToColumn('d1', id, dockStore.columnsFor('d1')[0].id)],
     ['another window or bctl', (id) => daemon.byAnotherClient(id, 'drawer')]

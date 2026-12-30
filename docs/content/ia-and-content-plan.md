@@ -749,7 +749,7 @@ Start agents permission row) or say "supported agent CLIs".
 **`/guide/reference/slash-commands/`** · NEW · P1 · daily user · KW: beagleterm slash commands. T
 `BeagleTerm slash commands - /wsl, /claude and more` · M `Look up every BeagleTerm slash command: open hosts, start agents, move and view files, browse databases, diagnose connections, report problems. One line each.` One anchor per command. Src: fact pack addendum list (/wsl /workspace /ssh
 /docker /doctor /claude /acp /ai /browser /view /edit /db /upload /download /sync /report
-/sessions /rename /kill /fg /bg /detach /attach /await /tile /help) from the frontend. NEEDS SOURCE:
+/await /tile /help) from the frontend. NEEDS SOURCE:
 `/x` (used in the guide but not in that list) and one-line behaviour for `/ai`, `/await`, `/tile`.
 
 **`/guide/reference/configuration/`** · NEW · P1 · KW: beagleterm settings. T `BeagleTerm configuration - settings and project files` · M `Configure BeagleTerm with app settings, per-repository .beagleterm/*.kdl files and ~/.psbashrc. See where each setting lives and which host reads it. Find one.` Src: `docs/getting-started/configuration.md` (verify), links `/docs/features/project-config/`.

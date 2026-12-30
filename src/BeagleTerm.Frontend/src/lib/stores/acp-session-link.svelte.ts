@@ -14,7 +14,7 @@ import { DISPLACED_MESSAGE } from './agent-attempt';
 import { createAgentChatLifecycle, watchCreateOn, type StartFailure } from './agent-chat-lifecycle';
 import { closeAgentSession } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import { noteHeldDropped, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
+import { endStreaming, noteHeldDropped, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { autoContinueFields } from './auto-continue.svelte';
 import { applyAttachedQueue } from './chat-queue-state.svelte';
 import { parseTurnFold } from './chat-turn-fold';
@@ -453,7 +453,7 @@ export function createAcpSessionLink(chat: AcpChatContext, prompts: AcpPrompts) 
           return;
         }
         sess.isProcessing = !!payload.busy;
-        sess.messages = sess.messages.map(m => m.isStreaming && !payload.busy ? { ...m, isStreaming: false } : m);
+        if (!payload.busy) sess.messages = endStreaming(sess.messages);
         if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
           kept.pendingPermission = live;
           sess.updateStatus('Permission requested...', sess.lastResponse);

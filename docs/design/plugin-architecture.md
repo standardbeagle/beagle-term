@@ -516,7 +516,7 @@ interface PluginAPI /* v2, additions to today's */ {
   plugin decides. The fleet snapshot is built by the daemon plugin as today.
 - **Load.** Entry modules load at startup after core restore, so plugins never sit on the critical
   path of the first paint (`startup-bundle.test.ts` still guards the main bundle). Activation errors
-  are shown in the Plugins panel and never break the window.
+  are shown in Settings › Add-ons and never break the window.
 
 ### 4.9 Background service lifecycle and health
 
@@ -529,7 +529,7 @@ interface PluginAPI /* v2, additions to today's */ {
 - **Handshake.** `plugin.hello {token, apiVersion, wants:[capabilities]}` →
   `{role, host, instance, grants, capabilities, settings}`. A plugin that asks for an API major the
   core lacks, or a required capability it does not grant, is not started. The reason shows in
-  `health` and the Plugins panel.
+  `health` and Settings › Add-ons.
 - **Supervision.** Restart with exponential backoff (1s up to 60s). After 5 crashes in 10 minutes
   it is `crash-looping` and not restarted until it is re-enabled or the daemon restarts.
   `plugin.stop` on daemon shutdown with a grace period, then kill.
@@ -580,7 +580,7 @@ cross-references (or point to the plugin, conditionally).
 Plugins run with the user's uid on hosts reachable over SSH-forwarded sockets. An authenticated
 client is the threat model.
 
-1. **Install is consent.** Installing (`bctl plugins install`, or the Plugins panel) shows the
+1. **Install is consent.** Installing (`bctl plugins install`, or Settings › Add-ons) shows the
    manifest's `permissions` in plain words and records a grant
    `{id, version, sha256 of the package, permissions}` in `plugins.kdl`. A plugin whose package hash
    or permission set changed is not started until the user consents again. An update that only
@@ -689,7 +689,7 @@ already are, by C#, Go and TS.
   A redeploy keeps plugin data, which is under the daemon's data dir, not the install dir. An
   unchanged plugin set costs nothing (the hash matches). This keeps one decision point
   (`ServerDeployment`) rather than a second deployer.
-- **Enable and disable** per plugin, globally, from the Plugins panel or `bctl plugins
+- **Enable and disable** per plugin, globally, from Settings › Add-ons or `bctl plugins
   enable|disable`. A disabled plugin's daemon processes stop, its namespaces answer
   `MethodNotFound`, and its UI is disposed (`disposePluginResources`, as today).
 - **Updates.** `bctl plugins update [id]` from the plugin's recorded source: a URL, a path, or
@@ -784,7 +784,7 @@ points and the generic GUI relay.
     `window.focusProcess`, the `Mountable` contract;
   - `rpc.request` / `rpc.onPush`;
   - the GUI's generic `PluginRpcHandler` (declared methods only, as the window) and push relay;
-  - the Plugins panel showing permissions.
+  - Settings › Add-ons showing permissions.
 - **Moves to `plugins/fleet/frontend/`** (its own `package.json`, its own Svelte, its own Vite
   build): `components/fleet/*`, `stores/fleet-allocation`, `stores/fleet-leases`, `types/fleet`,
   `utils/fleet-view`, `utils/fleet-dock-lines`, `utils/fleet-search-source`, and their tests.

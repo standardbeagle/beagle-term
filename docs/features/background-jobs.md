@@ -71,8 +71,8 @@ Rename and the rest live on the process's tab in the taskbar, as for any process
 ## PTY slash commands
 
 See [Terminal Modes](/features/terminal-modes#session-commands). In short: `/x` starts a
-PTY, `/sessions` lists them, `/attach`, `/detach`, `/fg`, `/kill` and `/rename` manage them.
-`/bg` only prints that PTY sessions are inline. There is no `/pty` or `/jobs` command.
+PTY. Go to and the sidebar find one and bring it forward, the sidebar renames it, and the
+sidebar and the dock end it. There is no `/pty` or `/jobs` command.
 
 ## Not documented here
 
