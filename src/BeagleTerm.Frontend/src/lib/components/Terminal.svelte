@@ -761,13 +761,14 @@ import type { Execution } from '$lib/types';
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
     const desktopId = desktopStore.activeDesktopId;
-    const { sessionManagerId, cwd } = promptPlace(target);
-    if (!target || !desktopId || !sessionManagerId || !cwd) {
+    const { sessionManagerId, cwd, ownerProcessId } = promptPlace(target);
+    if (!target || !desktopId || !sessionManagerId || !cwd || !ownerProcessId) {
       desktopStore.addCommandError(command, 'No session to start a task in');
       return;
     }
-    // The process it was typed in owns the task: its durable binding to the host (tasks.svelte.ts).
-    const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base, target.processId);
+    // The shell it runs in owns the task: its durable binding to the host (tasks.svelte.ts). In a console that is the
+    // targeted machine's shell, not the console it was typed in, whose own host is another one.
+    const started = await taskStore.startFromCwd(desktopId, sessionManagerId, cwd, task.title, task.base, ownerProcessId);
     if ('error' in started) {
       desktopStore.addCommandError(command, started.error, target);
       return;
