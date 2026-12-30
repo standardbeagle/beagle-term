@@ -122,17 +122,7 @@ internal sealed partial class BacklogService
         ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
         : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready && i.HeldAt is null).Select(i => i with { State = BacklogStates.Queued });
 
-    /// <summary>
-    /// What the user said of it holds only for what they saw: its agent may have gone on and its terminal ended before anybody looked. So it
-    /// holds its files until its folder was looked at once more (<see cref="LookAtWorkAsync"/>). The same goes for a plan that says that it
-    /// changes nothing: there is nothing to land, once that look has found nothing either.
-    /// </summary>
-    private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
-        : WordOn(item) is { } word ? item.IsActive && Main is not null && item.Worktree is not null ? BacklogLanding.Waiting : item.Landing ?? word
-        : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
-
-    /// <summary>What was said of an item's work: by the user or its agent, else by a plan that it has kept to. Null: only git can tell.</summary>
-    private static string? WordOn(BacklogItem i) => i.LandingSaid ?? (i is { ChangesNoFile: true, Worked: false } ? BacklogLanding.Landed : null);
+    private string? LandingAtEnd(BacklogItem item) => PlansFirst ? BacklogClosingWord.LandingAtEnd(item, looked: Main is not null) : item.Landing;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles && !i.IsBranchSettler, i.ChangedPaths ?? [],
         WorkIsOnMain(i), MayNotLook(i), i.HeldAt is not null,
@@ -614,12 +604,7 @@ internal sealed partial class BacklogService
     {
         if (PlansFirst) ReadSlots();
         var saved = true;
-        var updated = Touch(id, i => WithOutcome(i, i.Landing == BacklogLanding.Waiting ? i with { Landing = landing }
-            : MaySettle(i) ? AsSaid(i, landing)
-            : landing == BacklogLanding.Landed && i.Unsolved && (i.Landing == BacklogLanding.GivenUp || !i.IsActive) ? AsSaid(i, landing)
-            // Git had said so already, which counts for less (WorkIsOnMain).
-            : i is { IsFreed: true, LandingSaid: null } && i.Landing == landing ? i with { LandingSaid = landing }
-            : IsKept(i, landing, by) && i.LandingSaid != landing ? i with { LandingSaid = landing } : i, landing),
+        var updated = Touch(id, i => BacklogClosingWord.Say(i, landing, MaySettle(i), IsKept(i, landing, by), MaySayUnsolved(i)),
             // Somebody asks for it: nobody is told that a word counts which the daemon that ends the item never sees.
             put: next => saved = _store.Commit(put: [next]));
         if (!saved) return Outcome.NotSaved;
@@ -627,13 +612,11 @@ internal sealed partial class BacklogService
         Settle();
         // Soon, so that what it does from now on is told from what it had done.
         if (updated.LandingSaid is not null) LookSoon();
-        return updated.Landing == landing || IsKept(updated, landing, by) || landing == BacklogLanding.GivenUp && updated.Unsolved
-            ? Outcome.Done : Outcome.NotQueued;
+        return BacklogClosingWord.Counts(updated, landing, IsKept(updated, landing, by)) ? Outcome.Done : Outcome.NotQueued;
     }
 
     private bool IsKept(BacklogItem i, string landing, string? by) =>
-        PlansFirst && !_displaced && i is { State: BacklogStates.Running, Landing: null }
-        && (landing == BacklogLanding.GivenUp || by is not null && i.ProcessId == by);
+        PlansFirst && !_displaced && BacklogClosingWord.MayBeKept(i, landing, byItsAgent: by is not null && i.ProcessId == by);
 
     // ---- main and the agents' work, looked at while something depends on it ------------------------------------------
 
@@ -811,7 +794,7 @@ internal sealed partial class BacklogService
             {
                 // A plan's word says nothing of a branch its agent made itself, which outlives the folder: git is asked about that one.
                 var ownBranch = BranchesToRead(before).Any();
-                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : WordOn(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
+                Touch(id, i => i is { IsActive: false, Landing: BacklogLanding.Waiting } && (ownBranch ? i.LandingSaid : BacklogClosingWord.On(i)) is { } word && i.Worktree?.Path == wt.Path ? i with { Landing = word } : i);
                 Settle();
             }
             return;
@@ -834,7 +817,7 @@ internal sealed partial class BacklogService
                 i = i.Tip is not null && !more && !work.Uncommitted ? i with { Landing = said } : i with { LandingSaid = null };
             }
             // Somebody changed something after its files were freed. Without a tip nobody has looked since the user freed them.
-            if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = HoldAgain(i);
+            if (i.IsFreed && i.Tip is not null && (more || work.Uncommitted && i.LandingSaid is null)) i = BacklogClosingWord.TakeBack(i);
             var worked = i.Worked || work.OffMain;
             if (!same || worked != i.Worked || !work.Paths.SequenceEqual(i.ChangedPaths ?? []))
                 i = i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips, Worked = worked };

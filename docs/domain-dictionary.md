@@ -248,6 +248,11 @@ Said of a running **backlog item** whose **agent** has reported no work since it
 a used-up limit) that only the user gets it past. The item stays `running` and keeps its **agent slot**.
 - Avoid: stuck, stalled (an agent that worked and went silent), blocked.
 
+**Closing word**
+What the **agent** of a **backlog item**, or the person, says of how it ended: its task is solved, or it was given up. Said with `bctl backlog done`. The code
+keeps it as `LandingSaid` and `Unsolved`, and judges it in `BacklogClosingWord`.
+- Avoid: result, exit status, close (that is the terminal's).
+
 **Close (of a backlog item)**
 The end the daemon gives a finished **agent**'s terminal once nothing needs it. Until then the item says what keeps it open.
 - States: `keptOpen`, `closing`, `closed`.
