@@ -14,12 +14,12 @@
     standingRows, type ChatTurnFold, type ChatTurnFoldRow, type FoldRowDetail
   } from '$lib/stores/chat-turn-fold';
   import { linkedText } from '$lib/utils/agent-path-links';
-  import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
+  import type { ProseMessage } from '$lib/stores/ai-chat.svelte';
 
   interface Props {
     fold: ChatTurnFold;
     /** The turn's folded prose (short narration), in transcript order. */
-    folded: ChatMessage[];
+    folded: ProseMessage[];
     open: boolean;
     onToggle: () => void;
     /**

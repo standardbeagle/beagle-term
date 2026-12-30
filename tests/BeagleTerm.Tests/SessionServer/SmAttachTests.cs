@@ -9,7 +9,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
-/// <c>sm.attach</c>: the attach dialog's "resume this shell" adopts the EXISTING session manager.
+/// <c>sm.attach</c>: an older window's attach dialog ("resume this shell") adopts the EXISTING session manager.
 ///
 /// It used to verify the id and then connect the new tab under the tab's own process id; the
 /// daemon indexes managers by key, so that connect built a fresh runspace and the variables the

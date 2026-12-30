@@ -208,8 +208,8 @@ function createPluginRegistry() {
   let unsubscribe: Array<() => void> = [];
 
   /**
-   * Bootstrap from app startup so plugin widgets resolve without the Plugins panel ever being
-   * opened. The panel only displays the list; this owns registration.
+   * Bootstrap from app startup so plugin widgets resolve before anything shows the list.
+   * Settings → Add-ons displays it; this owns registration.
    */
   function initialize() {
     cleanup();
@@ -218,7 +218,7 @@ function createPluginRegistry() {
         syncPlugins(payload.plugins);
         flushSync();
       }),
-      // Switched in Settings → Add-ons or in the Plugins panel: the registry follows what the backend did, whoever asked.
+      // Switched in Settings → Add-ons: the registry follows what the backend did, whoever asked.
       on<{ name: string; success: boolean }>('plugins:enable:result', (p) => {
         if (p.success) enablePlugin(p.name);
         flushSync();

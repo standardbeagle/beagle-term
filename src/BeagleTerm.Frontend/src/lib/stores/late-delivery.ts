@@ -25,7 +25,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'desktop:setActive', 'desktop:setForeground', 'desktop:setPlacement', 'desktop:setDockColumns',
   'desktop:addProcess', 'desktop:removeProcess', 'desktop:updateProcess', 'desktop:moveProcess',
   'desktop:recordAttachment', 'desktop:forgetAttachment',
-  'session:rename', 'history:add',
+  'history:add',
   'attention:request', 'attention:clear',
   'notification:dismiss', 'notification:dismissAll',
   'post:read', 'post:dismiss', 'post:snooze',
@@ -33,7 +33,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
 
   // What a terminal on screen is: its size, whether it is in front, what it has taken in.
   'process:attach', 'acp:attach', 'process:resize', 'process:ack-output', 'process:foreground', 'process:background',
-  'pty:foreground', 'pty:background', 'pty:detach',
+  'pty:foreground', 'pty:background',
   'session:reconcile',
 
   // Words for a reader, sent by a caller that shows them as unsent if it gives up.
@@ -48,12 +48,12 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'auth:resync', 'secret:consentPending',
 
   // Connecting a session the caller is waiting for: the same key answers with the same session.
-  'sm:connect', 'connection:attach', 'desktop:restore', 'desktop:reattach',
+  'sm:connect', 'desktop:restore', 'desktop:reattach',
 
   // Reads.
   'acp:agents', 'acp:queue', 'acp:reviewRules', 'addon:hooked', 'addon:list', 'addon:offers', 'backlog:list', 'backlog:listSources', 'bashMode:status',
   'browser:profiles', 'browser:proxy', 'build:status', 'chat:list', 'chat:terminalRead', 'check:get', 'check:list',
-  'connection:getLocalHolder', 'connection:getLocalServer', 'connection:listSessions',
+  'connection:getLocalHolder', 'connection:getLocalServer',
   'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
   'connections:list', 'connections:resolve', 'copilot:transcript',
   'delivery:given', 'desktop:consoleRead', 'desktop:list', 'desktop:shutdownPreview', 'env:list', 'feedback:preview',

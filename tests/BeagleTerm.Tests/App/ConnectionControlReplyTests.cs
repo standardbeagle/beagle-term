@@ -18,25 +18,20 @@ namespace BeagleTerm.Tests.App;
 public sealed class ConnectionControlReplyTests : IDisposable
 {
     private readonly List<string> _messages = new();
-    private readonly SessionManager _sessionManager = new();
     private readonly FakeBridgeManager _bridgeManager = new();
-    private readonly SessionContextManager _contextManager;
     private readonly PtySessionManager _ptySessionManager = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
     public ConnectionControlReplyTests()
     {
-        _contextManager = new SessionContextManager(_bridgeManager, _bridgeManager);
         var sender = new MessageSender(new Transport(_messages),
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        new ConnectionHandler(sender, _contextManager, _ptySessionManager, transportResolver: new Resolver())
+        new ConnectionHandler(sender, _ptySessionManager, transportResolver: new Resolver(_bridgeManager))
             .Register((type, h) => _routes[type] = h);
     }
 
     public void Dispose()
     {
-        _contextManager.Dispose();
-        _sessionManager.Dispose();
         _ptySessionManager.Dispose();
     }
 
@@ -65,7 +60,7 @@ public sealed class ConnectionControlReplyTests : IDisposable
         await manager.GetOrCreateAsync(new FakeHostConfig("box"));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         new ConnectionHandler(new MessageSender(new Transport(_messages), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-                _contextManager, _ptySessionManager, transportResolver: new OneManager(manager))
+                _ptySessionManager, transportResolver: new OneManager(manager))
             .Register((type, h) => routes[type] = h);
         async Task<JsonElement> AskAsync(string type, string payload)
         {
@@ -119,179 +114,16 @@ public sealed class ConnectionControlReplyTests : IDisposable
         Assert.NotEqual(address.EndpointAt("10.0.0.9"), (address with { Port = 2222 }).EndpointAt("10.0.0.9"));
     }
 
-    // --- The attach dialog, by connection key, for every transport --------------------------
-    // connection:listSessions / connection:attach looked the key up in the SSH manager alone, so
-    // a WSL entry always answered "Not connected".
-
-    private Dictionary<string, Func<JsonElement, Task>> AttachRoutes(LiveManager wsl, SessionTransportRegistry registry)
-    {
-        var sender = new MessageSender(new Transport(_messages),
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        var resolver = new Resolver(wsl);
-        var routes = new Dictionary<string, Func<JsonElement, Task>>();
-        new ConnectionHandler(sender, _contextManager, _ptySessionManager, transportResolver: resolver,
-                registry: registry, routes: new SessionManagerBridgeResolver(_bridgeManager, resolver, registry))
-            .Register((type, h) => routes[type] = h);
-        return routes;
-    }
-
     private (string Type, JsonElement Payload) SingleMessage()
     {
         using var doc = JsonDocument.Parse(Assert.Single(_messages));
         return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
     }
 
-    [Fact]
-    public async Task ListSessions_OnAConnectedWslKey_AsksThatHost()
-    {
-        var config = new WslTransportConfig { Distro = "Ubuntu" };
-        var registry = new SessionTransportRegistry();
-        registry.Register("sm-wsl", config);
-        var bridge = new FakeBridge();
-        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L,
-            JsonDocument.Parse("""{ "sessions": [] }""").RootElement.Clone(), null));
-        var routes = AttachRoutes(new LiveManager(bridge), registry);
-
-        await routes["connection:listSessions"](JsonDocument.Parse(
-            $$"""{ "connectionKey": "{{config.ConnectionKey}}", "correlationId": "c1" }""").RootElement);
-
-        var (type, payload) = SingleMessage();
-        Assert.Equal("connection:sessions", type);
-        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(config.ConnectionKey, payload.GetProperty("connectionKey").GetString());
-    }
-
-    [Theory]
-    [InlineData("connection:listSessions", "connection:sessions:error")]
-    [InlineData("connection:attach", "connection:attach:error")]
-    public async Task AWslKeyThatIsNotConnected_IsAnsweredWithItsIds(string type, string errorType)
-    {
-        var config = new WslTransportConfig { Distro = "Ubuntu" };
-        var registry = new SessionTransportRegistry();
-        registry.Register("sm-wsl", config);
-        var routes = AttachRoutes(new LiveManager(live: null), registry);
-
-        await routes[type](JsonDocument.Parse(
-            $$"""{ "connectionKey": "{{config.ConnectionKey}}", "sessionId": "remote-1", "correlationId": "c1" }""").RootElement);
-
-        var (replyType, payload) = SingleMessage();
-        Assert.Equal(errorType, replyType);
-        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal("Not connected", payload.GetProperty("error").GetString());
-    }
-
-    // --- Attaching a PowerShell session adopts THAT manager ----------------------------------
-    // It used to be verified with a ps.execute and answered with the id alone; the tab then
-    // connected under its own new key and the daemon built a fresh runspace.
-
-    private (Dictionary<string, Func<JsonElement, Task>> Routes, FakeBridge Bridge, WslTransportConfig Config) PsAttachHost()
-    {
-        var config = new WslTransportConfig { Distro = "Ubuntu" };
-        var registry = new SessionTransportRegistry();
-        registry.Register("sm-wsl", config);
-        var bridge = new FakeBridge();
-        return (AttachRoutes(new LiveManager(bridge), registry), bridge, config);
-    }
-
-    private static JsonElement PsAttachRequest(WslTransportConfig config, string? takeover = null)
-        => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
-        {
-            ["connectionKey"] = config.ConnectionKey, ["sessionId"] = "sm-original", ["desktopId"] = "d1",
-            ["sessionType"] = "ps", ["correlationId"] = "c1",
-            ["takeover"] = takeover
-        });
-
-    [Fact]
-    public async Task PsAttach_AdoptsTheManagerBySmAttach_AndAnswersWithItsKey()
-    {
-        var (routes, bridge, config) = PsAttachHost();
-        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
-            """{ "sessionManagerId": "sm-original", "sessionKey": "original-tab", "cwd": "/home/u/work", "reattached": true }""")
-            .RootElement.Clone(), null));
-
-        await routes["connection:attach"](PsAttachRequest(config));
-
-        var (method, sent) = Assert.Single(bridge.SentRequests);
-        Assert.Equal("sm.attach", method);
-        var sentJson = JsonSerializer.SerializeToElement(sent);
-        Assert.Equal("sm-original", sentJson.GetProperty("sessionManagerId").GetString());
-        Assert.False(sentJson.TryGetProperty("force", out var force) && force.ValueKind != JsonValueKind.Null,
-            "an attach the user did not ask to take over must not force");
-
-        var (type, payload) = SingleMessage();
-        Assert.Equal("session:created", type);
-        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal("sm-original", payload.GetProperty("sessionId").GetString());
-        Assert.Equal("sm-original", payload.GetProperty("sessionManagerId").GetString());
-        Assert.Equal("original-tab", payload.GetProperty("sessionKey").GetString());
-        Assert.Equal("/home/u/work", payload.GetProperty("cwd").GetString());
-        Assert.Equal("ps", payload.GetProperty("type").GetString());
-    }
-
-    [Fact]
-    public async Task PsAttach_HeldByAnotherLiveWindow_IsAnsweredHeldElsewhere_NamingTheHolder()
-    {
-        var (routes, bridge, config) = PsAttachHost();
-        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, null,
-            new BeagleTerm.Terminal.JsonRpcError(-32602, "Session manager is owned by a different client",
-                JsonDocument.Parse("""{ "holderClientId": "other-gui" }""").RootElement.Clone())));
-
-        await routes["connection:attach"](PsAttachRequest(config));
-
-        var (type, payload) = SingleMessage();
-        Assert.Equal("connection:attach:error", type);
-        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(BridgeRefusals.HeldElsewhereCode, payload.GetProperty("code").GetString());
-        Assert.Equal("other-gui", payload.GetProperty("holderClientId").GetString());
-    }
-
-    [Fact]
-    public async Task PsAttach_Takeover_IsForwardedAsForceNamingTheHolder()
-    {
-        var (routes, bridge, config) = PsAttachHost();
-        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
-            """{ "sessionManagerId": "sm-original", "sessionKey": "original-tab" }""").RootElement.Clone(), null));
-
-        await routes["connection:attach"](PsAttachRequest(config, takeover: "other-gui"));
-
-        var (_, sent) = Assert.Single(bridge.SentRequests);
-        Assert.Equal("other-gui", JsonSerializer.SerializeToElement(sent).GetProperty("force").GetString());
-        Assert.Equal("session:created", SingleMessage().Type);
-    }
-
-    [Fact]
-    public async Task PsAttach_AReplyWithoutAKey_OpensNothing()
-    {
-        // A tab with no key to reconnect under would get a fresh runspace: the defect itself.
-        var (routes, bridge, config) = PsAttachHost();
-        bridge.ResponseQueue.Enqueue(new BeagleTerm.Terminal.JsonRpcResponse(1L, JsonDocument.Parse(
-            """{ "sessionManagerId": "sm-original" }""").RootElement.Clone(), null));
-
-        await routes["connection:attach"](PsAttachRequest(config));
-
-        var (type, payload) = SingleMessage();
-        Assert.Equal("connection:attach:error", type);
-        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-    }
-
-    /// <summary>A manager that reports its live bridge and never connects.</summary>
-    private sealed class LiveManager(ISessionBridge? live) : ISessionBridgeManager
-    {
-        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config, CancellationToken ct = default,
-            IProgress<ConnectionProgress>? progress = null)
-            => Task.FromException<ISessionBridge>(new InvalidOperationException("must not connect"));
-        public void RemoveBridge(TransportConfig config) { }
-        public bool CanReportConnectedBridge => true;
-        public ISessionBridge? TryGetConnectedBridge(TransportConfig config) => live;
-        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
-        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
-    }
-
-    private sealed class Resolver(ISessionBridgeManager? wsl = null) : ITransportResolver
+    private sealed class Resolver(ISessionBridgeManager manager) : ITransportResolver
     {
         public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
-        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config)
-            => config is WslTransportConfig ? wsl : null;
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => manager;
         public bool IsRemoteDaemon(TransportConfig? config) => false;
         public bool TriggerReconnect(string connectionKey) => true;
         public bool CancelConnect(string connectionKey) => true;

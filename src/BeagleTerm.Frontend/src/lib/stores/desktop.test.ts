@@ -379,15 +379,6 @@ describe('pty:created from another window', () => {
     expect(desktopStore.desktops[0].processes).toHaveLength(before + 1);
     expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-y')).toBe(true);
   });
-
-  it('adopts a reply handed over by the window that asked', () => {
-    const desktopId = desktopStore.desktops[0].id;
-    desktopStore.adoptAttachedPty({
-      correlationId: 'mine', sessionId: 'pty-z', command: 'top', name: 'top', pid: 2, cols: 80, rows: 24,
-      cwd: '/', desktopId
-    });
-    expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-z')).toBe(true);
-  });
 });
 
 describe('connection:stateChanged detaches processes on the failed connection key', () => {
@@ -1353,59 +1344,6 @@ describe('session:error handler', () => {
     emit('session:error', { error: 'runspace failed', processId: second.id });
 
     expect(pending().map((p) => p.id)).toEqual([first.id]);
-  });
-});
-
-/**
- * `connection:attach` answers `session:created { desktopId, host }` where `host` is the backend's
- * CONNECTION KEY, not a URI. The tab it creates used to persist `user@host:22` as its source URI
- * and carry no session manager, so the first command typed into it threw inside submit and left
- * a pending block nothing would settle.
- */
-describe('a session attached from another connection', () => {
-  beforeEach(() => {
-    handlers.clear();
-    mockSend.mockClear();
-    mockGetSessionManager.mockReset();
-    mockSessionManagers.clear();
-    mockCreateSessionManager.mockClear();
-    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-attached' });
-    desktopStore.cleanup();
-    desktopStore.initialize();
-    seedDesktop();
-  });
-
-  it('takes its source from the session manager the backend keys that connection under, and connects its own', async () => {
-    const sm = {
-      id: 'sm-ssh', connectionKind: 'ssh', connectionUri: 'workspace://box',
-      connectionKey: 'andy@box:22', state: 'connected'
-    };
-    mockSessionManagers.set('sm-ssh', sm);
-    mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-ssh' ? sm : undefined));
-
-    desktopStore.adoptAttachedSession({
-      sessionId: 'ps-remote-1', sessionKey: 'original-tab-key', name: 'WS: andy@box', host: 'andy@box:22',
-      desktopId: 'd1', cwd: '~'
-    });
-    const proc = foregroundProcess()!;
-    expect(proc.source).toEqual({ kind: 'ssh', uri: 'workspace://box', cwd: '~' });
-    expect(proc.sessionKey).toBe('original-tab-key');
-
-    // Connected on that host under the ADOPTED session's key — not its own new id, which would
-    // build a fresh runspace — so it runs commands in the shell the user attached.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'original-tab-key');
-    expect(foregroundProcess()!.sessionManagerId).toBe('sm-attached');
-  });
-
-  it('a key no connected manager answers to opens no tab, rather than one that cannot run anything', async () => {
-    const before = desktopStore.desktops[0].processes.length;
-    expect(await desktopStore.adoptAttachedSession({
-      sessionId: 'ps-remote-2', sessionKey: 'k', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1'
-    })).toHaveProperty('refused');
-    expect(desktopStore.desktops[0].processes).toHaveLength(before);
-    expect(mockCreateSessionManager).not.toHaveBeenCalled();
   });
 });
 
