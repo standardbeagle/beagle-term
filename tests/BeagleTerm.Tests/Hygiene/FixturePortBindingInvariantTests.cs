@@ -9,12 +9,14 @@ namespace BeagleTerm.Tests.Hygiene;
 /// anybody on the runner's network could log in.
 ///
 /// <para>The scan accepts a block list under <c>ports:</c>, in compose's short or long syntax, and reports every other
-/// spelling (an inline list, an alias, a variable for the address), so that one it cannot read does not pass.</para>
+/// spelling (an inline list, an alias, a variable for the address), so that one it cannot read does not pass.
+/// <c>network_mode: host</c> is reported too: it puts every listener of the container on the host's interfaces.</para>
 /// </summary>
 public class FixturePortBindingInvariantTests
 {
     private static readonly Regex PortsKey = new(@"(?<![\w-])ports[""']?\s*:", RegexOptions.Compiled);
     private static readonly Regex PortsBlock = new(@"^\s*[""']?ports[""']?\s*:\s*$", RegexOptions.Compiled);
+    private static readonly Regex HostNetwork = new(@"(?<![\w-])network_mode[""']?\s*:\s*[""']?host\b", RegexOptions.Compiled);
     private static readonly Regex ShortOnLoopback = new(@"^-\s+[""']?127\.0\.0\.1:", RegexOptions.Compiled);
     private static readonly Regex LongOnLoopback = new(
         @"(?<![\w-])host_ip[""']?\s*:\s*[""']?127\.0\.0\.1[""']?\s*(?:$|[,}])", RegexOptions.Compiled | RegexOptions.Multiline);
@@ -39,7 +41,7 @@ public class FixturePortBindingInvariantTests
 
         Assert.True(published > 0, "the scan found no published port in any fixture; it no longer matches how they are written");
         Assert.True(violations.Count == 0,
-            "A test fixture publishes a port to the whole network. Put 127.0.0.1 before it, one port per line under ports: " +
+            "A test fixture opens a port to the whole network. Do not use the host's network, and put 127.0.0.1 before it, one port per line under ports: " +
             "(- \"127.0.0.1:2232:22\", or host_ip: 127.0.0.1 in the long syntax):\n  " + string.Join("\n  ", violations));
     }
 
@@ -62,7 +64,10 @@ public class FixturePortBindingInvariantTests
     [InlineData("    ports:\n      - target: 22\n        host_ip: 127.0.0.1\n      - target: 23\n        published: 2223\n", 2, 1)]
     [InlineData("    ports:\n      - target: 22 # host_ip: 127.0.0.1\n", 1, 1)]
     [InlineData("    ports: [\"127.0.0.1:2233:22\", \"2232:22\"]\n", 1, 1)]
+    [InlineData("    ports:\n      [{ target: 22, host_ip: 127.0.0.1 }, { target: 22, published: 2223 }]\n", 1, 1)]
     [InlineData("    ports: *shared\n", 1, 1)]
+    [InlineData("    network_mode: host\n", 1, 1)]
+    [InlineData("    network_mode: \"service:ssh\"\n", 0, 0)]
     [InlineData("  ssh: { image: x, ports: [\"2232:22\"] }\n", 1, 1)]
     public void TheScan_FindsPublishedPorts_AndTheOnesOffLoopback(string compose, int published, int offLoopback)
     {
@@ -82,8 +87,9 @@ public class FixturePortBindingInvariantTests
         var found = new List<PublishedPort>();
         for (var i = 0; i < lines.Length; i++)
         {
-            if (!PortsKey.IsMatch(lines[i])) continue;
-            if (!PortsBlock.IsMatch(lines[i]))
+            var onHostNetwork = HostNetwork.IsMatch(lines[i]);
+            if (!onHostNetwork && !PortsKey.IsMatch(lines[i])) continue;
+            if (onHostNetwork || !PortsBlock.IsMatch(lines[i]))
             {
                 found.Add(new PublishedPort(i + 1, lines[i].Trim(), OnLoopback: false));
                 continue;
@@ -104,7 +110,8 @@ public class FixturePortBindingInvariantTests
                 else if (entries.Count > 0) entries[^1] = (entries[^1].Line, entries[^1].Text + "\n" + next.Trim());
             }
             found.AddRange(entries.Select(e => new PublishedPort(
-                e.Line, e.Text.Replace("\n", ", "), ShortOnLoopback.IsMatch(e.Text) || LongOnLoopback.IsMatch(e.Text))));
+                e.Line, e.Text.Replace("\n", ", "),
+                e.Text.StartsWith('-') && (ShortOnLoopback.IsMatch(e.Text) || LongOnLoopback.IsMatch(e.Text)))));
         }
         return found;
     }
