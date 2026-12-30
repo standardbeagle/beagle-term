@@ -13,6 +13,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
+  import WorkEdit from './WorkEdit.svelte';
   import StartsOn from './StartsOn.svelte';
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
@@ -22,8 +23,10 @@
   import WorkMark from './WorkMark.svelte';
   import WorkRefused from './WorkRefused.svelte';
 
-  interface Props { row: WorkRow; now: number; manyHosts: boolean; plans?: BacklogHostState['plans']; move: WorkMove; onClose: () => void }
-  let { row, now, manyHosts, plans, move, onClose }: Props = $props();
+  interface Props { row: WorkRow; now: number; manyHosts: boolean; plans?: BacklogHostState['plans']; move: WorkMove; onClose: () => void;
+    /** What was asked is being changed here. Without `onEdit` the page has no way to. */
+    editing?: boolean; onEdit?: (on: boolean) => void }
+  let { row, now, manyHosts, plans, move, onClose, editing = false, onEdit }: Props = $props();
 
   const NAMES = { running: 'Running now', ready: 'Ready to run', queued: 'In line', entered: 'Entered', finished: 'Finished', failed: 'Failed' };
   const item = $derived(row.item);
@@ -110,6 +113,7 @@
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && (planning ? planning.why?.code === 'held' : part === 'entered' && item.waitingFor === 'held')}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
+      {#if onEdit && may.manage && isWaiting && !editing}<button type="button" class="plan-btn" data-testid="work-edit" disabled={busy} onclick={() => onEdit(true)}>Edit</button>{/if}
       {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>{item.unassignedHost ? 'Choose a host' : 'Run on another host'}</button>{/if}
       {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={() => thenClose(workActs.remove(row))}>Remove</button>{/if}
     </div>
@@ -154,7 +158,8 @@
     {/if}
 
     {#if item.lastMessage}<h4>What its agent said last</h4><p class="asked" data-testid="work-last-message">{item.lastMessage}</p>{/if}
-    {#if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
+    {#if onEdit && editing && may.manage && isWaiting}<WorkEdit {row} {busy} onDone={() => onEdit(false)} />
+    {:else if item.prompt}<h4>What was asked</h4><p class="asked">{item.prompt}</p>{/if}
     {#if item.files}
       <h4>Attached files</h4>
       <ul class="files" data-testid="work-files">{#each item.files as f (f.name)}<li>{f.name} <small>{formatBytes(f.bytes)}</small></li>{/each}</ul>

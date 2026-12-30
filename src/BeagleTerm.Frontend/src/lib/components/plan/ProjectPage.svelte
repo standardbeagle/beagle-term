@@ -121,6 +121,10 @@
   const parts = $derived(workParts(backlogStore.hosts, projectPlanStore.lines, (h) => hostLabelOf(h), key));
   const rows = $derived(allRows(parts));
   const pickedWork = $derived(picked ? null : (rows.find((r) => r.item.id === planView.pieceId) ?? null));
+  /** The item whose title and prompt are being changed in its detail. */
+  let editing = $state<string | null>(null);
+  // With another detail, or none, the form is gone, and does not come back by itself.
+  $effect(() => { if (editing !== null && planView.pieceId !== editing) editing = null; });
   /** This project as each host with a backlog keys it. */
   const queues = $derived(pickerProjectsOf(backlogStore.hosts).filter((p) => windowKeyOf(p.project, p.hostKey) === key).flatMap((p) => {
     const host = backlogStore.host(p.hostKey);
@@ -301,7 +305,8 @@
     {/key}
   {:else if pickedWork}
     {#key pickedWork.key}
-      <WorkDetail row={pickedWork} {now} {manyHosts} plans={backlogStore.host(pickedWork.hostKey)?.plans} {move} onClose={() => planView.pick(null)} />
+      <WorkDetail row={pickedWork} {now} {manyHosts} plans={backlogStore.host(pickedWork.hostKey)?.plans} {move} onClose={() => planView.pick(null)}
+        editing={editing === pickedWork.item.id} onEdit={(on) => { editing = on ? pickedWork.item.id : null; }} />
     {/key}
   {/if}
 {/snippet}
@@ -402,7 +407,7 @@
       {#if planAccess.isRefused}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
       {#if paused}<p class="caution" data-testid="project-paused">This project is paused: nothing new starts in it.</p>{/if}
       {#if projectPlanStore.error('backlog') && rows.length === 0}<p class="caution">It could not be read: {projectPlanStore.error('backlog')}</p>{/if}
-      <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} />
+      <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} onEdit={(id) => { planView.pick(id); editing = id; }} />
       <WorkSources {queues} {name} {now} />
     </section>
     <MoveUndo {move} />
