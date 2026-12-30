@@ -18,7 +18,7 @@ namespace BeagleTerm.Pty.Transport;
 /// </para>
 ///
 /// <para>
-/// Tmds.Ssh 0.19 exposes no seam for the connect phase: <see cref="Tmds.Ssh.Proxy"/> is abstract
+/// Tmds.Ssh exposes no public seam for the connect phase: <see cref="Tmds.Ssh.Proxy"/> is abstract
 /// over internal types, and the session's connection info is internal. What it does expose is the
 /// <see cref="ILoggerFactory"/> every client (and every ProxyJump client it creates) logs through,
 /// and it logs <c>HostConnect</c> immediately before each socket connect and its next event
@@ -27,6 +27,11 @@ namespace BeagleTerm.Pty.Transport;
 /// A pre-connect probe was the alternative and was rejected: it dials what the URI says, while
 /// Tmds.Ssh dials what <c>~/.ssh/config</c> says — through a ProxyJump bastion, a direct probe
 /// would fail a host that is perfectly reachable.
+/// </para>
+///
+/// <para>
+/// The socket connect is <see cref="SshAddressDial"/>'s, which logs the same <c>HostConnect</c>
+/// first: the budget covers the name lookup and every address of the host together.
 /// </para>
 ///
 /// <para>

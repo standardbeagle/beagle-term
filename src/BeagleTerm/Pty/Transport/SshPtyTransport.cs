@@ -571,6 +571,7 @@ internal static class SshSettingsBuilder
         SshEndpointConfig config, CredentialPrompter? prompter, CancellationToken ct,
         SshTcpConnectWatch? tcpWatch = null, HostKeyGate? hostKeyGate = null)
     {
+        SshAddressDial.EnsureInstalled();
         var gate = hostKeyGate ?? HostKeyGateFor(config);
         var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
             .ConfigureAwait(false);
