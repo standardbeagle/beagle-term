@@ -220,7 +220,7 @@ internal static class LeftoverRules
             if (!IsFollower(m) && (m.Session == m.Pid || m.IgnoresHangup)) detached ??= m;
         }
         if (unproven is not null) return new(TreeStanding.Unproven, unproven);
-        if (until > now) return new(TreeStanding.Detached, $"{root.Reason}; it was started to run until {until.Value.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss'Z'}", until);
+        if (until > now) return new(TreeStanding.Detached, $"{root.Reason}; it was started for a time that is not over ({UntilVar})", until);
         if (until is not null) return new(TreeStanding.Clear, $"{root.Reason}, and so has the time it was started for");
         return detached is null
             ? new(TreeStanding.Clear, root.Reason)

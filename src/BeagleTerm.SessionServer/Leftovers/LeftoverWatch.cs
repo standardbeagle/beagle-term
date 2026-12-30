@@ -64,8 +64,8 @@ internal sealed record HandedLeftovers(List<string> EndedTerminals, List<ReapedE
 /// over, and until it has taken over its predecessor's or a crashed one's. That is asked after the terminals are read, and again
 /// before each tree is signalled.</item>
 /// <item>A sweep every <see cref="Interval"/> reads the SHARED process table the activity poll already takes and reads
-/// <c>/proc</c> facts (uid, start time, a few environment markers, cgroup) once per new process — a process it has
-/// seen is never read again, so a sweep costs the table plus what changed.</item>
+/// <c>/proc</c> facts (uid, start time, a few environment markers, cgroup) once per new process — one it has
+/// seen is read again only in a leftover tree, so a sweep costs the table plus what changed plus the leftovers.</item>
 /// <item>Leftovers are judged and ended as whole trees (<see cref="LeftoverRules.JudgeTree"/>). A tree with a running agent, an open
 /// terminal or other live work in it is refused on every path, a named pid too.</item>
 /// <item>A clear tree must have been one for <see cref="Grace"/> before it is ended — except one whose
@@ -332,7 +332,7 @@ internal sealed class LeftoverWatch : IDisposable
                 if (!verdict.IsLeftover || !_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var root = verdict.Root ?? facts.Pid;
                 if (!roots.Add(root)) continue;
-                if (MembersOf(root, children) is not { Count: > 0 } members || members.Any(m => _kept.Contains(KeyOf(m)))) continue;
+                if (MembersOf(root, children, byPid) is not { Count: > 0 } members || members.Any(m => _kept.Contains(KeyOf(m)))) continue;
                 var owner = LeftoverRules.Judge(members[0], ctx) is { IsLeftover: true } own ? own : verdict;
                 var tree = LeftoverRules.JudgeTree(owner, members, ctx, now);
                 if (tree.Standing == TreeStanding.Live) continue;
@@ -356,8 +356,11 @@ internal sealed class LeftoverWatch : IDisposable
         }
     }
 
-    /// <summary>The living processes of a tree, its top first; null when one of them could not be read: then the tree is not judged now.</summary>
-    private List<ProcFacts>? MembersOf(int root, ILookup<int, int> children)
+    /// <summary>
+    /// The living processes of a tree, its top first; null when one of them could not be read, or is another process than the one seen
+    /// before: then the tree is not judged now. Each is read again: a process can detach itself, or lose its terminal, long after it started.
+    /// </summary>
+    private List<ProcFacts>? MembersOf(int root, ILookup<int, int> children, Dictionary<int, AgentProcessDetector.ProcInfo> table)
     {
         var members = new List<ProcFacts>();
         var visited = new HashSet<int> { root };
@@ -365,7 +368,11 @@ internal sealed class LeftoverWatch : IDisposable
         while (next.TryDequeue(out var pid))
         {
             if (!_facts.TryGetValue(pid, out var facts) || facts is null) return null;
-            if (_host.IsAlive(pid, facts.StartTicks)) members.Add(facts);
+            if (_host.IsAlive(pid, facts.StartTicks))
+            {
+                if (_host.Read(table[pid]) is not { } current || current.StartTicks != facts.StartTicks) return null;
+                members.Add(current);
+            }
             foreach (var child in children[pid])
                 if (visited.Add(child)) next.Enqueue(child);
         }
@@ -433,7 +440,7 @@ internal sealed class LeftoverWatch : IDisposable
             reaped.Add(entry);
             lock (_gate) Remember(entry);
             ServerLog.Log($"leftover: ended pid={entry.Pid} ({signal}) terminal={entry.Terminal ?? "-"} agentSession={entry.AgentSession ?? "-"} "
-                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{entry.Command}\"", "leftover");
+                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{CommandLog.Name(facts.Command)}\"", "leftover");
         }
         if (reaped.Count > 0)
         {

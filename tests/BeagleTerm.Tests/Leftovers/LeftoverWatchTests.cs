@@ -101,6 +101,31 @@ public class LeftoverWatchTests
         Assert.Equal([(70, 15)], host.Signals);
     }
 
+    [Fact]
+    public async Task AProcessThatDetachesItselfAfterItWasSeen_IsLeftAloneWhileItWorks()
+    {
+        var (watch, host, time) = Make(live: ["t1"]);
+        host.Add(Server(90, "t1", agentPid: 50) with { Session = 80 });
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        host.Table[90] = host.Table[90] with { Session = 90 };
+        host.Cpu[90] = 1;
+        time.Advance(LeftoverWatch.Grace);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Equal("detached", Assert.Single(watch.List()).Kind);
+    }
+
+    [Fact]
+    public async Task AShellThatSurvivedItsTerminalsEnd_IsNoOpenTerminalAnyMore()
+    {
+        var (watch, host, time) = Make();
+        host.Add(Server(90, "t1", agentPid: 50) with { Session = 90, HasTty = true });
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(watch.List());
+        host.Table[90] = host.Table[90] with { HasTty = false };
+        time.Advance(LeftoverWatch.Interval);
+        Assert.Equal("detached", Assert.Single(watch.List()).Kind);
+    }
+
     /// <summary>Between fork and exec a child still shows its shell's command and environment, without the markers.</summary>
     [Fact]
     public void ALeftoverSeenBeforeItsExec_IsFoundAtTheNextLook()

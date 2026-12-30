@@ -33,7 +33,7 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
 
     /// <param name="snapshot">The process table; the daemon's shared one by default (a test passes its own read).</param>
     public static LinuxLeftoverHost? Create(string proc = "/proc", Func<IReadOnlyList<AgentProcessDetector.ProcInfo>>? snapshot = null) =>
-        OperatingSystem.IsLinux() && Directory.Exists(proc) 
+        OperatingSystem.IsLinux() && Directory.Exists(proc)
             ? new LinuxLeftoverHost(proc, snapshot is not null ? _ => snapshot() : fresh => fresh ? AgentProcessDetector.FreshSnapshot() : AgentProcessDetector.SharedSnapshot())
             : null;
 

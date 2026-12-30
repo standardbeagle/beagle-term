@@ -1286,7 +1286,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// Every terminal of this computer that is to be this server's is, and none is on its way to another: only then does "not one of
     /// mine" say anything about a process. A holder of remote terminals that is silent does not matter here; <see cref="FateOfTerminal"/> asks for it.
     /// </summary>
-    private bool KnowsItsTerminals() => Volatile.Read(ref _upgrading) == 0 && !HandedOver && !_displaced && Volatile.Read(ref _disposed) == 0
+    internal bool KnowsItsTerminals() => Volatile.Read(ref _upgrading) == 0 && !HandedOver && !_displaced && Volatile.Read(ref _disposed) == 0
         && (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver) && NothingLeftHere;
 
     /// <summary>What became of a terminal this server neither runs nor saw end: asked of the holders that still run some, then of the saved ones.</summary>
