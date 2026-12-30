@@ -73,9 +73,15 @@ internal sealed class FleetLeaseFile(string path)
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, Json);
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
+#if STATEWALK_SEAMS
+                    StatewalkSeams.At("fleet.file.stage-open");
+#endif
                     fs.Write(bytes);
                     fs.Flush(flushToDisk: true);
                 }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.file.staged");
+#endif
                 SharedFile.Replace(tmp, path);
                 return true;
             }

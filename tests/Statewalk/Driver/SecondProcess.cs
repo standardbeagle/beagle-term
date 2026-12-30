@@ -15,6 +15,7 @@ sealed class SecondProcess : IDisposable
     /// <summary>What <see cref="RunAsync"/> plays, by the first argument.</summary>
     private static Func<string, Task<string>> Playing(string[] args) => args switch
     {
+        [Mode, FileStageRaceDriver.Writer, var leases, var history] => FileStageRaceDriver.Write(leases, history),
         [Mode, RestartRecordWritersDriver.Writer, var record, var instance] => RestartRecordWritersDriver.Write(record, instance),
         _ => throw new ArgumentException("nothing to play"),
     };
