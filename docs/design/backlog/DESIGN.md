@@ -490,6 +490,37 @@ names the record: `projects["<path>"].hasTrustDialogAccepted` in `.claude.json`,
   about too, as in any folder.
 - Claude's permission questions are its own setting's, in a worktree as elsewhere.
 
+**An account folder other than the default** (`ClaudeAccountSetup`, added 2026-12-30: ten agents stood at the first-run page of a new account
+for hours). Under the same lock and in one write, the daemon also sets there what the user said yes to in `~/.claude.json`:
+
+| Value | Taken over when |
+|---|---|
+| `hasCompletedOnboarding` | it is true there |
+| the folder's `hasTrustDialogAccepted` | it is true there for the folder or one above it, or the daemon made the folder |
+
+- The file is kept at mode 600, and made when the folder has none. No other file of the folder is opened, its credentials least of all.
+- Where the user has not said yes, nothing starts: the item fails as `account-not-ready` and says what to do. A file that stays locked is
+  a failed try like any other, and is tried again.
+- A chat's thread is prepared the same way. The folder the user works with is not: there Claude asks as before.
+
+### 5.6 An agent that never begins
+
+A started agent counts as begun once it reports work itself (`BacklogBegin`). Its screen never says so: a page this build does not know
+would pass for work.
+
+| Agent | Has begun | Has not | Cannot be told |
+|---|---|---|---|
+| claude (hooks) | a tool call, a subagent, a permission question, the end of a turn | no hook at all; only `SessionStart`; a prompt that ended in `StopFailure` | a prompt was submitted and it thinks |
+| agy (OSC 7501) | `working` or `done` | it asked what the terminal understands, or said `idle` or `blocked`: its trust question is a `blocked` | it never spoke of these records |
+
+- After 3 minutes (`BacklogBegin.Limit`) without having begun, the item is marked **not begun** and one notice is posted for that start. Both name what
+  the screen waits for: the first-run page, the trust question, the sign-in or the used-up limit; of any other page they quote the last lines, redacted.
+- A used-up limit counts although the prompt was submitted, as long as the screen shows no work.
+- The state stays `running` and the item keeps its slot, also past the time a question gets (§5.2): the next agent would most likely stand at the same page.
+- The mark and the notice go when the agent begins. The notice also goes when it ends.
+- Not judged: a claude whose terminal was not given BeagleTerm's plugin and so sends no hooks, and a reopened item.
+- **Known limit:** the daemon cannot see that the user switched the plugin off within Claude itself. Such an agent is marked although it works.
+
 ## 6. Pause
 
 | State | Effect |
@@ -780,6 +811,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.reopen` | `{id}`: §5.4; refused as `not-reopened`, with the reason in words |
 | `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
+- An item whose agent has not begun (§5.6) carries `notBegun {since, text}`; every client shows "not begun" with that text instead of "running".
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
   `backlog.state {paused, maxRunning, settingsProblem, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
