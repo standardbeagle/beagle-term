@@ -158,6 +158,9 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         {
             using var held = LockFile();
             if (held is null || Load(fresh: true) is not { } servers) return null;
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("restart-record.read");
+#endif
             var onDisk = LedTo(servers);
             DropDismissedLocked(servers);
             var now = _time.GetUtcNow();
