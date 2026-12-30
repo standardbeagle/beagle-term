@@ -17,7 +17,7 @@
       <span class="claude-config-label">Model</span>
       <select value={controls.modelChoice?.value ?? ''} disabled={!controls.enabled}
         onchange={(e) => { controls.chooseModel(e.currentTarget.value); e.currentTarget.value = controls.modelChoice?.value ?? ''; }}>
-        {#if !controls.modelChoice}<option value="">{controls.runningModel ?? 'unknown'}</option>{/if}
+        {#if !controls.modelChoice}<option value="">{controls.modelLabel}</option>{/if}
         {#each controls.offered.models as m (m.value)}
           <option value={m.value}>{m.displayName}</option>
         {/each}

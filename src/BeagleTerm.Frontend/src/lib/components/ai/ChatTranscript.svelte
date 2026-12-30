@@ -14,8 +14,10 @@
   import { attachStickToBottom, type StickToBottom } from '$lib/utils/stick-to-bottom';
   import { getChatPaneControls } from '../chat-pane-context';
   import ChatProse from './ChatProse.svelte';
+  import Thought from './Thought.svelte';
+  import ToolCall from './ToolCall.svelte';
   import TurnFold from './TurnFold.svelte';
-  import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
+  import { layoutTranscript, type FoldRowDetail, type TranscriptItem } from '$lib/stores/chat-turn-fold';
   import { chatRefresh } from '$lib/stores/chat-refresh.svelte';
   import { createPacer } from '$lib/utils/paced-value';
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
@@ -25,8 +27,6 @@
   interface Props {
     session: AiChatSession;
     provider: AiChatProviderConfig;
-    /** The tool the agent runs now, shown under the messages. */
-    activeTool: { name: string; args: string } | null;
     /** The whole chat's element: nothing is painted while it cannot be seen. */
     chatRoot: HTMLElement | undefined;
     /** The host the agent runs on: a localhost address or a file in its output is that host's. */
@@ -42,7 +42,7 @@
     emptyExtra?: Snippet;
   }
 
-  let { session, provider, activeTool, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, foldRowDetail, emptyExtra }: Props = $props();
+  let { session, provider, chatRoot, hostId, agentDir, onInsertCommand, messagesExtra, foldRowDetail, emptyExtra }: Props = $props();
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
@@ -57,9 +57,12 @@
    */
   let shownMessages = $state.raw<ChatMessage[]>(untrack(() => session.messages));
   const pacer = createPacer<ChatMessage[]>((messages) => { shownMessages = messages; });
+  let pushed = 0;
   $effect(() => {
     const messages = session.messages;
-    pacer.push(messages, !messages[messages.length - 1]?.isStreaming);
+    // Not only the last one: a prompt sent meanwhile stands under the text that is still being written.
+    pacer.push(messages, messages.length !== pushed || !messages.some((m) => m.isStreaming));
+    pushed = messages.length;
   });
 
   let onScreen = $state(true);
@@ -75,6 +78,16 @@
   });
 
   $effect(() => () => pacer.dispose());
+
+  function entryOf(item: TranscriptItem): ChatMessage | null {
+    switch (item.kind) {
+      case 'fold': return null;
+      case 'call': return item.call;
+      case 'thinking': return item.thought;
+      case 'message': return item.message;
+    }
+  }
+  const keyOf = (item: TranscriptItem) => (item.kind === 'fold' ? 'fold:' + item.key : entryOf(item)!.id);
 
   /** The transcript laid out around the daemon's turn folds (chat-turn-fold.ts). */
   const transcript = $derived(layoutTranscript(shownMessages, session.turnFolds));
@@ -181,34 +194,33 @@
   onclick={onPathClick} onauxclick={onPathClick} oncontextmenu={onPathMenu}>
   <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
        The daemon reduced the turns; layoutTranscript only places what it sent. -->
-  {#each transcript as item (item.kind === 'fold' ? 'fold:' + item.key : item.message.id)}
+  {#each transcript as item (keyOf(item))}
     {#if item.kind === 'fold'}
       <div class="message turn-fold-slot">
         <TurnFold
           fold={item.fold}
           folded={item.folded}
-          open={!!session.openFolds[item.key]}
+          open={session.isFoldOpen(item.key)}
           onToggle={() => session.toggleFold(item.key)}
           live={session.isProcessing}
           rowDetail={foldRowDetail}
         />
       </div>
+    {:else if item.kind === 'call'}
+      <div class="message work-slot">
+        <ToolCall call={item.call} nested={item.nested} {session} root={agentDir} />
+      </div>
+    {:else if item.kind === 'thinking'}
+      <div class="message work-slot">
+        <Thought thought={item.thought} {session} />
+      </div>
     {:else}
       <ChatProse message={item.message} assistantLabel={provider.assistantLabel} {onInsertCommand} />
     {/if}
+    {#if entryOf(item)?.interrupted}
+      <div class="interrupted-mark" class:own={entryOf(item)?.role === 'user'} data-testid="chat-interrupted">Interrupted</div>
+    {/if}
   {/each}
-
-  {#if activeTool}
-    <div class="message tool transient">
-      <div class="tool-message">
-        <span class="spinner small"></span>
-        <span class="tool-name">{activeTool.name}</span>
-        {#if activeTool.args}
-          <span class="tool-detail">{activeTool.args}</span>
-        {/if}
-      </div>
-    </div>
-  {/if}
 
   {#if messagesExtra}
     {@render messagesExtra()}
@@ -263,33 +275,22 @@
     }
   }
 
-  .message.tool {
-    align-self: flex-start;
+  /* The agent's work between its words: lines of the flow, close together, as wide as the chat. */
+  .message.work-slot {
     max-width: 100%;
-    padding: var(--spacing-xs) var(--spacing-md);
-    background: transparent;
+    padding: 0;
+    min-width: 0;
   }
+  .message.work-slot + :global(.work-slot) { margin-top: calc(-1 * var(--spacing-md) + 0.1rem); }
 
-  .tool-message {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-xs);
-    font-size: 0.8em;
+  .interrupted-mark {
+    align-self: flex-start;
+    margin-top: calc(-1 * var(--spacing-md) + 0.2rem);
+    padding-left: 0.4rem;
+    font-size: 0.75em;
     color: var(--intent-warning);
-    font-family: var(--font-mono);
   }
-
-  .tool-name {
-    font-weight: 600;
-  }
-
-  .tool-detail {
-    color: var(--fg-muted);
-    font-weight: 400;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .interrupted-mark.own { align-self: flex-end; padding: 0 0.4rem 0 0; }
 
   .messages :global(a) {
     color: var(--accent-blue);
@@ -301,23 +302,6 @@
     text-decoration-style: dotted;
     text-underline-offset: 2px;
     cursor: pointer;
-  }
-
-  .spinner {
-    width: 16px;
-    height: 16px;
-    border: 2px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-  }
-
-  .spinner.small {
-    width: 12px;
-    height: 12px;
-    border-width: 1.5px;
-    border-color: color-mix(in srgb, var(--intent-warning) 30%, transparent);
-    border-top-color: var(--intent-warning);
   }
 
   /* A turn's work fold is part of the flow, not a message: no bubble, no avatar column. */
@@ -373,11 +357,6 @@
     .jump-latest { animation: none; }
   }
 
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
   .messages::-webkit-scrollbar {
     width: var(--scrollbar-width, 10px);
   }

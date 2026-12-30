@@ -153,7 +153,7 @@ public class FrecencyStoreTests
         Assert.Null(reloaded.Setting);
     }
 
-    /// <summary>The cases of tests/Statewalk/models/checked/smart-cd-record-handover.kdl on the store itself.</summary>
+    /// <summary>The cases of tests/Statewalk/models/smart-cd-record-handover.kdl on the store itself.</summary>
     [Fact]
     public void ASaveUnderWayAtTheHandover_IsGivenUp_AndMadeAgainWhenTheHandoverFails()
     {

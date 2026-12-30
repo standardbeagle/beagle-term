@@ -7,6 +7,8 @@
 
   interface Props {
     request: ClaudePermissionRequest;
+    /** The subagent that asks, when it is not the agent of the chat itself. */
+    askedBy?: string;
     onApprove: () => void;
     /** Allow, and the same again for the rest of this session (shown only when the CLI suggests a rule). */
     onAlwaysAllow?: () => void;
@@ -16,7 +18,7 @@
     onDismiss?: () => void;
   }
 
-  let { request, onApprove, onAlwaysAllow, onDeny, failure = null, onDismiss }: Props = $props();
+  let { request, askedBy, onApprove, onAlwaysAllow, onDeny, failure = null, onDismiss }: Props = $props();
   const grants = $derived(request.sessionGrants ? describeGrants(request.sessionGrants) : '');
 
   let approveRef: HTMLButtonElement;
@@ -52,6 +54,12 @@
   <div class="permission-card" use:keepClear>
     <h2>Permission Request</h2>
     <div class="request">
+      {#if askedBy}
+        <div class="tool-info" data-testid="permission-asked-by">
+          <span class="tool-label">Subagent:</span>
+          <span>{askedBy}</span>
+        </div>
+      {/if}
       <div class="tool-info">
         <span class="tool-label">Tool:</span>
         <span class="tool-name">{request.tool}</span>

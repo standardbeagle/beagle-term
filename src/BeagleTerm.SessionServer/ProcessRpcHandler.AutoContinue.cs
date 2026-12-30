@@ -49,6 +49,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What ran when a daemon went without a word (<see cref="Shutdown.RestartRecord"/>). The ledger's word comes first.</summary>
     internal Shutdown.RestartRecord? RestartRecord { get; set; }
 
+    /// <summary>What the restart record is to say of a terminal that runs here; null for one on another computer, or that could not be described.</summary>
+    internal Func<ManagedProcess, Shutdown.RestartEntry?>? DescribeForRestart { get; set; }
+
     /// <summary>What lost terminals showed last (<see cref="Shutdown.RestartScreens"/>). Null when not wired.</summary>
     internal Shutdown.RestartScreens? RestartScreens { get; set; }
 
@@ -126,11 +129,13 @@ internal sealed partial class ProcessRpcHandler
         // After a restart of the computer the record says what a shell was running, and offers it: a line held here too
         // would offer it twice.
         var told = RestartRecord?.Peek(continueOf) is { EndedEverything: true };
+        // Whichever of the two answers, the terminal is back: the other must not answer for it later. The record is written before the
+        // ledger lets go: were the power to fail between them the other way round, nothing on disk would lead to the saved lines.
+        if (heldBy is null) RestartRecord?.Forget(continueOf);
+        else RestartRecord?.MoveTo(continueOf, heldBy, pastOf,
+            pastOf is not null && _processIndex.TryGetValue(heldBy, out var managed) ? DescribeForRestart?.Invoke(managed) : null);
         var decision = Ledger?.Take(continueOf, told ? null : heldBy, autoContinueOff, heldByShell);
         if (told && decision is not null) decision = decision with { ShellResume = null, Then = null };
-        // Whichever of the two answered, the terminal is back: the other must not answer for it later.
-        if (heldBy is null) RestartRecord?.Forget(continueOf);
-        else RestartRecord?.MoveTo(continueOf, heldBy, pastOf);
         return WithholdWhenOff(decision, autoContinueOff);
     }
 

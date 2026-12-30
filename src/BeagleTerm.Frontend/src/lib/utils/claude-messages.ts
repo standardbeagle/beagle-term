@@ -229,6 +229,8 @@ export interface ClaudeContentBlock {
   input?: string | object;
   /** A tool_use block's id — the same call is re-sent as the record streams. */
   id?: string;
+  /** What a `thinking` block says; empty where the model keeps it to itself. */
+  thinking?: string;
 }
 
 /** Token counts as the CLI reports them (an assistant record's, or a turn's on `result`). */
@@ -273,8 +275,49 @@ export interface ClaudeSystemMessage {
 export interface ClaudeAssistantMessage {
   type: 'assistant';
   message: ClaudeAssistantBody | null;
-  /** A subagent wrote it (`parent_tool_use_id`): its words are not this conversation's. */
-  subagent?: true;
+  /** The call that started the subagent which wrote it (`parent_tool_use_id`): its words are not this conversation's. */
+  parentToolUseId?: string;
+  /** The user stopped it here. */
+  aborted?: true;
+  /** How long a `thinking` block took. */
+  thinkingMs?: number;
+  /** When the CLI wrote the record, epoch ms: true also when it is replayed. */
+  at?: number;
+}
+
+/**
+ * A piece of an answer that is still being written (`stream_event`, with `--include-partial-messages`). The daemon passes
+ * these on and keeps none; the `assistant` record that follows says the whole block again.
+ */
+export interface ClaudePartialMessage {
+  type: 'partial';
+  piece:
+    | { kind: 'message'; id: string }
+    | { kind: 'block'; block: 'text' | 'thinking' | 'other' }
+    | { kind: 'text'; text: string };
+}
+
+/** What the CLI reports on a task it runs for a tool call: a subagent, or a command left running. */
+export interface ClaudeTaskMessage {
+  type: 'task';
+  toolUseId: string;
+  state: 'running' | 'done' | 'failed' | 'interrupted';
+  /** It goes on after the call that started it has its result. */
+  background?: true;
+  /** What it does now, in the CLI's words. */
+  doing?: string;
+  /** What it reported when it was done. */
+  report?: string;
+  at?: number;
+}
+
+/** What a tool call came to. */
+export interface ClaudeToolResult {
+  id: string;
+  text: string;
+  failed?: true;
+  /** The CLI's own account of it (`tool_use_result`), as sent. */
+  detail?: Record<string, unknown>;
 }
 
 /** The CLI asks permission to use a tool. */
@@ -315,8 +358,9 @@ export interface ClaudeControlResponseMessage {
 /** A `user` record: the CLI echoing a turn's tool results (and an interrupt's notice). */
 export interface ClaudeUserMessage {
   type: 'user';
-  /** Tool calls this record settles — a replayed prompt for one of these was answered. */
-  toolResultIds: string[];
+  /** The tool calls this record settles — a replayed prompt for one of these was answered. */
+  toolResults: ClaudeToolResult[];
+  at?: number;
   /** The CLI's notice that the user stopped the turn; its `result` follows. */
   interrupted?: true;
   /**
@@ -376,6 +420,8 @@ export interface ClaudeUnknownMessage {
 export type ClaudeStreamMessage =
   | ClaudeSystemMessage
   | ClaudeAssistantMessage
+  | ClaudePartialMessage
+  | ClaudeTaskMessage
   | ClaudePermissionRequestMessage
   | ClaudeQuestionRequestMessage
   | ClaudeUnsupportedControlRequestMessage
@@ -399,7 +445,56 @@ function toContentBlock(raw: unknown): ClaudeContentBlock {
     name: typeof c.name === 'string' ? c.name : undefined,
     input,
     ...(typeof c.id === 'string' ? { id: c.id } : {}),
+    ...(typeof c.thinking === 'string' ? { thinking: c.thinking } : {}),
   };
+}
+
+/** A tool result's content: text, or a list whose texts are read and whose pictures are named. */
+function resultText(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (!Array.isArray(raw)) return '';
+  return raw.filter(isRecord).flatMap((c) => {
+    if (typeof c.text === 'string') return [c.text];
+    if (c.type === 'tool_reference') return str(c.tool_name) ? [c.tool_name as string] : [];
+    return c.type === 'image' ? ['(picture)'] : [];
+  }).join('\n');
+}
+
+function parsePartial(event: unknown): ClaudePartialMessage | null {
+  if (!isRecord(event)) return null;
+  switch (event.type) {
+    case 'message_start': {
+      const id = isRecord(event.message) ? str(event.message.id) : undefined;
+      return id ? { type: 'partial', piece: { kind: 'message', id } } : null;
+    }
+    case 'content_block_start': {
+      const kind = isRecord(event.content_block) ? event.content_block.type : undefined;
+      return { type: 'partial', piece: { kind: 'block', block: kind === 'text' || kind === 'thinking' ? kind : 'other' } };
+    }
+    case 'content_block_delta': {
+      const delta = isRecord(event.delta) ? event.delta : {};
+      const text = delta.type === 'text_delta' ? str(delta.text) : delta.type === 'thinking_delta' ? str(delta.thinking) : undefined;
+      return text ? { type: 'partial', piece: { kind: 'text', text } } : null;
+    }
+    default: return null;
+  }
+}
+
+function parseTask(raw: Record<string, unknown>): ClaudeTaskMessage | null {
+  const toolUseId = str(raw.tool_use_id);
+  if (!toolUseId) return null;
+  const at = toEpochMs(raw.timestamp ?? raw.written_at);
+  const base = { type: 'task' as const, toolUseId, ...(at !== undefined ? { at } : {}) };
+  switch (raw.subtype) {
+    case 'task_started': return { ...base, state: 'running', ...(raw.is_backgrounded === true ? { background: true } : {}) };
+    case 'task_progress': return { ...base, state: 'running', ...(str(raw.description) ? { doing: str(raw.description) } : {}) };
+    case 'task_notification': return {
+      ...base,
+      state: raw.status === 'completed' ? 'done' : raw.status === 'failed' ? 'failed' : 'interrupted',
+      ...(str(raw.summary) ? { report: str(raw.summary) } : {}),
+    };
+    default: return null;
+  }
 }
 
 function parseAssistantBody(raw: unknown): ClaudeAssistantBody | null {
@@ -413,7 +508,8 @@ function parseAssistantBody(raw: unknown): ClaudeAssistantBody | null {
     content,
     stop_reason,
     ...(usage ? { usage } : {}),
-    ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
+    // `<synthetic>` is the CLI's name for a message it wrote itself (a refused call): no model.
+    ...(typeof raw.model === 'string' && !raw.model.startsWith('<') ? { model: raw.model } : {}),
   };
 }
 
@@ -490,7 +586,12 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
   if (!isRecord(raw)) return { type: 'unknown', raw };
 
   switch (raw.type) {
-    case 'system':
+    case 'stream_event':
+      // A subagent's pieces are not this conversation's text.
+      return (str(raw.parent_tool_use_id) ? null : parsePartial(raw.event)) ?? { type: 'unknown', raw };
+    case 'system': {
+      const task = parseTask(raw);
+      if (task) return task;
       return {
         type: 'system',
         subtype: typeof raw.subtype === 'string' ? raw.subtype : undefined,
@@ -501,8 +602,20 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
         ...(raw.compact_metadata !== undefined ? { compactMetadata: raw.compact_metadata } : {}),
       };
-    case 'assistant':
-      return { type: 'assistant', message: parseAssistantBody(raw.message), ...(str(raw.parent_tool_use_id) ? { subagent: true } : {}) };
+    }
+    case 'assistant': {
+      const parentToolUseId = str(raw.parent_tool_use_id);
+      const at = toEpochMs(raw.timestamp);
+      const thinkingMs = num(raw.thinking_duration_ms);
+      return {
+        type: 'assistant',
+        message: parseAssistantBody(raw.message),
+        ...(parentToolUseId ? { parentToolUseId } : {}),
+        ...(raw.aborted === true ? { aborted: true } : {}),
+        ...(thinkingMs !== undefined ? { thinkingMs } : {}),
+        ...(at !== undefined ? { at } : {}),
+      };
+    }
     case 'control_request': {
       const question = parseUserQuestion(raw);
       if (question) return { type: 'question_request', question };
@@ -534,18 +647,25 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
     case 'user': {
       const body = isRecord(raw.message) ? raw.message : null;
       const content = body && Array.isArray(body.content) ? body.content : [];
-      const toolResultIds = content
-        .filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'tool_result')
-        .map((c) => (typeof c.tool_use_id === 'string' ? c.tool_use_id : ''))
-        .filter((id) => id.length > 0);
-      if (raw.beagleterm_seed === true && toolResultIds.length === 0) {
+      const results = content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'tool_result' && !!str(c.tool_use_id));
+      // The CLI's own account names no call, so it is read only where there is one it can be about.
+      const detail = results.length === 1 && isRecord(raw.tool_use_result) ? raw.tool_use_result : undefined;
+      const toolResults = results.map((c): ClaudeToolResult => ({
+        id: c.tool_use_id as string,
+        text: resultText(c.content),
+        ...(c.is_error === true ? { failed: true } : {}),
+        ...(detail ? { detail } : {}),
+      }));
+      const at = toEpochMs(raw.timestamp);
+      const when = at !== undefined ? { at } : {};
+      if (raw.beagleterm_seed === true && toolResults.length === 0) {
         const text = typeof body?.content === 'string' ? body.content
           : content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'text' && typeof c.text === 'string')
             .map((c) => c.text as string).join('\n');
-        if (text.trim()) return { type: 'user', toolResultIds, seededText: text };
+        if (text.trim()) return { type: 'user', toolResults, seededText: text, ...when };
       }
       const interrupted = content.some((c) => isRecord(c) && c.type === 'text' && str(c.text)?.startsWith('[Request interrupted by user'));
-      return { type: 'user', toolResultIds, ...(interrupted ? { interrupted: true } : {}) };
+      return { type: 'user', toolResults, ...(interrupted ? { interrupted: true } : {}), ...when };
     }
     case 'result': {
       const failure = parseTurnFailure(raw);

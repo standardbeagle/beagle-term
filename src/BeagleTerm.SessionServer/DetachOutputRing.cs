@@ -136,6 +136,14 @@ internal sealed class DetachOutputRing
     private readonly bool _lineProtocol;
     private bool _headTorn;
 
+    // Line-protocol mode only: lines for the reader of the moment (PassingLines). They are numbered with the chunks, so
+    // they are delivered in their place, and kept apart from them, so they never push one out and are never replayed.
+    private readonly Queue<(long Seq, byte[] Data)> _passing = new();
+    private long _passingBytes;
+
+    /// <summary>What a reader that falls behind may miss of the passing lines. The lines that last say the same, whole.</summary>
+    internal const int MaxPassingBytes = 256 * 1024;
+
     /// <param name="lineProtocol">
     /// The chunks are a retained line protocol (a pipes process's JSONL) that is replayed from the
     /// head, so the head must always sit on a line boundary. Eviction is per chunk and a chunk is
@@ -268,6 +276,31 @@ internal sealed class DetachOutputRing
             AlignHeadToLineStart();
     }
 
+    /// <summary>
+    /// Adds whole passing lines for the current reader, which has everything through <paramref name="deliveredThrough"/>.
+    /// Over <see cref="MaxPassingBytes"/> the oldest go; nothing counts them as dropped, because nothing is lost.
+    /// </summary>
+    public void AppendPassing(ReadOnlySpan<byte> data, long deliveredThrough)
+    {
+        while (_passing.TryPeek(out var oldest) && (oldest.Seq <= deliveredThrough || _passingBytes + data.Length > MaxPassingBytes))
+        {
+            _passing.Dequeue();
+            _passingBytes -= oldest.Data.Length;
+        }
+        _passing.Enqueue((_seqCounter++, data.ToArray()));
+        _passingBytes += data.Length;
+    }
+
+    /// <summary>Forgets the passing lines: their reader is gone, and the next one starts from what lasts.</summary>
+    public void DropPassing()
+    {
+        _passing.Clear();
+        _passingBytes = 0;
+    }
+
+    /// <summary>Bytes of passing lines held right now.</summary>
+    internal long PassingBytes => _passingBytes;
+
     private void GrowSlots()
     {
         var grown = new Chunk[Math.Min(_slotCapacity, Math.Max(InitialSlots, _slots.Length * 2))];
@@ -360,6 +393,9 @@ internal sealed class DetachOutputRing
         }
     }
 
+    /// <summary>Whether the newest chunk is known to end a line, so what is read next starts one.</summary>
+    internal bool EndsLine => _count > 0 && LineChunks.EndsWithNewline(_slots[(_head + _count - 1) % _slots.Length].Span);
+
     /// <summary>
     /// Every chunk the ring holds, oldest first, with its sequence, and the counters behind them: what a live
     /// upgrade carries for a pipes process, whose ring IS its replayable transcript.
@@ -436,8 +472,7 @@ internal sealed class DetachOutputRing
     /// Peeks the oldest chunk with a sequence GREATER than <paramref name="afterSeq"/>, without
     /// removing anything. Transcript mode's read: delivery advances a watermark instead of
     /// consuming chunks, so the ring's contents remain replayable to the next client while the
-    /// current one receives each chunk exactly once. Sequences are contiguous (evictions take the
-    /// head, appends take the tail), so the position is index math, not a scan.
+    /// current one receives each chunk exactly once.
     /// </summary>
     public bool TryPeekAfter(long afterSeq, out ReadOnlySpan<byte> data, out long seq)
         => TryPeekRun(afterSeq, maxBytes: 0, out data, out seq);
@@ -454,13 +489,23 @@ internal sealed class DetachOutputRing
     /// <param name="apartAt">No run holds chunks from both sides of this sequence: one that begins at or before it ends there.</param>
     public bool TryPeekRun(long afterSeq, int maxBytes, out ReadOnlySpan<byte> data, out long lastSeq, long apartAt = -1)
     {
-        if (_count == 0) { data = default; lastSeq = -1; return false; }
+        // Passing lines are few: the reader of the moment takes them as they come.
+        (long Seq, byte[] Data) passing = (long.MaxValue, []);
+        foreach (var p in _passing)
+        {
+            if (p.Seq <= afterSeq) continue;
+            passing = p;
+            break;
+        }
 
-        var oldest = _slots[_head].Seq;
-        var offset = afterSeq < oldest ? 0 : afterSeq - oldest + 1;
-        if (offset >= _count) { data = default; lastSeq = -1; return false; }
+        var index = IndexAfter(afterSeq);
+        if (index >= _count || _slots[(_head + index) % _slots.Length].Seq > passing.Seq)
+        {
+            data = passing.Data;
+            lastSeq = passing.Seq == long.MaxValue ? -1 : passing.Seq;
+            return lastSeq >= 0;
+        }
 
-        var index = (int)offset;
         var first = _slots[(_head + index) % _slots.Length];
         var length = first.Length;
         lastSeq = first.Seq;
@@ -468,13 +513,26 @@ internal sealed class DetachOutputRing
         {
             var next = _slots[(_head + index) % _slots.Length];
             if (!ReferenceEquals(next.Page, first.Page) || next.Offset != first.Offset + length
-                || length + next.Length > maxBytes || (first.Seq <= apartAt && next.Seq > apartAt))
+                || length + next.Length > maxBytes || next.Seq > passing.Seq || (first.Seq <= apartAt && next.Seq > apartAt))
                 break;
             length += next.Length;
             lastSeq = next.Seq;
         }
         data = first.Page.AsSpan(first.Offset, length);
         return true;
+    }
+
+    /// <summary>How many chunks have a sequence up to <paramref name="afterSeq"/>. Sequences only rise, with gaps where lines passed.</summary>
+    private int IndexAfter(long afterSeq)
+    {
+        int low = 0, high = _count;
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (_slots[(_head + middle) % _slots.Length].Seq <= afterSeq) low = middle + 1;
+            else high = middle;
+        }
+        return low;
     }
 
     /// <summary>

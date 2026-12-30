@@ -188,8 +188,9 @@ agent automatically), which is P1.
 | File @-mentions | ✅ | ❌ | String content only (`claude-pty.ts:70-73`) | An `@` picker sending path text | P1 |
 | Images | paste | ❌ | String content only | Image content blocks in the stream-json user message; paste and drop | P1 |
 | `!` shell commands | ✅ | ❌ | Not offered | "Run in terminal beside": BeagleTerm's terminal is the better shell | P2 |
-| Plan / todo, thinking, subagents | ✅ | ◐ | A single transient "active tool" line (`ClaudeChat.svelte:830-835`). TodoWrite, thinking and Task subagents are not rendered as such | Normalise `tool_use`/`tool_result` into the shared tool rows, with TodoWrite as the plan list and Task as nested rows | P1 |
-| Diffs | `/diff` | ❌ | No diff view | Inline diffs from Edit and MultiEdit `tool_use`. A Write overwrite needs the CLI's structured patch, where stream-json provides it; verify | P1 |
+| Text while it is written | ✅ | ✅ | `--include-partial-messages`; the daemon passes the pieces on and keeps none (`PassingLines.cs`) | — | — |
+| Tool history, plan / todo, thinking, subagents | ✅ | ✅ | An entry per tool call, built in the window from the stream (`claude-transcript.ts`, `chat-turns.ts`), folded to a line; subagents hold their own calls; Ctrl+O opens or folds all | — | — |
+| Diffs | `/diff` | ◐ | Each Edit, MultiEdit and Write shows its change, from the CLI's structured patch where it sends one (`utils/tool-call.ts`). No diff of the whole session | — | P2 |
 | MCP, hooks, plugins, skills | ✅ | ✅ | A pipes spawn goes through `BuildProcessEnvironment` → `PtyEnvironment.Build` → `AgentPluginEnvironment.Apply` (`SessionManagerInstance.cs:1630`, `PtyEnvironment.cs:117`), with a process token. The CLI loads its own MCP configuration. Only `auto` secrets are withheld, on purpose (`SessionManagerInstance.cs`, `BuildProcessEnvironment`) | An E2E check that a plugin hook fires in a `/claude` chat | P2 |
 | Attention, `process_list`, messaging | ✅ | ✅ | A `ManagedProcess` with a token | — | — |
 | Context management (`/compact`, `/clear`) | ✅ | ? | Depends on the headless command list | Verify; otherwise use a terminal | P2 |
@@ -208,7 +209,7 @@ agent automatically), which is P1.
    say so rather than fail.
 4. **ACP agents run outside BeagleTerm** (P1, first). They have no `bctl mcp`, no token and no
    environment, so an `/acp` agent cannot post a notice or ask a question in the window.
-5. **What the agent changed** (P1). Neither adapter shows diffs, and `/claude` shows no tool timeline.
+5. **What the agent changed** (P1). `/claude` shows each change in its tool call. `/acp` does not: see §4.4.
 6. **What you can send** (P1). Neither adapter takes `@` or images, and `/claude` takes no flags.
 7. **What the chat cannot do** (P1). A terminal fallback covers `/rewind`, `/login`, `/config` and the rest.
 
@@ -229,6 +230,10 @@ These go to a terminal (§4.5).
 - the client `terminal` capability.
 
 These are built (§4.1).
+
+**What `/acp` shows less of than `/claude`.** The two share the chat, so live text, the Interrupted mark, Ctrl+O, prices as text and
+"Waiting for you" are the same. Its work lines come from the daemon's turn folds, which carry a call's title, kind, state and time, and not
+its diff or output (an agent's terminals are shown); ACP names no subagent and no model that answered in place of the chosen one.
 
 ### 4.5 The fallback: open the chat in a terminal
 

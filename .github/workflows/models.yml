@@ -30,7 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      # The whole history: testwalk compares the list of undriven models with the commit the change starts from, and is unreadable without it.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
@@ -47,8 +50,8 @@ jobs:
           cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
       - name: Install testwalk and statewalk
         run: |
-          dotnet tool install -g Testwalk --version 0.2.6
-          dotnet tool install -g Statewalk --version 1.8.0
+          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Statewalk --version 1.10.0
       # statewalk downloads TLC from a GitHub release on first use; a 502 there failed the tier
       # as "unreadable". Keep the jar in the Actions cache and prefetch it with retries on a miss.
       - name: Cache TLC

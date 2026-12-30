@@ -5,8 +5,8 @@ import {
 } from './chat-turn-fold';
 import type { ChatMessage } from './ai-chat.svelte';
 
-function msg(id: string, role: ChatMessage['role'], content: string, extra: Partial<ChatMessage> = {}): ChatMessage {
-  return { id, role, content, timestamp: new Date(0), ...extra };
+function msg(id: string, role: 'user' | 'assistant' | 'system' | 'tools', content: string, extra: object = {}): ChatMessage {
+  return { id, role, content, timestamp: new Date(0), ...extra } as ChatMessage;
 }
 
 function wireFold(extra: Record<string, unknown> = {}) {
@@ -94,7 +94,7 @@ describe('layoutTranscript (D17: your message, the work, the answer)', () => {
 
   it('puts the fold before the first prose at its anchor, and the folded narration inside it', () => {
     const items = layoutTranscript(messages, { '3': fold() });
-    expect(items.map((i) => (i.kind === 'fold' ? 'FOLD' : i.message.id))).toEqual(['u', 'a0', 'FOLD', 'a2']);
+    expect(items.map((i) => (i.kind === 'message' ? i.message.id : i.kind.toUpperCase()))).toEqual(['u', 'a0', 'FOLD', 'a2']);
     const f = items[2];
     expect(f.kind === 'fold' && f.folded.map((m) => m.id)).toEqual(['a1']);
   });
@@ -104,7 +104,7 @@ describe('layoutTranscript (D17: your message, the work, the answer)', () => {
       [msg('u', 'user', 'go'), msg('a0', 'assistant', 'Long', { segKey: '3:0' }), msg('m', 'tools', '', { turnKey: '3' })],
       { '3': fold({ segments: [{ key: '3:0', index: 0, folded: false }], anchorSegment: 1 }) }
     );
-    expect(items.map((i) => (i.kind === 'fold' ? 'FOLD' : i.message.id))).toEqual(['u', 'a0', 'FOLD']);
+    expect(items.map((i) => (i.kind === 'message' ? i.message.id : i.kind.toUpperCase()))).toEqual(['u', 'a0', 'FOLD']);
   });
 
   it('leaves a transcript with no folds exactly as it was', () => {

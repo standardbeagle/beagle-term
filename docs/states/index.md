@@ -2,8 +2,9 @@
 # States
 
 How the session server's lifecycles work, state by state. Each page is generated from a statewalk model that is also
-a test: statewalk searches every state the model can reach, and most models are then driven against the daemon's own
-handlers, or the window's own code, with each state compared after every step ([how](../../tests/Statewalk/README.md)). A page therefore says what the product does.
+a test: statewalk searches every state the model can reach, and a model with a driver is then run against the daemon's own
+handlers, or the window's own code, with each state compared after every step ([how](../../tests/Statewalk/README.md)). The page of such a model says what the product does.
+One whose text has a line that begins "Checked only:" or "Check and TLC only:" has no driver: its page says what the product should do, or, for a concept, what a design would do.
 
 Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`; `models/checked` has the models checked alone), run
 `tman state-docs`, and commit both. The fast gate
