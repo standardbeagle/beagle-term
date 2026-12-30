@@ -77,6 +77,7 @@ public sealed class BacklogMessageHandlerTests
     [Theory]
     [InlineData("backlog:hold", """{"id":"bl_1","held":true}""", """{"id":"bl_1","held":true}""")]
     [InlineData("backlog:planNow", """{"id":"bl_1"}""", """{"id":"bl_1"}""")]
+    [InlineData("backlog:reopen", """{"id":"bl_1","cwd":"/etc"}""", """{"id":"bl_1","window":true}""")]
     [InlineData("backlog:start", """{"id":"bl_1","revision":2}""", """{"id":"bl_1","revision":2,"window":true}""")]
     [InlineData("backlog:finish", """{"id":"bl_1","landed":false}""", """{"id":"bl_1","landed":false}""")]
     [InlineData("backlog:planSettings", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""")]
