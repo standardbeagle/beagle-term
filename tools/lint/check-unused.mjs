@@ -70,7 +70,7 @@ const LANGUAGES = { cs: 'cs', go: 'go', ts: 'ts', mts: 'ts', js: 'ts', mjs: 'ts'
 const isTest = (path) => /\.test\.ts$|_test\.go$|(^|\/)tests?\/|\/test-setup\/|[-.]fixtures?\./.test(path);
 
 function readSources() {
-  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '--', 'src', 'tools', 'sdk', 'scripts'],
+  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '--', 'src', 'tools', 'scripts'],
     { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n');
   const files = [];
   for (const path of new Set(listed)) {

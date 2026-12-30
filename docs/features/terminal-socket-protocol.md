@@ -1,11 +1,11 @@
 ---
 id: terminal-socket-protocol
-title: Terminal Socket Protocol (SDK)
+title: Terminal Socket Protocol
 sidebar_label: Socket Protocol
 sidebar_position: 8
 ---
 
-# Terminal Socket Protocol (SDK)
+# Terminal Socket Protocol
 
 BeagleTerm exposes two Unix domain sockets that child processes and tools can use. Both
 speak JSON-RPC 2.0, one JSON message per line, and both require an `auth` call first.
@@ -32,11 +32,8 @@ none of these variables:
 | `BEAGLE_KEY` | Authentication key |
 | `BEAGLE_SESSION` | The PTY session id |
 
-The SDK clients under `sdk/` (C, .NET, Go and the Python demo) read `BEAGLE_TERMINAL_SOCKET`
-and `BEAGLE_TERMINAL_AUTH`. `PtySession` sets all five variables, with those two matching
-`BEAGLE_SOCKET` and `BEAGLE_KEY`. Because session-server terminals get none of these
-variables, an SDK client started in a BeagleTerm terminal does not find them and must be
-given a socket and key.
+`PtySession` also sets `BEAGLE_TERMINAL_SOCKET` and `BEAGLE_TERMINAL_AUTH`, which match
+`BEAGLE_SOCKET` and `BEAGLE_KEY`.
 
 ### Control socket (app level)
 
@@ -98,14 +95,6 @@ Messages the iframe posts back are delivered to connected clients.
 | `status` | Terminal status such as the working directory |
 | `widget.get` | Get a widget from the screen registry |
 | `send` | Send a message to the frontend |
-
-The protocol definitions are `sdk/protocol/beagle-terminal.kdl` (terminal socket) and
-`sdk/protocol/beagle-control.kdl` (control socket).
-
-## SDKs
-
-Client libraries live under `sdk/` (`go`, `python`, `typescript`, `dotnet`, `java`, `c`).
-See each directory for its API.
 
 ## Troubleshooting
 
