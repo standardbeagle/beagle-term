@@ -64,7 +64,8 @@ tier "models-tlc" {
 // The application models nothing drives yet: statewalk finds them sound, which says nothing about BeagleTerm. The list may only get shorter;
 // testwalk compares it with main's and fails on a line that was added. A new model comes with its driver, or is a model of a
 // design (kind="concept"). A model that gets its driver moves out of models/checked and its line goes with it
-// (tests/Statewalk/README.md, "What a model proves"). One line per model, in order, so branches that each remove one merge.
+// (tests/Statewalk/README.md, "What a model proves"). One line per model, in order: when two branches
+// that remove neighbouring lines conflict, both lines go.
 known-undriven "tests/Statewalk/models/checked/addon-fault-notice.kdl"
 known-undriven "tests/Statewalk/models/checked/addon-lifecycle.kdl"
 known-undriven "tests/Statewalk/models/checked/addon-page.kdl"

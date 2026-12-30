@@ -10,7 +10,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// models/checked (checked alone). It named every model in four
 /// nodes once, and every two branches that each added a model conflicted on those lines. Which directory a model is in
 /// is what decides whether it is run. A model in checked/ is one of two things: an application model without a driver, which stands on
-/// the file's <c>known-undriven</c> list and says in its header what drives its cases meanwhile, or a model of a design
+/// the file's <c>known-undriven</c> list and says in its header which ordinary tests drive its cases meanwhile, if any, or a model of a design
 /// (<c>kind="concept"</c>). testwalk holds the list to main's, so that it only gets shorter.
 /// </summary>
 public partial class TestwalkFileTests
@@ -69,7 +69,6 @@ public partial class TestwalkFileTests
     {
         Assert.NotEmpty(Models(Run));
         Assert.NotEmpty(Models(Window));
-        Assert.NotEmpty(Models(Checked));
         foreach (var (dir, says) in new[] { (Run, false), (Window, false), (Checked, true) })
             Assert.All(Models(dir), m =>
             {
@@ -92,7 +91,8 @@ public partial class TestwalkFileTests
         .Select(n => $"{n.Args[0]} {n.Args[1]}")
         .Order(StringComparer.Ordinal).ToArray();
 
-    private static string[] Models(string dir) =>
+    /// <summary>None for a folder that is not there: git keeps no empty one, and checked/ is meant to become empty.</summary>
+    private static string[] Models(string dir) => !Directory.Exists(Path.Combine(s_root, dir)) ? [] :
         Directory.GetFiles(Path.Combine(s_root, dir), "*.kdl").Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal).ToArray();
 
     private static Dictionary<string, List<KdlNode>> Tiers(string text) =>

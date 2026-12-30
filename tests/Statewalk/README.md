@@ -41,14 +41,14 @@ The models under `models/window/` are the window's own lifecycles, driven agains
 
 A model that is only checked says nothing about BeagleTerm: neither statewalk's search nor TLC starts it. So a model is one of two kinds:
 
-- An **application model** describes what the product's code does. It is driven against that code. This is what a model is unless it says
+- An **application model** describes what the product's code does, or the code of its scripts and test tools. It is driven against that code. This is what a model is unless it says
   otherwise, and it stays one when ordinary tests cover the same cases, since nothing compares those tests with the model.
 - A **concept** (`model "lease-idea" kind="concept"`) thinks a design through that has no code to drive. It never counts as a test of the application.
 
 An application model that nothing drives fails the `models` tier. The ones from before this rule are on the list at the end of `testwalk.kdl`
 (`known-undriven`), which may only get shorter: testwalk compares it with the commit the change starts from, so CI needs the whole git history.
 They live in `models/checked/` with the concepts. Each one's header has a line that begins `Checked only:` or `Check and TLC
-only:` and names the ordinary tests of its cases, so its page says it too. To give one its driver: write the driver, move the model to `models/` (or
+only:`, so its page says it too, and names the ordinary tests of its cases if it has any; a concept says there what it is for. To give one its driver: write the driver, move the model to `models/` (or
 `models/window/`), and take out its header line and its line on the list; then `tman state-docs`.
 
 `testwalk.kdl` names each directory once, with a glob
@@ -79,8 +79,7 @@ states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2
 
 Two are too large for that, and hold most of the requests of what is not driven: `backlog-ready` (11,740 states, 536,771 requests) and `backlog-rehost`
 (6,356 and 201,294). They follow two items or two hosts at once. Until they are split where the parts are independent, statewalk's search and TLC prove the
-design, which says nothing about the code; the runs that drive the code are the ordinary tests their headers name, or for `backlog-ready` the tests of the backlog's
-planner and of its Ready state (`BacklogReadyServiceTests`). These pick orders by hand, so the other orders of a plan, a start and a landing are not covered.
+design, which says nothing about the code; the runs that drive the code are the ordinary tests their headers name. These pick orders by hand, so the other orders of a plan, a start and a landing are not covered.
 
 A space that cannot be made small gets the evidence that fits, and says here which and what it leaves open: a part of the scenarios, random walks with a seed that repeats
 them, or a proof of the design. Neither a proof nor a concept is a test of the application, so the runs that drive the code are named beside it.
