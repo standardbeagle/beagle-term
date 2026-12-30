@@ -181,7 +181,7 @@ internal sealed class SmQueryRelay : IMessageHandler
 
     /// <summary>
     /// A console's spare shell is merged into its shell on the same machine and ended (<c>sm.mergeShell</c>). Answers
-    /// <c>sm:merge-shell:result { merged, busy }</c>. A daemon that predates it keeps the shell: an error, and nothing changes.
+    /// <c>sm:merge-shell:result { merged, busy, found }</c>. A daemon that predates it keeps the shell: an error, and nothing changes.
     /// </summary>
     private async Task RelayMergeShellAsync(JsonElement payload)
     {
@@ -209,6 +209,7 @@ internal sealed class SmQueryRelay : IMessageHandler
             ["sessionManagerId"] = sessionManagerId,
             ["merged"] = result.TryGetProperty("merged", out var merged) && merged.ValueKind == JsonValueKind.True,
             ["busy"] = result.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True,
+            ["found"] = !result.TryGetProperty("found", out var found) || found.ValueKind != JsonValueKind.False,
         });
     }
 

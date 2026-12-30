@@ -1822,13 +1822,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new { cleared = cleared.ExecutionIds.Count }, cancellationToken);
     }
 
+    /// <summary>Sessions this daemon merged into another: a caller that missed the answer asks again and is told so.</summary>
+    private readonly ConcurrentDictionary<string, byte> _mergedShells = new(StringComparer.Ordinal);
+
     /// <summary>
     /// <c>sm.mergeShell { sessionId, into, processIds }</c> — a spare shell of a console (docs/features/cli.md) ends, and its
     /// history joins that of the console's shell on the same machine, <c>into</c>. Only a shell nothing runs in: with
     /// anything live it answers <c>{ merged: false, busy: true }</c> and changes nothing. The history is in the other
     /// shell's transcript before the session stops, so a failure at any point leaves the spare as it was and asking again
-    /// goes on. A session that is already gone answers <c>{ merged: true, found: false }</c>. Only a caller that names the
-    /// shell and holds both.
+    /// goes on. A session that is not here answers <c>found: false</c>, and <c>merged</c> only when this daemon merged it:
+    /// after a restart the id is unknown while the shell's history waits in its transcript for a connect. Only a caller
+    /// that names the shell and holds both.
     /// </summary>
     private async Task HandleSmMergeShell(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -1848,16 +1852,26 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, into.GuardedBy, cancellationToken)) return;
         if (!_registry.TryGet(spareId, out _))
         {
-            await client.ReplyAsync(request, new { merged = true, found = false }, cancellationToken);
+            await client.ReplyAsync(request, new { merged = _mergedShells.ContainsKey(spareId), found = false }, cancellationToken);
             return;
         }
         if (await ClearableManagerAsync(client, request, cancellationToken) is not { } spare) return;
 
-        using var keyLock = await _registry.EnterKeyLockAsync(SessionManagerRegistry.LockKeyOf(spare), cancellationToken);
-        // Asked again under the lock: another window can have attached, or ended it, meanwhile.
+        // Both locks, so that neither shell is closed while the history is between them. Always in the same order: two merges
+        // the other way round would wait for each other.
+        var (spareKey, intoKey) = (SessionManagerRegistry.LockKeyOf(spare), SessionManagerRegistry.LockKeyOf(into));
+        var spareFirst = string.CompareOrdinal(spareKey, intoKey) < 0;
+        using var firstLock = await _registry.EnterKeyLockAsync(spareFirst ? spareKey : intoKey, cancellationToken);
+        using var secondLock = spareKey == intoKey ? null : await _registry.EnterKeyLockAsync(spareFirst ? intoKey : spareKey, cancellationToken);
+        // Asked again under the locks: another window can have attached, or ended either, meanwhile.
+        if (!_registry.TryGet(intoId, out var target) || !ReferenceEquals(target, into) || into.IsStopping)
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, intoId, cancellationToken);
+            return;
+        }
         if (!_registry.TryGet(spareId, out var current) || !ReferenceEquals(current, spare))
         {
-            await client.ReplyAsync(request, new { merged = true, found = false }, cancellationToken);
+            await client.ReplyAsync(request, new { merged = _mergedShells.ContainsKey(spareId), found = false }, cancellationToken);
             return;
         }
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, spare.GuardedBy, cancellationToken)) return;
@@ -1881,8 +1895,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // Its transcript goes only when all of it was taken over; an archived part is on disk alone, and stays there.
         var stop = spare.Console.HoldsAll ? StopRequest.From(request) : StopRequest.Naming([]);
         if (spare.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
-        try { await StopAndForgetAsync(spare, stop, cancellationToken, releaseKeyLock: keyLock.Release); }
+        try { await StopAndForgetAsync(spare, stop, cancellationToken, releaseKeyLock: () => { firstLock.Release(); secondLock?.Release(); }); }
         finally { if (!_registry.TryGet(spareId, out _)) ForgetSessionState(spareId); }
+        _mergedShells.TryAdd(spareId, 0);
         await client.ReplyAsync(request, new { merged = true, found = true }, cancellationToken);
     }
 

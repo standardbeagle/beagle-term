@@ -23,6 +23,7 @@ public sealed class MergeShellTests : IAsyncLifetime
     private readonly MemoryStream _output = new();
     private readonly ServerClient _client;
     private TranscriptStore _store = null!;
+    private SessionManagerRegistry _registry = null!;
     private SmRpcHandler _handler = null!;
 
     public MergeShellTests() => _client = new(new StreamReader(new MemoryStream()),
@@ -31,7 +32,8 @@ public sealed class MergeShellTests : IAsyncLifetime
     public Task InitializeAsync()
     {
         _store = new TranscriptStore(_temp.File("transcripts"));
-        _handler = new SmRpcHandler(new SessionManagerRegistry(_managers, new(), _index), _store);
+        _registry = new SessionManagerRegistry(_managers, new(), _index);
+        _handler = new SmRpcHandler(_registry, _store);
         return Task.CompletedTask;
     }
 
@@ -146,12 +148,66 @@ public sealed class MergeShellTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ASpareAlreadyGone_IsMerged_SoAskingTwiceIsSafe()
+    public async Task ASpareMergedBefore_IsStillMerged_SoAskingTwiceIsSafe()
     {
         await Shell("main");
-        var result = (await Merge("gone", "main")).GetProperty("result");
-        Assert.True(result.GetProperty("merged").GetBoolean());
+        await Shell("spare");
+        Assert.True((await Merge("spare", "main")).GetProperty("result").GetProperty("found").GetBoolean());
+        var again = (await Merge("spare", "main")).GetProperty("result");
+        Assert.True(again.GetProperty("merged").GetBoolean());
+        Assert.False(again.GetProperty("found").GetBoolean());
+    }
+
+    /// <summary>A restarted daemon knows none of the old ids. The spare's history is still on disk, so it is not merged.</summary>
+    [Fact]
+    public async Task ASessionThisDaemonNeverHad_IsNotSaidToBeMerged()
+    {
+        await Shell("main");
+        var result = (await Merge("of-the-daemon-before", "main")).GetProperty("result");
+        Assert.False(result.GetProperty("merged").GetBoolean());
         Assert.False(result.GetProperty("found").GetBoolean());
+    }
+
+    /// <summary>History that could not be read is not an empty history: the spare and its transcript stay.</summary>
+    [Fact]
+    public async Task ASpareWhoseHistoryCouldNotBeRead_IsKept_WithItsTranscript()
+    {
+        await Shell("main");
+        Ran((await Shell("spare")).Console, "make", "s1");
+        await _store.FlushAsync();
+        var spare = new SessionManagerInstance("spare", _client.Id) { IndexKey = "key:spare" };
+        await using (var locked = new TranscriptStore(_temp.File("transcripts"), openRead: _ => throw new IOException("in use")))
+            await spare.Console.BindPersistenceAsync(locked, spare.IndexKey, new TranscriptHeader { Command = "Local", DaemonInstanceId = "d-2" });
+        _managers["spare"].Dispose();
+        _managers["spare"] = spare;
+
+        var error = (await Merge("spare", "main")).GetProperty("error");
+
+        Assert.Equal("transcript-not-written", error.GetProperty("data").GetProperty("reason").GetString());
+        Assert.False(spare.Console.HoldsAll);
+        Assert.True(_managers.ContainsKey("spare"));
+        Assert.Equal(["s1"], await CommandsAfterARestart("key:spare"));
+    }
+
+    /// <summary>The console's shell is closed while the merge waits for it: the spare is not ended into a closed shell.</summary>
+    [Fact]
+    public async Task WhenTheShellItJoinsIsClosedMeanwhile_TheSpareIsKept()
+    {
+        var into = await Shell("main");
+        var spare = await Shell("spare");
+        Ran(spare.Console, "make", "s1");
+        Task<JsonElement> merge;
+        using (await _registry.EnterKeyLockAsync("key:main", CancellationToken.None))
+        {
+            merge = Merge("spare", "main");
+            Assert.False(merge.IsCompleted);
+            _managers.TryRemove("main", out _);
+        }
+
+        Assert.True((await merge.WaitAsync(TestTimeouts.Hang)).TryGetProperty("error", out _));
+        Assert.False(spare.IsStopping);
+        Assert.Empty(into.Console.GetHistory());
+        into.Dispose();
     }
 
     [Fact]

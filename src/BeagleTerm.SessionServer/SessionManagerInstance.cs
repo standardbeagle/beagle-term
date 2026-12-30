@@ -2814,6 +2814,8 @@ internal sealed class ConsoleProcess
     // The highest seq evicted by either cap (0 = none). Seqs never go backwards, so a client
     // holding entries at or below it knows the daemon no longer has what lay before them.
     private long _evictedThroughSeq;
+    // A transcript under this key could not be read or continued, so there may be history on disk this timeline does not have.
+    private bool _historyUnavailable;
     private long _nextSeq = 1;
 
     /// <summary>
@@ -2898,6 +2900,7 @@ internal sealed class ConsoleProcess
             ServerLog.Log($"!! console transcript load failed for key {key}; connecting without history: {ex.GetType().Name}");
             lock (_lock)
             {
+                _historyUnavailable = true;
                 AppendLocked(HistoryEntryKind.System, new
                 {
                     @event = "history-unavailable",
@@ -2947,6 +2950,7 @@ internal sealed class ConsoleProcess
                 // a file that still holds the old transcript, so connect WITHOUT persistence;
                 // the file is retried by the next connect under this key.
                 ServerLog.Log($"!! console transcript reset rejected for key {key}; connecting unpersisted: {ex.GetType().Name}");
+                _historyUnavailable = true;
                 AppendLocked(HistoryEntryKind.System, new
                 {
                     @event = "history-unavailable",
@@ -2959,6 +2963,7 @@ internal sealed class ConsoleProcess
             _storeKey = key;
             _storeHeader = header;
             _persistedThroughSeq = _nextSeq - 1;
+            _historyUnavailable = false;
         }
     }
 
@@ -3203,13 +3208,13 @@ internal sealed class ConsoleProcess
         return null;
     }
 
-    /// <summary>Whether everything this timeline ever held is in memory now: nothing evicted, nothing archived.</summary>
+    /// <summary>Whether everything this timeline ever held is in memory now: nothing evicted, nothing archived, nothing unread on disk.</summary>
     public bool HoldsAll
     {
         get
         {
             lock (_lock)
-                return _evictedThroughSeq == 0 && !(_store is { } store && _storeKey is { } key && store.HasArchive(TranscriptKind, key));
+                return !_historyUnavailable && _evictedThroughSeq == 0 && !(_store is { } store && _storeKey is { } key && store.HasArchive(TranscriptKind, key));
         }
     }
 
@@ -3221,7 +3226,10 @@ internal sealed class ConsoleProcess
     /// commands and executions it had cleared stay cleared.
     /// </summary>
     /// <returns>Completes when every line is in the transcript. Faults if one is not: nothing was taken over then.</returns>
-    /// <exception cref="InvalidOperationException">This timeline is not persisted and the other one is.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This timeline is not persisted and the other one is, or the other one's saved history could not be read: it is not
+    /// known to be empty, so it is not taken over as if it were.
+    /// </exception>
     public async Task AbsorbAsync(ConsoleProcess other)
     {
         List<HistoryEntryModel> theirs;
@@ -3230,6 +3238,7 @@ internal sealed class ConsoleProcess
         {
             theirs = other._history.Select(h => h.Entry).ToList();
             persisted = other._store is not null;
+            if (other._historyUnavailable) throw new InvalidOperationException("The history to take over could not be read");
         }
         var hidden = ViewClearedThroughSeq(theirs);
         var cleared = theirs.Where(e => e.Seq < hidden && e.ExecutionId is not null).Select(e => e.ExecutionId!)

@@ -524,7 +524,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [Fact]
     public async Task MergeShell_ForwardsToTheDaemon_AndAnswersWhatItSaid()
     {
-        _bridge.NextResult = """{ "merged": false, "busy": true }""";
+        _bridge.NextResult = """{ "merged": false, "busy": true, "found": false }""";
 
         await Dispatch("sm:merge-shell", """{ "sessionManagerId": "sm-1", "correlationId": "c1", "into": "sm-2" }""");
 
@@ -534,6 +534,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("sm:merge-shell:result", type);
         Assert.False(payload.GetProperty("merged").GetBoolean());
         Assert.True(payload.GetProperty("busy").GetBoolean());
+        Assert.False(payload.GetProperty("found").GetBoolean());
     }
 
     /// <summary>A daemon that predates the merge keeps the shell: the window is told, and nothing else is tried.</summary>
