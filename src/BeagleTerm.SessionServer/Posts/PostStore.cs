@@ -34,6 +34,11 @@ namespace BeagleTerm.SessionServer.Posts;
 /// the old <c>notices.db</c> exactly as an older daemon would (pages in memory), and tries again next start.
 /// A database that cannot be opened is left alone and the store runs in memory.
 /// </para>
+/// <para>
+/// The text of a page in the file's <c>pages</c> table is not kept in memory: a post knows its hash and size, and
+/// <see cref="HtmlOf"/>, <see cref="DataWithPage"/> and <see cref="PageOf"/> read it when somebody asks. A page the file does not have
+/// (memory or legacy mode, a write that failed or has not happened yet) stays on its post until it does (<see cref="InFile"/>).
+/// </para>
 /// </summary>
 internal sealed partial class PostStore
 {
@@ -67,8 +72,6 @@ internal sealed partial class PostStore
     private readonly DiskSpaceGuard? _disk;
     /// <summary>Oldest first.</summary>
     private readonly List<Post> _posts = [];
-    /// <summary>Frame pages by hash, once each, for every post that refers to one.</summary>
-    private readonly Dictionary<string, string> _pages = new(StringComparer.Ordinal);
     /// <summary>Where rows go: <c>posts.db</c>, or (an import that failed) the legacy <c>notices.db</c>; null in memory.</summary>
     private string? _dbPath;
     /// <summary>The row table and its JSON column: <c>posts.post_json</c>, or <c>notices.notice_json</c> in legacy mode.</summary>
@@ -238,7 +241,6 @@ internal sealed partial class PostStore
         catch (Exception ex)
         {
             _posts.Clear();
-            _pages.Clear();
             _dbPath = null;
             ServerLog.Log($"post store: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping posts in memory for this daemon's life, the file is left as it is");
@@ -290,11 +292,13 @@ internal sealed partial class PostStore
     {
         _loadedAt = Now;
         using var db = Open();
-        using (var pages = db.CreateCommand())
+        var pages = new Dictionary<string, SavedPage>(StringComparer.Ordinal);
+        using (var sizes = db.CreateCommand())
         {
-            pages.CommandText = "SELECT hash, body FROM pages";
-            using var r = pages.ExecuteReader();
-            while (r.Read()) _pages[r.GetString(0)] = r.GetString(1);
+            // octet_length asks the row's header: no page is read.
+            sizes.CommandText = "SELECT hash, octet_length(body) FROM pages";
+            using var r = sizes.ExecuteReader();
+            while (r.Read()) pages[r.GetString(0)] = new SavedPage(r.GetString(0), r.GetInt32(1));
         }
         using (var read = db.CreateCommand())
         {
@@ -304,18 +308,18 @@ internal sealed partial class PostStore
                 if (Parse(r.GetString(0)) is { } p)
                 {
                     // A row with a page and no surface is a notice whose page was too large for the row.
-                    if (p.Surface is null && p.Html is null && !r.IsDBNull(1) && _pages.TryGetValue(r.GetString(1), out var html))
-                        p = p with { Html = html };
+                    if (p.Surface is null && p.Html is null && !r.IsDBNull(1) && pages.TryGetValue(r.GetString(1), out var own))
+                        p = p with { SavedPage = own };
                     // An older daemon, back for a while, drops such a page from the file and leaves the copy written for the viewer.
                     // One with a body has no page: a file beside it is a left-over.
                     else if (p.Surface is null && p.Html is null && p.Body is null && ReadPage(p.Id) is { } kept)
                         p = p with { Html = kept };
+                    else if (p.Surface is { PageHash: { } hash } s && pages.TryGetValue(hash, out var framed))
+                        p = p with { Surface = s with { PageBytes = framed.Bytes } };
                     _posts.Add(p);
                     _fromDisk.Add(p.Id);
                 }
         }
-        // Held by their notices now, not twice.
-        DropUnusedPagesLocked();
         _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
     }
 
@@ -540,25 +544,60 @@ internal sealed partial class PostStore
         obj.Remove("html");
         var html = h.GetString()!;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html))).ToLowerInvariant();
-        lock (_lock) _pages.TryAdd(hash, html);
-        return new PostSurface(id, kind, placement, JsonSerializer.SerializeToElement(obj), actions.Clone(), hash);
+        lock (_lock)
+            html = _posts.Find(p => p.Surface is { UnsavedPage: not null } s && s.PageHash == hash)?.Surface!.UnsavedPage ?? html;
+        return new PostSurface(id, kind, placement, JsonSerializer.SerializeToElement(obj), actions.Clone(), hash)
+        {
+            UnsavedPage = html, PageBytes = Encoding.UTF8.GetByteCount(html),
+        };
     }
 
     /// <summary>A surface post's data with its page put back (<c>data.html</c>), for a client that renders it whole.</summary>
     public JsonElement DataWithPage(PostSurface s)
     {
-        string? html;
-        lock (_lock) html = s.PageHash is { } h && _pages.TryGetValue(h, out var p) ? p : null;
-        if (html is null || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
+        if ((s.UnsavedPage ?? (s.PageHash is { } hash ? ReadSaved(hash) : null)) is not { } html || JsonNode.Parse(s.Data.GetRawText()) is not JsonObject obj) return s.Data;
         obj["html"] = html;
         return JsonSerializer.SerializeToElement(obj);
     }
 
-    /// <summary>The page with this hash, when a post shows it: a surface's, or a notice's own (<c>page.read</c>).</summary>
-    internal string? PageOf(string hash)
+    /// <summary>A notice's own page, from the file when that holds it; null when it has none, or was removed since <paramref name="n"/> was read.</summary>
+    internal string? HtmlOf(Post n) => n.Html ?? (n.SavedPage is { } saved ? ReadSaved(saved.Hash) : null);
+
+    /// <summary>Whether a post shows the page with this hash: a surface's, or a notice's own.</summary>
+    internal bool ShowsPage(string hash) => Showing(hash) is not null;
+
+    /// <summary>The page with this hash, when a post shows it (<c>page.read</c>).</summary>
+    internal string? PageOf(string hash) =>
+        Showing(hash) is not { } p ? null : p.Surface?.PageHash == hash ? p.Surface.UnsavedPage ?? ReadSaved(hash) : HtmlOf(p);
+
+    /// <summary>One that has the text before one that has it in the file.</summary>
+    private Post? Showing(string hash)
     {
         lock (_lock)
-            return _pages.TryGetValue(hash, out var page) ? page : _posts.FirstOrDefault(p => p.HtmlHash == hash)?.Html;
+            return _posts.Find(p => p.Surface is { UnsavedPage: not null } s && s.PageHash == hash)
+                ?? _posts.Find(p => p.Surface?.PageHash == hash || p.HtmlHash == hash);
+    }
+
+    /// <summary>
+    /// A page's text from the file. Not under the lock, for a large page takes a while: one statement reads one state of the file, so a
+    /// page that is removed meanwhile comes whole or not at all.
+    /// </summary>
+    private string? ReadSaved(string hash)
+    {
+        if (!_persistent || _table != "posts") return null;
+        try
+        {
+            using var db = Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT body FROM pages WHERE hash = $h";
+            cmd.Parameters.AddWithValue("$h", hash);
+            return cmd.ExecuteScalar() as string;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"post store: a page was not read ({ex.GetType().Name})");
+            return null;
+        }
     }
 
     // ---- writes ----------------------------------------------------------------------------------
@@ -689,36 +728,23 @@ internal sealed partial class PostStore
             Drop(v, $"over {_maxPerProject} posts in {adding.ProjectKey}");
         while (OverBoundsLocked() && Oldest(_ => true) is { } v)
             Drop(v, "over the store's bounds");
-        if (evicted.Count > 0) DropUnusedPagesLocked();
         return evicted;
     }
 
     private long TotalBytesLocked()
     {
         long total = 0;
-        var pages = new HashSet<string>(StringComparer.Ordinal);
+        var counted = new HashSet<string>(StringComparer.Ordinal);
         foreach (var n in _posts)
         {
             total += n.Bytes;
-            if (n.Surface?.PageHash is { } h) pages.Add(h);
+            if (n.Surface is { PageHash: { } h, PageBytes: { } bytes } && counted.Add(h)) total += bytes;
         }
-        foreach (var h in pages) total += _pages.TryGetValue(h, out var p) ? Encoding.UTF8.GetByteCount(p) : 0;
         return total;
     }
 
     /// <summary>Test seam: the bytes counted against <see cref="MaxBytes"/>.</summary>
     internal long TotalBytes { get { lock (_lock) return TotalBytesLocked(); } }
-
-    private int? PageBytes(string hash)
-    {
-        lock (_lock) return _pages.TryGetValue(hash, out var p) ? Encoding.UTF8.GetByteCount(p) : null;
-    }
-
-    private void DropUnusedPagesLocked()
-    {
-        var used = _posts.Select(p => p.Surface?.PageHash).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        foreach (var h in _pages.Keys.Where(h => !used.Contains(h)).ToList()) _pages.Remove(h);
-    }
 
     /// <summary>
     /// Marks posts read (by id, or every one in a project): seen, or with <paramref name="clear"/> also taken off the user's lists
@@ -800,7 +826,6 @@ internal sealed partial class PostStore
                 removed.Add(n);
                 left.Add(n);
             }
-            if (removed.Count > 0) DropUnusedPagesLocked();
         }
         foreach (var c in closed.Concat(putAway)) { Persist(c); Changed?.Invoke(c); }
         // As in MarkRead: an older window has dropped it.
@@ -823,7 +848,6 @@ internal sealed partial class PostStore
                 removed.Add(n);
                 if (StillWaits(n)) ServerLog.Log($"post store: question {n.Id} forgotten unanswered with its project ({n.ProjectKey})");
             }
-            if (removed.Count > 0) DropUnusedPagesLocked();
         }
         if (removed.Count > 0) Removed?.Invoke(removed, "forgotten");
         return removed.Count;
@@ -1130,7 +1154,6 @@ internal sealed partial class PostStore
                 && prior.Terminal == terminal) return prior;
             updated = prior with { Title = title, Surface = surface, Terminal = terminal, UpdatedAt = Now };
             _posts[at] = updated;
-            DropUnusedPagesLocked();
         }
         Persist(updated);
         Changed?.Invoke(updated);
@@ -1254,6 +1277,7 @@ internal sealed partial class PostStore
             using var tx = db.BeginTransaction();
             WriteRow(db, tx, n);
             tx.Commit();
+            if (_table == "posts") _posts[_posts.FindIndex(p => p.Id == n.Id)] = InFile(n);
         }
         catch (Exception ex)
         {
@@ -1261,12 +1285,22 @@ internal sealed partial class PostStore
         }
     }
 
+    /// <summary>Whether a notice's page is in <c>pages</c>, or goes there, and not in its row.</summary>
+    private static bool KeepsPageApart(Post n) => n.Html is null ? n.SavedPage is not null : n.HtmlBytes > MaxPageInRow;
+
+    /// <summary>The post without the text of the pages <see cref="WriteRow"/> has put in <c>pages</c>.</summary>
+    private static Post InFile(Post n)
+    {
+        if (n.Html is not null && KeepsPageApart(n)) n = n with { Html = null, SavedPage = new SavedPage(n.HtmlHash!, n.HtmlBytes) };
+        return n.Surface is { UnsavedPage: not null } s ? n with { Surface = s with { UnsavedPage = null } } : n;
+    }
+
     private void WriteRow(SqliteConnection db, SqliteTransaction tx, Post n)
     {
         // A large notice page is kept once in `pages`, not rewritten into the row each time the notice is read or answered.
-        var ownPage = _table == "posts" && n.HtmlBytes > MaxPageInRow;
+        var ownPage = _table == "posts" && KeepsPageApart(n);
         var pageHash = ownPage ? n.HtmlHash : n.Surface?.PageHash;
-        if (_table == "posts" && pageHash is { } hash && (ownPage ? n.Html : _pages.GetValueOrDefault(hash)) is { } page)
+        if (_table == "posts" && pageHash is { } hash && (ownPage ? n.Html : n.Surface?.UnsavedPage) is { } page)
         {
             using var p = db.CreateCommand();
             p.Transaction = tx;
@@ -1314,7 +1348,7 @@ internal sealed partial class PostStore
     /// </summary>
     public string? PagePathOf(Post n)
     {
-        if (n.Html is null || _pagesDir is null) return null;
+        if (!n.HasHtml || _pagesDir is null) return null;
         var file = Path.Combine(_pagesDir, n.Id + ".html");
         return File.Exists(file) ? file : null;
     }
@@ -1325,10 +1359,11 @@ internal sealed partial class PostStore
         var file = Path.Combine(_pagesDir, n.Id + ".html");
         try
         {
-            if (n.Html is null) { if (File.Exists(file)) File.Delete(file); return; }
+            if (!n.HasHtml) { if (File.Exists(file)) File.Delete(file); return; }
+            if (HtmlOf(n) is not { } html) return;
             Directory.CreateDirectory(_pagesDir);
             var tmp = file + ".tmp";
-            File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
+            File.WriteAllText(tmp, html, new UTF8Encoding(false));
             SharedFile.Replace(tmp, file);
         }
         catch (Exception ex)
@@ -1374,8 +1409,8 @@ internal sealed partial class PostStore
         title = n.Title,
         summary = n.Summary,
         body = n.Body,
-        html = withHtml ? n.Html : null,
-        hasHtml = n.Html is not null,
+        html = withHtml ? HtmlOf(n) : null,
+        hasHtml = n.HasHtml,
         // Which page it is, for a window that fetches it in parts and keeps it while it is the same.
         page = n.HtmlHash is { } hash ? new { hash, bytes = n.HtmlBytes } : null,
         htmlPath = PagePathOf(n),
@@ -1410,7 +1445,7 @@ internal sealed partial class PostStore
             id = s.Id, kind = s.Kind, placement = s.Placement,
             data = !withData ? (JsonElement?)null : withHtml ? DataWithPage(s) : s.Data,
             hasPage = s.HasPageToRead,
-            page = s.PageHash is { } h && PageBytes(h) is { } size ? new { hash = h, bytes = size } : null,
+            page = s is { PageHash: { } h, PageBytes: { } size } ? new { hash = h, bytes = size } : null,
             actions = s.Actions,
         } : null,
         // The daemon's verdict: the window offers a reply box on this post.

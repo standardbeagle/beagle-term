@@ -35,6 +35,10 @@ falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` on
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
 
+**The text of a saved page is not in memory.** A post knows its page's hash and size (`SavedPage`, `PostSurface.PageBytes`);
+`HtmlOf`, `DataWithPage` and `PageOf` read the text from `posts.db`, outside the store's lock. `Post.Html` is null for a notice whose
+page is over 1 MB: ask `HasHtml`. A page that is not in the file yet stays on its post (`PostStore.InFile`). Model: `page-read`.
+
 **An answer is on disk before anyone is woken, and is given again until it is acknowledged.**
 `AnswerDelivery.Deliver` commits the act and the answered post in one transaction
 (`PostStore.SaveAnswer`, table `unheard_answers` in `posts.db`), then queues it, then wakes the waiter;

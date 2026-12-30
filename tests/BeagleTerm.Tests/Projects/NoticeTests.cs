@@ -481,7 +481,8 @@ public sealed class NoticeTests : IDisposable
 
         var again = NewRig(dataDir: data);
         var n2 = Assert.Single(again.Handler.Store.List());
-        Assert.Equal(html, n2.Html);
+        Assert.Null(n2.Html);
+        Assert.Equal(html, again.Handler.Store.HtmlOf(n2));
         Assert.Equal(html, again.Handler.Store.PageOf(hash));
         var got = Result(await CallAsync(again, again.Window, "notice.get", new { id = n2.Id, pages = true })).GetProperty("notice");
         Assert.True(IsAbsent(got, "html"));
