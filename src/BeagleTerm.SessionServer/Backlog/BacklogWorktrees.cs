@@ -164,8 +164,7 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
     {
         var root = removed.Checkout;
         if (!Directory.Exists(root)) throw new BacklogRemakeRefusedException("its repository is gone");
-        var (main, _) = await RepositoryGit.MainOfAsync(root, ct, removed.BaseBranch).ConfigureAwait(false);
-        if (main is null || (await RepositoryGit.CommitAsync(root, main, ct).ConfigureAwait(false)).Sha is not { } baseSha)
+        if ((await new GitRefs().MainAsync(root, ct, removed.BaseBranch).ConfigureAwait(false)).Sha is not { } baseSha)
             throw new BacklogRemakeRefusedException(removed.BaseBranch is { } named ? $"the repository has no branch {named}" : "the repository has no commit to branch from");
         string? branch = null;
         for (var n = 1; branch is null; n++)
