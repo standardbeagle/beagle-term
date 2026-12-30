@@ -98,7 +98,7 @@ test.describe('enhanced commands', () => {
     await expect(view(enhanced)).toHaveText(VIEW);
     const before = await blocks(page).count();
     // The panel is in front: the block that opened it is on the shell's tab.
-    await page.locator(active).getByRole('tab', { name: /^PowerShell/ }).click();
+    await page.locator(active).getByRole('tab', { name: /^Console/ }).click();
     await enhanced.hover();
     await enhanced.getByTestId('execution-run-standard').click();
     await expect(blocks(page)).toHaveCount(before + 1, { timeout: 15_000 });
