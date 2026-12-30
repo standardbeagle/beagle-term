@@ -14,7 +14,7 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState, textarea, runCommand, closeDockedProcesses, acpChat, acpChatHeader, acpChatInput, acpChatMessages,
-  claudeChat, chatHeader, chatMessages, xtermContainer, focusXterm, localBashUnavailable,
+  claudeChat, chatHeader, chatMessages, xtermContainer, focusXterm, localBashUnavailable, statusMenu,
 } from '../fixtures';
 import { LEADER, leaderMenu } from '../fixtures/leader';
 
@@ -147,6 +147,25 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await inputPosition(page, 'bottom').catch(() => {});
     await page.setViewportSize({ width: 1280, height: 720 });
     await closeDockedProcesses(page).catch(() => {});
+  });
+
+  test('every line of the status bar\'s menu can be pressed beside it', async ({ localPage: page }) => {
+    await connectionFailed(page);
+    await page.getByTestId('status-more').click();
+    const menu = page.getByTestId('status-more-menu');
+    await expect(menu).toBeVisible();
+    const under = await menu.locator('button').evaluateAll((lines) => lines.flatMap((line) => {
+      line.scrollIntoView({ block: 'nearest' });
+      const r = line.getBoundingClientRect();
+      // Both ends and the middle: a notification is narrower than some lines and wider than others.
+      const hit = [r.left + 4, r.left + r.width / 2, r.right - 4].every((x) => line.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+      return hit ? [] : [line.dataset.testid ?? line.textContent!.trim()];
+    }));
+    expect(under, 'these lines lie under the notification').toEqual([]);
+    await menu.getByTestId('status-menu-env').click({ timeout: 5_000 });
+    await expect(page.locator('.env-panel')).toBeVisible();
+    await statusMenu(page, 'env');
+    await expect(page.locator('.env-panel')).toHaveCount(0);
   });
 
   test('Cancel in the launch question can be pressed while it is open', async ({ localPage: page, tempDir }) => {
