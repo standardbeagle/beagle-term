@@ -14,6 +14,11 @@ namespace BeagleTerm.Statewalk;
 sealed class HandoverHost : IDisposable
 {
     public static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// For an answer that the product may fail to give. Well under the runner's limit for a step (60 s), so that a scenario ends with what
+    /// was observed, and not with a driver that took too long.
+    /// </summary>
+    public static readonly TimeSpan Answer = TimeSpan.FromSeconds(10);
 
     // One for the whole run: building its PowerShell takes seconds. For the same reason no new server gets to rebuild it (RebuildGateForTests).
     private static readonly Lazy<SessionManagerInstance> s_manager = new(() => new SessionManagerInstance("sm-statewalk-handover", "statewalk") { JobControlBash = () => null });

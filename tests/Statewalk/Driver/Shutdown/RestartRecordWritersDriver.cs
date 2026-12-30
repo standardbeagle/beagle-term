@@ -91,17 +91,27 @@ sealed class RestartRecordWritersDriver : IScenarioDriver
         var other = instance == "a" ? "b" : "a";
         IReadOnlySet<string>? named = null;
         var write = Task.CompletedTask;
+        TaskCompletionSource begun = new();
         // What an earlier look read must not be what it writes back.
         record.Peek("any");
         return async line =>
         {
             if (line is "read" or "wait")
+            {
+                begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 write = SeamControl.Start(instance, () =>
                 {
+                    begun.TrySetResult();
                     named = record.Write(new Dictionary<string, RestartEntry> { ["p-" + instance] = new() { Shell = true } });
                     return Task.CompletedTask;
                 });
-            if (line == "wait") await Task.WhenAny(write, Task.Delay(100));
+            }
+            if (line == "wait")
+            {
+                // From the moment it runs: one that a busy machine has not started yet is not one that waits for the lock.
+                await begun.Task.WaitAsync(SecondProcess.Bound);
+                await Task.WhenAny(write, Task.Delay(100));
+            }
             else if (line == "write")
             {
                 if (!seams.Go(instance)) return "NotReading";

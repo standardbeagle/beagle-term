@@ -42,7 +42,7 @@ sealed class TerminalLetGoDriver : IScenarioDriver
         _terminal = await _host.SpawnAsync(window, "bash", ["--norc", "--noprofile", "-c", $"stty -echo; exec cat > '{_file}'"]);
         // Held by one of them, it would refuse the other's keys.
         HandoverHost.Result(await window.RequestAsync("process.detach", new { processId = _terminal }, HandoverHost.Bound), "process.detach");
-        await UntilAsync(() => File.Exists(_file), "the program did not start");
+        await UntilAsync(() => File.Exists(_file), "the program did not start", HandoverHost.Bound);
         return null;
     }
 
@@ -60,7 +60,7 @@ sealed class TerminalLetGoDriver : IScenarioDriver
                     return Reply.Refused(outcome.Stage ?? "failed", outcome.Reason);
                 }
                 await launch.CompleteAsync(_host.New!);
-                return await _seams.UntilParkedAsync(Donor, Heard) ? Reply.Done() : Reply.Fault("the old server did not hear that the new one serves");
+                return await _seams.UntilParkedAsync(Donor, Heard) ? Reply.Done() : Reply.Refused("not-heard", "the old server did not hear that the new one serves");
             }
             case "letGo":
                 if (!_seams.Go(Donor)) return Reply.Fault("no hand-over was under way");
@@ -81,7 +81,7 @@ sealed class TerminalLetGoDriver : IScenarioDriver
                 return Reply.Done();
             case "type":
                 await SendAsync(r.Instance!, held: true);
-                return await _seams.UntilParkedAsync(r.Instance!, Admitted) ? Reply.Done() : Reply.Fault("the gate did not let the key in");
+                return await _seams.UntilParkedAsync(r.Instance!, Admitted) ? Reply.Done() : Reply.Refused("not-let-in", "the gate did not let the key in");
             case "typeMeanwhile":
                 await SendAsync(r.Instance!, held: false);
                 await Task.WhenAny(_keys[r.Instance!].Window.AwaitReplyAsync(_keys[r.Instance!].Id, HandoverHost.Bound), Task.Delay(SeamControl.Settle));
@@ -111,11 +111,15 @@ sealed class TerminalLetGoDriver : IScenarioDriver
             new { processId = _terminal, data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(key + "\n")) }));
     }
 
-    /// <summary>The key has its reply, and when that says it was typed, the program has read it.</summary>
+    /// <summary>The key has its reply, and when that says it was typed, the program has read it. Where either never comes, what is observed says so.</summary>
     private async Task AnsweredAsync(string key)
     {
-        var reply = await _keys[key].Window.AwaitReplyAsync(_keys[key].Id, HandoverHost.Bound);
-        if (HandoverHost.Reason(reply) is null) await UntilAsync(() => Has(key) > 0, $"the program did not get key {key}");
+        try
+        {
+            var reply = await _keys[key].Window.AwaitReplyAsync(_keys[key].Id, HandoverHost.Answer);
+            if (HandoverHost.Reason(reply) is null) await UntilAsync(() => Has(key) > 0, $"the program did not get key {key}", HandoverHost.Answer);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException) { }
     }
 
     private int Has(string key) => File.ReadAllLines(_file).Count(line => line == key);
@@ -143,9 +147,9 @@ sealed class TerminalLetGoDriver : IScenarioDriver
         };
     }
 
-    private static async Task UntilAsync(Func<bool> holds, string otherwise)
+    private static async Task UntilAsync(Func<bool> holds, string otherwise, TimeSpan bound)
     {
-        for (var until = DateTime.UtcNow + HandoverHost.Bound; !holds(); await Task.Delay(1))
+        for (var until = DateTime.UtcNow + bound; !holds(); await Task.Delay(1))
             if (DateTime.UtcNow > until) throw new TimeoutException(otherwise);
     }
 

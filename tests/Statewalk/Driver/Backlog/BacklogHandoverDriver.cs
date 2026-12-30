@@ -85,7 +85,7 @@ sealed class BacklogHandoverDriver : IScenarioDriver
         {
             case "stop": _freeze = _donor.FreezeAsync(TimeSpan.FromMinutes(5)); break;
             case "too-slow":
-                if (await _donor.FreezeAsync(TimeSpan.FromMilliseconds(20)).WaitAsync(Bound)) return Reply.Fault("the freeze did not wait for the start under way");
+                if (await _donor.FreezeAsync(TimeSpan.FromMilliseconds(20)).WaitAsync(Bound)) return Reply.Refused("frozen", "the freeze did not wait for the start under way");
                 break;
             case "read-queued" or "read-running": await HandTheFileOverAsync(); break;
             case "adopt": Adopt(); break;
@@ -119,7 +119,7 @@ sealed class BacklogHandoverDriver : IScenarioDriver
             case "change-late" or "write-late": Change(); break;
             case "write":
                 FullDisk.End(Db);
-                if (!_donor.Store.Flush()) return Reply.Fault($"the file takes nothing: {_donor.Store.SaveError}");
+                if (!_donor.Store.Flush()) return Reply.Refused("not-written", _donor.Store.SaveError);
                 break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }

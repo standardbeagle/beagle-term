@@ -67,11 +67,11 @@ sealed class BacklogRemovedImportDriver : IScenarioDriver, IBacklogSource
             case "end-well": End(Item!.ProcessId!, 0); break;
             case "remove-queued" or "remove-running" or "remove-failed":
                 _takenOut = true;
-                if (_backlog.Remove(Item!.Id) is var removed and not BacklogService.Outcome.Done) return Reply.Fault($"the removal was refused: {removed}");
+                if (_backlog.Remove(Item!.Id) is var removed and not BacklogService.Outcome.Done) return Reply.Refused(removed.ToString(), "the removal");
                 break;
             case "clear-failed" or "forget-finished":
                 _takenOut |= r.Action == "clear-failed";
-                if (_backlog.ClearEnded(null) is var cleared && cleared.Outcome != BacklogService.Outcome.Done) return Reply.Fault($"clearing was refused: {cleared.Outcome}");
+                if (_backlog.ClearEnded(null) is var cleared && cleared.Outcome != BacklogService.Outcome.Done) return Reply.Refused(cleared.Outcome.ToString(), "clearing what has ended");
                 break;
             case "drop-failed":
                 _takenOut = true;

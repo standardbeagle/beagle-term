@@ -53,7 +53,7 @@ sealed class HoldThroughUpgradeDriver : IScenarioDriver
                 return Reply.Done();
             }
             case "giveUp":
-                if (!Serving.ProcessHandlerForTests.TryGetLiveProcess(_terminal, out var kept)) return Reply.Fault("the new server does not have the terminal");
+                if (!Serving.ProcessHandlerForTests.TryGetLiveProcess(_terminal, out var kept)) return Reply.Refused("no-terminal", "the new server does not have the terminal");
                 kept.Pump.StallClock = new Later(PtyOutputPump.WindowReturnLimit);
                 _windowGaveUp = true;
                 return Reply.Done();

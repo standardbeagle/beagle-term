@@ -71,7 +71,7 @@ sealed class ChatQueueRestartDriver(string root) : IScenarioDriver
             case "send":
                 Server.Agent.Taking = () => { _held = true; _seams.Hold(_takes, "the prompt on its way to the agent"); _held = false; };
                 _sending = Task.Run(() => Server.TurnEndsAsync(_chat));
-                return await Waits.UntilAsync(() => _held || _sending.IsCompleted) && _held ? Reply.Done() : Reply.Fault("the prompt was not sent");
+                return await Waits.UntilAsync(() => _held || _sending.IsCompleted) && _held ? Reply.Done() : Reply.Refused("not-sent", "the queue does not send the prompt");
             case "taken" or "taken-not-saved":
                 if (action == "taken-not-saved") Block(_chat);
                 _takes.Set();
@@ -80,7 +80,7 @@ sealed class ChatQueueRestartDriver(string root) : IScenarioDriver
             case "send-anyway":
                 Server.Agent.Idle[_chat] = 0;
                 await queue.ApplyAsync(_chat, "sendNow", null, Id(Prompt));
-                if (!queue.Snapshot(_chat).CanSendUnsaved) return Reply.Fault("the chat does not offer Send anyway");
+                if (!queue.Snapshot(_chat).CanSendUnsaved) return Reply.Refused("not-offered", "the chat does not offer Send anyway");
                 await queue.ApplyAsync(_chat, "sendUnsaved", null, null);
                 return Reply.Done();
             case "send-by-itself":

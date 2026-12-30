@@ -59,9 +59,9 @@ sealed class RequestsBeforeAdoptionDriver : IScenarioDriver
                 var id = r.Instance == "start" ? client.Send("session.create", new { command = "cat", cwd = "/", cols = 80, rows = 24 })
                     : client.Send("operation.list", new { });
                 _asked[r.Instance!] = (client, id);
-                var bound = r.Action == "ask" ? HandoverHost.Bound : SeamControl.Settle;
+                var bound = r.Action == "ask" ? HandoverHost.Answer : SeamControl.Settle;
                 try { await client.AwaitReplyAsync(id, bound); }
-                catch (TimeoutException) { /* what is observed then says so */ }
+                catch (Exception ex) when (ex is IOException or TimeoutException) { /* what is observed then says so */ }
                 if (client.TryFindReply(id) is not null && !HandoverHost.Has(_host.New, _terminal)) _tooEarly.Add(r.Instance!);
                 return Reply.Done();
             }
@@ -69,7 +69,7 @@ sealed class RequestsBeforeAdoptionDriver : IScenarioDriver
             {
                 var client = _asked[r.Instance!].Client;
                 client.HangUp();
-                try { await client.Served!.WaitAsync(HandoverHost.Bound); }
+                try { await client.Served!.WaitAsync(HandoverHost.Answer); }
                 catch (TimeoutException) { return Reply.Refused("not-noticed", "the new server still serves a connection that has ended"); }
                 return Reply.Done();
             }
@@ -81,7 +81,7 @@ sealed class RequestsBeforeAdoptionDriver : IScenarioDriver
     private async Task SettledAsync()
     {
         foreach (var (client, id) in _asked.Values)
-            try { await client.AwaitReplyAsync(id, HandoverHost.Bound); }
+            try { await client.AwaitReplyAsync(id, HandoverHost.Answer); }
             catch (Exception ex) when (ex is IOException or TimeoutException) { }
     }
 

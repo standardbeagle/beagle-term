@@ -85,9 +85,10 @@ sealed class ChatQueueCopyDriver(string root) : IScenarioDriver
             case "compare" or "compare-other":
                 var due = PromptState() == "Due";
                 next.LetGo();
-                return await next.LaterAsync(() => next.HasRead(Old) && !next.Queue.IsBehindForTests(New)
-                        && (r.Action == "compare" || next.Lists(Old, Others)) && (!due || next.Agent.Given(Prompt) > 0))
-                    ? Reply.Done() : Reply.Fault("the file is free, and the server is not through with it");
+                // When it does not get through with the file, what is observed says how far it came.
+                await next.LaterAsync(() => next.HasRead(Old) && !next.Queue.IsBehindForTests(New)
+                        && (r.Action == "compare" || next.Lists(Old, Others)) && (!due || next.Agent.Given(Prompt) > 0));
+                return Reply.Done();
             case "send" or "send-after-delete":
                 await next.TurnEndsAsync(next.Lists(New, Prompt) ? New : Old);
                 return Reply.Done();

@@ -122,7 +122,7 @@ sealed class BacklogStartDriver : IScenarioDriver, IBacklogCapacity
                 await LookAsync();
                 break;
             case "retry" or "retry-unsure" or "retry-what-never-ran":
-                if (_daemon.Retry(_id).Outcome is var retried and not BacklogService.Outcome.Done) return Reply.Fault($"the retry was refused: {retried}");
+                if (_daemon.Retry(_id).Outcome is var retried and not BacklogService.Outcome.Done) return Reply.Refused(retried.ToString(), "the retry");
                 (_terminal, _begun) = ("None", false);
                 break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");

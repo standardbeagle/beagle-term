@@ -59,7 +59,7 @@ sealed class ChatQueueLateReadDriver(string root) : IScenarioDriver
                     return Reply.Refused("nothing-to-read", "the server has no file left to read");
                 }
                 return await _server.LaterAsync(() => _server.Lists(_chat, Earlier) && !_server.Queue.IsBehindForTests(_chat))
-                    ? Reply.Done() : Reply.Fault("the file is free, and its prompts are not in the chat");
+                    ? Reply.Done() : Reply.Refused("not-read", "the file is free, and its prompts are not in the chat");
             case "close": return await CloseAsync();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
@@ -70,7 +70,7 @@ sealed class ChatQueueLateReadDriver(string root) : IScenarioDriver
         _read.Reset();
         _server.Opening = () => { _reading = true; _seams.Hold(_read, "the read of the queue file"); };
         _server.LetGo();
-        if (!await _server.LaterAsync(() => _reading)) return Reply.Fault("the server does not try the file again");
+        if (!await _server.LaterAsync(() => _reading)) return Reply.Refused("not-tried-again", "the server does not try the file again");
         var closing = _server.Queue.ForgetAsync(_chat);
         _read.Set();
         await closing.WaitAsync(Waits.Bound);

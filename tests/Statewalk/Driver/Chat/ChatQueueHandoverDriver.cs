@@ -132,7 +132,8 @@ sealed class ChatQueueHandoverDriver(string root) : IScenarioDriver
                 New!.AgentTakes(false);
                 Old.Rpc.ForgetHandedOver(Old.Chat);
                 New.Rpc.ContinueQueuesTakenOver();
-                return await Waits.UntilAsync(() => New.Sends) ? Reply.Done() : Reply.Fault("the new server serves and sends nothing");
+                await Waits.UntilAsync(() => New.Sends); // when it does not, new-sends says so
+                return Reply.Done();
             case "fail":
                 await New!.Chat.FreezeAsync(Waits.Bound);
                 New.Rpc.ForgetHandedOver(New.Chat);
@@ -189,6 +190,6 @@ sealed class ChatQueueHandoverDriver(string root) : IScenarioDriver
         if (taken > 0) return Reply.Ok(taken == 1 ? "Sent" : "SentTwice");
         var server = New is { HasChat: true } next ? next : Old;
         if (server.Sends) return Reply.Ok("Waiting"); // written, and the agent has not taken it
-        return server.Queue.Snapshot(_chat).Items.Any(i => (string)i["text"]! == Prompt) ? Reply.Ok("Waiting") : Reply.Fault("the prompt is neither sent nor in the queue");
+        return server.Queue.Snapshot(_chat).Items.Any(i => (string)i["text"]! == Prompt) ? Reply.Ok("Waiting") : Reply.Ok("neither sent nor in the queue");
     }
 }

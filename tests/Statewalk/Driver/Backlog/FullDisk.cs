@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace BeagleTerm.Statewalk;
 
-/// <summary>A backlog.db on a full disk: every write to it fails and reading goes on, until there is room again.</summary>
+/// <summary>A backlog.db on a full disk: a write of an item, and a first one of a setting, fails and reading goes on, until there is room again.</summary>
 static class FullDisk
 {
     private static readonly (string Name, string On)[] Triggers =
