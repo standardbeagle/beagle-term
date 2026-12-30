@@ -7,7 +7,7 @@
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { shoot } from '../fixtures/pictures';
-import { resetAppState, runCommand, waitForSession, xtermContainer } from '../fixtures';
+import { closeAllSessions, resetAppState, runCommand, waitForSession, xtermContainer } from '../fixtures';
 
 const HOST = 'first@install.invalid';
 /** As the backend names it: the answers must go to this host, not to the address as typed. */
@@ -98,5 +98,7 @@ test('a host without the helper is asked about, and both answers do what they sa
     await expect(page.getByText('Connection failed')).toHaveCount(0);
   } finally {
     await context.close();
+    // The desktop's console still points at the made-up host: the next spec's commands would go there.
+    await closeAllSessions();
   }
 });
