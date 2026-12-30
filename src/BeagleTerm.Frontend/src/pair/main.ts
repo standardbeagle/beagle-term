@@ -16,6 +16,8 @@ const MESSAGES: Record<string, string> = {
   'too-many-devices': 'BeagleTerm already has the most devices it allows. Remove one in Settings → Remote access.',
   denied: 'The pairing was declined on your computer.',
   expired: 'Nobody answered on your computer in time. Make a new code and try again.',
+  'fingerprint-mismatch':
+    "The code from your computer does not match this device's key. Pairing stopped. Make a new code and try again.",
   unavailable: 'BeagleTerm could not ask your computer. Is BeagleTerm running?',
   offline: 'Could not reach BeagleTerm. Check your connection and try again.',
 };
