@@ -88,35 +88,6 @@ async function droppedCorrelation(page: Page, type: string): Promise<string> {
   return (await handle.jsonValue()) as string;
 }
 
-test('the plugins panel ends an unanswered load in an error, and Retry recovers it', async ({ localPage: page }) => {
-  test.setTimeout(90_000);
-  await dropOutbound(page, ['plugins:list', 'plugins:refresh']);
-  await scaleSilence(page);
-  try {
-    // The status bar's ⋯ menu opens the plugins panel (the bare PLG button went with the slim bar).
-    await statusMenu(page, 'plugins');
-    const panel = page.locator('.plugins-panel');
-    await expect(panel).toBeVisible({ timeout: 5_000 });
-    await expect(panel).toContainText('Loading plugins');
-
-    // The panel's own silence budget (20s, scaled): no reply can come, so it must end on its own.
-    const failed = panel.getByTestId('plugins-load-error');
-    await expect(failed, 'the panel stayed on "Loading plugins..." with no answer coming')
-      .toBeVisible({ timeout: 30_000 });
-    await expect(panel).not.toContainText('Loading plugins');
-  } finally {
-    await clearSilenceScale(page);
-    await dropOutbound(page, []);
-  }
-
-  // Requests flow again: Retry brings the list.
-  const panel = page.locator('.plugins-panel');
-  await panel.getByTestId('plugins-load-error').getByRole('button', { name: 'Retry' }).click();
-  await expect(panel.getByTestId('plugins-load-error')).toHaveCount(0, { timeout: 15_000 });
-  await expect(panel).not.toContainText('Loading plugins', { timeout: 15_000 });
-  await page.keyboard.press('Escape');
-});
-
 test('the connection doctor ends a silent run in an error, and Run Again runs it', async ({ localPage: page }) => {
   test.setTimeout(180_000);
   const doctor = page.locator('.doctor-panel');

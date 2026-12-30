@@ -143,9 +143,6 @@ export const envPanel = (page: Page): Locator => page.locator(".env-panel");
 export const modulesPanel = (page: Page): Locator =>
   page.locator(".modules-panel");
 
-export const pluginsPanel = (page: Page): Locator =>
-  page.locator(".plugins-panel");
-
 /**
  * Tab-related locators.
  */
@@ -422,10 +419,10 @@ export function hostLabelPattern(name: string): RegExp {
 }
 
 /**
- * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
+ * The status bar's ⋯ menu (App.svelte): the dock, the file tree, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "ports";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "modules" | "env" | "background" | "ports";
 
 /**
  * The machine the FOREGROUND process runs on, as its pane header names it (core-state UI: every tile and pane header
@@ -492,8 +489,6 @@ export const sidebarToggleBtn = (page: Page) => statusMenuButton(page, "dock");
 export const envBtn = (page: Page) => statusMenuButton(page, "env");
 
 export const modBtn = (page: Page) => statusMenuButton(page, "modules");
-
-export const plgBtn = (page: Page) => statusMenuButton(page, "plugins");
 
 /**
  * Completion-related locators.
@@ -1567,8 +1562,6 @@ export async function resetAppState(page: Page): Promise<void> {
     await statusMenu(page, "env");
   if (await page.locator(".modules-panel").isVisible().catch(() => false))
     await statusMenu(page, "modules");
-  if (await page.locator(".plugins-panel").isVisible().catch(() => false))
-    await statusMenu(page, "plugins");
 
   // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). It stays away —
   // persisted — until a spec asks for it (showDock) or docks something from the UI. A collapsed

@@ -152,7 +152,6 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'leader:cheatsheet', label: 'Key sheet', detail: 'This tree as a printable cheat sheet', mnemonic: 'k?', seed: 10 },
       { id: 'help:toggle', label: 'Keyboard shortcuts', mnemonic: 'h', seed: 10 },
       { id: 'leader:reoptimize', label: 'Re-optimize my keys', detail: 'Proposes keys from what you use most, and shows the changes first', mnemonic: 'o', seed: 3 },
-      { id: 'plugins:open', label: 'Plugins', mnemonic: 'p', seed: 4 },
       { id: 'app:report', label: 'Report a problem', mnemonic: 'r', seed: 2 },
       { id: 'app:feedback', label: 'Send feedback', mnemonic: 'fb', seed: 2 },
       { id: 'app:docs', label: 'Online docs', detail: 'Opens in your browser', mnemonic: 'do', seed: 3 },

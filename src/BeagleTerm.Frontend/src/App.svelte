@@ -35,7 +35,6 @@
   import TransfersTray from '$lib/components/TransfersTray.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
-  import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
   import ClaudeAccountCard from '$lib/components/ClaudeAccountCard.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
@@ -177,17 +176,15 @@
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
   /** The side panels in the order they were opened: in a narrow window they lie over each other, the last one in front. */
-  type SidePanel = 'files' | 'env' | 'modules' | 'plugins' | 'ports';
+  type SidePanel = 'files' | 'env' | 'modules' | 'ports';
   let panelOrder = $state<SidePanel[]>([]);
   const raisePanel = (p: SidePanel) => { panelOrder = [...untrack(() => panelOrder).filter((x) => x !== p), p]; };
   const panelLayer = (p: SidePanel) => Math.max(0, panelOrder.indexOf(p));
   $effect(() => { if (showFileTree) raisePanel('files'); });
   $effect(() => { if (showEnvVars) raisePanel('env'); });
   $effect(() => { if (showModules) raisePanel('modules'); });
-  $effect(() => { if (showPlugins) raisePanel('plugins'); });
   $effect(() => { if (showPorts) raisePanel('ports'); });
   let showModules = $state(false);
-  let showPlugins = $state(false);
   let showFileTree = $state(false);
   let showPorts = $state(false);
   // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
@@ -640,7 +637,6 @@
       case 'files:ports': showPorts = !showPorts; break;
       case 'files:env': showEnvVars = !showEnvVars; break;
       case 'files:modules': showModules = !showModules; break;
-      case 'plugins:open': showPlugins = !showPlugins; break;
       case 'build:open': buildStatusStore.openPanel(); break;
       case 'code:checks': void openCodePanel('checks'); break;
       case 'code:summary': void openCodePanel('codeSummary'); break;
@@ -1242,7 +1238,7 @@
           : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
-            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules || showPlugins} style:--layer={panelLayer('files')}>
+            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules} style:--layer={panelLayer('files')}>
               <!-- Over every state of the tree, waiting and unavailable ones too. -->
               <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
                 title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
@@ -1333,11 +1329,6 @@
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
-    {#if showPlugins}
-      <div class="plugins-panel-container" style:--layer={panelLayer('plugins')}>
-        <PluginsPanel onClose={() => (showPlugins = false)} />
-      </div>
-    {/if}
   </div>
   <!-- No process taskbar: a desktop's processes are rows under it in the left rail (click to bring
        one to the front; right-click for rename, dock, detach and close; "New Process…" is on the
@@ -1392,11 +1383,11 @@
         <button
           type="button"
           class="status-btn more-btn"
-          class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
+          class:active={showMoreMenu || showFileTree || showModules || showEnvVars}
           data-testid="status-more"
           bind:this={moreButton}
           onclick={() => { showMoreMenu = !showMoreMenu; }}
-          title="More: new session, ports, projects, file tree, dock, plugins, modules, environment"
+          title="More: new session, ports, projects, file tree, dock, modules, environment"
           aria-label="More"
           aria-haspopup="menu"
           aria-expanded={showMoreMenu}
@@ -1459,10 +1450,6 @@
               }}>
               {dockStore.visible && !dockStore.workHidden ? 'Hide' : 'Show'} background work in the dock
               <small>commands, jobs, terminals with no tile{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
-              onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>
-              Widget plugins <small>PLG</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showModules} class="mod-btn" data-testid="status-menu-modules"
               onclick={() => { showMoreMenu = false; showModules = !showModules; }}>
@@ -1788,12 +1775,6 @@
     overflow: hidden;
   }
 
-  .plugins-panel-container {
-    width: 420px;
-    flex-shrink: 0;
-    overflow: hidden;
-  }
-
   /* A window too narrow for the panel beside the work: it lies over the work's edge, as the opened rail does
      (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
      panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
@@ -1803,13 +1784,12 @@
     .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
     .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
     .env-panel-container,
-    .modules-panel-container,
-    .plugins-panel-container {
+    .modules-panel-container {
       position: absolute;
       top: 0;
       right: 0;
       bottom: 0;
-      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      z-index: calc(35 + var(--layer)); /* four panels: under the opened rail (40) */
       max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
@@ -1822,7 +1802,7 @@
       top: 0;
       left: 0;
       bottom: 0;
-      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      z-index: calc(35 + var(--layer)); /* four panels: under the opened rail (40) */
       max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: 0 0 24px var(--scrim-overlay);
     }
