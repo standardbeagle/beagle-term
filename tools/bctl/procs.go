@@ -221,7 +221,7 @@ func printReaped(out io.Writer, reaped []reapedEntry, skipped []int) {
 		fmt.Fprintf(out, "ended %d (%s, %dK): %s — %s\n", r.Pid, r.Signal, r.RssBytes/1024, clip(r.Command, 70), r.Reason)
 	}
 	for _, p := range skipped {
-		fmt.Fprintf(out, "skipped %d: no leftover now, or live work or an unproven owner\n", p)
+		fmt.Fprintf(out, "skipped %d: no leftover now, live work, an unproven owner, or the server is being replaced\n", p)
 	}
 }
 

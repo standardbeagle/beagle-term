@@ -333,7 +333,8 @@ as well as a `tail -F`. It knows your processes by your terminal and your agent'
 terminal itself ends), and asks nobody. What has a running agent or an open terminal in it is never touched.
 
 - **Something that must outlive you** belongs in `bctl op start`, `bctl service` or a tman run, which own their processes.
-- **A job you detach** (`nohup`, `setsid`) is left alone while it works. It counts as over after 30 minutes without
+- **A job you detach** is left alone while it works. `setsid` always shows; `nohup` shows when bash or zsh runs it, but a
+  Node program started by `nohup` inside an `sh` script does not, so use `setsid` there. It counts as over after 30 minutes without
   processor time and without an established connection; listening on a port alone does not count as work.
 - **A detached job that waits longer than that** (a long `sleep`, a watcher) needs its end given when it starts:
   `BEAGLE_UNTIL=2027-01-05T18:00:00Z nohup ./watch.sh &`. It is left alone until then, and ended after it.
