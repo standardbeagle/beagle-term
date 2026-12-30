@@ -15,6 +15,8 @@ export const redirects = {
   '/guide/compare/agent-clis': '/compare/agent-clis/',
   // The command-line tool was renamed from beaglectl to bctl.
   '/guide/reference/beaglectl': '/guide/reference/bctl/',
+  // The first draft of the session stories described classes and messages that are gone.
+  '/docs/stories/session-user-stories': '/docs/stories/production-user-journeys/',
 };
 
 // A redirect from a page to itself replaces that page with an endless refresh, and the build stays green.

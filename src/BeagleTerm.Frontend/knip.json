@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/lib/components/*/leader-entry.ts",
+    "src/test-setup/**/*.ts",
+    "shots/*.{ts,mjs,html}",
+    "scripts/*.mjs"
+  ],
+  "project": ["src/**/*.{ts,svelte}", "shots/**/*.{ts,mjs}", "scripts/*.mjs"],
+  "ignoreExportsUsedInFile": true
+}

@@ -1,5 +1,5 @@
 // Checked only: a backlog item is Ready to run only while any other ready or running item can go beside it, and only against the
-// code its plan was compared with (docs/design/backlog/READY.md).
+// code its plan was compared with (docs/design/backlog/READY.md). BacklogReadyServiceTests drives orders of it picked by hand.
 //
 // Two items of one repository. They change many of the same files ("Many"), so one waits for the other; or only a few, or one just reads
 // what the other changes ("Few"), and then neither ever waits for the other's files. `a` is followed from its plan to its landing; `b` is the other one. A daemon weighs

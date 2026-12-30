@@ -17,7 +17,7 @@
 // variant `no-limit` waits for one without a limit; variant `shared` has the session
 // server stop reading the connection for one terminal.
 //
-// Checked only: the driver has no session server it can hold still.
+// Checked only: the driver has no session server it can hold still. HostHeldInputTests drives its cases.
 model "host-output-ack"
 fixture "two-terminals-one-floods"
 
