@@ -188,6 +188,19 @@ describe('typing queue', () => {
       expect(t.queue.ahead()).toEqual({ from: [{ at: t.at(4), text: 'cd' }], all: true, passing: false });
     });
 
+    it('learns how slow the link is from the word that a key was shown, when that overtakes its answer', () => {
+      let [now, typed] = [1_000_000, { run: 0, seq: 0 } as TypedNumber];
+      const queue = createTypingQueue({ now: () => now, send: (_, t) => { typed = t; return true; } });
+      const stand = { shows: 'shown', place: 'shell' } as const;
+      queue.standsAt({ ...stand, at: { row: 0, col: 2, left: 0, cols: 80, rows: 24, before: '$ ', box: false } });
+      queue.type('a');
+      now += 300;
+      queue.shown({ run: typed.run, through: 1, ...stand, at: { row: 0, col: 3, left: 0, cols: 80, rows: 24, before: '$ a', box: false } });
+      queue.answered({ run: typed.run, through: 1, ...stand });
+      queue.type('b');
+      expect(queue.ahead()?.from[0].text).toBe('b');
+    });
+
     it('goes on from the last place while a suggestion stands behind the cursor', () => {
       const t = far();
       t.type('gi');

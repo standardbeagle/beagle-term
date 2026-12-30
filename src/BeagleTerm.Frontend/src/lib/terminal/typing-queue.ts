@@ -352,12 +352,6 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     }
     numbered = true;
     if (answer.run !== run) return;
-    const it = sent.find((s) => s.seq === answer.through);
-    if (it && !it.again) {
-      took = [...took, deps.now() - it.sentAt].slice(-ANSWERS_KEPT);
-      const usual = took.toSorted((a, b) => a - b)[took.length >> 1];
-      slow = usual >= (slow ? QUICK_MS : SLOW_MS);
-    }
     arrived(answer.through);
     stands(answer);
     if (!linkUp || goAgain()) pump();
@@ -366,8 +360,14 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The next one came too early the first time. */
   const goAgain = () => !sent[0]?.early || putAgain(sent[0], sent[0].guard);
 
-  /** The terminal has every key through `through`. */
+  /** The terminal has every key through `through`. The answer says so, or the word that it was shown, which may overtake the answer. */
   function arrived(through: number) {
+    const it = sent.find((s) => s.seq === through);
+    if (it && !it.again) {
+      took = [...took, deps.now() - it.sentAt].slice(-ANSWERS_KEPT);
+      const usual = took.toSorted((a, b) => a - b)[took.length >> 1];
+      slow = usual >= (slow ? QUICK_MS : SLOW_MS);
+    }
     arrivedThrough = Math.max(arrivedThrough, through);
     if (!deps.untilTaken) taken.push(...sent.filter((s) => s.seq <= through && s.seq > shownThrough));
     sent = sent.filter((s) => s.seq > through);
