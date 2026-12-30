@@ -24,7 +24,7 @@ Plugin widgets receive a `PluginAPI` instance that provides namespaced messaging
 
 ## Control Socket Protocol
 
-External processes (child programs, SDK clients) communicate with BeagleTerm via a Unix domain socket using JSON-RPC 2.0. This enables any language to execute commands, read variables, and send messages to the frontend.
+External processes (the `bctl` command line tool and other programs) communicate with BeagleTerm via a Unix domain socket using JSON-RPC 2.0. This enables any language to execute commands, read variables, and send messages to the frontend.
 
 **[Terminal Socket Protocol](/features/terminal-socket-protocol)** -- Feature overview and usage guide.
 
@@ -56,7 +56,9 @@ Send-BeaglePluginMessage -PluginName "my-plugin" -Type "data" -Payload @{ key = 
 
 ## SDK Libraries
 
-Multi-language SDK clients for the control socket protocol:
+Clients for the terminal socket (`sdk/protocol/beagle-terminal.kdl`), which is separate from the control socket
+above. Terminals the app opens do not set its variables, so a client must be given a socket and key; see
+[Terminal Socket Protocol](/features/terminal-socket-protocol).
 
 - [Go SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/go)
 - [Python SDK](https://github.com/standardbeagle/beagle-term/tree/main/sdk/python)

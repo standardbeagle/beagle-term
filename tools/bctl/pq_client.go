@@ -19,7 +19,6 @@ import (
 const (
 	pqSocketEnv = "PROGRAM_QUESTION_SOCKET"
 	pqTokenEnv  = "PROGRAM_QUESTION_TOKEN"
-	pqAskEnv    = "PROGRAM_QUESTION_ASK"
 	// pqMaxLine bounds one reply line, as the daemon bounds a request (the spec's 65536-byte minimum, with room
 	// for an inline edit's content).
 	pqMaxLine = 4 << 20

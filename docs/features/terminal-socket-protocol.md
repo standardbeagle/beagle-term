@@ -99,7 +99,8 @@ Messages the iframe posts back are delivered to connected clients.
 | `widget.get` | Get a widget from the screen registry |
 | `send` | Send a message to the frontend |
 
-The protocol definition is `sdk/protocol/beagle-control.kdl`.
+The protocol definitions are `sdk/protocol/beagle-terminal.kdl` (terminal socket) and
+`sdk/protocol/beagle-control.kdl` (control socket).
 
 ## SDKs
 
