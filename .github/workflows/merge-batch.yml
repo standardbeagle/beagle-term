@@ -8,6 +8,9 @@ name: Merge batch
 # A new check goes in a workflow this file calls, or a batch lands without it. `batch-gate` is what the script reads, with the names
 # of the jobs it expects (its NEEDED list), so a check that did not run holds the batch.
 #
+# The script also asks what main does with a browser spec: an empty commit on main's tip whose message has a line
+# `only-specs: tests/a.spec.ts tests/b.spec.ts`. Then `browser` runs exactly these and every other job is skipped.
+#
 # Only a push to a branch of this repository starts it, never a fork's code: the script takes no pull request from a fork.
 
 on:
@@ -22,7 +25,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The specs of an `only-specs:` line, or nothing. A batch's commits are merges with pull request titles in their messages, at the
+  # start of a line too, so a merge never counts: a title must not switch the other jobs off.
+  only-specs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      specs: ${{ steps.read.outputs.specs }}
+    steps:
+      - id: read
+        shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          line=$(tr -d '\r' <<< "$MESSAGE" | sed -n 's/^only-specs://p')
+          [ -n "$line" ] || exit 0
+          parents=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents | length')
+          if [ "$parents" != 1 ]; then echo "a merge commit: its only-specs line is a title, not a request"; exit 0; fi
+          read -ra specs <<< "${line//$'\n'/ }"
+          [ "${#specs[@]}" -gt 0 ] || { echo "::error::only-specs names no spec"; exit 1; }
+          for s in "${specs[@]}"; do
+            [[ $s =~ ^tests/[A-Za-z0-9._-]+\.spec\.ts$ ]] || { echo "::error::only-specs takes names like tests/a.spec.ts"; exit 1; }
+          done
+          echo "specs=${specs[*]}" | tee -a "$GITHUB_OUTPUT"
+
   hygiene:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     uses: ./.github/workflows/hygiene.yml
 
   # Minutes in, not after the slow jobs: the rules are the same on every run, so there is nothing to wait for. The script reads which
@@ -39,22 +69,36 @@ jobs:
         run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
 
   dotnet:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     permissions: { contents: read, pull-requests: read, actions: read }
     uses: ./.github/workflows/dotnet-tests.yml
   e2e:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     permissions: { contents: read, pull-requests: read, actions: read }
     uses: ./.github/workflows/e2e.yml
   fast:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     permissions: { contents: read, pull-requests: read }
     uses: ./.github/workflows/fast-checks.yml
   events:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     permissions: { contents: read, pull-requests: read }
     uses: ./.github/workflows/event-subscription-lint.yml
   models:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     uses: ./.github/workflows/models.yml
   names:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     uses: ./.github/workflows/private-names-lint.yml
   workflows:
+    needs: only-specs
+    if: ${{ needs.only-specs.outputs.specs == '' }}
     uses: ./.github/workflows/workflow-lint.yml
 
   # The browser specs the batch's change touches, and the Linux smoke specs, on one of our Linux runners. No other check runs a Linux
@@ -62,6 +106,7 @@ jobs:
   # fit, are in the job's summary. One try for each test: a spec that fails here and passes elsewhere is a finding.
   browser:
     name: browser (linux)
+    needs: only-specs
     runs-on: [self-hosted, Linux, X64, buildhost3]
     # The wait for room on the machine (up to 95m, as in dotnet-tests.yml) and the work; the steps bound the work.
     timeout-minutes: 125
@@ -103,6 +148,7 @@ jobs:
 
       - name: What the batch stands on
         id: base
+        if: ${{ needs.only-specs.outputs.specs == '' }}
         run: |
           # A batch can stand on the one before it, which has its own run: the nearest of main and the other batches it holds.
           head=$(git rev-parse HEAD)
@@ -113,12 +159,22 @@ jobs:
           echo "base=$base" | tee -a "$GITHUB_OUTPUT"
 
       - name: Choose the specs
+        if: ${{ needs.only-specs.outputs.specs == '' }}
         env:
           BASE: ${{ steps.base.outputs.base }}
         run: |
           node tests/playwright/scripts/specs-for-change.mjs --base "$BASE" --max 12 --max-minutes "$BEAGLE_E2E_STOP_AFTER_MIN" \
             --json "$RUNNER_TEMP/specs.json" \
             > "$RUNNER_TEMP/specs.txt" 2> >(tee "$RUNNER_TEMP/why.txt" >&2)
+
+      - name: Take the specs asked for
+        if: ${{ needs.only-specs.outputs.specs != '' }}
+        env:
+          ONLY: ${{ needs.only-specs.outputs.specs }}
+        run: |
+          names=${ONLY//tests\//}
+          echo "${names// /,}" > "$RUNNER_TEMP/specs.txt"
+          echo "only these, as the commit's message asks: $ONLY" | tee "$RUNNER_TEMP/why.txt"
 
       - name: Run them
         id: tests
@@ -157,6 +213,14 @@ jobs:
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: pwsh -NoProfile -File scripts/ci/batch-browser-report.ps1 "$RUNNER_TEMP/why.txt"
 
+      # Also after a failed test. The merge queue reads the line: only a spec that ran on main and passed there is held against a pull request.
+      - name: Which specs ran
+        if: ${{ !cancelled() && steps.verdict.outputs.ran != '' }}
+        env:
+          RAN: ${{ steps.verdict.outputs.ran }}
+        run: |
+          jq -cn --argjson specs "$RAN" '"ran-json: " + ({specs: $specs} | tojson)' -r
+
       # A run that could not judge stops no batch, and is not a green one: the merge queue looks for this step and reads the line.
       - name: Not judged
         if: ${{ steps.verdict.outputs.not_judged != '' }}
@@ -181,14 +245,16 @@ jobs:
           if-no-files-found: ignore
 
   batch-gate:
-    needs: [hygiene, dotnet, e2e, browser, fast, events, models, names, workflows]
+    needs: [only-specs, hygiene, dotnet, e2e, browser, fast, events, models, names, workflows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+        # A skipped job is red, except beside the specs a commit asked for: there every other job must be skipped.
         run: |
-          echo "results: $RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '(."only-specs".outputs.specs // "") as $only
+            | to_entries | all(.value.result == (if $only == "" or .key == "only-specs" or .key == "browser" then "success" else "skipped" end))' <<< "$NEEDS"
