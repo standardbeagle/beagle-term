@@ -233,6 +233,12 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The accounts claude's agents start on: a backlog item's and a chat thread's. Null: nothing here can tell.</summary>
     internal Capabilities.AiUsage.ClaudeAgentAccounts? AgentAccounts { get; set; }
 
+    /// <summary>The settings file of the Claude the user works with, which their agents' accounts are prepared from; a test names another.</summary>
+    internal string NormalClaudeConfigFile { get; set; } = ClaudeWorktreeTrust.ConfigFile("");
+
+    /// <summary>What is known of the beginning of an item's agent; null when its terminal is gone.</summary>
+    internal BacklogBeginFacts? BacklogBeginOf(BacklogItem item) => null;
+
     /// <summary>The user's own settings of agy; a test names another.</summary>
     internal string AgySettingsFile { get; set; } = AgyAutoRules.UserSettingsFile;
 

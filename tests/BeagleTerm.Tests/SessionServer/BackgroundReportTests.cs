@@ -197,6 +197,68 @@ public class BackgroundReportTests
         Assert.Null(unsaid.WakeUps);
     }
 
+    private static bool? BegunOf(Rig rig, string agent = "claude") => rig.Handler.BacklogBeginOf(
+        new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = agent, ProcessId = rig.Id })!.Begun;
+
+    /// <summary>What Claude Code 2.1.358 sends: nothing at all on its first pages, and a prompt that failed at once when it is not signed in.</summary>
+    [Fact]
+    public async Task ClaudeHasBegun_OnceItsHooksShowWork_NotForAScreenOrAPromptThatFailed()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        Assert.False(BegunOf(rig));
+        await HookAsync(rig, "SessionStart", ActivityClassifier.Idle);
+        Assert.False(BegunOf(rig));
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.Null(BegunOf(rig)); // it thinks: neither yes nor no
+        await HookAsync(rig, "StopFailure", ActivityClassifier.Idle);
+        Assert.False(BegunOf(rig));
+
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await HookAsync(rig, "PreToolUse", ActivityClassifier.Working);
+        Assert.True(BegunOf(rig));
+        await HookAsync(rig, "StopFailure", ActivityClassifier.Idle);
+        Assert.True(BegunOf(rig));
+    }
+
+    [Fact]
+    public async Task ClaudeHasBegun_WhenItsFirstTurnEndedWithoutATool()
+    {
+        var rig = Make();
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Nothing to do."));
+        Assert.True(BegunOf(rig));
+    }
+
+    /// <summary>Its prompt was submitted and its hooks say no more: the screen alone tells that nothing goes on.</summary>
+    [Fact]
+    public async Task ClaudeHasNotBegun_AtAUsedUpLimit_AlthoughItsPromptWasSubmitted()
+    {
+        var rig = Make();
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await ShowAsync(rig, "❯ do it\r\n  ⎿  You've hit your weekly limit · resets 5pm\r\n" + IdleClaude, "bypass permissions");
+        Assert.False(BegunOf(rig));
+    }
+
+    /// <summary>agy 1.6.4 asks what the terminal understands, and says `blocked` at its trust question, before it has begun.</summary>
+    [Fact]
+    public async Task AgyHasBegun_OnceItSaysItWorked_NotAtItsTrustQuestion()
+    {
+        var rig = Make(command: "agy");
+        Assert.Null(BegunOf(rig, "agy")); // an agy that knows nothing of these records
+        async Task Says(string body, string marker) => await ShowAsync(rig, $"\u001b]7501;{body}\u001b\\{marker}\r\n", marker);
+        await Says("?", "asked");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=blocked:kind=permission:app=antigravity", "trust");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=idle:app=antigravity", "prompt");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=working:app=something-else", "other");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=working:app=antigravity", "works");
+        await Says("state=idle:app=antigravity", "stopped");
+        Assert.True(BegunOf(rig, "agy"));
+    }
+
     /// <summary>What agy 1.6.4 prints over OSC 7501 is all it ever says of a turn: only its `done` ends one, whatever it draws after it.</summary>
     [Fact]
     public async Task AgysDone_IsItsAccountOfTheTurn_AndHoldsThroughARedraw_UntilItSaysSomethingElse()
