@@ -278,7 +278,9 @@ public sealed class BranchLedgerTests : IDisposable
 
         await Git(Topic, "reset", "-q", "--hard", head);
         await MergeIntoTrial("squash");
-        foreach (var unread in new[] { null, new GitHubWork(GitHubWorkStates.Error), Merged(head) with { State = GitHubWorkStates.RateLimited } })
+        foreach (var unread in new[] { null, new GitHubWork(GitHubWorkStates.Error), Merged(head) with { State = GitHubWorkStates.RateLimited },
+            // One that is not listed may be of this branch.
+            Merged(head) with { PullRequestsTotal = 1 } })
         {
             _github = unread;
             Assert.Equal(2, (await Topical(OverGitHub()))!.Facts.Commits);

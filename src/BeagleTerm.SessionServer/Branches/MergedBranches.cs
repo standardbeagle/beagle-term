@@ -29,7 +29,7 @@ internal sealed class MergedBranches(string? path, TimeProvider? time = null)
 
     /// <summary>
     /// Takes over what GitHub says of a repository; nothing where it said nothing. A branch with an open request is not finished, whatever
-    /// was merged of it before: that merge is forgotten.
+    /// was merged of it before: that merge is forgotten. Where not all open requests are listed, a branch may have one, so no merge is taken over.
     /// </summary>
     /// <param name="here">The branches the repository has on this host.</param>
     public void Hear(string repository, GitHubWork? work, IReadOnlySet<string> here)
@@ -46,8 +46,9 @@ internal sealed class MergedBranches(string? path, TimeProvider? time = null)
 
             var known = _merged ??= Read();
             // The name of a commit goes on git's command line.
+            var all = work.PullRequestsTotal <= work.PullRequests.Count;
             var heard = from m in work.Merged
-                where !m.FromFork && m.HeadCommit is { Length: 40 or 64 } head && head.All(char.IsAsciiHexDigitLower) && m.Base is { } name && BacklogBranchName.IsBase(name)
+                where all && !m.FromFork && m.HeadCommit is { Length: 40 or 64 } head && head.All(char.IsAsciiHexDigitLower) && m.Base is { } name && BacklogBranchName.IsBase(name)
                 select new MergedBranch(repository, m.Branch, m.HeadCommit!, Into(m.Base!), m.Number, DateTimeOffset.FromUnixTimeMilliseconds(m.MergedAt).UtcDateTime);
             var next = known.Where(m => m.Repository != repository)
                 .Concat(known.Where(m => m.Repository == repository).UnionBy(heard, m => (m.Branch, m.Head))

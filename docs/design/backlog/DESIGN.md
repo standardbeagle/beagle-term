@@ -881,7 +881,7 @@ Decided by the user on 2026-12-27: every branch of a project ends as merged, or 
 - **A merged pull request finishes its branch**, whatever branch it was merged into: all up to the commit that was merged is done, by a merge,
   a squash or a rebase alike (`Branches/MergedBranches.cs`). A commit or an uncommitted file after it is work again. Each merge heard of is kept in `branches/merged.json`,
   since GitHub's list holds the last 50 only; it goes 90 days after its branch did, and at once when the branch has an open request again. A merge counts for the
-  branch of that name only. An open request, a closed one, one that could not be read, and a merged commit that can't be fetched finish nothing.
+  branch of that name only. An open request, a closed one, one that could not be read, a merge heard while not all open requests are listed, and a merged commit that can't be fetched finish nothing.
 - **What work is counted against** (`BranchFacts.Target`): the branch its pull request goes into, else its item's base branch, else main. Messages, notices, `bctl branches` and the
   project's page name that branch. Work that is on the item's base branch or on main is finished all the same.
 - **A base branch is no leftover** (`BranchLedger.BasesOf`), and can't be dropped, while the project or an item the backlog still knows names it. An item's
