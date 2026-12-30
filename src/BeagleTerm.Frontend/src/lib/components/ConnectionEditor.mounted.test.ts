@@ -44,9 +44,7 @@ vi.mock('$lib/stores/session.svelte', () => ({
     createProfile: (...a: unknown[]) => store.createProfile(...a),
     updateProfile: (...a: unknown[]) => store.updateProfile(...a),
     deleteProfile: (...a: unknown[]) => store.deleteProfile(...a),
-    detectWslDistros: vi.fn(async () => []),
     detectWsl: vi.fn(async () => ({ distros: [], message: null })),
-    detectDockerContainers: vi.fn(async () => [])
   }
 }));
 

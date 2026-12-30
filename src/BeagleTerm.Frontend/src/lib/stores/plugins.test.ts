@@ -24,8 +24,6 @@ vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: {} }));
 import { pluginRegistry } from './plugins.svelte';
 import type { PluginManifest } from '$lib/plugins/types';
 
-// registeredPluginNames is a $derived, which does not recompute outside an effect under the
-// server build vitest resolves; read the source map directly.
 const names = () => Array.from(pluginRegistry.plugins.keys());
 
 function emit(type: string, payload: unknown) {

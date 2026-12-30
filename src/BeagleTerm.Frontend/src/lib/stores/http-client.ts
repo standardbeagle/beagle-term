@@ -280,17 +280,6 @@ export async function formatCurl(client: HttpPanelClient, request: HttpRequestSp
   return outcome.ok ? { ok: true, value: str(outcome.value.commandLine) } : outcome;
 }
 
-export async function parseCurl(client: HttpPanelClient, commandLine: string): Promise<RpcOutcome<{ request: HttpRequestSpec | null; reason: string | null }>> {
-  const outcome = await client.call<Record<string, unknown>>('http:parse', { commandLine });
-  if (!outcome.ok) return outcome;
-  return {
-    ok: true,
-    value: outcome.value.widget === true
-      ? { request: normalizeRequest(outcome.value.request), reason: null }
-      : { request: null, reason: str(outcome.value.reason, 'not a request the panel can take') }
-  };
-}
-
 export async function listHistory(client: HttpPanelClient, limit = 50): Promise<RpcOutcome<HttpHistoryEntry[]>> {
   const outcome = await client.call<{ entries?: HttpHistoryEntry[] }>('http:history', { limit });
   return outcome.ok ? { ok: true, value: Array.isArray(outcome.value.entries) ? outcome.value.entries : [] } : outcome;

@@ -9,7 +9,6 @@ import {
 } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
-import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import {
   appendStage,
@@ -298,59 +297,6 @@ function createConnectionStore() {
     if (!key) return undefined;
     const state = connectionStates.get(key);
     return state ? { connectionKey: key, state } : undefined;
-  }
-
-  /**
-   * Get connection state for a process by looking up its session manager's URI.
-   */
-  function getProcessConnectionState(processId: string): ConnectionState | undefined {
-    for (const desktop of desktopStore.desktops) {
-      const proc = desktop.processes.find((p) => p.id === processId);
-      if (proc) {
-        return connectionStates.get(processConnectionKey(proc));
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Get connection state for the active desktop's foreground process.
-   */
-  function getActiveDesktopConnectionState(): ConnectionState | undefined {
-    const proc = desktopStore.activeForegroundProcess;
-    if (!proc) return undefined;
-    return connectionStates.get(processConnectionKey(proc));
-  }
-
-  /**
-   * Get all processIds affected by a given connectionKey.
-   */
-  function getAffectedProcessIds(connectionKey: string): string[] {
-    const ids: string[] = [];
-    for (const desktop of desktopStore.desktops) {
-      for (const proc of desktop.processes) {
-        if (processConnectionKey(proc) === connectionKey) {
-          ids.push(proc.id);
-        }
-      }
-    }
-    return ids;
-  }
-
-  /**
-   * Get all desktopIds that have at least one process affected by a given connectionKey.
-   */
-  function getAffectedDesktopIds(connectionKey: string): string[] {
-    const ids: string[] = [];
-    for (const desktop of desktopStore.desktops) {
-      const hasAffected = desktop.processes.some(
-        (p) => processConnectionKey(p) === connectionKey
-      );
-      if (hasAffected) {
-        ids.push(desktop.id);
-      }
-    }
-    return ids;
   }
 
   /**
@@ -789,56 +735,7 @@ function createConnectionStore() {
     replacements = new Map();
   }
 
-  /**
-   * Severity ranking for connection states (higher = worse).
-   */
-  const stateSeverity: Record<ConnectionStateName, number> = {
-    connected: 0,
-    connecting: 1,
-    reconnecting: 2,
-    disconnected: 3,
-    failed: 4
-  };
-
-  /**
-   * Get the worst connection state across all remote processes in a desktop.
-   * Returns undefined if the desktop has no remote processes.
-   */
-  function getDesktopWorstState(desktopId: string): ConnectionState | undefined {
-    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
-    if (!desktop) return undefined;
-
-    let worst: ConnectionState | undefined;
-    const seenKeys = new Set<string>();
-
-    for (const proc of desktop.processes) {
-      const key = remoteConnectionKey(proc.sessionManagerId);
-      if (!key || seenKeys.has(key)) continue;
-      seenKeys.add(key);
-
-      const cs = connectionStates.get(key);
-      if (!cs) continue;
-
-      if (!worst || stateSeverity[cs.state] > stateSeverity[worst.state]) {
-        worst = cs;
-      }
-    }
-    return worst;
-  }
-
-  /**
-   * Check whether a desktop has any remote processes (with a connection key).
-   */
-  function desktopHasRemoteProcesses(desktopId: string): boolean {
-    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
-    if (!desktop) return false;
-    return desktop.processes.some((p) => !!remoteConnectionKey(p.sessionManagerId));
-  }
-
   return {
-    get activeDesktopConnectionState() {
-      return getActiveDesktopConnectionState();
-    },
     get connectionStates() {
       return connectionStates;
     },
@@ -867,11 +764,6 @@ function createConnectionStore() {
       return replacements;
     },
     findConnectionStateForProfile,
-    getProcessConnectionState,
-    getAffectedProcessIds,
-    getAffectedDesktopIds,
-    getDesktopWorstState,
-    desktopHasRemoteProcesses,
     reconnect,
     askedAgain,
     disconnect,

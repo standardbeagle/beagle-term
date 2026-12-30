@@ -68,9 +68,6 @@ function createReadonlyTerminals() {
     stateOf(processId: string | null | undefined): ReadonlyState | undefined {
       return processId ? states.get(processId) : undefined;
     },
-    isReadonly(processId: string | null | undefined): boolean {
-      return !!processId && states.has(processId);
-    },
     /** A placement or restored tile that the daemon called read-only, before any activity arrived. */
     note(processId: string, ended = false) {
       set(processId, ended ? 'ended' : 'live');

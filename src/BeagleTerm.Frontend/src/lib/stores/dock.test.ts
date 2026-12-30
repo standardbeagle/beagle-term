@@ -510,10 +510,10 @@ describe('dockStore strip', () => {
     dockStore.setContentCount(2, 'd1', 1);
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
-    dockStore.toggleCollapsed();
+    dockStore.setCollapsed(true);
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(true);
-    dockStore.toggleCollapsed();
+    dockStore.setCollapsed(false);
     expect(dockStore.collapsed).toBe(false);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
@@ -595,20 +595,21 @@ describe('dockStore keyboard entry', () => {
 
 describe('dock columns', () => {
   const sent = (type: string) => mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+  const dockedInColumn = (column: string) => dockStore.dockedFor('d1').filter((id) => dockStore.columnOf('d1', id) === column);
 
   it('a desktop the daemon never described has one preview column, and every docked process is in it', () => {
     dockStore.dock('d1', 'p1');
     expect(dockStore.columnsFor('d1')).toEqual([{ id: 'main', type: 'preview' }]);
     expect(dockStore.columnOf('d1', 'p1')).toBe('main');
-    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p1']);
+    expect(dockedInColumn('main')).toEqual(['p1']);
   });
 
   it('applies the daemon\'s columns and placement columns, and ignores a row without columns', () => {
     dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }]);
     dockStore.applyPlacement('d1', 'p1', 'drawer', 'icons');
     dockStore.applyPlacement('d1', 'p2', 'drawer', null);
-    expect(dockStore.dockedInColumn('d1', 'icons')).toEqual(['p1']);
-    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p2']);
+    expect(dockedInColumn('icons')).toEqual(['p1']);
+    expect(dockedInColumn('main')).toEqual(['p2']);
     dockStore.applyDockColumns('d1', undefined);
     expect(dockStore.columnsFor('d1').map((c) => c.id)).toEqual(['main', 'icons']);
   });
@@ -640,7 +641,7 @@ describe('dock columns', () => {
     dockStore.dock('d1', 'p2', { column: icons });
     mockSend.mockClear();
     dockStore.moveToColumn('d1', 'p1', icons, 'p2');
-    expect(dockStore.dockedInColumn('d1', icons)).toEqual(['p1', 'p2']);
+    expect(dockedInColumn(icons)).toEqual(['p1', 'p2']);
     expect(sent('desktop:setPlacement')).toEqual([expect.objectContaining({ processId: 'p1', column: icons })]);
     expect(sent('desktop:setPlacement')[0].placement).toBeUndefined();
   });
