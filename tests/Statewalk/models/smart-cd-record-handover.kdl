@@ -34,13 +34,14 @@ machine "Save" {
 
     action "noteVisit" environment=#true description="a shell of the donor's changes directory" {
         move from="Saved" to="Queued"
+        move from="Staged" to="StagedAndQueued"
         roles "daemon"
         requires "d is Serving or d is Stays" bound=#true
     }
     action "noteVisitFrozen" environment=#true description="a shell changes directory while the donor lets go" {
         move from="Saved" to="Owed"
         roles "daemon"
-        requires "d is Frozen" bound=#true
+        requires "d is Frozen or d is HandedOver" bound=#true
     }
     action "stage" environment=#true description="the save writes its stage" {
         move from="Queued" to="Staged"
@@ -61,6 +62,7 @@ machine "Save" {
     }
     action "giveUp" environment=#true description="the staged save finds the file frozen and removes its stage" {
         move from="Staged" to="Owed"
+        move from="StagedAndQueued" to="Queued"
         roles "daemon"
         requires "d is Frozen or d is HandedOver" bound=#true
     }

@@ -8,7 +8,7 @@ import { recordAgentAttachment } from './agent-attachment';
 import { createAgentChatLifecycle, watchCreateOn } from './agent-chat-lifecycle';
 import { closeClaudeProcess } from './agent-close';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import type { AiChatInit, AiChatSession } from './ai-chat.svelte';
+import { endStreaming, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import {
   applyAttachedQueue, applyQueueNotification, chatQueueStateOf, holdEarly, takeEarly, type QueueNews
 } from './chat-queue-state.svelte';
@@ -133,7 +133,7 @@ export function createClaudeProcessLink(chat: ClaudeChatContext, parts: Omit<Cla
     if (turn && !session.turnAbandoned) {
       session.isProcessing = turn.running;
       if (!turn.running) {
-        session.messages = session.messages.map((m) => m.isStreaming ? { ...m, isStreaming: false } : m);
+        session.messages = endStreaming(session.messages);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
       }
       flushSync();

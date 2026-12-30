@@ -59,6 +59,7 @@ function sent(type: string) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { processConnectionKey } from './connection.svelte';
 import { interruptions, describeLostSession } from './interruptions.svelte';
 
 // Ends the requests a test leaves open, which would otherwise run out during a later test or file.
@@ -272,8 +273,8 @@ describe('pty:unverified', () => {
   });
 
   it('does not thaw a session it never froze', () => {
-    // A deliberate detach puts a process in the same state; output must not undo that.
-    desktopStore.detachPtySession('p-top');
+    // A lost connection puts a process in the same state; output must not undo that.
+    emit('connection:stateChanged', { connectionKey: processConnectionKey(ptyProcess()!), state: 'failed' });
     expect(ptyProcess()!.state).toBe('detached');
 
     emit('pty:output', { sessionId: 'p-top', data: 'aGk=' });

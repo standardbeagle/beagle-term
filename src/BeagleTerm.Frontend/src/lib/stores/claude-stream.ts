@@ -4,6 +4,7 @@
  * output, a replayed ring and a stored transcript all come through here.
  */
 import { systemNote } from './ai-chat.svelte';
+import { applyClaudeRecord, claudeProse } from './claude-transcript';
 import { HANDOVER_MARKER_SUBTYPE } from './claude-handover';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
 import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -101,31 +102,10 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
             session.updateStatus(`Using ${toolName}...`, session.lastResponse);
           }
 
-          const content = blocks
-            .filter((c) => c.type === 'text')
-            .map((c) => c.text ?? '')
-            .join('');
-
-          if (content && !msg.subagent) {
+          if (claudeProse(msg)) {
             helpers.setActiveTool(null);
             session.updateStatus('Responding...', session.lastResponse);
-            const cliMessageId = msg.message.id;
-            const isStreaming = msg.message.stop_reason === null;
-            const existing = cliMessageId ? session.messages.findLast((m) => m.cliMessageId === cliMessageId) : undefined;
-            if (existing) {
-              existing.content += `\n\n${content}`;
-              existing.isStreaming = isStreaming;
-            } else {
-              // The next message: what came before it is complete, and stays.
-              session.messages = [...session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)), {
-                id: crypto.randomUUID(),
-                role: 'assistant',
-                content,
-                timestamp: new Date(),
-                isStreaming,
-                ...(cliMessageId ? { cliMessageId } : {})
-              }];
-            }
+            session.messages = applyClaudeRecord(session.messages, msg);
           }
         }
         break;
@@ -152,8 +132,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         break;
 
       case 'user':
-        // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
-        if (msg.seededText) session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: new Date() }];
+        session.messages = applyClaudeRecord(session.messages, msg);
         if (msg.interrupted) turnInterrupted = true;
         parts.prompts.settleReplayedPrompts(msg.toolResultIds);
         for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
@@ -192,9 +171,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         session.pendingQuestion = null;
         helpers.setActiveTool(null);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
-        session.messages = session.messages.map(m =>
-          m.isStreaming ? { ...m, isStreaming: false } : m
-        );
+        session.messages = applyClaudeRecord(session.messages, msg);
 
         if (msg.total_cost_usd) {
           session.totalCost = msg.total_cost_usd;
@@ -210,23 +187,6 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
             cacheReadTokens: msg.usage.cache_read_input_tokens,
             cacheWriteTokens: msg.usage.cache_creation_input_tokens
           });
-        }
-
-        if (msg.usage) {
-          const { input_tokens, output_tokens } = msg.usage;
-          const costUsd = msg.total_cost_usd;
-          const lastAssistant = [...session.messages].reverse().find(m => m.role === 'assistant');
-          if (lastAssistant) {
-            session.messages = session.messages.map(m =>
-              m.id === lastAssistant.id
-                ? { ...m, usage: {
-                    inputTokens: input_tokens,
-                    outputTokens: output_tokens,
-                    costUsd
-                  }}
-                : m
-            );
-          }
         }
         break;
     }

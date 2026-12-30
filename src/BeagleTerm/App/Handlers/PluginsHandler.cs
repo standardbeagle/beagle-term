@@ -27,9 +27,9 @@ internal sealed class PluginsHandler : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("plugins:list", _ => { HandlePluginsList(); return Task.CompletedTask; });
-        register("plugins:enable", p => { HandlePluginsEnable(p); return Task.CompletedTask; });
-        register("plugins:disable", p => { HandlePluginsDisable(p); return Task.CompletedTask; });
-        register("plugins:refresh", _ => { HandlePluginsRefresh(); return Task.CompletedTask; });
+        register("plugins:enable", p => { HandlePluginsSwitch(p, enable: true); return Task.CompletedTask; });
+        register("plugins:disable", p => { HandlePluginsSwitch(p, enable: false); return Task.CompletedTask; });
+        register("plugins:refresh", p => { HandlePluginsRefresh(p); return Task.CompletedTask; });
     }
 
     /// <summary>
@@ -145,50 +145,56 @@ internal sealed class PluginsHandler : IMessageHandler
         _sender.Send("plugins:list:result", new { plugins });
     }
 
-    private void HandlePluginsEnable(JsonElement payload)
+    /// <summary>
+    /// Turns a plugin on or off and answers with the request's ids. The answer goes to every listener of the result
+    /// type: the registry follows it whoever asked.
+    /// </summary>
+    private void HandlePluginsSwitch(JsonElement payload, bool enable)
     {
-        var name = payload.GetProperty("name").GetString()!;
+        var type = enable ? "plugins:enable:result" : "plugins:disable:result";
+        var ids = RequestIds.From(payload);
+        var name = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
+            ? n.GetString()!
+            : "";
+
+        void Refuse(string error) => _sender.ReplyAs(type, ids,
+            new Dictionary<string, object?> { ["name"] = name, ["success"] = false, ["error"] = error });
+
         try
         {
-            _pluginService.EnablePlugin(name);
-            _sender.Send("plugins:enable:result", new { name, success = true });
-            HandlePluginsList();
+            if (!(enable ? _pluginService.EnablePlugin(name) : _pluginService.DisablePlugin(name)))
+            {
+                Refuse("There is no plugin with that name. Rescan the plugins.");
+                return;
+            }
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"[PluginsHandler] HandlePluginsEnable failed: {ex}");
-            _sender.Send("plugins:enable:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
+            DiagnosticLog.Log($"[PluginsHandler] {type} failed: {ex}");
+            Refuse(ErrorSanitizer.ForClient(ex));
+            return;
         }
+
+        _sender.ReplyAs(type, ids, new Dictionary<string, object?> { ["name"] = name, ["success"] = true });
+        HandlePluginsList();
     }
 
-    private void HandlePluginsDisable(JsonElement payload)
+    /// <summary>Scans the plugin folder again. The list goes out before the answer, so whoever asked has it by then.</summary>
+    private void HandlePluginsRefresh(JsonElement payload)
     {
-        var name = payload.GetProperty("name").GetString()!;
-        try
-        {
-            _pluginService.DisablePlugin(name);
-            _sender.Send("plugins:disable:result", new { name, success = true });
-            HandlePluginsList();
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[PluginsHandler] HandlePluginsDisable failed: {ex}");
-            _sender.Send("plugins:disable:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
-        }
-    }
-
-    private void HandlePluginsRefresh()
-    {
+        const string type = "plugins:refresh:result";
+        var ids = RequestIds.From(payload);
         try
         {
             _pluginService.RefreshPlugins();
-            _sender.Send("plugins:refresh:result", new { success = true });
             HandlePluginsList();
+            _sender.ReplyAs(type, ids, new Dictionary<string, object?> { ["success"] = true });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[PluginsHandler] HandlePluginsRefresh failed: {ex}");
-            _sender.Send("plugins:refresh:result", new { success = false, error = ErrorSanitizer.ForClient(ex) });
+            _sender.ReplyAs(type, ids,
+                new Dictionary<string, object?> { ["success"] = false, ["error"] = ErrorSanitizer.ForClient(ex) });
         }
     }
 

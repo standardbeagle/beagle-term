@@ -8,7 +8,7 @@
  *
  * So this freezes, it never removes. The tile stays, the scrollback stays, the layout record
  * stays (no `desktop:forgetAttachment`), and the process drops to `detached` — the same state a
- * deliberate `pty:detach` produces, meaning "not live in THIS client", not "gone". The
+ * lost connection produces, meaning "not live in THIS client", not "gone". The
  * interruption store carries the reason to `PaneInterruptionMarker`, which is where the user
  * finds out and where Retry lives.
  *
@@ -37,7 +37,7 @@ const DISPLACED = /taken over/i;
 export function createPtyUnverified(ctx: DesktopContext) {
   /**
    * Only the sessions THIS module froze. Thawing anything else would resurrect a process that a
-   * deliberate `pty:detach` or a background put into the same state.
+   * lost connection put into the same state.
    */
   const frozen = new Set<string>();
 

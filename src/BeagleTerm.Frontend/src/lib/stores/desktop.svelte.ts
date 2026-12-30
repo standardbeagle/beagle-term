@@ -200,19 +200,6 @@ function createDesktopStore() {
       : null
   );
   const activeSessionId = $derived(activeForegroundProc?.sessionId ?? null);
-  const ptyProcesses = $derived(
-    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty'))
-  );
-  const activePtyProcess = $derived(
-    activeForegroundProc?.type === 'pty' ? activeForegroundProc : null
-  );
-  const activePtySessionId = $derived(activePtyProcess?.sessionId ?? null);
-  const backgroundedPtyProcesses = $derived(
-    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty' && p.state === 'backgrounded'))
-  );
-  const detachedPtyProcesses = $derived(
-    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty' && p.state === 'detached'))
-  );
   const foregroundState = $derived(
     foregroundProcessId ? processStates.get(foregroundProcessId) ?? null : null
   );
@@ -2103,8 +2090,8 @@ function createDesktopStore() {
   });
 
   /**
-   * Adds a tile for a PTY the backend created that no pending tile was waiting for — an
-   * uncorrelated `pty:created`, or the attach dialog handing over its own correlated reply.
+   * Adds a tile for a PTY the backend created that no pending tile was waiting for: an
+   * uncorrelated `pty:created`.
    */
   function adoptCreatedPty(payload: PtyCreatedPayload): string | null {
     const targetDesktopId = payload.desktopId || activeDesktopId;
@@ -2376,8 +2363,8 @@ function createDesktopStore() {
           }
         }
 
-        // A reply to a correlated request that no pending tile here claimed is another window's
-        // (or this window's attach dialog's, which adopts its own reply). The reply is a
+        // A reply to a correlated request that no pending tile here claimed is another window's.
+        // The reply is a
         // broadcast; adopting it from the bus added the same terminal as a tile in EVERY window.
         if (payload.correlationId) return;
 
@@ -2579,13 +2566,8 @@ function createDesktopStore() {
     get activeDesktop() { return activeDesktop; },
     get activeSessionId() { return activeSessionId; },
     get activeForegroundProcess() { return activeForegroundProc; },
-    get ptyProcesses() { return ptyProcesses; },
-    get activePtyProcess() { return activePtyProcess; },
     /** What is in front — a session, a terminal tile, or nothing (placeholder.ts). */
     get foregroundKind() { return foregroundKind; },
-    get activePtySessionId() { return activePtySessionId; },
-    get backgroundedPtyProcesses() { return backgroundedPtyProcesses; },
-    get detachedPtyProcesses() { return detachedPtyProcesses; },
     get executions() { return executions; },
     executionsForDesktop,
     renderableExecutionsForDesktop,
@@ -2858,12 +2840,6 @@ function createDesktopStore() {
     },
     endedTileResume,
     resumeEndedTile,
-    closePtySession: proc.closePtySession,
-    detachPtySession: proc.detachPtySession,
-    reattachPtySession: proc.reattachPtySession,
-    renamePtySession: proc.renamePtySession,
-    dockPtySession: proc.dockPtySession,
-    foregroundPtySession: proc.foregroundPtySession,
     /** The dock chords (dock-chord.ts): docks the terminal in use, or says why nothing was docked. */
     sendToDock: (at: DockChordTarget) => dockStore.onlyDocking(() => sendToDock({
       activeDesktop: () => desktops.find((d) => d.id === activeDesktopId),
@@ -3030,9 +3006,6 @@ function createDesktopStore() {
     },
     mergeTerminal: ptyDock.mergeTile,
     canMergeTerminal: ptyDock.canMerge,
-    /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
-    adoptAttachedSession: sessions.adoptAttachedSession,
-    adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
     locateDaemonProcessPane,
     detachedDesktopShowing,

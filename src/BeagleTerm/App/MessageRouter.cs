@@ -574,8 +574,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             _pluginsHandler,
 
-            new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager,
-                _ptyCoordinator, transportResolver, _sessionTransportRegistry, runtimeResolver),
+            new ConnectionHandler(_dispatcher.Sender, _services.PtySessionManager, transportResolver),
 
             new ConfigHandler(_dispatcher.Sender),
 
