@@ -239,6 +239,18 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What is known of the beginning of an item's agent; null when its terminal is gone.</summary>
     internal BacklogBeginFacts? BacklogBeginOf(BacklogItem item) => null;
 
+    /// <summary>
+    /// Gets the account folder a claude is about to start on ready, so that it begins at its prompt. In the default folder, which the user
+    /// works with, only a worktree made here is trusted. Null: go; else why not.
+    /// </summary>
+    private async Task<ClaudeAccountSetup.Problem?> PrepareClaudeAsync(string? account, string folder, bool own, CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(account) && ClaudeWorktreeTrust.ConfigFile(account) is var config && config != NormalClaudeConfigFile)
+            return await ClaudeAccountSetup.PrepareAsync(config, NormalClaudeConfigFile, folder, own, ct).ConfigureAwait(false);
+        if (own) await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), folder, ct).ConfigureAwait(false);
+        return null;
+    }
+
     /// <summary>The user's own settings of agy; a test names another.</summary>
     internal string AgySettingsFile { get; set; } = AgyAutoRules.UserSettingsFile;
 
@@ -274,8 +286,8 @@ internal sealed partial class ProcessRpcHandler
         }
         var env = ClaudeConversationAccount.EnvironmentFor(account);
         var ownFolder = item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null;
-        if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
-            await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
+        if (item.Agent == BacklogAgents.Claude && await PrepareClaudeAsync(account, cwd, own: ownFolder is not null, ct).ConfigureAwait(false) is { } unready)
+            return BacklogStartResult.Failed($"account-not-ready: {unready.Reason}", unready.Final);
         var (command, args) = resume is { } again ? (again.Command, again.Args) : BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
             autoRules: item.PermissionsSkipped == true, agySettings: AgySettingsFile);
         ManagedProcess managed;
