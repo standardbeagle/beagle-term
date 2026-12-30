@@ -191,11 +191,12 @@ func TestCommands_OnAFullServerExitWithItsStatus(t *testing.T) {
 	var out, errOut bytes.Buffer
 	noStdin := func() (string, error) { return "", nil }
 	for name, code := range map[string]int{
-		"msg":      runMsg(full(), "recv", nil, false, noStdin, &out, &errOut),
-		"notice":   runNotice(full(), "wait", []string{"n-1"}, false, noticeEnv{getwd: noStdin, now: time.Now}, &out, &errOut),
-		"shutdown": runShutdown(full(), "status", nil, false, &out, &errOut),
-		"procs":    runProcs(full(), "leftover", nil, false, &out, &errOut),
-		"secret":   runSecret(full(), "run", []string{"A_KEY", "--", "true"}, nil, &out, &errOut),
+		"msg":        runMsg(full(), "recv", nil, false, noStdin, &out, &errOut),
+		"notice":     runNotice(full(), "wait", []string{"n-1"}, false, noticeEnv{getwd: noStdin, now: time.Now}, &out, &errOut),
+		"shutdown":   runShutdown(full(), "status", nil, false, &out, &errOut),
+		"procs":      runProcs(full(), "leftover", nil, false, &out, &errOut),
+		"containers": runContainers(full(), "list", nil, false, &out, &errOut),
+		"secret":     runSecret(full(), "run", []string{"A_KEY", "--", "true"}, nil, &out, &errOut),
 	} {
 		if code != exitServerFull {
 			t.Errorf("%s: exit status %d, want %d", name, code, exitServerFull)

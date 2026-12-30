@@ -121,7 +121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _projectTalkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _processHandler.Conversations, _startHandler, _firstTaskHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _containerHandler, _savedScreensHandler, _hubStepGuardHandler, _addonHandler, _serviceHandler, _formatsHandler, _promptCacheHandler,
     ];
 
     /// <summary>
@@ -286,6 +286,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
+    private Settings.SettingsFile<Containers.ContainerSettings>? _containerSettings;
+    private Containers.ContainerIdleStop? _containerStop;
+    private Containers.ContainerRpcHandler _containerHandler = null!;
     private Addons.AddonSupervisor? _addons;
     private Addons.AddonSupervisor? _services;
     private Addons.AddonRpcHandler _addonHandler = null!;
@@ -1242,6 +1245,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireUiActions();
         WireFleet();
         WireLeftovers();
+        WireContainers();
         WireAddons();
         WireServices();
         WireHistoryTests();
@@ -1285,6 +1289,28 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>
     internal void StartLeftoverWatch() => _leftovers?.Start();
+
+    /// <summary>
+    /// Stopping containers nobody uses (docs/features/container-idle-stop.md). As with the leftovers, <c>container.list</c> answers
+    /// wherever a container's use can be seen, passes are made only once Program starts them, and a test daemon has none: the
+    /// containers are the developer's.
+    /// </summary>
+    private void WireContainers()
+    {
+        if (_isolatedStateRoot is null && Containers.LinuxContainerHost.Create() is { } host)
+        {
+            var settings = _containerSettings = Containers.ContainerSettings.In(BeagleTermPaths.DataDirectory, m => ServerLog.Log(m, "settings"));
+            _containerStop = new Containers.ContainerIdleStop(host, () => settings.Now, BeagleTermPaths.ContainerStopSettingsPath,
+                BeagleTermPaths.ContainerStopsPath, envMode: Environment.GetEnvironmentVariable(Containers.ContainerIdleStop.EnvVar),
+                handedOver: () => HandedOver)
+            { SettingsProblem = () => settings.Problem };
+            _containerStop.LiveRuns = Fleet.TmanLiveRuns.ReadAsync;
+        }
+        _containerHandler = new Containers.ContainerRpcHandler(_containerStop);
+    }
+
+    /// <summary>Starts the passes that stop idle containers (<see cref="Containers.ContainerIdleStop"/>). Called by Program for the real daemon only.</summary>
+    internal void StartContainerIdleStop() => _containerStop?.Start();
 
     /// <summary>
     /// Add-ons (docs/features/addons.md): the programs this host's <c>addons.kdl</c> says start with the server. A test
@@ -1934,6 +1960,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         _serverSettings?.Look();
         _backlogSettings?.Look();
+        _containerSettings?.Look();
     }
 
     /// <summary>What the sweep timer does.</summary>
@@ -3351,6 +3378,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
         _leftovers?.Dispose();
+        _containerStop?.Dispose();
         // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
         _addons?.Dispose();
         _services?.Dispose();

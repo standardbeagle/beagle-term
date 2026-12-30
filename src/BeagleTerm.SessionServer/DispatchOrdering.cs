@@ -229,6 +229,9 @@ internal static class DispatchOrdering
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
+        // Containers: a list looks at the host; a start waits for a health check, and holds up nothing else its client asks.
+        Add(Unordered, Containers.ContainerRpcHandler.ListMethod, Containers.ContainerRpcHandler.StartMethod);
+        Add((_, _) => "container", Containers.ContainerRpcHandler.StopIdleMethod, Containers.ContainerRpcHandler.SettingMethod);
         // Whether terminals' screens are saved: the changes keep the order they were made in.
         Add(Unordered, Shutdown.SavedScreensRpcHandler.GetMethod);
         Add((_, _) => "savedScreens", Shutdown.SavedScreensRpcHandler.SetMethod);
