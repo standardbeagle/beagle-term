@@ -96,7 +96,7 @@ internal sealed class FrecencyStore
     /// Writes the file no more, before a live upgrade's successor reads it: from then on it is the successor's, and a
     /// late save here would put the older record over the newer one. Waits up to <paramref name="timeout"/> for a save
     /// under way; one on a disk that takes longer is given up before it is put in place. The order is a model:
-    /// tests/Statewalk/models/checked/smart-cd-record-handover.kdl.
+    /// tests/Statewalk/models/smart-cd-record-handover.kdl.
     /// </summary>
     internal bool Freeze(TimeSpan timeout)
     {
@@ -262,6 +262,9 @@ internal sealed class FrecencyStore
             _saveQueued = true;
             _queuedSave = Task.Run(() =>
             {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("smart-cd.save-queued");
+#endif
                 lock (_saveGate)
                 {
                     lock (_queueLock) _saveQueued = false;

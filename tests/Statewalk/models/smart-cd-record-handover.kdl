@@ -11,9 +11,9 @@
 // adopter that failed as ended when the donor thaws. The code thaws once it has the endpoint back; an adopter still alive
 // then could write the file once more, and the donor's next save replaces that.
 //
-// Check and TLC only: the two daemons are two processes, which the in-process driver does not host. FrecencyStoreTests
-// drives the donor's cases (OnceAnotherDaemonKeepsTheFile_ItIsNotWrittenAgain, ASaveUnderWayAtTheHandover_...).
+// Driven by SmartCdHandoverDriver: the donor's own store, and an adopter that is a process of its own.
 model "smart-cd-record-handover"
+fixture "a-donor-and-its-smart-cd-record"
 
 actor "daemon" role="daemon"
 
@@ -28,6 +28,7 @@ machine "Save" {
     state "Saved" initial=#true terminal=#true observe="every visit the donor noted is in its file"
     state "Queued" observe="a save is queued"
     state "Staged" observe="the save is written beside the file, not yet in place"
+    state "StagedAndQueued" observe="the save is written beside the file, and another one is queued behind it"
     state "Owed" terminal=#true observe="visits noted while the file is frozen; no save is queued"
     instance "s"
 
@@ -53,6 +54,7 @@ machine "Save" {
     }
     action "putInPlace" environment=#true description="the save renames its stage over the file" {
         move from="Staged" to="Saved"
+        move from="StagedAndQueued" to="Queued"
         roles "daemon"
         requires "d is Serving or d is Stays" bound=#true
         effect instance="file" from="Successors" to="Overwritten"
@@ -86,6 +88,7 @@ machine "Donor" {
         requires "a is Gone" bound=#true
         effect instance="s" from="Owed" to="Queued"
         effect instance="s" from="Saved" to="Queued"
+        effect instance="s" from="Staged" to="StagedAndQueued"
     }
 }
 
