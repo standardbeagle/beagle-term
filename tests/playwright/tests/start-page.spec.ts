@@ -26,9 +26,12 @@ const rows = (page: Page) => startPage(page).locator('.start-entry');
 const rowNames = (page: Page) => startPage(page).locator('.start-entry .name').allTextContents();
 const note = (page: Page, source: string) => startPage(page).locator(`[data-testid="start-note"][data-source="${source}"]`);
 
-/** The computer the session server sees: two distros and Docker's, two hosts, PowerShell and two agents. */
+/**
+ * The computer the session server sees: a distro and Docker's, two hosts, PowerShell and two agents. The distro has a name no
+ * real machine has: the connections box of a new desktop reads the machine's own list, and that must not look like a find.
+ */
 function computer(answers: Record<string, number | 'fail'> = {}, registry: object | null = {
-  [`${LXSS}\\{1}`]: { DistributionName: 'Ubuntu-24.04', State: '1' },
+  [`${LXSS}\\{1}`]: { DistributionName: 'Found-by-the-test', State: '1' },
   [`${LXSS}\\{2}`]: { DistributionName: 'docker-desktop', State: '1' },
   [LXSS]: { DefaultDistribution: '{1}' },
 }): void {
@@ -104,7 +107,7 @@ test('lists what was found, in order, and connects to none of it', async ({ loca
   await addDesktop(page);
   await expect(startPage(page).getByRole('heading', { name: 'Your terminal is ready', exact: true })).toBeVisible();
   await expect(startPage(page)).toContainText('Type a command, or start with something found on this computer.');
-  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Ubuntu-24.04', 'web', 'build', 'Claude Code', 'Codex']);
+  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Found-by-the-test', 'web', 'build', 'Claude Code', 'Codex']);
   await expect(rows(page).nth(0)).toContainText('7.5.4');
   await expect(rows(page).nth(2)).toContainText('SSH · 192.0.2.10');
   await expect(startPage(page).getByTestId('start-note')).toHaveCount(0);
@@ -120,7 +123,7 @@ test('lists what was found, in order, and connects to none of it', async ({ loca
   // Nor asked for: over the whole look no message but its own names a computer that was found, and none starts a program.
   const said = await frames();
   expect(said.map((f) => f.type)).toContain('start:found:result');
-  const about = /(workspace|ssh):\/\/(web|build)|wsl:\/\/Ubuntu-24\.04|192\.0\.2\.[12]0/;
+  const about = /(workspace|ssh):\/\/(web|build)|wsl:\/\/Found-by-the-test|192\.0\.2\.[12]0/;
   expect(said.filter((f) => f.type !== 'start:found:result' && about.test(f.text)).map((f) => f.type)).toEqual([]);
   expect(said.filter((f) => /^(process:spawn|pty:create|acp:create|copilot:create)/.test(f.type)).map((f) => f.type)).toEqual([]);
 });
@@ -130,7 +133,7 @@ test('a slow source holds nothing up: the others are listed, and it joins at the
   await addDesktop(page);
   await expect(note(page, 'wsl')).toHaveText('Checking WSL...');
   await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'web', 'build', 'Claude Code', 'Codex']);
-  await expect.poll(() => rowNames(page), { timeout: 10_000 }).toEqual(['PowerShell', 'web', 'build', 'Claude Code', 'Codex', 'Ubuntu-24.04']);
+  await expect.poll(() => rowNames(page), { timeout: 10_000 }).toEqual(['PowerShell', 'web', 'build', 'Claude Code', 'Codex', 'Found-by-the-test']);
   await expect(note(page, 'wsl')).toHaveCount(0);
 });
 
@@ -147,7 +150,7 @@ test('a source that never answers says so and can be tried again; a failing one 
   await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build']);
   await expect(textarea(page)).toBeFocused();
   await note(page, 'wsl').getByRole('button', { name: 'Retry' }).click();
-  await expect.poll(() => rowNames(page), { timeout: 15_000 }).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build', 'Ubuntu-24.04']);
+  await expect.poll(() => rowNames(page), { timeout: 15_000 }).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build', 'Found-by-the-test']);
 });
 
 test('says when there is no WSL distro and when there are no agents', async ({ localPage: page }) => {
