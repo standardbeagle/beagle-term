@@ -25,7 +25,7 @@ Docs for developers also say "daemon" for the same program.
 - Avoid: backend (the window's own .NET part), workspace server.
 
 **Host duty**
-Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes. Each has a
+Work a **session server** does by itself, again and again, for the **host** it runs on, such as ending leftover processes or stopping **idle containers**. Each has a
 mode: `off`, `report` (it looks and says what it would do) or `auto` (it also does what its rules prove).
 - Avoid: background job, janitor, cleaner.
 
@@ -34,6 +34,11 @@ A process that a terminal, or an agent in it, left running after it ended, with 
 provably ended (the **session server** ends it), **detached** when it was started to outlive its owner (left alone while it works), and
 **unproven** when nothing shows whose it is (left alone, a fault of ours).
 - Avoid: orphan (losing its parent proves nothing), zombie.
+
+**Idle container**
+A running container that nothing on its **host** has used for the idle time. It is stopped, never removed, and only when a setting or its own label
+says that it may be. One of which that can't be told is *unproven* and stays.
+- Avoid: unused, dead or orphaned container.
 
 **Window**
 The BeagleTerm application a person looks at: a client that attaches to **session servers** and owns no work itself.
@@ -248,6 +253,11 @@ Room for one working **agent** on a **host**. An agent that only waits can give 
 Said of a running **backlog item** whose **agent** has reported no work since it started: it stands at a page of its own (first run, trust, sign-in,
 a used-up limit) that only the user gets it past. The item stays `running` and keeps its **agent slot**.
 - Avoid: stuck, stalled (an agent that worked and went silent), blocked.
+
+**Closing word**
+What the **agent** of a **backlog item**, or the person, says of how it ended: its task is solved, or it was given up. Said with `bctl backlog done`. The code
+keeps it as `LandingSaid` and `Unsolved`, and judges it in `BacklogClosingWord`.
+- Avoid: result, exit status, close (that is the terminal's).
 
 **Close (of a backlog item)**
 The end the daemon gives a finished **agent**'s terminal once nothing needs it. Until then the item says what keeps it open.

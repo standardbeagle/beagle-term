@@ -284,16 +284,13 @@ public static class ProcessRunner
     /// </summary>
     private sealed class CappedCapture
     {
-        private readonly StringBuilder _builder;
+        // Grows with what the process writes: most write little, and the cap is not a size to reserve.
+        private readonly StringBuilder _builder = new(256);
         private readonly long? _cap;
         private readonly object _gate = new();
         private bool _truncated;
 
-        public CappedCapture(long? cap)
-        {
-            _cap = cap;
-            _builder = new StringBuilder(cap is { } value ? (int)Math.Min(value, 256 * 1024) : 256);
-        }
+        public CappedCapture(long? cap) => _cap = cap;
 
         public void Append(char[] buffer, int count)
         {

@@ -157,6 +157,15 @@ public static class BeagleTermPaths
     public static string LeftoverSettingsPath => Path.Combine(DataDirectory, "leftovers.json");
 
     /// <summary>
+    /// Whether this instance's daemon stops containers nobody uses, and how many in one pass (<c>container.setting</c>). Which
+    /// containers it may stop is in <c>containers.kdl</c> beside it, which the user writes.
+    /// </summary>
+    public static string ContainerStopSettingsPath => Path.Combine(DataDirectory, "container-stop.json");
+
+    /// <summary>What it stopped, written before each stop: the way back (docs/features/container-idle-stop.md).</summary>
+    public static string ContainerStopsPath => Path.Combine(DataDirectory, "container-stops.json");
+
+    /// <summary>
     /// The smart <c>cd</c>'s own frecency record (docs/features/smart-cd.md): the directories this host's terminals and
     /// consoles visited, ranked as zoxide ranks them, used when the host has no <c>zoxide</c>. Bounded; per instance.
     /// </summary>

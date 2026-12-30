@@ -282,7 +282,7 @@ internal sealed record BacklogItem
 
     /// <summary>Its work was done: what completes its task in the source it came from, instead of giving that back.</summary>
     [JsonIgnore]
-    public bool Succeeded => State == BacklogStates.Finished && !Unsolved && (ExitCode == 0 || Close is { Step: BacklogCloseStep.Closed });
+    public bool Succeeded => BacklogClosingWord.Solved(this);
 
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
