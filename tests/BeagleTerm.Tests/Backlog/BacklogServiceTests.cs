@@ -1445,10 +1445,10 @@ public sealed class BacklogServiceTests : IDisposable
     public void The_model_and_effort_go_on_the_command_line_and_the_rest_only_in_its_own_worktree()
     {
         Assert.Equal(["--model", "opus", "--effort", "xhigh", "fix it"], BacklogAgents.Argv("claude", "fix it", "opus", "xhigh", "/w/own", true).Args);
-        Assert.Equal(["--effort", "low", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", effort: "low", skipPermissions: true).Args);
-        Assert.Equal(["--model", "gemini-helium-high", "--dangerously-skip-permissions", "--settings", "{\"trustedWorkspaces\":[\"/w/own\"]}", "-i", "fix it"],
-            BacklogAgents.Argv("agy", "fix it", "gemini-helium-high", null, "/w/own", true).Args);
-        Assert.DoesNotContain("--dangerously-skip-permissions", BacklogAgents.Argv("agy", "fix it", ownFolder: "/w/own").Args);
+        Assert.Equal(["--effort", "low", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", effort: "low", autoRules: true).Args);
+        var own = BacklogAgents.Argv("agy", "fix it", "gemini-helium-high", null, "/w/own", true).Args;
+        Assert.Equal(["--model", "gemini-helium-high", "--settings", AgyAutoRules.Settings("/w/own", true, null, OperatingSystem.IsWindows()), "-i", "fix it"], own);
+        Assert.Equal(["--settings", "{\"trustedWorkspaces\":[\"/w/own\"]}", "-i", "fix it"], BacklogAgents.Argv("agy", "fix it", ownFolder: "/w/own").Args);
     }
 
     [Theory]
@@ -2407,6 +2407,24 @@ public sealed class BacklogServiceTests : IDisposable
         var third = Add(s, "a");
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(Checkout("a"), s.Store.Get(third.Id)!.Checkout);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_item_added_from_a_worktree_that_is_gone_starts_in_the_projects_checkout(bool projectIsHere)
+    {
+        var s = NewService(Db);
+        if (!projectIsHere) s.ProjectRoot = _ => Path.Combine(_root, "never-there");
+        var worktree = Path.Combine(_root, "worktrees", "bl-1");
+        Directory.CreateDirectory(worktree);
+        var item = s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", null, worktree, BacklogPriority.Normal, null, null, null)).Item!;
+        Directory.Delete(worktree);
+
+        await s.TickAsync(CancellationToken.None);
+        var after = s.Store.Get(item.Id)!;
+        if (projectIsHere) Assert.Equal((BacklogStates.Running, Checkout("a")), (after.State, _ranIn[item.Id]));
+        else Assert.Equal((BacklogStates.Failed, false), (after.State, _ranIn.ContainsKey(item.Id)));
     }
 
     [Fact]

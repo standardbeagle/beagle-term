@@ -14,10 +14,9 @@
    * only desktop rows are `.tab` — `.tab-bar .tab` counts desktops.
    */
   import { flushSync, tick, untrack } from 'svelte';
-  import { flip } from 'svelte/animate';
-  import { cubicOut } from 'svelte/easing';
   import { SvelteSet } from 'svelte/reactivity';
   import { dropIndex, moveTo } from '$lib/utils/drag-sort';
+  import { listSlide } from '$lib/utils/list-slide.svelte';
   import { DRAG_INTERACTIVE, SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -760,6 +759,8 @@
     return [...ordered, ...all.filter((x) => !d.order.includes(x.id))];
   });
 
+  const slide = listSlide(() => shownDesktops.map((d) => d.id));
+
   function blockEls(): HTMLElement[] {
     return treeEl ? [...treeEl.querySelectorAll<HTMLElement>(':scope > [data-desktop-block]')] : [];
   }
@@ -929,7 +930,7 @@
       role="none"
       data-desktop-block={desktop.id}
       style:transform={lifted && drag?.kind === 'desktop' ? `translateY(${drag.dy}px)` : null}
-      animate:flip={{ duration: lifted ? 0 : 200, easing: cubicOut }}
+      animate:slide={{ held: lifted }}
     >
     <DesktopRow
       {desktop}

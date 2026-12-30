@@ -251,6 +251,8 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             args["answers"] = answers;
         if (Prop(item, "asksPermissions") is { ValueKind: JsonValueKind.True }) args["skipPermissions"] = false;
         else if (Prop(item, "permissions") is { ValueKind: JsonValueKind.Object }) args["skipPermissions"] = true;
+        foreach (var name in new[] { "planNow", "notifyOnPlan" })
+            if (Prop(item, name) is { ValueKind: JsonValueKind.True }) args[name] = true;
         if (files.Count > 0) args["files"] = files.References;
         return args;
     }

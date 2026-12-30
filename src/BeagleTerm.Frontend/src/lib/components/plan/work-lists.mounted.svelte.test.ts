@@ -791,6 +791,31 @@ describe('adding work', () => {
     expect(addWork.prompt).toBe('');
   });
 
+  it('asks for a plan at once and a notice only when that is ticked, and only where a host plans', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    expect(one('add-work-plan-now')).toBeNull();
+    const plans = { onItsOwn: true, writer: true, accountShort: false, usedItems: 0 };
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', plans });
+    await settle();
+    expect(one('add-work-plan-now'), 'a host from before it would leave it out').toBeNull();
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', plans: { ...plans, tellsWhenPlanned: true } });
+    await settle();
+    const box = field<HTMLInputElement>('plan-now');
+    expect(box.checked).toBe(false);
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix the login bug');
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).not.toHaveProperty('planNow');
+    expect(sent('backlog:add').at(-1)).not.toHaveProperty('notifyOnPlan');
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, message: 'No' });
+    await settle();
+    await click(box);
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ planNow: true, notifyOnPlan: true });
+    await answer('backlog:add', { item: wire('new') });
+    expect(addWork.planNow).toBe(false);
+  });
+
   it('offers the models and efforts the host names for the agent, and none where it names none', async () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });
@@ -1122,6 +1147,90 @@ describe('the page of a project that only a backlog knows', () => {
   });
 });
 
+describe('changing work on the page of its project', () => {
+  const planned = (id: string, over: Record<string, unknown> = {}) => entered(id, 'overlaps', 'It needs the same files', { plan: PLAN }, over);
+  async function open(...items: unknown[]) {
+    await seed(items);
+    planView.open('project', { projectKey: `${APP}` });
+    mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+    await settle();
+  }
+
+  it('gives an entered item another priority in its row, and puts back what was refused', async () => {
+    await open(planned('e1'), planned('e2', { rank: 2048 }));
+    const select = one<HTMLSelectElement>('row-priority', row('e1'))!;
+    await choose(select, 'high');
+    expect(sent('backlog:update').at(-1)).toMatchObject({ id: 'e1', priority: 'high' });
+    emit('backlog:update:error', { correlationId: sent('backlog:update').at(-1)!.correlationId, message: 'No' });
+    await settle();
+    expect(one<HTMLSelectElement>('row-priority', row('e1'))!.value).toBe('normal');
+  });
+
+  it('moves an entered item with Up, Down and Alt with an arrow, once each', async () => {
+    await open(planned('e1'), planned('e2', { rank: 2048 }), planned('e3', { rank: 3072 }));
+    expect(one<HTMLButtonElement>('work-up', row('e1'))!.disabled).toBe(true);
+    await click(one('work-down', row('e1')));
+    expect(sent('backlog:reorder')).toHaveLength(1);
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'e1', beforeId: 'e3' });
+    await answer('backlog:reorder', { item: planned('e1', { rank: 2500 }) });
+    expect(ids('entered')).toEqual(['e2', 'e1', 'e3']);
+    titleOf('e3').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(sent('backlog:reorder')).toHaveLength(2);
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'e3', beforeId: 'e1' });
+  });
+
+  it('can be dragged where it waits, and not what runs', async () => {
+    await open(planned('e1'), planned('e2', { rank: 2048 }), wire('r1', { state: 'running' }), wire('r2', { state: 'running' }));
+    expect(one('work-entered')!.querySelectorAll('[data-testid="work-drag"]')).toHaveLength(2);
+    expect(one('work-running')!.querySelector('[data-testid="work-drag"]')).toBeNull();
+    expect(one('row-edit', row('r1'))).toBeNull();
+  });
+
+  it('changes the title and the prompt in the detail, sends only what was changed, and says when that has it planned again', async () => {
+    await open(planned('e1'));
+    await click(one('row-edit', row('e1')));
+    const title = one<HTMLInputElement>('work-edit-title')!;
+    await type(title, 'A better name');
+    expect(one('work-edit-replans')).toBeNull();
+    await click(one('work-edit-save'));
+    const first = sent('backlog:update').at(-1)!;
+    expect(first).toMatchObject({ id: 'e1', title: 'A better name' });
+    expect(first).not.toHaveProperty('prompt');
+    await answer('backlog:update', { item: planned('e1', { title: 'A better name' }) });
+    expect(one('work-edit-form')).toBeNull();
+
+    await click(one('work-edit'));
+    await type(one<HTMLTextAreaElement>('work-edit-prompt')!, 'Something else');
+    expect(words(one('work-edit-replans'))).toContain('planned again');
+    await click(one('work-edit-save'));
+    emit('backlog:update:error', { correlationId: sent('backlog:update').at(-1)!.correlationId, message: 'No room' });
+    await settle();
+    // Refused: what was written is still there.
+    expect(one<HTMLTextAreaElement>('work-edit-prompt')!.value).toBe('Something else');
+    await type(one<HTMLTextAreaElement>('work-edit-prompt')!, ' ');
+    expect(one<HTMLButtonElement>('work-edit-save')!.disabled).toBe(true);
+    await click(one('work-edit-cancel'));
+    expect(one('work-edit-form')).toBeNull();
+    expect(one('work-detail')).not.toBeNull();
+  });
+
+  it('leaves the rows of Next days as they are', async () => {
+    await seed([planned('e1'), planned('e2', { rank: 2048 })]);
+    await render();
+    for (const id of ['row-priority', 'row-edit', 'work-up', 'work-drag']) expect(one(id), id).toBeNull();
+    await click(titleOf('e1'));
+    expect(one('work-edit')).toBeNull();
+  });
+
+  it('has no fault a screen reader would meet', async () => {
+    await open(planned('e1'), planned('e2', { rank: 2048 }));
+    await click(one('row-edit', row('e1')));
+    const found = await axe.run(host, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
+    expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' ')}`)).toEqual([]);
+  });
+});
+
 describe('the trackers a project imports from', () => {
   it('lists them with their last read, adds one with its settings, and stops one after asking', async () => {
     await seed([]);
@@ -1149,7 +1258,7 @@ describe('the trackers a project imports from', () => {
 
   const TRACKER = { kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }] };
 
-  it('imports with a model of its own, other agents for a tag, and agy without questions only when that is ticked', async () => {
+  it('imports with a model of its own, other agents for a tag, and agy asking only before risky commands when that is ticked', async () => {
     await seed([]);
     backlogStore.stateChanged({ sessionManagerId: 'sm1', agents: AGENTS });
     await answer('backlog:listSources', { sources: [], kinds: [TRACKER] });
@@ -1167,14 +1276,14 @@ describe('the trackers a project imports from', () => {
     await type(one('source-rule')!.querySelector('input')!, ' neon ');
     await choose(one<HTMLSelectElement>('rule-model')!, 'gemini-4-neon-high');
     expect(one<HTMLInputElement>('source-skip')!.checked).toBe(true);
-    expect(words(one('work-source-form'))).toContain('any command as you, also outside its worktree');
+    expect(words(one('work-source-form'))).toContain('What a script does is not checked');
     await submit();
     const start = { agent: 'claude', model: 'opus', effort: null, rules: [{ tag: 'neon', agent: 'agy', model: 'gemini-4-neon-high', effort: null }], skipPermissions: true };
     expect(sent('backlog:addSource').at(-1)).toMatchObject(start);
     const source = { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' }, ...start };
     await answer('backlog:addSource', { source });
     expect(words(one('work-source'))).toContain('New ones run with Claude, opus');
-    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity runs without permission questions, in a worktree of its own');
+    expect(words(one('work-source-rules'))).toBe('Tagged neon: Antigravity, gemini-4-neon-high. Antigravity asks only before risky commands, in a worktree of its own');
 
     // Changed later, with what it has filled in.
     await click(one('work-source-change'));

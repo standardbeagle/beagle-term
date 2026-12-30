@@ -97,6 +97,9 @@
       <div class="pair">
         <StartsOn value={addWork.start} takes={addWork.takes} canBeOpen={addWork.canPick} onchange={(v) => addWork.setStart(v)} testId="add-work" />
       </div>
+      {#if addWork.canPlanNow}
+        <label class="check"><input type="checkbox" bind:checked={addWork.planNow} data-testid="add-work-plan-now" /><span>Plan immediately and notify</span></label>
+      {/if}
       <p class="note" data-testid="add-work-note">{isAnywhere ? 'It waits until a connected host that has the project has room. That host takes it.' : planned ? 'It is listed as Entered. An agent plans it, and it can start once the plan fits the code and everything else that is ready.' : 'It starts when it is first in line and there is a place for another agent.'}</p>
       <div role="status">{#if addWork.told}<p class="told" data-testid="add-work-told">{addWork.told}</p>{/if}</div>
       {#if addWork.error}<p class="error" role="alert" data-testid="add-work-error">{addWork.error}</p>{/if}
@@ -124,6 +127,9 @@
   label { display: grid; gap: 3px; min-width: 0; }
   label > span { font-size: 0.86em; color: var(--text-muted); }
   textarea, input, select { width: 100%; min-height: 34px; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-base); color: inherit; font: inherit; }
+  .check { display: flex; align-items: center; gap: 8px; justify-self: start; cursor: pointer; }
+  .check > span { font-size: 1em; color: inherit; }
+  .check input { width: auto; min-height: 0; margin: 0; }
   textarea { resize: vertical; line-height: 1.4; }
   option { background: var(--surface-overlay); color: var(--text-primary); }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -136,6 +142,8 @@
   footer { display: flex; align-items: center; gap: 8px; }
   footer span { flex: 1; }
   :global([data-input-mode='touch']) :is(textarea, input, select) { min-height: 44px; }
+  :global([data-input-mode='touch']) .check { min-height: 44px; }
+  :global([data-input-mode='touch']) .check input { min-height: 0; }
   :global([data-input-mode='touch']) .add :global(.question-files button) { min-width: 44px; min-height: 44px; }
   @media (max-width: 600px) {
     .behind { padding: 0; }

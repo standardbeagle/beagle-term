@@ -694,8 +694,7 @@ internal sealed class PtyOutputPump
         try
         {
             ServerClient? client = null;
-            byte[]? frame = null;
-            int frameLength = 0;
+            byte[]? paint = null;
             int paintedBytes = 0;
             long watermark = -1;
             long epoch = 0;
@@ -713,11 +712,10 @@ internal sealed class PtyOutputPump
                     // twice on one line, the cursor after the second, in a terminal restarted
                     // while a reattach or an unpainted-block resync was in flight). The reset
                     // makes the paint replace whatever is there rather than add to it.
-                    if (client is not null && TryRepaintFrameLocked(out var repaint, out var repaintLength, out var repaintRaw))
+                    if (client is not null && TryRepaintLocked(out var repaint, out var repaintLength))
                     {
-                        frame = repaint;
-                        frameLength = repaintLength;
-                        paintedBytes = repaintRaw;
+                        paint = repaint;
+                        paintedBytes = repaintLength;
                     }
                     // Captured with the snapshot, under the lock that also guards Append and the
                     // screen feed: it names exactly the chunks this snapshot reflects.
@@ -725,9 +723,9 @@ internal sealed class PtyOutputPump
                 }
             }
 
-            if (frame is not null)
+            if (paint is not null)
             {
-                if (await TrySendAsync(client!, frame, frameLength))
+                if (await TrySendAsync(client!, paint, paintedBytes, number: null))
                 {
                     // Only what the snapshot covers: chunks appended DURING the send are on neither
                     // the painted screen nor anywhere else if the whole ring is cleared.
@@ -877,16 +875,15 @@ internal sealed class PtyOutputPump
         try
         {
             ServerClient client;
-            byte[] frame;
-            int length;
+            byte[] line;
             lock (_lock)
             {
                 if (!_repaintLacksLines || _client is not { } holder || _paintPending) return;
                 _repaintLacksLines = false;
                 client = holder;
-                frame = _frame.Rent(MissingLine(_screen.Scrollback), out length);
+                line = MissingLine(_screen.Scrollback);
             }
-            await TrySendAsync(client, frame, length).ConfigureAwait(false);
+            await TrySendAsync(client, Rented(line), line.Length, number: null).ConfigureAwait(false);
         }
         finally { _deliverGate.Release(); }
     }
@@ -900,9 +897,9 @@ internal sealed class PtyOutputPump
         if (!_hasScreen) return null;
         lock (_lock)
         {
-            if (!TryRepaintFrameLocked(out var frame, out var length, out _)) return null;
-            try { return frame.AsSpan(0, length).ToArray(); }
-            finally { ArrayPool<byte>.Shared.Return(frame); }
+            if (!TryRepaintLocked(out var repaint, out var length)) return null;
+            try { return _frame.ToArray(repaint.AsSpan(0, length)); }
+            finally { ArrayPool<byte>.Shared.Return(repaint); }
         }
     }
 
@@ -1335,14 +1332,14 @@ internal sealed class PtyOutputPump
                     ServerLog.Log($"{_label}: pipes ring evicted {next.UnannouncedPipeBytes} bytes; " +
                         "no marker is written into a protocol stream");
                 }
-                if (next.Frame is null) return; // fully drained, or nobody to deliver to
+                if (next.Output is null) return; // fully drained, or nobody to deliver to
 
-                if (!await TrySendAsync(next.Client!, next.Frame, next.FrameLength))
+                if (!await TrySendAsync(next.Client!, next.Output, next.OutputLength, next.Number))
                     return; // not committed: the marker or the chunks stay, replayed on the next attach
 
                 lock (_lock)
                 {
-                    CountSentLocked(next.Client, next.ClaimEpoch, next.RawLength);
+                    CountSentLocked(next.Client, next.ClaimEpoch, next.OutputLength);
                     if (next.Repaint)
                     {
                         NoteRepaintedLocked(gap: next.MarkerBytes > 0);
@@ -1367,48 +1364,49 @@ internal sealed class PtyOutputPump
         }
     }
 
-    /// <summary>What one pass of the drain sends: a frame and what a confirmed send of it settles.</summary>
+    /// <summary>
+    /// What one pass of the drain sends: output in a pooled buffer, the number its notification names, and what a confirmed
+    /// send of it settles.
+    /// </summary>
     private readonly record struct PendingSend(
-        ServerClient? Client, byte[]? Frame, int FrameLength, long Seq, long MarkerBytes,
-        long ClaimEpoch, long UnannouncedPipeBytes, int RawLength = 0, bool Repaint = false);
+        ServerClient? Client, byte[]? Output, int OutputLength, long Seq, long MarkerBytes,
+        long ClaimEpoch, long UnannouncedPipeBytes, long? Number = null, bool Repaint = false);
+
+    private static byte[] Rented(ReadOnlySpan<byte> bytes)
+    {
+        var copy = ArrayPool<byte>.Shared.Rent(bytes.Length);
+        bytes.CopyTo(copy);
+        return copy;
+    }
 
     /// <summary>RIS, so a repaint lands on a clean terminal: the snapshot assumes a fresh one.</summary>
     private static readonly byte[] RepaintReset = "\u001bc"u8.ToArray();
 
     /// <summary>
-    /// Under the lock: a reset followed by the current screen, as one output frame, for a holder
+    /// Under the lock: a reset followed by the current screen, in a pooled buffer, for a holder
     /// whose stream has a gap. False when the screen cannot be serialized.
     /// </summary>
-    private bool TryRepaintFrameLocked(out byte[] frame, out int frameLength, out int rawLength)
+    private bool TryRepaintLocked(out byte[] repaint, out int length)
     {
-        frame = Array.Empty<byte>();
-        frameLength = 0;
-        rawLength = 0;
+        repaint = [];
+        length = 0;
         var snapshot = _screen.TrySerializeUtf8(out var snapshotLength);
         if (snapshot is null) return false;
         // After the end nothing follows a repaint that could say it later.
         var lacksLines = ScreenLacksLinesLocked();
         var missing = _ended && lacksLines ? MissingLine(_screen.Scrollback) : [];
         _repaintLeftUnsaid = lacksLines && !_ended;
-        var combined = ArrayPool<byte>.Shared.Rent(RepaintReset.Length + snapshotLength + missing.Length);
-        try
-        {
-            RepaintReset.CopyTo(combined, 0);
-            snapshot.AsSpan(0, snapshotLength).CopyTo(combined.AsSpan(RepaintReset.Length));
-            missing.CopyTo(combined, RepaintReset.Length + snapshotLength);
-            rawLength = RepaintReset.Length + snapshotLength + missing.Length;
-            frame = _frame.Rent(combined.AsSpan(0, rawLength), out frameLength);
-            return true;
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(snapshot);
-            ArrayPool<byte>.Shared.Return(combined);
-        }
+        length = RepaintReset.Length + snapshotLength + missing.Length;
+        repaint = ArrayPool<byte>.Shared.Rent(length);
+        RepaintReset.CopyTo(repaint, 0);
+        snapshot.AsSpan(0, snapshotLength).CopyTo(repaint.AsSpan(RepaintReset.Length));
+        missing.CopyTo(repaint, RepaintReset.Length + snapshotLength);
+        ArrayPool<byte>.Shared.Return(snapshot);
+        return true;
     }
 
     /// <summary>
-    /// Under the lock: decides what goes next and builds its frame. The frame is built HERE, not
+    /// Under the lock: decides what goes next and copies it. It is copied HERE, not
     /// after the lock is released, because the ring's span is only valid until the next append —
     /// an eviction can hand its page back to the pool.
     /// </summary>
@@ -1442,11 +1440,10 @@ internal sealed class PtyOutputPump
             // picker, a sign-in prompt) would show the hole for good — so the holder is sent the
             // current screen, after a reset, and the ring is dropped through what that covers.
             // The marker remains the fallback when no snapshot can be produced.
-            if (droppedBytes > 0 && _hasScreen && TryRepaintFrameLocked(out var repaint, out var repaintLength,
-                    out var repaintRaw))
+            if (droppedBytes > 0 && _hasScreen && TryRepaintLocked(out var repaint, out var repaintLength))
             {
                 return new PendingSend(client, repaint, repaintLength, _ring.NewestSeq, droppedBytes, _claimEpoch, 0,
-                    repaintRaw, Repaint: true);
+                    Repaint: true);
             }
 
             // A nested alternate screen came back (Terminal.AltScreenStack.cs): the holder's xterm
@@ -1456,10 +1453,10 @@ internal sealed class PtyOutputPump
             // trigger on the one repair path, never a second path.
             if (_repaintOwedThroughSeq >= 0 && _hasScreen)
             {
-                if (TryRepaintFrameLocked(out var restored, out var restoredLength, out var restoredRaw))
+                if (TryRepaintLocked(out var restored, out var restoredLength))
                 {
                     return new PendingSend(client, restored, restoredLength, _ring.NewestSeq, 0, _claimEpoch, 0,
-                        restoredRaw, Repaint: true);
+                        Repaint: true);
                 }
                 // No snapshot (logged by the screen): the raw bytes go out as they always did.
                 _repaintOwedThroughSeq = -1;
@@ -1468,8 +1465,7 @@ internal sealed class PtyOutputPump
             if (droppedBytes > 0)
             {
                 var markerText = DetachOutputRing.BuildDropMarker(droppedBytes);
-                var marker = _frame.Rent(markerText, out var markerLength);
-                return new PendingSend(client, marker, markerLength, -1, droppedBytes, _claimEpoch, 0, markerText.Length);
+                return new PendingSend(client, Rented(markerText), markerText.Length, -1, droppedBytes, _claimEpoch, 0);
             }
 
             // What a reply can no longer be for goes in a frame of its own: a frame is named by its last chunk.
@@ -1481,21 +1477,24 @@ internal sealed class PtyOutputPump
 
             // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a
             // window's reply to a question in it is told by (AnsweredQuestions). A repaint asks nothing and names none.
-            var frame = _frame.Rent(run, _hasScreen ? _firstFrameNumber + seq : seq, out var frameLength);
-            return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
+            return new PendingSend(client, Rented(run), run.Length, seq, 0, _claimEpoch, unannouncedPipeBytes,
+                Number: _hasScreen ? _firstFrameNumber + seq : seq);
         }
     }
 
+    /// <summary>Cancelled when the terminal's reader is to end (a live upgrade, a close): what it has read is then written without waiting for a turn.</summary>
+    internal CancellationToken ReaderStops { get; set; }
+
     /// <summary>
-    /// Sends one output notification and returns <paramref name="frame"/> to the pool. A dead
+    /// Sends output as one notification and returns its buffer to the pool. A dead
     /// transport (the VPN blip this buffer exists for) releases the client so the unsent chunk is
     /// retained and replayed on reattach, rather than consumed and lost. False when the send failed.
     /// </summary>
-    private async Task<bool> TrySendAsync(ServerClient client, byte[] frame, int length)
+    private async Task<bool> TrySendAsync(ServerClient client, byte[] output, int length, long? number)
     {
         try
         {
-            await client.WriteUtf8Async(frame.AsMemory(0, length), CancellationToken.None);
+            await client.WriteOutputAsync(_frame, output.AsMemory(0, length), number, ReaderStops);
         }
         catch (Exception ex)
         {
@@ -1504,8 +1503,8 @@ internal sealed class PtyOutputPump
         }
         finally
         {
-            // The write has completed (or failed): nothing reads the frame any more.
-            ArrayPool<byte>.Shared.Return(frame);
+            // The write has completed (or failed): nothing reads the buffer any more.
+            ArrayPool<byte>.Shared.Return(output);
         }
 
         // The write marks the client faulted (and returns) on a dead transport.

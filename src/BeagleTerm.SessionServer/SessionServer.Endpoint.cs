@@ -119,8 +119,9 @@ public sealed partial class SessionServer
         return named is { } pid && pid != Environment.ProcessId;
     }
 
+    /// <summary>Not once it is ending: bound again then, the path would be taken when the next server starts, and free soon after.</summary>
     private bool ServesEndpoint =>
-        (_boundSocket || _endpointLost) && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && Volatile.Read(ref _disposed) == 0;
+        (_boundSocket || _endpointLost) && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && !IsEnding;
 
     /// <summary>
     /// Whether a connection to this server's path reaches THIS server: <c>health</c> names the client id it was given,
@@ -191,6 +192,7 @@ public sealed partial class SessionServer
         catch (SocketInUseException) { return EndpointCheck.Undecided; } // a server is starting on the path: look again next time
         using (bindLock)
         {
+            if (IsEnding) return EndpointCheck.NotServing; // told to stop while it waited for the lock
             // Another server bound it between the look and the lock: the path is its now.
             if (File.Exists(_socketPath))
                 return await AnswersHereAsync(ct).ConfigureAwait(false) == false ? await BecomeDisplacedAsync().ConfigureAwait(false) : EndpointCheck.Undecided;
@@ -307,7 +309,7 @@ public sealed partial class SessionServer
     private static readonly List<Socket> s_abandonedListeners = [];
 
     /// <summary>Stops <paramref name="listener"/> accepting without deleting whatever is at its path now.</summary>
-    private static void AbandonListener(Socket? listener)
+    internal static void AbandonListener(Socket? listener)
     {
         if (listener is null) return;
         lock (s_abandonedListeners) s_abandonedListeners.Add(listener);

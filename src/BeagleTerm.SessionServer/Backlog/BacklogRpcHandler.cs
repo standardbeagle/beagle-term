@@ -14,8 +14,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?, files?: [{uploadId}]}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
+/// <item><c>backlog.add {project?, cwd?, agent?, model?, effort?, prompt?, title?, priority?, estimate?, desktop?, source?, held?, unassignedHost?, projectName?, files?: [{uploadId}], planNow?, notifyOnPlan?}</c> (<c>held</c>: entered, and held back; no <c>agent</c>: the backlog picks one at the start;
 /// <c>unassignedHost</c>: it waits here, unplanned, until a host takes it, and its project may be one of another host, by its key and <c>projectName</c>;
+/// <c>planNow</c>: planned next, as with <c>backlog.planNow</c>, once it is neither held back nor without a host; <c>notifyOnPlan</c>: the user gets a notice when that ended;
 /// <c>files</c>: uploads begun for <see cref="BacklogFiles.UploadKey"/>, which <c>backlog.files {id}</c> then tells of) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, limitSet, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
@@ -67,6 +68,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Asks the user what a plan asks; null: nobody is asked here (tests).</summary>
     internal BacklogPlanQuestions? Questions { get; init; }
 
+    /// <summary>Tells the user that planning ended; null: nobody is told here (tests).</summary>
+    internal BacklogPlanNotices? PlanNotices { get; init; }
+
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
 
@@ -90,6 +94,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         Service.Changed = i =>
         {
             Questions?.Sync(i.Id);
+            PlanNotices?.Sync(i.Id);
             Announcements.Say(() =>
             {
                 if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
@@ -103,7 +108,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
                 if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
             });
         };
-        Service.Looked = () => Questions?.SyncAll();
+        Service.Looked = () =>
+        {
+            Questions?.SyncAll();
+            PlanNotices?.SyncAll();
+        };
         Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
@@ -189,9 +198,12 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             // Null: none was chosen, and the backlog picks one at the start.
             agent = i.Agent,
             unassignedHost = i.UnassignedHost,
+            // For a move to another host. `planning.asked` can't say it: a host that plans nothing has no `planning`.
+            planNow = i.PlanAskedAt is not null ? true : (bool?)null,
+            notifyOnPlan = i.NotifyOnPlan ? true : (bool?)null,
             model = i.Model,
             effort = i.Effort,
-            // Only for an item that is to run without permission questions: whether its last start did, in words to show. One that
+            // Only for an item that is to ask before risky commands only: whether its last start did, in words to show. One that
             // started without a word on it asks, whatever would be so now.
             permissions = i.PermissionsSkipped is not null || i.IsWaiting && Service.MaySkipPermissions(i) ? new { skipped = i.PermissionsSkipped, text = PermissionsText(i.PermissionsSkipped) } : null,
             // Told to ask, for a move to another host. `permissions` can't say it: a host from before 2026-12-29 has none where nobody chose.
@@ -245,9 +257,10 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 
     private static string PermissionsText(bool? skipped) => skipped switch
     {
-        true => "Antigravity runs without permission questions, in a worktree of its own",
-        false => "Antigravity asks for permission: it has no worktree of its own",
-        null => "Antigravity will run without permission questions if it can have a worktree of its own",
+        true when OperatingSystem.IsWindows() => "Antigravity works in its own Auto mode, which decides what it asks, in a worktree of its own",
+        true => "Antigravity asks only before risky commands, in a worktree of its own",
+        false => "Antigravity asks for permission each time: it has no worktree of its own, or its rules could not be set there",
+        null => "Antigravity will ask only before risky commands if it can have a worktree of its own",
     };
 
     /// <summary>What each agent can be started with, so that no client keeps a list of its own.</summary>
@@ -411,6 +424,13 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back. Pause the project first instead", "unsupported", ct);
             return;
         }
+        var planNow = request.GetParam("planNow") is { ValueKind: JsonValueKind.True };
+        // Held back or without a host, it may still go to one that plans.
+        if (planNow && !held && !unassignedHost && (!Service.PlansFirst || Service.PlanWriter is null))
+        {
+            await RefuseAsync(client, request, NoPlannerText, "no-planner", ct);
+            return;
+        }
         client.TryDeclareWindow(request);
         // A move takes along that the item was told to ask.
         var asks = request.GetParam("skipPermissions") is { ValueKind: JsonValueKind.False };
@@ -444,7 +464,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
             moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null, model, effort, asks,
             client.IsWindow ? BacklogItem.ByWindow : CallerIdentity.Of(client, request).ProcessId ?? BacklogItem.ByProgram, settles, UnassignedHost: unassignedHost,
-            Id: attached.ItemId, Files: attached.Files));
+            Id: attached.ItemId, Files: attached.Files, PlanNow: planNow, NotifyOnPlan: request.GetParam("notifyOnPlan") is { ValueKind: JsonValueKind.True }));
         if (outcome == BacklogService.Outcome.Done) attached.Keep();
         if (outcome == BacklogService.Outcome.Duplicate)
         {

@@ -268,6 +268,9 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     public Func<IEnumerable<string>> AgentFolders { get; set; } = () => [];
 
+    /// <summary>Whether an agy in this folder can be given its rules (<see cref="AgyAutoRules.CanBeKept"/>); otherwise it asks each time.</summary>
+    internal Func<string, bool> CanKeepAgyRules { get; set; } = _ => true;
+
     /// <summary>Makes and cleans up the worktrees concurrent items of one project get; null: every item runs in its checkout.</summary>
     public IBacklogWorktrees? Worktrees { get; set; }
 
@@ -485,6 +488,9 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>It answers, but could not yet read what the daemon before it wrote, and has nothing to hand over.</summary>
     internal bool IsUnread => _unread;
+
+    /// <summary>Not while the queue is another daemon's, or its file could not be read: an item that is not known then is not gone.</summary>
+    internal bool IsServing => !IsFrozen && !IsUnread && (Store.IsPersistent || Store.SaveError is null);
 
     private Action? _beforeLoop;
     private TaskCompletionSource _serving = Served();
@@ -769,7 +775,7 @@ internal sealed partial class BacklogService : IDisposable
                 return true;
             }
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
-            checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
+            checkout = FolderOf(candidate, items);
             (asked, mayPassLimit) = (candidate.StartAskedAt, candidate.MayPassLimit);
             next = candidate with
             {
@@ -901,7 +907,7 @@ internal sealed partial class BacklogService : IDisposable
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
                             RanIn = worktree?.Path ?? checkout,
                             ToSettle = next.SettlesBranches && Branches?.Last(next.Project) is { } old ? WithLeftovers(next.ToSettle, old) : next.ToSettle,
-                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null : null,
+                            PermissionsSkipped = MaySkipPermissions(next) ? worktree is not null && CanKeepAgyRules(worktree.Path) : null,
                         };
                         recorded = _store.Commit(put: [next]);
                     }
@@ -1319,6 +1325,17 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
+    /// Where an item starts: the folder it names, else the project's checkout. An item is often added by an agent in its own
+    /// worktree, which is removed when that agent has finished: then the project's checkout too, where there is one. Not for one
+    /// that settles a branch, whose folder is the branch's own.
+    /// </summary>
+    private string? FolderOf(BacklogItem item, IReadOnlyCollection<BacklogItem> items)
+    {
+        if (item.Cwd is { } named && (item.Settles is not null || Directory.Exists(named))) return named;
+        return CheckoutOf(ProjectRoot(item.Project), items) is { } checkout && (item.Cwd is null || Directory.Exists(checkout)) ? checkout : item.Cwd;
+    }
+
+    /// <summary>
     /// A project's folder may be the worktree an item was given, where the repository has no main working tree (bare): its
     /// agent still works there, or left work there. An item that names no folder is placed against the checkout behind it.
     /// </summary>
@@ -1417,7 +1434,7 @@ internal sealed partial class BacklogService : IDisposable
         bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null,
         string? Model = null, string? Effort = null, bool AsksPermissions = false, string? AddedBy = null,
         bool SettlesBranches = false, IReadOnlyList<Posts.CarriedAnswer>? UserAnswers = null, bool UnassignedHost = false,
-        string? Id = null, IReadOnlyList<BacklogFile>? Files = null);
+        string? Id = null, IReadOnlyList<BacklogFile>? Files = null, bool PlanNow = false, bool NotifyOnPlan = false);
 
     /// <summary>
     /// Queues an item at the end of its project's priority band. <c>Duplicate</c>, with the item there is: the project's old branches have
@@ -1472,6 +1489,9 @@ internal sealed partial class BacklogService : IDisposable
                 Arrival = r.MovedBy is { } move ? new BacklogArrival(move, now) : null,
                 PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
                 UserAnswers = r.UserAnswers,
+                // Settling branches needs no plan. One that is held back or has no host is planned when that is over.
+                PlanAskedAt = r.PlanNow && !r.SettlesBranches ? now : null,
+                NotifyOnPlan = r.NotifyOnPlan && !r.SettlesBranches,
             };
             if (item.SourceId is not null) item = item with { SourceSaid = new SourceText(item.Title, item.Prompt, item.Priority) };
             if (!_store.Commit(put: [item], remove: covered)) return (Outcome.NotSaved, null);
@@ -1796,7 +1816,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// Whether the item may run without permission questions now. What its source says counts for what was imported before too; with the
+    /// Whether the item may run with <see cref="AgyAutoRules"/> now, asked only before what is risky. What its source says counts for what was imported before too; with the
     /// source gone, nobody can say that it did not have its agents ask.
     /// </summary>
     internal bool MaySkipPermissions(BacklogItem item) =>

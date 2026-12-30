@@ -202,7 +202,11 @@
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
     // What the user types goes through the terminal's queue. What the terminal says by itself is never kept.
-    if (!answers && !saidByTerminal(data)) return typingQueues.type(id, data);
+    if (!answers && !saidByTerminal(data)) {
+      // All of it, also a paste from a menu and what was held for the spawn: letters are drawn early by what was typed before.
+      echoAhead?.typed(data);
+      return typingQueues.type(id, data);
+    }
     if (typingQueues.dropsReport(id, data)) return;
     const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
@@ -1861,7 +1865,6 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        if (focused && isUserTyping()) echoAhead?.typed(data);
         sendTyped(processId, data, answers);
       });
 

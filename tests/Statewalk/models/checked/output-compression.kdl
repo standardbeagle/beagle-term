@@ -1,0 +1,115 @@
+// One stream number of compressed output on one connection, from the session server's compressor to the window's reader
+// (CompressedOutput.cs, ServerClient.WriteOutputAsync, SessionBridge). A line can only be read by who has read every line of its
+// stream before it, so what must never happen is a line read as part of another stream.
+//
+// The window asks for compressed output at its health request. The session server compresses when a line's turn to be written has
+// come, and says whose a stream is before its first line. When more terminals write than there are numbers, the one that was silent
+// longest gives its number up, and the next terminal's stream begins with a new announcement. What is on its way arrives in order.
+// When the connection ends both sides forget all streams.
+//
+// Safety: no line is read as another stream's (`read-by-its-own-stream`), and a window that did not ask gets no compressed line
+// (`only-who-asked`).
+// Not modelled: plain output between the lines, which is in no stream; a line that is damaged, which ends the connection.
+// Unprotected variants: `unannounced` takes a number over without saying so; `unasked` compresses for every window.
+//
+// Checked only: CompressedOutputTests drives the two real halves over one connection.
+model "output-compression"
+fixture "one-number-two-terminals"
+
+actor "server" role="daemon"
+actor "window" role="window"
+
+machine "Wish" {
+    state "Silent" initial=#true terminal=#true observe="the window has not asked: it is older, or its user switched it off"
+    state "Asked" terminal=#true observe="the window asked for compressed output"
+    instance "wish"
+
+    action "asks" environment=#true description="a health request with the codec" {
+        move from="Silent" to="Asked"
+        roles "window"
+    }
+}
+
+machine "Compressor" {
+    state "None" initial=#true terminal=#true observe="the number is not in use"
+    state "First" terminal=#true observe="the number is the first terminal's"
+    state "Second" terminal=#true observe="the first terminal gave it up, and it is the second's"
+    instance "c"
+
+    action "firstBegins" description="the first terminal writes: its stream is announced, then its line" {
+        move from="None" to="First"
+        roles "daemon"
+        requires "wish is Asked and way is Empty" bound=#true
+        effect instance="way" from="Empty" to="FirstAnnounced"
+    }
+    action "secondBegins" description="the second terminal takes the number over: announced, then its line" {
+        move from="First" to="Second"
+        roles "daemon"
+        requires "way is Empty" bound=#true
+        effect instance="way" from="Empty" to="SecondAnnounced"
+    }
+}
+
+machine "Way" {
+    state "Empty" initial=#true terminal=#true observe="nothing is on its way"
+    state "FirstAnnounced" observe="the first stream's announcement and line are on their way"
+    state "FirstLine" observe="a line of the first stream is on its way"
+    state "SecondAnnounced" observe="the second stream's announcement and line are on their way"
+    state "SecondLine" observe="a line of the second stream is on its way"
+    instance "way"
+
+    action "firstIsAnnounced" description="the window reads whose the stream is" {
+        move from="FirstAnnounced" to="FirstLine"
+        roles "window"
+        effect instance="r" from="Nobody" to="First"
+    }
+    action "secondIsAnnounced" description="the window drops what it kept for the number and begins anew" {
+        move from="SecondAnnounced" to="SecondLine"
+        roles "window"
+        effect instance="r" from="First" to="Second"
+    }
+    action "firstLineIsRead" description="the line becomes the first terminal's output" {
+        move from="FirstLine" to="Empty"
+        roles "window"
+    }
+    action "secondLineIsRead" description="the line becomes the second terminal's output" {
+        move from="SecondLine" to="Empty"
+        roles "window"
+    }
+    action "firstGoesOn" description="the first terminal writes more" {
+        move from="Empty" to="FirstLine"
+        roles "daemon"
+        requires "c is First" bound=#true
+    }
+    action "secondGoesOn" description="the second terminal writes more" {
+        move from="Empty" to="SecondLine"
+        roles "daemon"
+        requires "c is Second" bound=#true
+    }
+}
+
+machine "Reader" {
+    state "Nobody" initial=#true terminal=#true observe="the window knows no stream by the number"
+    state "First" terminal=#true observe="it reads the number as the first terminal's"
+    state "Second" terminal=#true observe="it reads the number as the second terminal's"
+    instance "r"
+}
+
+invariant "read-by-its-own-stream" "(way is FirstLine => r is First) and (way is SecondLine => r is Second)"
+invariant "only-who-asked" "wish is Silent => way is Empty"
+
+variant "unannounced" expect="read-by-its-own-stream" description="a number is taken over without saying so" {
+    remove "Compressor.secondBegins"
+    add "Compressor" {
+        action "secondWrites" description="the second terminal's line goes out under the first one's number" {
+            move from="First" to="Second"
+            roles "daemon"
+            requires "way is Empty" bound=#true
+            effect instance="way" from="Empty" to="SecondLine"
+        }
+    }
+}
+
+variant "unasked" expect="only-who-asked" description="the session server compresses for every window" {
+    change "Compressor.firstBegins" "requires" from="wish is Asked and way is Empty" to="way is Empty"
+}

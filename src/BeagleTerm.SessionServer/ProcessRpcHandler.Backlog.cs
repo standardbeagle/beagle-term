@@ -229,6 +229,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The accounts claude's agents start on: a backlog item's and a chat thread's. Null: nothing here can tell.</summary>
     internal Capabilities.AiUsage.ClaudeAgentAccounts? AgentAccounts { get; set; }
 
+    /// <summary>The user's own settings of agy; a test names another.</summary>
+    internal string AgySettingsFile { get; set; } = AgyAutoRules.UserSettingsFile;
+
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
     internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
@@ -252,7 +255,7 @@ internal sealed partial class ProcessRpcHandler
         if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
             await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
         var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
-            skipPermissions: item.PermissionsSkipped == true);
+            autoRules: item.PermissionsSkipped == true, agySettings: AgySettingsFile);
         ManagedProcess managed;
         int? pane = null;
         try

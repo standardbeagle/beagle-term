@@ -43,6 +43,8 @@ public sealed class BacklogTerminalStartTests : IDisposable
     {
         string[]? given = null;
         _processes.SpawnBacklogOverride = (_, args, _, _, _) => { given = args; throw new IOException("enough"); };
+        _processes.AgySettingsFile = Path.Combine(_dir.Path, "agy.json");
+        File.WriteAllText(_processes.AgySettingsFile, """{"permissions":{"deny":["command(make)"]}}""");
         var item = _item with
         {
             Agent = "agy", Model = "gemini-helium-high", PermissionsSkipped = own, WorktreeState = "active",
@@ -50,8 +52,9 @@ public sealed class BacklogTerminalStartTests : IDisposable
         };
         await _processes.StartBacklogItemAsync(item, "a: t", _dir.Path, CancellationToken.None);
         Assert.Equal(["--model", "gemini-helium-high"], given![..2]);
-        Assert.Equal(own, given.Contains("--dangerously-skip-permissions"));
+        Assert.DoesNotContain("--dangerously-skip-permissions", given);
         Assert.Equal(own, given.Contains("--settings"));
+        if (own) Assert.Equal(AgyAutoRules.Settings(_dir.Path, true, _processes.AgySettingsFile, OperatingSystem.IsWindows()), given[3]);
         Assert.Equal(["-i", "do it"], given[^2..]);
     }
 

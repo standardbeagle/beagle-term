@@ -232,6 +232,8 @@ internal sealed partial class ProcessRpcHandler
         + "Paths from earlier in the conversation name the other folder: do not change files there."
         + (place.Uncommitted > 0 ? $" That project has {place.Uncommitted} uncommitted files that are not in your copy." : "");
 
+    private const string CouldNotResume = "Claude could not resume this conversation. Nothing in it was changed.";
+
     /// <summary>
     /// Starts a chat on a conversation and returns once its CLI proved to have it. Else no CLI is left and
     /// <see cref="ResumeRefusedException"/> says so: a fresh conversation is never passed off as the one asked for.
@@ -248,7 +250,13 @@ internal sealed partial class ProcessRpcHandler
             chat = await StartChatOnConversationAsync(sm, argv, cwd, ConversationSeed(file, sessionId), adoptQueueOf: null, ct,
                 beforeReading: started => _unproven[started.Id] = (sessionId, proof));
             // The CLI says nothing before it is spoken to; its answer to this is what proves that it has the conversation.
-            new ClaudeChatProcesses(this).Write(chat.Id, ClaudeChatQueueAgent.InitializeRequest(), turnStart: false);
+            try { new ClaudeChatProcesses(this).Write(chat.Id, ClaudeChatQueueAgent.InitializeRequest(), turnStart: false); }
+            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException)
+            {
+                // A CLI that refuses the conversation can be gone before it is spoken to: the same answer as its exit below.
+                ServerLog.Log($"process.claudeResume: not spoken to ({ex.GetType().Name})");
+                throw new ResumeRefusedException(ResumeRefusals.NotResumed, CouldNotResume);
+            }
             var timeout = Task.Delay(ThreadWakeTimeout, ActivityClock, ct);
             var first = await Task.WhenAny(proof.Task, chat.ExitSettled, timeout);
             ct.ThrowIfCancellationRequested();
@@ -256,7 +264,7 @@ internal sealed partial class ProcessRpcHandler
             if (!proven)
                 throw new ResumeRefusedException(ResumeRefusals.NotResumed, first == timeout
                     ? "Claude did not answer in time, so the conversation was not resumed. Nothing in it was changed."
-                    : "Claude could not resume this conversation. Nothing in it was changed.");
+                    : CouldNotResume);
             _claudeQueue.Resumed(chat.Id, sessionId);
             return chat;
         }

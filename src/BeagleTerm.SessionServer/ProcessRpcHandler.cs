@@ -1713,6 +1713,44 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         return outcome;
     }
 
+    /// <summary><see cref="EndProcessAsync"/>, with what else a process its caller ends takes along.</summary>
+    private async Task<PtyTermination.Outcome> EndForCallerAsync(ManagedProcess managed, CancellationToken ct)
+    {
+        // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
+        Checks?.OnCancelRequested(managed.Id);
+        var outcome = await EndProcessAsync(managed, ct);
+        // The user's end of a /claude chat: its prompt queue goes with it (a file left behind is logged, never a failed kill).
+        if (_queuedChats.ContainsKey(managed.Id)) await ForgetChatQueueAsync(managed.Id, ct);
+        return outcome;
+    }
+
+    /// <summary>How long a worktree's worker may take to be gone after it was ended (<see cref="EndWorkerAsync"/>).</summary>
+    internal static readonly TimeSpan WorkerExitLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Whether <paramref name="client"/> may not end this worker, by the rule of <c>process.kill</c>; the refusal is then
+    /// written. A worker that is not here any more is nobody's.
+    /// </summary>
+    internal async Task<bool> RefuseEndingWorkerAsync(ServerClient client, JsonRpcRequest request, string processId, CancellationToken ct) =>
+        TryGetLiveProcess(processId, out var managed)
+        && await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)).ConfigureAwait(false);
+
+    /// <summary>
+    /// Ends the terminal that works in a worktree and waits until it is gone, which is when it lets go of the folder: the
+    /// answer to a kill comes earlier. False when it still runs after <see cref="WorkerExitLimit"/>.
+    /// </summary>
+    internal async Task<bool> EndWorkerAsync(string processId, CancellationToken ct)
+    {
+        if (!_processIndex.TryGetValue(processId, out var managed)) return true;
+        await EndForCallerAsync(managed, ct).ConfigureAwait(false);
+        try
+        {
+            await managed.ExitSettled.WaitAsync(WorkerExitLimit, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
+    }
+
     private async Task HandleProcessKill(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1741,11 +1779,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             return;
         }
 
-        // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
-        Checks?.OnCancelRequested(managed.Id);
-        var outcome = await EndProcessAsync(managed, cancellationToken);
-        // The user's end of a /claude chat: its prompt queue goes with it (a file left behind is logged, never a failed kill).
-        if (_queuedChats.ContainsKey(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
+        var outcome = await EndForCallerAsync(managed, cancellationToken);
 
         if (!request.IsNotification)
         {
@@ -1994,6 +2028,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
+        // Before the program can answer it. A reply the window gives by itself to a program's question is not typing.
+        if (typist is not null && AnswersOf(client, request) is null) client.TypedIn(processId);
 
         // Every guard is the input writer's (TerminalInputWriter), stated here as a policy:
         // - Owner-checked like process.kill: a second GUI must not type into a terminal another window

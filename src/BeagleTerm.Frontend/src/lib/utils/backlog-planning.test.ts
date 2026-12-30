@@ -62,7 +62,7 @@ describe('an item and its plan, as the host sends them', () => {
 
   it('the host says what it does about plans; a push without it leaves that as it was, and null takes it away', () => {
     const first = parseBacklogHostState({ plans: { onItsOwn: true, writer: true, accountShort: false, usedItems: 2 } });
-    expect(first.plans).toEqual({ onItsOwn: true, writer: true, accountShort: false, used: null, usedItems: 2 });
+    expect(first.plans).toEqual({ onItsOwn: true, writer: true, accountShort: false, tellsWhenPlanned: false, used: null, usedItems: 2 });
     expect(parseBacklogHostState({ running: 1 }, first).plans).toEqual(first.plans);
     expect(parseBacklogHostState({ plans: null }, first).plans).toBeUndefined();
   });

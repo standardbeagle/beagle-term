@@ -79,7 +79,7 @@ internal sealed record BacklogItem
     /// started with the questions when none can be made (<see cref="PermissionsSkipped"/>).
     /// </summary>
     public bool AsksPermissions { get; init; }
-    /// <summary>Of its last start: whether the agent was started without permission questions. Null when it is to ask, or is another agent, or has not started.</summary>
+    /// <summary>Of its last start: whether the agent was started with <see cref="AgyAutoRules"/>, to ask only before what is risky. Null when it is to ask, or is another agent, or has not started.</summary>
     public bool? PermissionsSkipped { get; init; }
     public required string Prompt { get; init; }
     public required string Title { get; init; }
@@ -165,6 +165,12 @@ internal sealed record BacklogItem
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
     public DateTime? PlanAskedAt { get; init; }
+    /// <summary>The user wants a notice when its planning ends, once (<see cref="BacklogPlanNotices"/>).</summary>
+    public bool NotifyOnPlan { get; init; }
+
+    /// <summary>What was asked for can be planned now: it is not held back, for a move either, and a host has it.</summary>
+    [JsonIgnore]
+    public bool IsPlanDue => this is { PlanAskedAt: not null, HeldAt: null, UnassignedHost: false };
 
     /// <summary>The user answered every question of this plan. What they told an earlier one does not count, also where the words are the same.</summary>
     [JsonIgnore]

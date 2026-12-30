@@ -97,6 +97,10 @@ public sealed class BacklogMessageHandlerTests
     [InlineData("backlog:add", """{"project":"p","prompt":"x","settlesBranches":true}""", null)]
     [InlineData("backlog:add", """{"project":"p","files":{"uploadId":"u1"}}""", null)]
     [InlineData("backlog:add", """{"project":"p","files":[{"path":"/etc/passwd"}]}""", null)]
+    [InlineData("backlog:reorder", """{"id":"bl_1","position":"bottom","priority":"high"}""", """{"id":"bl_1","position":"bottom","priority":"high"}""")]
+    [InlineData("backlog:reorder", """{"id":"bl_1","position":"bottom","priority":7}""", null)]
+    [InlineData("backlog:add", """{"project":"p","prompt":"x","planNow":"yes"}""", null)]
+    [InlineData("backlog:add", """{"project":"p","prompt":"x","notifyOnPlan":1}""", null)]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it"}""",
         """{"project":"p","branch":"bl/a","tip":"abc","reason":"main has it","window":true}""")]
     [InlineData("backlog:dropBranch", """{"project":"p","branch":"bl/a","tip":"abc"}""", null)]
@@ -139,6 +143,15 @@ public sealed class BacklogMessageHandlerTests
         using var args = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Params);
         Assert.Equal(("far", true), (args.RootElement.GetProperty("projectName").GetString(), args.RootElement.GetProperty("unassignedHost").GetBoolean()));
         Assert.False(args.RootElement.TryGetProperty("agent", out _));
+    }
+
+    [Fact]
+    public async Task AnAddToPlanAtOnceAndNotify_CrossesWithBoth()
+    {
+        var rig = new Rig();
+        await rig.SendAsync("backlog:add", new { correlationId = "c2", project = "p", prompt = "x", planNow = true, notifyOnPlan = true });
+        using var args = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Params);
+        Assert.True(args.RootElement.GetProperty("planNow").GetBoolean() && args.RootElement.GetProperty("notifyOnPlan").GetBoolean());
     }
 
     [Fact]

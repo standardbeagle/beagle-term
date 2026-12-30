@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer.Capabilities.AccountOutlook;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -103,6 +104,87 @@ public sealed class BacklogPlannerTests : IDisposable
         s.AskAccountShort = _ => Task.FromResult<AccountShortage?>(null);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Equal([two, one], writer.Asked);
+    }
+
+    private BacklogItem AddToPlanNow(BacklogService s, bool held = false, bool unassigned = false)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", "The task", null, BacklogPriority.Low, null, null, null, Held: held,
+            UnassignedHost: unassigned, PlanNow: true, NotifyOnPlan: true)).Item!;
+    }
+
+    /// <summary>As the daemon wires them: a change of an item and every look give what is owed.</summary>
+    private static BacklogPlanNotices Follow(BacklogService s, PostStore posts)
+    {
+        var notices = new BacklogPlanNotices(s, posts);
+        s.Changed = i => notices.Sync(i.Id);
+        return notices;
+    }
+
+    [Theory]
+    [InlineData("ready", "info", "Planned: The task")]
+    [InlineData("questions", "info", "The plan has 2 questions: The task")]
+    [InlineData("failed", "warning", "Not planned: The task")]
+    public async Task One_added_to_be_planned_at_once_goes_first_and_its_end_is_told_once(string outcome, string severity, string title)
+    {
+        var (backlog, postsFile) = (Path.Combine(_temp.Path, "backlog.db"), Path.Combine(_temp.Path, "posts.db"));
+        var writer = new Writer(r => outcome == "failed" ? new(null, "The planning agent gave no answer")
+            : new(Plan("src/" + r.Item.Id) with { Questions = outcome == "questions" ? ["Which?", "When?"] : [] }));
+        string id;
+        BacklogItem owing;
+        {
+            var store = new BacklogStore(backlog);
+            var (s, posts) = (NewService(writer, store), new PostStore(postsFile, _time));
+            Follow(s, posts);
+            Add(s, BacklogPriority.Urgent);
+            id = AddToPlanNow(s).Id;
+            Assert.Empty(posts.List());
+            Assert.True(await s.PlanNextAsync(CancellationToken.None));
+            Assert.Equal([id], writer.Asked);
+            var told = Assert.Single(posts.List());
+            Assert.Equal(("a", severity, title, id), (told.ProjectKey, told.Severity, told.Title, told.Work!.ItemId));
+            Assert.Equal(outcome == "ready", told.Body!.Contains("It is ready to run.") || told.Body.Contains("not ready to run yet"));
+            Assert.False(store.Get(id)!.NotifyOnPlan);
+            // The daemon ended after the notice was kept and before the item was.
+            owing = store.Get(id)! with { NotifyOnPlan = true };
+            store.Put(owing);
+        }
+        {
+            var store = new BacklogStore(backlog);
+            var (s, posts) = (NewService(writer, store), new PostStore(postsFile, _time));
+            var before = Assert.Single(posts.List());
+            Follow(s, posts).SyncAll();
+            Assert.Equal(before.PostedAt, Assert.Single(posts.List()).PostedAt);
+            Assert.False(store.Get(id)!.NotifyOnPlan);
+            // It ended before the notice was kept, too.
+            posts.Dismiss([before.Id], null, _ => true, Post.Withdrawn);
+            Assert.Empty(posts.List());
+            store.Put(owing);
+            var notices = Follow(s, posts);
+            notices.SyncAll();
+            notices.SyncAll();
+            Assert.Equal(title, Assert.Single(posts.List()).Title);
+        }
+    }
+
+    [Fact]
+    public async Task One_that_is_held_or_has_no_host_waits_with_its_plan_asked_for()
+    {
+        var writer = new Writer(r => new(Plan("src/" + r.Item.Id)));
+        var s = NewService(writer);
+        s.SetPlanSettings(onItsOwn: false);
+        var posts = new PostStore(null, _time);
+        Follow(s, posts);
+        var (held, homeless) = (AddToPlanNow(s, held: true).Id, AddToPlanNow(s, unassigned: true).Id);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Empty(posts.List());
+
+        s.TakeHere(homeless);
+        s.SetHeld(held, held: false);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([held, homeless], writer.Asked);
+        Assert.Equal(2, posts.List().Count);
     }
 
     [Fact]

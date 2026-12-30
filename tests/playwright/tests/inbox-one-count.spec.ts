@@ -65,7 +65,8 @@ for (const colorScheme of ['dark', 'light'] as const) {
         'Keep the old price columns for one more release?', 'Import the November orders on staging?', 'Which region goes first?', 'Ship the billing migration'
       ], { timeout: 30_000 });
       await expect(page.getByTestId('questions-pill')).toContainText('4 need you');
-      await expect(rows(page).first().getByTestId('inbox-act')).toHaveText('Answer');
+      // Listed without a post, as by a daemon from before a plan's questions were a round: it opens the item, where the question is shown.
+      await expect(rows(page).first().getByTestId('inbox-act')).toHaveText('See the question');
       await expect(rows(page).nth(1).getByTestId('inbox-act')).toHaveText('Open the terminal');
       await expect(rows(page).nth(2).getByTestId('inbox-act')).toHaveText('Answer');
       // One way to one place, and every row can be put away.

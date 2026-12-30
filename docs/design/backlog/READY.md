@@ -214,7 +214,10 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   the terminal that added it, or for an item of a source or of a program outside a terminal, such a program. A question in a plan that was sent stays the user's,
   and so does any question on an item they added in the window, or on one of an older build, which did not record who added it.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
-- "Plan now" is outside every limit.
+- "Plan now" is outside every limit. Work can be added with it (`planNow` of `backlog.add`): an item that is held, or waits for a host, is planned when that is over.
+- Who adds work can ask to be told (`notifyOnPlan`). When its planning ends, `BacklogPlanNotices` posts one notice in its project: planned, the plan has a
+  question, or not planned and why. The notice is on disk before the item forgets that it owes one, and has the item's own key, so a restart between
+  the two neither loses it nor gives it twice. An item that moves takes the wish along, and only the host that plans it tells.
 - "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
 - "Back to entered" (`backlog.hold`) keeps an item from being ready, and from being planned, until the user lets it go on or has it
   planned. It never stops one that has begun.

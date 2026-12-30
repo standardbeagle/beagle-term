@@ -126,6 +126,8 @@ const KEY_CLAUDE_THREADS = 'settings.claude.threads';
 const KEY_CLAUDE_THREAD_HINT = 'settings.claude.threadHint';
 /** Read by the GUI backend too (SmConnectHandler.SmartCdKey). */
 const KEY_SMART_CD = 'settings.console.smartCd';
+/** Read by the GUI backend too (CompressedOutputWish.PreferenceKey). */
+const KEY_COMPRESS_OUTPUT = 'settings.console.compressOutput';
 
 /** Continue a chat or terminal an upgrade cut off mid-turn once it is back ('0' off; on by default). See auto-continue.svelte.ts. */
 const KEY_AUTO_CONTINUE = 'settings.agents.autoContinue';
@@ -156,7 +158,7 @@ const ALL_KEYS = [
   KEY_ENHANCED_COMMANDS,
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
-  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_CLAUDE_THREADS, KEY_CLAUDE_THREAD_HINT, KEY_SMART_CD,
+  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_CLAUDE_THREADS, KEY_CLAUDE_THREAD_HINT, KEY_SMART_CD, KEY_COMPRESS_OUTPUT,
   KEY_APPEARANCE, KEY_MOTION, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
   KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
@@ -184,6 +186,7 @@ function createSettingsStore() {
   let claudeThreads = $state<ThreadMode>('ask');
   let claudeThreadHint = $state(false);
   let smartCd = $state<SmartCdMode>('on');
+  let compressOutput = $state(true);
   let resumeRules = $state<ResumeRule[]>([]);
   let tileTitleTerminal = $state(DEFAULT_TERMINAL_TITLE);
   let tileTitleShell = $state(DEFAULT_SHELL_TITLE);
@@ -261,6 +264,9 @@ function createSettingsStore() {
         break;
       case KEY_SMART_CD:
         if (isSmartCdMode(value)) smartCd = value;
+        break;
+      case KEY_COMPRESS_OUTPUT:
+        compressOutput = value !== '0';
         break;
       case KEY_APPEARANCE:
         if (value) { appearanceMode = value; themeStore.setMode(value); }
@@ -345,6 +351,7 @@ function createSettingsStore() {
     get claudeThreads() { return claudeThreads; },
     get claudeThreadHint() { return claudeThreadHint; },
     get smartCd() { return smartCd; },
+    get compressOutput() { return compressOutput; },
     /** A terminal's own header title (an xterm block, a terminal tile): `DEFAULT_TERMINAL_TITLE` by default. */
     get tileTitleTerminal() { return tileTitleTerminal; },
     /** A console pane's header title (the CLI wrapper): `{name} {host}` by default. */
@@ -460,6 +467,12 @@ function createSettingsStore() {
       claudeThreadHint = value;
       persist(KEY_CLAUDE_THREAD_HINT, value ? '1' : '0');
     },
+    /** Whether SSH hosts are asked for compressed terminal output. Counts when a host next connects. */
+    setCompressOutput(value: boolean) {
+      compressOutput = value;
+      persist(KEY_COMPRESS_OUTPUT, value ? '1' : '0');
+    },
+
     setSmartCd(value: SmartCdMode) {
       smartCd = value;
       persist(KEY_SMART_CD, value);
