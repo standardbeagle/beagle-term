@@ -14,7 +14,6 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>action:list {sessionManagerId, target?, path?}</c> → <c>action.list {subscribe, window, target?, path?}</c>.</item>
 /// <item><c>action:run {sessionManagerId, id, context}</c> → <c>action.run</c>: the user chose an action.</item>
 /// <item><c>action:remove {sessionManagerId, id}</c> → <c>action.remove</c>.</item>
-/// <item><c>action:get {sessionManagerId, runId}</c> → <c>action.get</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class ActionMessageHandler : IMessageHandler
@@ -63,8 +62,6 @@ internal sealed class ActionMessageHandler : IMessageHandler
         }));
         register("action:remove", p => RelayAsync("action:remove", "action.remove", p, q =>
             Str(q, "id", MaxIdChars) is { } id ? Window.Into(new Dictionary<string, object?> { ["id"] = id }) : null));
-        register("action:get", p => RelayAsync("action:get", "action.get", p, q =>
-            Str(q, "runId", MaxIdChars) is { } runId ? new Dictionary<string, object?> { ["runId"] = runId } : null));
     }
 
     private async Task RelayAsync(string method, string rpcMethod, JsonElement payload,

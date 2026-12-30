@@ -23,10 +23,10 @@ public class WorkspaceMessageHandlerTests
         _transport = new RecordingTransport();
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         _sender = new MessageSender(_transport, jsonOptions);
-        // PtySessionManager and SessionContextManager are only used in success paths
-        // (after bridge creation). Error path tests never reach them, so null! is safe.
+        // SessionContextManager is only used in success paths (after bridge creation).
+        // Error path tests never reach it, so null! is safe.
         _handler = new WorkspaceMessageHandler(
-            _sender, null!, null!,
+            _sender, null!,
             new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
 
         _routes = new Dictionary<string, Func<JsonElement, Task>>();
@@ -115,73 +115,6 @@ public class WorkspaceMessageHandlerTests
         AssertWorkspaceError("must use workspace:// or wsl://");
     }
 
-    // ---- workspace:connect ----
-
-    [Fact]
-    public async Task Connect_EmptyHost_SendsError()
-    {
-        await Dispatch("workspace:connect", new { host = "" });
-        AssertWorkspaceError("requires a host URI");
-    }
-
-    [Fact]
-    public async Task Connect_NullHost_SendsError()
-    {
-        await Dispatch("workspace:connect", new { });
-        AssertWorkspaceError("requires a host URI");
-    }
-
-    [Fact]
-    public async Task Connect_InvalidScheme_SendsError()
-    {
-        await Dispatch("workspace:connect", new { host = "ftp://badhost" });
-        AssertWorkspaceError("Invalid host URI");
-    }
-
-    [Fact]
-    public async Task Connect_SshScheme_SendsUnsupportedError()
-    {
-        await Dispatch("workspace:connect", new { host = "ssh://user@host" });
-        AssertWorkspaceError("must use workspace:// or wsl://");
-    }
-
-    [Fact]
-    public async Task Connect_DockerScheme_SendsUnsupportedError()
-    {
-        await Dispatch("workspace:connect", new { host = "docker://container" });
-        AssertWorkspaceError("must use workspace:// or wsl://");
-    }
-
-    // ---- workspace:attach ----
-
-    [Fact]
-    public async Task Attach_EmptyHost_SendsError()
-    {
-        await Dispatch("workspace:attach", new { host = "", remoteSessionId = "abc" });
-        AssertWorkspaceError("requires a host URI");
-    }
-
-    [Fact]
-    public async Task Attach_MissingSessionId_SendsError()
-    {
-        await Dispatch("workspace:attach", new { host = "workspace://user@host" });
-        AssertWorkspaceError("requires a remoteSessionId");
-    }
-
-    [Fact]
-    public async Task Attach_InvalidScheme_SendsError()
-    {
-        await Dispatch("workspace:attach", new { host = "http://badhost", remoteSessionId = "abc" });
-        AssertWorkspaceError("Invalid host URI");
-    }
-
-    [Fact]
-    public async Task Attach_SshScheme_SendsUnsupportedError()
-    {
-        await Dispatch("workspace:attach", new { host = "ssh://user@host", remoteSessionId = "abc" });
-        AssertWorkspaceError("must use workspace:// or wsl://");
-    }
-
     // ---- Errors echo the request's ids ----
 
     /// <summary>
@@ -190,8 +123,6 @@ public class WorkspaceMessageHandlerTests
     /// make a failure attributable to the tab that asked; every path used to drop them.
     /// </summary>
     [Theory]
-    [InlineData("workspace:connect", "workspace:error")]
-    [InlineData("workspace:attach", "workspace:error")]
     [InlineData("workspace:openTab", "workspace:error")]
     [InlineData("workspace:doctor", "workspace:doctor:error")]
     [InlineData("workspace:doctor:fix", "workspace:doctor:error")]
@@ -226,9 +157,9 @@ public class WorkspaceMessageHandlerTests
     /// here — and on the wire it would match every caller that minted none.
     /// </summary>
     [Fact]
-    public async Task Connect_NoIdsInTheRequest_NoneInTheError()
+    public async Task OpenTab_NoIdsInTheRequest_NoneInTheError()
     {
-        await Dispatch("workspace:connect", new { host = "ftp://badhost" });
+        await Dispatch("workspace:openTab", new { host = "ftp://badhost" });
 
         var (_, payload) = GetSingleMessage();
         Assert.False(payload.TryGetProperty("correlationId", out _));
@@ -360,7 +291,7 @@ public class WorkspaceMessageHandlerTests
         Assert.Equal(new[] { "stage:1", "stage:2", "stage:3" }, stages);
     }
 
-    // ---- All three handlers surface exceptions as workspace:error ----
+    // ---- openTab surfaces exceptions as workspace:error ----
 
     [Fact]
     public async Task OpenTab_UnreachableHost_SendsConnectionError()
@@ -377,18 +308,6 @@ public class WorkspaceMessageHandlerTests
         var error = errors[0].Payload.GetProperty("error").GetString()!;
         // Error should mention timeout or connection failure, not be empty
         Assert.False(string.IsNullOrWhiteSpace(error), "Error message should not be blank");
-    }
-
-    [Fact]
-    public async Task Connect_UnreachableHost_SendsConnectionError()
-    {
-        await Dispatch("workspace:connect", new { host = "workspace://testuser@192.0.2.1" });
-
-        var msgs = GetMessages();
-        var errors = msgs.Where(m => m.Type == "workspace:error").ToList();
-        Assert.NotEmpty(errors);
-        var error = errors[0].Payload.GetProperty("error").GetString()!;
-        Assert.False(string.IsNullOrWhiteSpace(error));
     }
 
     // ---- Recording transport ----
@@ -442,7 +361,7 @@ public class WorkspaceConnectionTimeoutTests
     {
         var resolver = new MockTransportResolver(mockManager);
         var handler = new WorkspaceMessageHandler(
-            _sender, null!, null!, resolver);
+            _sender, null!, resolver);
         return handler;
     }
 
@@ -500,23 +419,6 @@ public class WorkspaceConnectionTimeoutTests
         // Error should mention the host and "timed out"
         Assert.Contains("timed out", error, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("192.0.2.1", error);
-    }
-
-    [Fact]
-    public async Task Connect_ConnectionTimeout_SendsTimeoutError_WithHostname()
-    {
-        var mockManager = new DelayingBridgeManager(TimeSpan.FromMilliseconds(50));
-        var handler = CreateHandler(mockManager);
-        var routes = RegisterRoutes(handler);
-
-        await Dispatch(routes, "workspace:connect", new { host = "workspace://testuser@10.255.255.1" });
-
-        var msgs = GetMessages();
-        var errors = msgs.Where(m => m.Type == "workspace:error").ToList();
-        Assert.NotEmpty(errors);
-        var error = errors[0].Payload.GetProperty("error").GetString()!;
-        Assert.Contains("timed out", error, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("10.255.255.1", error);
     }
 
     [Fact]
@@ -593,23 +495,6 @@ public class WorkspaceConnectionTimeoutTests
     }
 
     [Fact]
-    public async Task Connect_ConnectionFailure_SendsDescriptiveError()
-    {
-        var mockManager = new FailingBridgeManager("No route to host");
-        var handler = CreateHandler(mockManager);
-        var routes = RegisterRoutes(handler);
-
-        await Dispatch(routes, "workspace:connect", new { host = "workspace://testuser@unreachable.example.com" });
-
-        var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
-        Assert.NotEmpty(errors);
-        var error = errors[0].Payload.GetProperty("error").GetString()!;
-        Assert.Contains("the host could not be reached", error);
-        Assert.Contains("ssh:connect", error);
-        Assert.DoesNotContain("No route to host", error);
-    }
-
-    [Fact]
     public async Task OpenTab_ProgressReportedBeforeTimeout()
     {
         // Mock that reports progress then times out
@@ -636,22 +521,6 @@ public class WorkspaceConnectionTimeoutTests
 
         var hostUri = "workspace://testuser@192.0.2.1";
         await Dispatch(routes, "workspace:openTab", new { host = hostUri });
-
-        var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
-        Assert.NotEmpty(errors);
-        var hostProp = errors[0].Payload.GetProperty("host").GetString();
-        Assert.Equal(hostUri, hostProp);
-    }
-
-    [Fact]
-    public async Task Connect_TimeoutError_IncludesHostProperty()
-    {
-        var mockManager = new DelayingBridgeManager(TimeSpan.FromMilliseconds(50));
-        var handler = CreateHandler(mockManager);
-        var routes = RegisterRoutes(handler);
-
-        var hostUri = "workspace://testuser@10.255.255.1";
-        await Dispatch(routes, "workspace:connect", new { host = hostUri });
 
         var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
         Assert.NotEmpty(errors);

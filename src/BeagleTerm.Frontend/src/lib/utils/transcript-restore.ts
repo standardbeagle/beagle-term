@@ -79,7 +79,7 @@ export function rebuildExecutionsFromHistory(
 ): Execution[] {
   const executions: Execution[] = [];
   const byId = new Map<string, Execution>();
-  // Executions whose Command entry came before the user's last clear (sm:mark-cleared), or cleared by name.
+  // Executions whose Command entry came before an older window's last clear, or cleared by name.
   const beforeClear = new Set<Execution>();
   const recoveredThrough = recovery?.throughSeq ?? -1;
 

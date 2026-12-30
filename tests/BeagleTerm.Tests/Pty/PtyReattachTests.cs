@@ -150,7 +150,7 @@ public sealed class PtyReattachTests : IDisposable
         return (transport, bridge, manager, unverified);
     }
 
-    /// <summary>A terminal the window attached to by its id on the host (`workspace:attach`, the attach dialog).</summary>
+    /// <summary>A terminal the window attached to by its id on the host (the attach dialog).</summary>
     private static async Task<(PtySession session, ReattachBridge bridge, ReattachManager manager,
         ConcurrentQueue<int?> exits, SemaphoreSlim output)> AttachedAsync(int? endedWith = null)
     {

@@ -24,7 +24,7 @@ public class ConnectionDoctorTests
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         _sender = new MessageSender(_transport, jsonOptions);
         _handler = new WorkspaceMessageHandler(
-            _sender, null!, null!,
+            _sender, null!,
             new TransportResolver(new NullBridgeManager(), new NullBridgeManager()));
 
         _routes = new Dictionary<string, Func<JsonElement, Task>>();

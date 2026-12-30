@@ -44,10 +44,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     private static readonly TimeSpan UserWaitPollInterval = TimeSpan.FromSeconds(1);
 
     private readonly MessageSender _sender;
-    private readonly PtySessionManager _ptySessionManager;
     private readonly SessionContextManager _sessionContextManager;
     private readonly ITransportResolver _transportResolver;
-    private readonly IPtyCreatedAnnouncer? _ptyCreated;
     private readonly SessionTransportRegistry _registry;
     private readonly BackgroundDoctorGate _doctorGate = new();
 
@@ -59,18 +57,14 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     public WorkspaceMessageHandler(
         MessageSender sender,
-        PtySessionManager ptySessionManager,
         SessionContextManager sessionContextManager,
         ITransportResolver transportResolver,
-        IPtyCreatedAnnouncer? ptyCreated = null,
         SessionTransportRegistry? registry = null)
     {
         _registry = registry ?? new SessionTransportRegistry();
         _sender = sender;
-        _ptySessionManager = ptySessionManager;
         _sessionContextManager = sessionContextManager;
         _transportResolver = transportResolver;
-        _ptyCreated = ptyCreated;
     }
 
     /// <summary>
@@ -110,8 +104,6 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("workspace:connect", HandleWorkspaceConnectAsync);
-        register("workspace:attach", HandleWorkspaceAttachAsync);
         register("workspace:openTab", HandleWorkspaceOpenTabAsync);
         register("workspace:doctor", HandleWorkspaceDoctorAsync);
         register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
@@ -229,7 +221,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     /// progress report re-arms it (the caller does that in its reporter), and while the manager
     /// says a person is being asked (<see cref="ISessionBridgeManager.IsAwaitingUser"/>) the
     /// deadline is SUSPENDED. The manager's own connect budget is suspended for exactly those
-    /// waits; this deadline used to keep running, and cancelled workspace:connect at 30s while a
+    /// waits; this deadline used to keep running, and cancelled the connect at 30s while a
     /// 3-minute password prompt or a 60s replace-server question was still on screen.
     ///
     /// <para>
@@ -281,163 +273,6 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         {
             stop.Cancel();
             await watcher.ConfigureAwait(false);
-        }
-    }
-
-    private async Task HandleWorkspaceConnectAsync(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var host = payload.TryGetProperty("host", out var hostElement)
-            ? hostElement.GetString()
-            : null;
-
-        if (string.IsNullOrEmpty(host))
-        {
-            SendError("workspace:error", ids, "", "workspace:connect requires a host URI");
-            return;
-        }
-
-        if (!TryParseTransport(host, ids, out var transport))
-            return;
-
-        var manager = _transportResolver.GetBridgeManager(transport);
-        if (manager is null)
-        {
-            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
-            return;
-        }
-
-        // Declared outside the try so the catch can ask WHICH token fired.
-        using var cts = new CancellationTokenSource(ConnectionSilenceTimeout);
-        try
-        {
-            var progress = new SyncProgress<ConnectionProgress>(p =>
-            {
-                // Proof of life: restart the silence budget, then report the stage.
-                cts.CancelAfter(ConnectionSilenceTimeout);
-                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
-            });
-            UserOpen.Tell(payload, manager, transport!.ConnectionKey);
-            if (transport!.ConnectionKey is { } askedKey) manager.AskedFor(askedKey);
-            var bridge = await RunConnectWithSilenceDeadlineAsync(
-                manager, transport!, cts, ConnectionSilenceTimeout, UserWaitPollInterval,
-                token => manager.GetOrCreateBridgeAsync(transport!, token, progress));
-            var sessions = await _ptySessionManager.ListRemoteSessionsAsync(bridge);
-
-            _sender.Send("workspace:sessions", new
-            {
-                host,
-                sessions = sessions.Select(s => new
-                {
-                    sessionId = s.Id,
-                    name = s.Name,
-                    command = s.Command,
-                    cwd = s.Cwd,
-                    pid = s.Pid,
-                    running = s.Running,
-                    attached = s.Attached
-                })
-            });
-        }
-        catch (OperationCanceledException)
-        {
-            // Same rule as workspace:openTab below: only this handler's own budget is a fact
-            // it can state. See the longer note there.
-            var what = cts.IsCancellationRequested
-                ? $"timed out after {ConnectionSilenceTimeout.TotalSeconds}s of silence"
-                : "was cancelled or timed out while connecting";
-            SendError("workspace:error", ids, host, $"Connection to {host} {what}");
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceConnectAsync failed: {ex}");
-            SendError("workspace:error", ids, host, ErrorSanitizer.ForClient(ex));
-        }
-    }
-
-    private async Task HandleWorkspaceAttachAsync(JsonElement payload)
-    {
-        var ids = RequestIds.From(payload);
-        var host = payload.TryGetProperty("host", out var hostElement)
-            ? hostElement.GetString()
-            : null;
-
-        // Both spellings, because the one producer disagrees with this reader: the frontend
-        // (`pty.svelte.ts` attachWorkspaceSession) has always sent `sessionId`, so every
-        // workspace:attach it issued was answered "requires a remoteSessionId" and attaching to a
-        // listed remote session never worked from the UI. `remoteSessionId` is the more honest
-        // name here (it names an id in the DAEMON's space, not this GUI's) so it is read first and
-        // stays the documented one; `sessionId` is accepted so the existing caller works.
-        var remoteSessionId = payload.TryGetProperty("remoteSessionId", out var rsidElement)
-            ? rsidElement.GetString()
-            : null;
-
-        if (string.IsNullOrWhiteSpace(remoteSessionId)
-            && payload.TryGetProperty("sessionId", out var sidElement)
-            && sidElement.ValueKind == JsonValueKind.String)
-        {
-            remoteSessionId = sidElement.GetString();
-        }
-
-        if (string.IsNullOrEmpty(host))
-        {
-            SendError("workspace:error", ids, "", "workspace:attach requires a host URI");
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(remoteSessionId))
-        {
-            SendError("workspace:error", ids, host, "workspace:attach requires a remoteSessionId (or sessionId)");
-            return;
-        }
-
-        if (!TryParseTransport(host, ids, out var transport))
-            return;
-
-        if (_transportResolver.GetBridgeManager(transport) is null)
-        {
-            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
-            return;
-        }
-
-        var cols = payload.TryGetProperty("cols", out var colsElement)
-            ? colsElement.GetInt32()
-            : 80;
-
-        var rows = payload.TryGetProperty("rows", out var rowsElement)
-            ? rowsElement.GetInt32()
-            : 24;
-
-        try
-        {
-            var session = await _ptySessionManager.AttachRemoteSessionAsync(
-                transport!, remoteSessionId, cols, rows);
-
-            // Registered under the GUI's local PTY id; the daemon lists it under the id it was
-            // attached from, which is what a reconcile must ask about.
-            _sessionContextManager.RegisterBridgeSession(session.Id, transport!, daemonListedId: remoteSessionId);
-
-            void SendCreated() => _sender.Send("pty:created", new
-            {
-                sessionId = session.Id,
-                command = session.Command,
-                name = session.Name,
-                pid = session.Pid,
-                host = session.Host,
-                transport = session.TransportKind,
-                cols,
-                rows,
-                cwd = session.Cwd
-            });
-
-            if (_ptyCreated is null) SendCreated();
-            else if (!_ptyCreated.AnnounceCreated(session.Id, SendCreated))
-                SendError("workspace:error", ids, host, "The program in this terminal has ended.");
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceAttachAsync failed: {ex}");
-            SendError("workspace:error", ids, host, ErrorSanitizer.ForClient(ex));
         }
     }
 

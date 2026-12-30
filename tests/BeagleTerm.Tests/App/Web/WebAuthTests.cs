@@ -526,7 +526,7 @@ public sealed class DeviceGateTests
         foreach (var scope in new[] { DeviceGate.Agents, DeviceGate.Terminal })
             Assert.Null(DeviceGate.Refuse([.. Phone, scope], "addon:switch", P(new { id = "program:x", on = true })));
         string[] every = [.. DeviceGate.Scopes.Keys];
-        foreach (var type in new[] { "addon:add", "addon:remove", "addon:enable", "addon:disable", "addon:offers" })
+        foreach (var type in new[] { "addon:add", "addon:remove", "addon:offers" })
             Assert.NotNull(DeviceGate.Refuse(every, type, P(new { name = "x" })));
         Assert.True(DeviceGate.IsPrivateReply("addon:hooked:result"));
     }

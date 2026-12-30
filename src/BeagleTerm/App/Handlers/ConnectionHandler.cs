@@ -495,8 +495,7 @@ internal sealed class ConnectionHandler : IMessageHandler
             // key the caller named, which is where an alias-keyed connection is held.
         }
 
-        // A host this page holds no session manager on (an SSH tab opened through
-        // workspace:connect, which does not register one) is still found where it always was.
+        // A host this page holds no session manager on is still found among the open SSH connections.
         return WorkspaceConnectionManager.Default.TryGetConnection(connectionKey, out var connection)
             ? (connection, connection.Config)
             : null;

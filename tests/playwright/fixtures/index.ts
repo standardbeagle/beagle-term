@@ -1212,7 +1212,7 @@ async function readWslDistros(): Promise<string[]> {
 /**
  * Navigate to the app with a specific connection URI and wait for it to be ready.
  * Uses ?auto-session=<uri> so the frontend opens the connection via its own WebSocket.
- * This avoids the broken pattern of sending workspace:connect via a separate WebSocket
+ * This avoids the broken pattern of sending workspace:openTab via a separate WebSocket
  * (which only routes responses to that helper socket, never to the page's frontend).
  */
 export async function gotoAppWithConnection(page: Page, hostUri: string): Promise<void> {

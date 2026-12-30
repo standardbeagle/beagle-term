@@ -154,25 +154,3 @@ export function applyResolutions(parsed: ConflictParseResult): string | null {
 
   return resultLines.join('\n');
 }
-
-/** Rebase todo action types */
-export type RebaseTodoAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop' | 'exec' | 'break' | 'label' | 'reset' | 'merge';
-
-/** A single entry in a rebase todo list */
-export interface RebaseTodoEntry {
-  action: RebaseTodoAction;
-  hash: string;
-  subject: string;
-}
-
-/** State of an interactive rebase */
-export interface RebaseState {
-  isInteractive: boolean;
-  currentStep: number;
-  totalSteps: number;
-  currentCommit: string | null;
-  ontoCommit: string | null;
-  headName: string | null;
-  done: RebaseTodoEntry[];
-  todo: RebaseTodoEntry[];
-}

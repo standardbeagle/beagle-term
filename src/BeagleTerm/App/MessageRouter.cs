@@ -527,9 +527,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new DbMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             _workspaceHandler = new WorkspaceMessageHandler(
-                _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
-                transportResolver,
-                _ptyCoordinator, _sessionTransportRegistry),
+                _dispatcher.Sender, _services.SessionContextManager,
+                transportResolver, _sessionTransportRegistry),
 
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
             // restarted backend, ends the processes the daemon proves exited and reports the ones
