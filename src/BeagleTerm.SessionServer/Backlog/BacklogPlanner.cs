@@ -44,7 +44,7 @@ internal static class PlanTurn
         Func<BacklogItem, bool> isPlanning, Func<BacklogItem, bool> mayPlan, DateTime now)
     {
         var entered = items.Where(i => i.State == BacklogStates.Entered && !isPlanning(i)).ToList();
-        if (entered.Where(i => i.PlanAskedAt is not null).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
+        if (entered.Where(i => i.IsPlanDue).MinBy(i => i.PlanAskedAt) is { } asked) return asked;
         if (!settings.OnItsOwn || accountShort) return null;
         return BacklogOrder.WithinProject(entered.Where(i => mayPlan(i) && (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.

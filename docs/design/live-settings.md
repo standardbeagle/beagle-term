@@ -40,6 +40,7 @@ afterwards has the new ones.
 | `fleet-overuse` | `BEAGLE_FLEET_OVERUSE` | `on` | Off: no new incident; one that was begun goes on to its end, and a raised booking is taken back. |
 | `min-free-disk-mb` | `BEAGLE_MIN_FREE_DISK_MB` | 256 | From the next look at the disk (at most 30 seconds). |
 | `prompt-cache-warn-tokens` | `BEAGLE_PROMPT_CACHE_WARN_TOKENS` | 100000 | At the next look at the agents (5 seconds). Also in Settings > General. |
+| `compress-output` | `BEAGLE_COMPRESS_OUTPUT` | `on` | From the next output. Off: every window gets plain output, also one that asks for compressed. |
 | `host-psi-busy` | `BEAGLE_HOST_PSI_BUSY` | 40 | From the next reading, as the four below. |
 | `disk-low-percent`, `disk-low-gb` | `BEAGLE_DISK_LOW_PERCENT`, `_LOW_GB` | 10, 20 | |
 | `disk-critical-percent`, `disk-critical-gb` | `BEAGLE_DISK_CRITICAL_PERCENT`, `_CRITICAL_GB` | 3, 5 | |
@@ -49,7 +50,7 @@ afterwards has the new ones.
 | Variables | Why |
 |---|---|
 | Locations and names: `BEAGLETERM_INSTANCE`, `BEAGLE_DATA_DIR`, `BEAGLE_TRANSCRIPT_DIR`, `BEAGLE_SERVER_LOG`, `BEAGLE_HUB_GUARD_DIR`, `paths.conf` | The server's identity, or where its open files are. Another place is another server's, or a move of data. |
-| `BEAGLE_PTY_HOST`, `BEAGLE_PTY_HOST_PIPE`, `BEAGLE_CRASH_RECOVERY`, `BEAGLE_PS_HOST*`, `BEAGLE_SPARE_HOST*`, `BEAGLE_JOB_CONTROL` | Which program holds a terminal or PowerShell session. For fault finding; a live upgrade takes them up. |
+| `BEAGLE_PTY_HOST`, `BEAGLE_PTY_HOST_PIPE`, `BEAGLE_CRASH_RECOVERY`, `BEAGLE_PS_HOST*`, `BEAGLE_SPARE_HOST*`, `BEAGLE_JOB_CONTROL`, `BEAGLE_STOP_BOUND_MS` | Which program holds a terminal or PowerShell session. For fault finding; a live upgrade takes them up. |
 | `BEAGLE_FLEET`, `BEAGLE_FLEET_SSH`, `BEAGLE_TMAN` and the fleet inventory's hub | Whether this server is the one that gathers the fleet. Changing that in place means handing over leases: a task of its own. |
 | Buffers and stores: `BEAGLE_*_BUFFER_BYTES`, `BEAGLE_CONSOLE_HISTORY_*`, `BEAGLE_TRANSCRIPT_*_BYTES`, `BEAGLE_EVENT_LOG*` | Safety bounds nobody has had to change. The file can take one the day somebody does. |
 | Switches to turn a part off: `BEAGLE_AUTO_CONTINUE`, `BEAGLE_AUTO_RESTART`, `BEAGLE_MAILBOX_PING`, `BEAGLE_STATE_SUMMARIZER*`, `BEAGLE_THREAD_JUDGE*`, `BEAGLE_LEFTOVERS`, `BEAGLE_MEMORY_TRIM`, the sweepers | As above. |

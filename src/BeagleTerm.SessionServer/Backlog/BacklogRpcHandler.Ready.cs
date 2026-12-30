@@ -6,6 +6,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>What clients see and change of Entered and Ready to run (docs/design/backlog/READY.md). The rule itself is the service's.</summary>
 internal sealed partial class BacklogRpcHandler
 {
+    private const string NoPlannerText = "This host has no agent that can write plans. Write it yourself: bctl backlog set-plan";
     internal const int MaxSharedFiles = 100, MaxMergeChars = 500, MaxWirePaths = 100;
 
     /// <summary>Null on a backlog that starts items without a plan: clients then show it as before.</summary>
@@ -110,6 +111,8 @@ internal sealed partial class BacklogRpcHandler
             onItsOwn = Service.PlanSettings.OnItsOwn,
             writer = Service.PlanWriter is not null,
             accountShort = Service.AccountShort,
+            // `backlog.add` takes `planNow` and `notifyOnPlan`; a host from before them would leave both out without a word.
+            tellsWhenPlanned = PlanNotices is not null,
             // Of the items still listed: enough to see what a plan costs here.
             used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
             usedItems = used.Count,
@@ -143,7 +146,7 @@ internal sealed partial class BacklogRpcHandler
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         client.TryDeclareWindow(request);
-        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans. Write it yourself: bctl backlog set-plan", "no-planner", ct);
+        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, NoPlannerText, "no-planner", ct);
         else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
     }
 

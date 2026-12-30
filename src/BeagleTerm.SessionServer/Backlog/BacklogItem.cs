@@ -165,6 +165,12 @@ internal sealed record BacklogItem
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
     public DateTime? PlanAskedAt { get; init; }
+    /// <summary>The user wants a notice when its planning ends, once (<see cref="BacklogPlanNotices"/>).</summary>
+    public bool NotifyOnPlan { get; init; }
+
+    /// <summary>What was asked for can be planned now: it is not held back, for a move either, and a host has it.</summary>
+    [JsonIgnore]
+    public bool IsPlanDue => this is { PlanAskedAt: not null, HeldAt: null, UnassignedHost: false };
 
     /// <summary>The user answered every question of this plan. What they told an earlier one does not count, also where the words are the same.</summary>
     [JsonIgnore]

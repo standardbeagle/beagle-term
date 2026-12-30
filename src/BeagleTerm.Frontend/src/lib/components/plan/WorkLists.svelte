@@ -9,8 +9,8 @@
   import { shownOf } from '$lib/utils/plan-overview';
   import { plural } from '$lib/utils/plan-words';
   import type { PlanAxis } from '$lib/utils/plan-time';
-  import { allRows, placeBeside, stepMove, type WorkPart, type WorkParts, type WorkRow as Row } from '$lib/utils/work-list';
-  import { canRetry, hasTerminal } from '$lib/utils/backlog';
+  import { allRows, dropTarget, placeBeside, stepMove, type WorkPart, type WorkParts, type WorkRow as Row } from '$lib/utils/work-list';
+  import { canRetry, hasTerminal, isWaiting } from '$lib/utils/backlog';
   import { createListFocus } from '$lib/utils/list-focus.svelte';
   import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { backlogStore } from '$lib/stores/backlog.svelte';
@@ -19,6 +19,7 @@
   import { workActs } from '$lib/stores/work-acts.svelte';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import ContextMenu, { type ContextMenuItem } from '../ContextMenu.svelte';
+  import SortableList from '../SortableList.svelte';
   import WorkRefused from './WorkRefused.svelte';
   import WorkRow from './WorkRow.svelte';
 
@@ -32,8 +33,10 @@
     /** The id of the item whose detail is open. */
     picked: string | null;
     onPick: (id: string | null) => void;
+    /** Opens an item to change what was asked. With it, items that wait are also ordered and given a priority in their rows. */
+    onEdit?: (id: string) => void;
   }
-  let { parts, now, axis = null, move, manyHosts, showProject = true, picked, onPick }: Props = $props();
+  let { parts, now, axis = null, move, manyHosts, showProject = true, picked, onPick, onEdit }: Props = $props();
 
   const MOST: Record<WorkPart, number> = { running: 20, ready: 15, queued: 15, entered: 15, finished: 10, failed: 10 };
   let whole = $state<WorkPart[]>([]);
@@ -57,20 +60,38 @@
   ];
 
   function stepOf(r: Row) {
+    if (onEdit && may.manage && r.item.state === 'entered' && r.planned?.place == null) {
+      const [up, down] = (['up', 'down'] as const).map((d) => placeBeside(backlogStore.itemsOn(r.hostKey), r, d));
+      return up || down ? { up: up !== null, down: down !== null, go: (d: 'up' | 'down') => { const to = d === 'up' ? up : down; if (to) void workActs.reorder(r, to); } } : undefined;
+    }
     if (r.planned?.place == null || (r.item.state !== 'ready' && r.item.state !== 'queued')) return undefined;
     const [up, down] = [stepMove(lineOf(r), r, 'up'), stepMove(lineOf(r), r, 'down')];
     return { up: up !== null, down: down !== null, go: (d: 'up' | 'down') => { const to = d === 'up' ? up : down; if (to) move.look(r.hostKey, to); } };
+  }
+
+  const canDrag = $derived(onEdit !== undefined && may.manage);
+  function dropped(part: WorkPart, order: string[], key: string) {
+    const r = parts[part].find((x) => x.key === key);
+    const to = r && dropTarget(parts[part], r.key, order);
+    if (!r || !to) return;
+    // One with a place in line shows first what the move does.
+    if (r.planned?.place != null) move.look(r.hostKey, { id: r.item.id, ...to });
+    else void workActs.reorder(r, to);
   }
 
   // ---- the menu of a row on a narrow page -----------------------------------------------------------------------------
   let menu = $state<{ key: string; x: number; y: number; button: HTMLElement } | null>(null);
   const menuItems = $derived.by((): ContextMenuItem[] => {
     const r = listed.find((x) => x.key === menu?.key);
-    if (!r?.planned) return [];
+    if (!r) return [];
+    const step = r.planned?.place == null ? stepOf(r) : undefined;
     return [
       ...(r.item.state === 'ready' && may.start && !r.item.planning?.startAsked ? [{ label: 'Start now', testId: 'menu-start', action: () => void workActs.start(r) }] : []),
       { label: r.item.planning ? 'See the plan' : 'See what was asked', testId: 'menu-open', action: () => open(r) },
-      ...moveChoices(lineOf(r), r.planned).map((c, i) => ({ label: c.label, testId: `move-${c.id}`, separatorBefore: i === 0, action: () => move.look(r.hostKey, c.move) }))
+      ...(onEdit && may.manage && isWaiting(r.item) ? [{ label: 'Edit', testId: 'menu-edit', action: () => onEdit(r.item.id) }] : []),
+      ...(step?.up ? [{ label: 'Up', testId: 'menu-up', action: () => step.go('up') }] : []),
+      ...(step?.down ? [{ label: 'Down', testId: 'menu-down', action: () => step.go('down') }] : []),
+      ...(r.planned ? moveChoices(lineOf(r), r.planned) : []).map((c, i) => ({ label: c.label, testId: `move-${c.id}`, separatorBefore: i === 0, action: () => move.look(r.hostKey, c.move) }))
     ];
   });
   function openMenu(r: Row, button: HTMLElement) {
@@ -119,6 +140,8 @@
     }
     if (e.ctrlKey || e.metaKey || e.shiftKey || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
     if (e.altKey) {
+      // The list a row is dragged in has these keys too, and knows no preview.
+      e.stopPropagation();
       if (e.key === 'End') return;
       e.preventDefault();
       const why = moveOf(r, e.key);
@@ -174,14 +197,20 @@
   }));
 </script>
 
+{#snippet line(r: Row)}
+      <WorkRow row={r} {now} {axis} {manyHosts} {showProject} {may} plans={backlogStore.host(r.hostKey)?.plans} open={picked === r.item.id} moving={move.isMoving(r.key)} busy={workActs.isBusy(r.key)}
+        menuOpen={menu?.key === r.key} step={stepOf(r)}
+        change={onEdit && { setPriority: (to) => workActs.setPriority(r, to), edit: () => onEdit(r.item.id) }} onOpen={() => onPick(picked === r.item.id ? null : r.item.id)} onAct={(a) => workActs.act(r, a, open)} onMenu={(b) => openMenu(r, b)} onKey={(e) => onKey(e, r)} />
+{/snippet}
+
 {#snippet rows(part: WorkPart)}
   {@const list = drawn(part)}
-  {#each list.shown as r (r.key)}
-    <li>
-      <WorkRow row={r} {now} {axis} {manyHosts} {showProject} {may} plans={backlogStore.host(r.hostKey)?.plans} open={picked === r.item.id} moving={move.isMoving(r.key)} busy={workActs.isBusy(r.key)}
-        menuOpen={menu?.key === r.key} step={stepOf(r)} onOpen={() => onPick(picked === r.item.id ? null : r.item.id)} onAct={(a) => workActs.act(r, a, open)} onMenu={(b) => openMenu(r, b)} onKey={(e) => onKey(e, r)} />
-    </li>
-  {/each}
+  {#each list.shown as r (r.key)}<li>{@render line(r)}</li>{/each}
+  {@render rest(part)}
+{/snippet}
+
+{#snippet rest(part: WorkPart)}
+  {@const list = drawn(part)}
   {#if list.hidden.length > 0}<li><button type="button" class="plan-link more" onclick={() => { whole = [...whole, part]; }}>Show {count(list.hidden.length)} more</button></li>{/if}
 {/snippet}
 
@@ -192,7 +221,12 @@
     {#if parts[h.part].length > 0}
       <section aria-label={h.title} data-testid={`work-${h.part}`}>
         <div class="sec"><h3>{h.title}</h3><span>{h.note(parts[h.part].length)}</span></div>
-        <ul>{@render rows(h.part)}</ul>
+        {#if canDrag && h.part !== 'running'}
+          <SortableList items={drawn(h.part).shown} key={(r) => r.key} onReorder={(order, moved) => dropped(h.part, order, moved)} disabled={move.looking} gap="0" label={h.title} handleTestId="work-drag" handleTitle="Drag to another place, or to another priority">
+            {#snippet item(r: Row)}{@render line(r)}{/snippet}
+          </SortableList>
+          {#if drawn(h.part).hidden.length > 0}<ul>{@render rest(h.part)}</ul>{/if}
+        {:else}<ul>{@render rows(h.part)}</ul>{/if}
       </section>
     {/if}
   {/each}

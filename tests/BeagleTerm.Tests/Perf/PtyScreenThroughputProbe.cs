@@ -78,7 +78,7 @@ public class PtyScreenThroughputProbe
         }
     }
 
-    private static bool IsOptimized() =>
+    internal static bool IsOptimized() =>
         !(typeof(PtyScreen).Assembly.GetCustomAttributes(typeof(DebuggableAttribute), false)
             is [DebuggableAttribute { IsJITOptimizerDisabled: true }]);
 

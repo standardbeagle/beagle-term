@@ -33,8 +33,8 @@
     items: readonly T[];
     /** A stable, unique id for an item. */
     key: (item: T) => string;
-    /** The new order, once per completed drag or keyboard move. */
-    onReorder: (ids: string[]) => void;
+    /** The new order, once per completed drag or keyboard move, and the item that was moved. */
+    onReorder: (ids: string[], moved: string) => void;
     item: Snippet<[T, { dragging: boolean }]>;
     /** Draw the drag handle strip on each item's left. */
     showHandle?: boolean;
@@ -155,7 +155,7 @@
         dragOutside = false;
         onDragMove?.(null);
         if (commit && out && onDropOutside) onDropOutside(id, lastPoint);
-        else if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
+        else if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order, id);
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(() => { settlingId = null; settleTimer = null; }, SETTLE_MS);
       }
@@ -170,7 +170,7 @@
     e.stopPropagation();
     const next = moveBy(ids, id, e.key === 'ArrowUp' ? -1 : 1);
     if (next.join('\u001f') === ids.join('\u001f')) return;
-    onReorder(next);
+    onReorder(next, id);
     // Keep the keyboard on the item that moved.
     const focused = document.activeElement as HTMLElement | null;
     requestAnimationFrame(() => focused?.focus());

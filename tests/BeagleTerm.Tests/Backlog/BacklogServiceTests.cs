@@ -2409,6 +2409,24 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(Checkout("a"), s.Store.Get(third.Id)!.Checkout);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_item_added_from_a_worktree_that_is_gone_starts_in_the_projects_checkout(bool projectIsHere)
+    {
+        var s = NewService(Db);
+        if (!projectIsHere) s.ProjectRoot = _ => Path.Combine(_root, "never-there");
+        var worktree = Path.Combine(_root, "worktrees", "bl-1");
+        Directory.CreateDirectory(worktree);
+        var item = s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", null, worktree, BacklogPriority.Normal, null, null, null)).Item!;
+        Directory.Delete(worktree);
+
+        await s.TickAsync(CancellationToken.None);
+        var after = s.Store.Get(item.Id)!;
+        if (projectIsHere) Assert.Equal((BacklogStates.Running, Checkout("a")), (after.State, _ranIn[item.Id]));
+        else Assert.Equal((BacklogStates.Failed, false), (after.State, _ranIn.ContainsKey(item.Id)));
+    }
+
     [Fact]
     public async Task A_start_nobody_can_be_sure_of_is_not_made_again_and_its_worktree_is_left_alone()
     {

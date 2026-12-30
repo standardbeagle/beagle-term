@@ -523,7 +523,7 @@ function readyWork(): PlanScene {
       { id: 'd-flaky', ...tide, title: 'Find why the map test fails at night', state: 'failed', reason: 'The agent ended before it was done', attempts: 1, startedAt: new Date(NOW - 6 * HOUR).toISOString(), endedAt: new Date(NOW - 5 * HOUR).toISOString() }
     ].map(wire),
     paused: { global: false, projects: [] }, maxRunning: 2, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
-    plans: { onItsOwn: true, writer: true, accountShort: false, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
+    plans: { onItsOwn: true, writer: true, accountShort: false, tellsWhenPlanned: true, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
   };
   s.posts = [{
     id: 'n-colour', projectKey: TIDEPOOL, projectName: 'tidepool', kind: 'action', severity: 'info', demand: 'decide', category: 'beagleterm.plan', state: 'open', answerable: true,

@@ -598,8 +598,8 @@ export function displayOrder(items: readonly BacklogItem[]): BacklogItem[] {
   return [...items].sort((a, b) => PHASE[a.state] - PHASE[b.state] || compareBacklog(a, b));
 }
 
-/** What `backlog:reorder` needs to move an item: just above another, or to the bottom. */
-export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom' };
+/** What `backlog:reorder` needs to move an item: just above another, whose priority it takes, or to an end of its own priority or another. */
+export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom'; priority?: BacklogPriority };
 
 /**
  * Moving a queued item one place within its project's queue. Up: above the queued item before it.
