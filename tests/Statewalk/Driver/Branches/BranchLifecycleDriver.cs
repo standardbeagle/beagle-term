@@ -37,6 +37,8 @@ sealed class BranchLifecycleDriver : IScenarioDriver
     private readonly Dictionary<string, BacklogItem> _items = [];
     private readonly Dictionary<string, GitHubPullRequest> _open = [];
     private readonly List<GitHubMergedPullRequest> _merged = [];
+    /// <summary>All that was committed on each branch.</summary>
+    private readonly Dictionary<string, string> _work = [];
     /// <summary>Branches whose request nobody touches any more.</summary>
     private readonly HashSet<string> _quiet = [];
     private readonly HashSet<string> _live = [];
@@ -86,14 +88,19 @@ sealed class BranchLifecycleDriver : IScenarioDriver
         return there.Count > 0 ? new(there, true, null) : BranchWorkers.None;
     }
 
-    private static Task<ProcessRunner.BoundedResult> Run(string dir, params string[] args) =>
+    /// <summary>A commit is made at the test clock's time: after a day has passed, one of now would be a day old.</summary>
+    private Task<ProcessRunner.BoundedResult> Run(string dir, params string[] args) =>
         ProcessRunner.RunCappedAsync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args],
-            CancellationToken.None, new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true });
+            CancellationToken.None, new ProcessRunner.Options
+            {
+                Timeout = TimeSpan.FromSeconds(60), NullStandardInput = true,
+                Environment = new Dictionary<string, string> { ["GIT_COMMITTER_DATE"] = $"@{_time.GetUtcNow().ToUnixTimeSeconds()} +0000" },
+            });
 
-    private static async Task<string> Git(string dir, params string[] args) =>
+    private async Task<string> Git(string dir, params string[] args) =>
         await Run(dir, args) is { ExitCode: 0 } r ? r.Stdout.Trim() : throw new InvalidOperationException($"git {string.Join(' ', args)} failed");
 
-    private static async Task<bool> Has(string dir, string what) => (await Run(dir, "rev-parse", "--verify", "--quiet", what)).ExitCode == 0;
+    private async Task<bool> Has(string dir, string what) => (await Run(dir, "rev-parse", "--verify", "--quiet", what)).ExitCode == 0;
 
     public async Task<Reply?> StartAsync()
     {
@@ -109,7 +116,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
             await TickAsync(id);
             var item = _items[name] = _backlog.Store.Get(id)!;
             if (item is not { State: BacklogStates.Running, Worktree: { } tree }) return Reply.Fault($"the fixture's item {name} did not start in a worktree: {item.Reason}");
-            await File.WriteAllTextAsync(Path.Combine(tree.Path, name + ".txt"), name);
+            await File.WriteAllTextAsync(Path.Combine(tree.Path, name + ".txt"), _work[name] = name);
             await Git(tree.Path, "add", name + ".txt");
             await Git(tree.Path, "commit", "-q", "-m", name);
         }
@@ -166,7 +173,7 @@ sealed class BranchLifecycleDriver : IScenarioDriver
             case "requestLeft": _quiet.Add(tree.Branch); _time.Advance(TimeSpan.FromHours(25)); break;
             case "requestClosed": _open.Remove(tree.Branch); _time.Advance(TimeSpan.FromHours(25)); break;
             case "mergedShort":
-                await File.AppendAllTextAsync(Path.Combine(tree.Path, r.Instance + ".txt"), "\nmore");
+                await File.WriteAllTextAsync(Path.Combine(tree.Path, r.Instance + ".txt"), _work[r.Instance!] += "\nmore");
                 await Git(tree.Path, "commit", "-q", "-a", "-m", "more");
                 goto case "requestMerged";
             case "requestMerged":
@@ -263,10 +270,10 @@ sealed class BranchLifecycleDriver : IScenarioDriver
             });
         if (Directory.Exists(tree.Path) || await Has(Checkout, "refs/heads/" + tree.Branch) || await Has(Remote, "refs/heads/" + tree.Branch))
             return Reply.Fault("the branch is still there, and is not listed");
-        if (await Has(Remote, $"{Into(instance)}:{instance}.txt")) return Reply.Ok("Merged");
+        // First: of a dropped one an earlier part may have been merged.
         return _drops.List().FirstOrDefault(d => d.Branch == tree.Branch) is { } drop
             && (await Git(Checkout, "bundle", "list-heads", _drops.BundleFor(drop.Id))).StartsWith(drop.Tip, StringComparison.Ordinal)
-            ? Reply.Ok("Dropped") : Reply.Ok("Lost");
+            ? Reply.Ok("Dropped") : Reply.Ok(await Run(Remote, "show", $"{Into(instance)}:{instance}.txt") is { ExitCode: 0 } onIt && onIt.Stdout.Trim() == _work[instance] ? "Merged" : "Lost");
     }
 
     public void Dispose()
