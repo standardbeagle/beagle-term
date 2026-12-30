@@ -43,11 +43,13 @@ const backlogReadyUsage = `
   bctl backlog reopen ID       A finished item goes on in the conversation it had, in the same
                                     folder; a worktree that was removed is made again from main.
                                     Refused while the backlog is paused or full, but for a window
-  bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
+  bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …] [--branch B]
                                     Whether plans are written without being asked, what they used, and
                                     the files that nearly every change touches. With --project also the
                                     documents that change so often on main that they could be shared.
-                                    --shared replaces the project's own list`
+                                    --shared replaces the project's own list. --branch: the project's
+                                    work starts from that branch and is merged there, for items that name
+                                    none; --branch "" is the repository's default again`
 
 const backlogMaxPlanBytes = 256 * 1024
 
@@ -85,7 +87,8 @@ type backlogPlanning struct {
 			Recommended *string `json:"recommended"`
 			Why         *string `json:"why"`
 		} `json:"choices"`
-		WrittenBy string `json:"writtenBy"`
+		WrittenBy  string  `json:"writtenBy"`
+		BaseBranch *string `json:"baseBranch"`
 	} `json:"plan"`
 	Used *backlogPlanUse `json:"used"`
 }
@@ -130,6 +133,9 @@ func (p *backlogPlanning) note() string {
 func printBacklogItem(out io.Writer, it backlogItem) {
 	fmt.Fprintf(out, "%s  %s\n%s, %s priority, %s\n", it.ID, it.Title, it.State, it.Priority, it.ProjectName)
 	fmt.Fprintln(out, "Runs with:", it.backlogStart)
+	if b := deref(it.BaseBranch); b != "" {
+		fmt.Fprintln(out, "Starts from and ends on:", b)
+	}
 	if it.Permissions != nil {
 		fmt.Fprintln(out, "Permissions:", it.Permissions.Text)
 	}
@@ -184,6 +190,9 @@ func printBacklogItem(out io.Writer, it backlogItem) {
 			fmt.Fprintln(out, "Tested by:", t)
 		}
 		if c := deref(pl.Commit); c != "" {
+			if b := deref(pl.BaseBranch); b != "" {
+				c += " on " + b
+			}
 			fmt.Fprintln(out, "Checked against:", c)
 		}
 		fmt.Fprintln(out, "Written by:", pl.WrittenBy)
@@ -434,8 +443,9 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 			}
 			shared = append(shared, map[string]any{"path": path, "merge": merge})
 		}
-		if len(rest) != 0 || (on && off) || (shared != nil && project == "") {
-			return r.fail("usage: bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …] (--shared needs --project)"), true
+		branches, rest := takeStringFlags(rest, "--branch")
+		if len(rest) != 0 || (on && off) || len(branches) > 1 || ((shared != nil || branches != nil) && project == "") {
+			return r.fail("usage: bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …] [--branch B] (--shared and --branch need --project)"), true
 		}
 		params := map[string]any{}
 		if project != "" {
@@ -447,15 +457,16 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		if shared != nil {
 			params["shared"] = shared
 		}
+		if branches != nil {
+			params["baseBranch"] = branches[0]
+		}
 		raw, code := r.call("backlog.planSettings", params)
 		if code != 0 {
 			return code, true
 		}
-		if r.asJSON {
-			fmt.Fprintln(r.out, string(raw))
-			return 0, true
-		}
 		var reply struct {
+			// BaseBranch is absent for the repository's default, and on a session server from before it.
+			BaseBranch *string `json:"baseBranch"`
 			Plans *struct {
 				OnItsOwn     bool            `json:"onItsOwn"`
 				Writer       bool            `json:"writer"`
@@ -476,6 +487,18 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		if err := json.Unmarshal(raw, &reply); err != nil {
 			return r.fail("unreadable reply: %v", err), true
+		}
+		if branches != nil && deref(reply.BaseBranch) != branches[0] {
+			return r.fail("backlog plans: the branch was not kept: this host's session server is too old for that"), true
+		}
+		if r.asJSON {
+			fmt.Fprintln(r.out, string(raw))
+			return 0, true
+		}
+		if b := deref(reply.BaseBranch); b != "" {
+			fmt.Fprintln(r.out, "work starts from and ends on the branch", b)
+		} else if branches != nil {
+			fmt.Fprintln(r.out, "work starts from and ends on the repository's default branch")
 		}
 		p := reply.Plans
 		switch {

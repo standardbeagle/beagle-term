@@ -46,6 +46,27 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}
 }
 
+func TestBacklogPlansKeepsTheBranchOfAProject(t *testing.T) {
+	for _, tc := range []struct{ branch, reply, says string }{
+		{"develop", `{"plans":null,"baseBranch":"develop"}`, "the branch develop"},
+		{"", `{"plans":null,"baseBranch":null}`, "the repository's default branch"},
+		{"develop", `{"plans":null}`, "too old"},
+	} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.planSettings": {tc.reply}}}
+		code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "plans", "--project", "web", "--branch", tc.branch)
+		if (code == 0) == (tc.says == "too old") || !strings.Contains(out+errOut, tc.says) {
+			t.Errorf("%q: exit %d %q %q", tc.branch, code, out, errOut)
+		}
+		if p := c.last("backlog.planSettings"); p["baseBranch"] != tc.branch || p["project"] != "web" {
+			t.Errorf("params %v", p)
+		}
+	}
+	c := &fakeCaller{answers: map[string][]string{}}
+	if code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "plans", "--branch", "develop"); code == 0 || !strings.Contains(errOut, "need --project") {
+		t.Errorf("exit %d %q", code, errOut)
+	}
+}
+
 func TestBacklogShowPrintsWhatAQuestionOffers(t *testing.T) {
 	list := strings.Replace(readyListJSON, `"questions":[]`, `"questions":["Keep it?","Which store?"],"choices":[{"question":"Which store?",`+
 		`"options":[{"label":"SQLite","detail":"one file"},{"label":"Files"}],"recommended":"SQLite","why":"It is there already"}]`, 1)
