@@ -221,6 +221,19 @@ describe('labels', () => {
     expect(parseBacklogItem({ ...wire, close: { step: 'later', text: 'x' } })!.close).toBeNull();
   });
 
+  it('says that an agent has not begun, and what it waits for, instead of running', () => {
+    const wire = { id: 'a', project: 'p', state: 'running', activity: 'working', slot: { held: true, idleSince: '2026-12-21T14:05:00Z', text: 'idle, keeps its slot: it has not begun' } };
+    const stands = parseBacklogItem({ ...wire, notBegun: { since: '2026-12-21T14:05:00Z', text: 'it stands at its first-run page' } })!;
+    expect([backlogStateWord(stands), backlogDetail(stands), backlogActivityState(stands)]).toEqual(['not begun', 'it stands at its first-run page', 'needs-input']);
+    // Its own question is the page's: the daemon's words say more.
+    expect(backlogStateWord({ ...stands, activity: 'needs-input' })).toBe('not begun');
+    // One that began, one that ended there, and a daemon that does not say.
+    const begun = parseBacklogItem({ ...wire, notBegun: null })!;
+    expect([backlogStateWord(begun), begun.notBegun]).toEqual(['running', null]);
+    expect(backlogStateWord({ ...stands, state: 'finished' })).toBe('finished');
+    expect(parseBacklogItem(wire)!.notBegun).toBeNull();
+  });
+
   it('says the question before the slot, and the slot where the question is not known', () => {
     const asking = (why: unknown) => parseBacklogItem({
       id: 'a', project: 'p', state: 'running', activity: 'needs-input', why,

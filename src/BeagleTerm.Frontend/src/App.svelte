@@ -1857,7 +1857,8 @@
     position: absolute;
     right: 0;
     bottom: calc(100% + 6px);
-    z-index: 50;
+    /* Over the toasts (9999), which share this corner and can stay for hours: the menu is what the user just opened. */
+    z-index: 10001;
     min-width: 230px;
     max-width: calc(100vw - 16px);
     /* Its 15 rows are taller than a laptop's window at 200 % or a phone on its side: it scrolls, never leaves the top. */

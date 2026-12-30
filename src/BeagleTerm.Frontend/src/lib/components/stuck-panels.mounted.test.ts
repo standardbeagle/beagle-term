@@ -9,6 +9,12 @@ vi.mock('svelte', async () => {
   const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
 
 const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
@@ -35,6 +41,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { activeDesktopId: 
 vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { enablePlugin: vi.fn(), disablePlugin: vi.fn() } }));
 
 import { mount, unmount, tick } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import AttachSessionDialog from './AttachSessionDialog.svelte';
 import PluginsPanel from './PluginsPanel.svelte';
 import WorkOutputPanel from './WorkOutputPanel.svelte';
@@ -183,4 +190,24 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
     expect((el.querySelector('.fix-btn') as HTMLButtonElement).disabled).toBe(false);
     expect(el.textContent).toContain('did not report back');
   });
+});
+
+it('connection doctor: a test of another host, asked for while the panel is open, starts afresh on that host', async () => {
+  const shown = new SvelteMap([['host', 'box']]);
+  const el = render(ConnectionDoctor, { get host() { return shown.get('host')!; }, onClose: vi.fn() });
+  await settle();
+  deliver('workspace:doctor:check', { host: 'box', stage: 'daemon', status: 'error', message: 'box is down', fix: 'Restart it', fixAction: 'restart-daemon' });
+  await settle();
+
+  shown.set('host', 'other');
+  await settle();
+  expect(sentOf('workspace:doctor').map((p) => p.host)).toEqual(['box', 'other']);
+  expect(el.textContent).not.toContain('box is down');
+  expect(el.querySelector('.fix-btn')).toBeNull();
+
+  deliver('workspace:doctor:check', { host: 'box', stage: 'ssh', status: 'ok', message: 'late from box' });
+  deliver('workspace:doctor:check', { host: 'other', stage: 'reach', status: 'ok', message: 'other answers' });
+  await settle();
+  expect(el.textContent).toContain('other answers');
+  expect(el.textContent).not.toContain('late from box');
 });

@@ -233,6 +233,66 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The accounts claude's agents start on: a backlog item's and a chat thread's. Null: nothing here can tell.</summary>
     internal Capabilities.AiUsage.ClaudeAgentAccounts? AgentAccounts { get; set; }
 
+    /// <summary>The settings file of the Claude the user works with, which their agents' accounts are prepared from; a test names another.</summary>
+    internal string NormalClaudeConfigFile { get; set; } = ClaudeWorktreeTrust.ConfigFile("");
+
+    /// <summary>Whether the agent an item starts now will say when it begins: agy does by itself, claude by the hooks it is given.</summary>
+    internal bool TellsBeginning(BacklogItem item) => item.Agent == BacklogAgents.Agy || AnyLocalManager is { GivesAgentPlugin: true };
+
+    /// <summary>What is known of the beginning of an item's agent; null when its terminal is gone.</summary>
+    internal BacklogBeginFacts? BacklogBeginOf(BacklogItem item)
+    {
+        if (item.ProcessId is not { } id || !TryGetLiveProcess(id, out var p)) return null;
+        var agy = item.Agent == BacklogAgents.Agy;
+        var begun = p.HasBegun(agy);
+        if (begun == true) return new(true, BacklogStartScreen.Read(null));
+        var screen = BacklogStartScreen.Read(p.ScreenLinesUnwrapped(BacklogStartScreen.Lines));
+        if (agy) return new(begun, screen);
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        var verdict = p.CurrentActivity(now);
+        var atWork = verdict is { State: ActivityClassifier.Working, Busy: true };
+        if (!p.HasHookReport)
+        {
+            // Its hooks may be off (the plugin disabled, a policy, an old version). Then its busy marker or its prompt says no more than
+            // that this can't be judged; a page that is neither is one it stands at.
+            var hooksOverdue = item.Begin is { } start && now - start.StartedAt >= HooksHeardBy;
+            return new(atWork || verdict is { State: ActivityClassifier.Idle, Marked: true } ? null : begun, screen, Reports: !(atWork && hooksOverdue));
+        }
+        // Its prompt was submitted and no hook said how that ended. A used-up limit on a screen where nothing goes on is an end; a turn
+        // that has gone on this long is one that began: a sign-in that is missing ends it at once.
+        if (begun is null && screen.Page == BacklogStartPage.Limit) begun = atWork ? null : false;
+        else if (begun is null && atWork && verdict!.ReportedAt is { } since && now - since >= TurnIsReal) begun = true;
+        return new(begun, screen);
+    }
+
+    /// <summary>Claude's first hook comes with its first prompt; by now it is late.</summary>
+    private static readonly TimeSpan HooksHeardBy = TimeSpan.FromSeconds(20);
+    /// <summary>How long a submitted prompt is worked on before that alone is a beginning.</summary>
+    private static readonly TimeSpan TurnIsReal = TimeSpan.FromMinutes(1);
+
+    /// <summary>The project's main checkout, which its worktrees are named after; null when it is not known.</summary>
+    internal Func<string, string?> CheckoutOf { get; set; } = _ => null;
+
+    /// <summary>Whether the item works in a worktree made here: its own, or that of the branch it settles, which another agent had.</summary>
+    private bool IsMadeHere(BacklogItem item, string cwd) =>
+        (item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd)
+        || (item.Settles is not null && CheckoutOf(item.Project) is { } root && GitBacklogWorktrees.WorktreeHolding(Path.TrimEndingDirectorySeparator(root), cwd) == cwd);
+
+    /// <summary>Whether a claude started on <paramref name="account"/> (null: on this server's own) is the one the user works with.</summary>
+    private bool IsNormalClaude(string? account) => ClaudeWorktreeTrust.ConfigFile(account) == NormalClaudeConfigFile;
+
+    /// <summary>
+    /// Gets the account folder a claude is about to start on ready, so that it begins at its prompt. In the default folder, which the user
+    /// works with, only a worktree made here is trusted. Null: go; else why not.
+    /// </summary>
+    private async Task<ClaudeAccountSetup.Problem?> PrepareClaudeAsync(string? account, string folder, bool own, CancellationToken ct)
+    {
+        var config = ClaudeWorktreeTrust.ConfigFile(account);
+        if (!IsNormalClaude(account)) return await ClaudeAccountSetup.PrepareAsync(config, NormalClaudeConfigFile, folder, own, ct).ConfigureAwait(false);
+        if (own) await ClaudeWorktreeTrust.TrustAsync(config, folder, ct).ConfigureAwait(false);
+        return null;
+    }
+
     /// <summary>The user's own settings of agy; a test names another.</summary>
     internal string AgySettingsFile { get; set; } = AgyAutoRules.UserSettingsFile;
 
@@ -268,8 +328,8 @@ internal sealed partial class ProcessRpcHandler
         }
         var env = ClaudeConversationAccount.EnvironmentFor(account);
         var ownFolder = item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null;
-        if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
-            await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
+        if (item.Agent == BacklogAgents.Claude && await PrepareClaudeAsync(account, cwd, IsMadeHere(item, cwd), ct).ConfigureAwait(false) is { } unready)
+            return BacklogStartResult.Failed($"account-not-ready: {unready.Reason}", unready.Final);
         var (command, args) = resume is { } again ? (again.Command, again.Args) : BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
             autoRules: item.PermissionsSkipped == true, agySettings: AgySettingsFile);
         ManagedProcess managed;

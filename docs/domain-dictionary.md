@@ -219,6 +219,11 @@ The branch the work of a **backlog item** starts from and ends on, where that is
 Room for one working **agent** on a **host**. An agent that only waits can give it up and keep its terminal.
 - Avoid: seat, worker.
 
+**Not begun**
+Said of a running **backlog item** whose **agent** has reported no work since it started: it stands at a page of its own (first run, trust, sign-in,
+a used-up limit) that only the user gets it past. The item stays `running` and keeps its **agent slot**.
+- Avoid: stuck, stalled (an agent that worked and went silent), blocked.
+
 **Close (of a backlog item)**
 The end the daemon gives a finished **agent**'s terminal once nothing needs it. Until then the item says what keeps it open.
 - States: `keptOpen`, `closing`, `closed`.

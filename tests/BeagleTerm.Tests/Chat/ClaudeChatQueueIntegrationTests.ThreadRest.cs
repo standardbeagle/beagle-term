@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
@@ -76,7 +77,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests
         var server = Daemon.CreateIsolatedForTests();
         try
         {
-            var picked = Path.Combine(_bin, "accounts", "ai");
+            var picked = Directory.CreateDirectory(Path.Combine(_bin, "accounts", "ai")).FullName;
+            var normal = server.ProcessHandlerForTests.NormalClaudeConfigFile = Path.Combine(_bin, "normal.json");
+            await File.WriteAllTextAsync(normal, """{"hasCompletedOnboarding":true}""");
             server.ProcessHandlerForTests.AgentAccounts = new(new(_ => "/x/ai-usage", (_, _) => Task.FromResult<BeagleTerm.SessionServer.Capabilities.HostToolOutput?>(
                 new(JsonSerializer.Serialize(new { accounts = new[] { new { id = "a" } }, pick = "a", launch = picked }), 0))));
             await using var client = await DaemonWireClient.ConnectAsync(server);
@@ -84,6 +87,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             string? AccountOf(string pid) => server.ProcessHandlerForTests.TryGetLiveProcess(pid, out var p)
                 ? p.LaunchEnv?.GetValueOrDefault(ClaudeConversationAccount.Variable) : "gone";
             Assert.Equal((picked, null), (AccountOf(thread.Id), AccountOf(thread.Chat)));
+            var ready = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(picked, ".claude.json")))!;
+            Assert.True(ready["hasCompletedOnboarding"]!.GetValue<bool>());
+            Assert.True(Assert.Single(ready["projects"]!.AsObject()).Value!["hasTrustDialogAccepted"]!.GetValue<bool>());
 
             picked = Path.Combine(_bin, "accounts", "other");
             await RestAsync(server, client, thread.Id);
@@ -124,6 +130,35 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             Assert.Contains("Resumed session: ", Output(client, thread));
             Assert.Null(server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread));
             Assert.False(Exited(client, thread));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>Nobody asks for the look here: the timer that started with the slots makes it.</summary>
+    [SkippableFact]
+    public async Task AFinishedThread_IsStoppedByTheTimer_OnceSlotsAreSet()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var processes = server.ProcessHandlerForTests;
+            var slots = processes.ThreadSlots;
+            processes.ThreadSlots = null; // stops the timer the server started on the real clock
+            var clock = new FakeTimeProvider();
+            processes.ThreadRestClock = clock;
+            processes.ThreadRestAfter = TimeSpan.Zero;
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await using (var agent = await DaemonWireClient.ConnectAsync(server)) await SaysDoneAsync(agent, thread, "All done.");
+            clock.Advance(ProcessRpcHandler.ThreadRestTick);
+            Assert.Null(processes.ThreadRestsForTest.PhaseOf(thread));
+
+            processes.ThreadSlots = slots;
+            clock.Advance(ProcessRpcHandler.ThreadRestTick);
+            await UntilAsync(() => RestStates(client, thread).Contains("resting"), "the timer's look to stop the thread");
+            Assert.Equal(ClaudeRestPhase.Resting, processes.ThreadRestsForTest.PhaseOf(thread));
         }
         finally { await server.DisposeAsync(); }
     }

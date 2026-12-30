@@ -76,13 +76,31 @@ async function request(ws: WsType, type: string, payload: Record<string, unknown
   });
 }
 
+/**
+ * Waits until the backend meets the fake. It rightly believes the real WSL's last "available" for 3 s
+ * (WslHealth.FreshFor), and a spec that used WSL can have ended just before this one.
+ */
+async function untilWslHangs(): Promise<void> {
+  const ws = await openBackendWs();
+  try {
+    await expect.poll(async () => {
+      const reply = await request(ws, 'connections:list', {}, 'connections:list:result', 15_000);
+      return reply.wslPending ? 'pending' : String(reply.wsl?.state);
+    }, { message: `the backend still reaches the real WSL: does it read ${CONTROL_FILE}?`, timeout: 20_000 })
+      .toMatch(/^(pending|not-responding)$/);
+  } finally {
+    ws.close();
+  }
+}
+
 test.describe('a hung WSL costs only WSL', () => {
   test.skip(process.platform !== 'win32', 'wsl.exe exists only on Windows');
   test.describe.configure({ mode: 'serial' });
 
-  test.beforeAll(() => {
+  test.beforeAll(async () => {
     fakeDir = mkdtempSync(join(tmpdir(), 'beagle-fake-wsl-'));
     useFakeWsl(HANGING_WSL);
+    await untilWslHangs();
   });
 
   test.afterAll(async () => {

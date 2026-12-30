@@ -259,6 +259,15 @@ public sealed class CliConsoleTests
         Assert.Equal(1, Clis(loaded, d));
     }
 
+    /// <summary>The window's rule (<c>connectionKeyFromUri</c>): a scheme in capitals names the same machine.</summary>
+    [Theory]
+    [InlineData("workspace://u@b3", "u@b3")]
+    [InlineData("WORKSPACE://u@b3", "u@b3")]
+    [InlineData("WSL://Ubuntu", "Ubuntu")]
+    [InlineData("Wsl://", "default")]
+    public void AShellsMachine_IsKeyedWithoutItsScheme_InAnyCase(string uri, string key) =>
+        Assert.Equal(key, CliRoles.HostKeyOf(Proc("p", "d", uri: uri)));
+
     [Fact]
     public void AStoredShellOnAMachineTheCliHas_IsKeptAsASpare_NeverDeleted_AndNeverTakesItsPlace()
     {

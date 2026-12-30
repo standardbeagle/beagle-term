@@ -443,7 +443,9 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
   const menu = page.getByTestId("status-more-menu");
   if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("status-more").click();
   await expect(menu).toBeVisible({ timeout: 3_000 });
-  await menu.getByTestId(`status-menu-${item}`).click();
+  // Bounded: with something over the entry, or the menu gone, a click waits for as long as the test may take, and
+  // the failure then names whatever ran last instead of what was in the way.
+  await menu.getByTestId(`status-menu-${item}`).click({ timeout: 10_000 });
   await expect(menu).toBeHidden({ timeout: 3_000 });
 }
 

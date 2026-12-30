@@ -48,6 +48,12 @@ A daemon that runs as root or elevated keeps no resume records, so it remembers 
 When no account has room, claude's agents wait and the backlog says why, account by account; work for `agy` goes on. An agent that is
 already running is never moved or stopped. On a host without `ai-usage`, or with a version that does not know `--agent`, agents start as they always did.
 
+**A new account needs no first start of its own.** An account folder that is only signed in still has Claude Code's first-run page and its
+question about the project's folder ahead of it. Before an agent of the backlog or a chat's thread starts there, BeagleTerm repeats in the folder's `.claude.json` what you
+answered in your normal Claude (`~/.claude.json`): that the first run is done, and that this project is trusted. It changes nothing else
+there, keeps the file readable by you alone, and does not open the file with the sign-in. What you have not answered yourself is not
+answered for you: a backlog item then fails with the reason, and "Try again" starts it once you have. A worktree BeagleTerm made is trusted, as before.
+
 ## From a phone
 
 The card is also a notice, in the Inbox and on a paired phone. Its button opens the sign-in page **on your computer**. Authorize has

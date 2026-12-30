@@ -197,6 +197,112 @@ public class BackgroundReportTests
         Assert.Null(unsaid.WakeUps);
     }
 
+    private static BacklogBeginFacts BeginOf(Rig rig, string agent = "claude", int startedSecondsAgo = 0) => rig.Handler.BacklogBeginOf(new BacklogItem
+    {
+        Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = agent, ProcessId = rig.Id,
+        Begin = new(BacklogBeginStep.Awaited, DateTime.UtcNow.AddSeconds(-startedSecondsAgo)),
+    })!;
+
+    private static bool? BegunOf(Rig rig, string agent = "claude") => BeginOf(rig, agent).Begun;
+
+    /// <summary>The plugin disabled in Claude, a policy, an old version: it works, and no hook will ever say so.</summary>
+    [Fact]
+    public async Task AClaudeWhoseHooksDoNotCome_IsNotJudged_OnceItIsSeenAtWork()
+    {
+        var rig = Make();
+        await ShowAsync(rig, "Choose the text style that looks best with your terminal\r\n❯ 1. Dark mode ✔\r\n  2. Light mode", "Light mode");
+        Assert.Equal((false, true), (BeginOf(rig, startedSecondsAgo: 60).Begun, BeginOf(rig, startedSecondsAgo: 60).Reports));
+        await ShowAsync(rig, "\u001b[2J\u001b[H" + BusyClaude, "esc to interrupt");
+        Assert.Equal((null, true), (BeginOf(rig, startedSecondsAgo: 5).Begun, BeginOf(rig, startedSecondsAgo: 5).Reports));
+        Assert.False(BeginOf(rig, startedSecondsAgo: 60).Reports);
+    }
+
+    /// <summary>A long first answer without a tool: the user got it past its page, and it writes.</summary>
+    [Fact]
+    public async Task ClaudeHasBegun_OnceItsSubmittedPromptIsWorkedOnForAWhile()
+    {
+        var rig = Make();
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        Assert.Null(BegunOf(rig));
+        rig.Handler.ActivityClock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(2));
+        Assert.True(BegunOf(rig));
+    }
+
+    /// <summary>A live upgrade in the middle of its first turn.</summary>
+    [Fact]
+    public async Task AnAgentThatWorked_HasBegun_ForTheNextDaemonToo()
+    {
+        var donor = Make();
+        await HookAsync(donor, "PreToolUse", ActivityClassifier.Working);
+        await HookAsync(donor, "StopFailure", ActivityClassifier.Idle);
+        var next = Make();
+        next.Proc.RestoreActivity(System.Text.Json.JsonSerializer.Deserialize<BeagleTerm.SessionServer.LiveUpgrade.HandedActivity>(
+            System.Text.Json.JsonSerializer.Serialize(donor.Proc.DescribeActivity())), DateTime.UtcNow);
+        Assert.True(BegunOf(next));
+    }
+
+    /// <summary>What Claude Code 2.1.358 sends: nothing at all on its first pages, and a prompt that failed at once when it is not signed in.</summary>
+    [Fact]
+    public async Task ClaudeHasBegun_OnceItsHooksShowWork_NotForAScreenOrAPromptThatFailed()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        Assert.Null(BegunOf(rig)); // a screen is no beginning
+        await HookAsync(rig, "SessionStart", ActivityClassifier.Idle);
+        Assert.False(BegunOf(rig));
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.Null(BegunOf(rig)); // it thinks: neither yes nor no
+        await HookAsync(rig, "StopFailure", ActivityClassifier.Idle);
+        Assert.False(BegunOf(rig));
+
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await HookAsync(rig, "PreToolUse", ActivityClassifier.Working);
+        Assert.True(BegunOf(rig));
+        await HookAsync(rig, "StopFailure", ActivityClassifier.Idle);
+        Assert.True(BegunOf(rig));
+    }
+
+    [Fact]
+    public async Task ClaudeHasBegun_WhenItsFirstTurnEndedWithoutATool()
+    {
+        var rig = Make();
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Nothing to do."));
+        Assert.True(BegunOf(rig));
+    }
+
+    /// <summary>Its prompt was submitted and its hooks say no more: the screen alone tells that nothing goes on.</summary>
+    [Fact]
+    public async Task ClaudeHasNotBegun_AtAUsedUpLimit_AlthoughItsPromptWasSubmitted()
+    {
+        var rig = Make();
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await ShowAsync(rig, "❯ do it\r\n  ⎿  You've hit your weekly limit · resets 5pm\r\n" + IdleClaude, "bypass permissions");
+        Assert.Null(BegunOf(rig)); // the hook's word holds for a moment
+        rig.Handler.ActivityClock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.False(BegunOf(rig));
+    }
+
+    /// <summary>agy 1.6.4 asks what the terminal understands, and says `blocked` at its trust question, before it has begun.</summary>
+    [Fact]
+    public async Task AgyHasBegun_OnceItSaysItWorked_NotAtItsTrustQuestion()
+    {
+        var rig = Make(command: "agy");
+        Assert.Null(BegunOf(rig, "agy")); // an agy that knows nothing of these records
+        async Task Says(string body, string marker) => await ShowAsync(rig, $"\u001b]7501;{body}\u001b\\{marker}\r\n", marker);
+        await Says("?", "asked");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=blocked:kind=permission:app=antigravity", "trust");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=idle:app=antigravity", "prompt");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=working:app=something-else", "other");
+        Assert.False(BegunOf(rig, "agy"));
+        await Says("state=working:app=antigravity", "works");
+        await Says("state=idle:app=antigravity", "stopped");
+        Assert.True(BegunOf(rig, "agy"));
+    }
+
     /// <summary>What agy 1.6.4 prints over OSC 7501 is all it ever says of a turn: only its `done` ends one, whatever it draws after it.</summary>
     [Fact]
     public async Task AgysDone_IsItsAccountOfTheTurn_AndHoldsThroughARedraw_UntilItSaysSomethingElse()

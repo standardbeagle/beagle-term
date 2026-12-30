@@ -72,9 +72,9 @@ public static class CliRoles
     public static string HostKeyOf(DesktopProcess p)
     {
         var uri = DesktopHomeHost.KeyOf(p) ?? DesktopHomeHost.Local;
-        if (uri == "wsl://") return "default";
+        if (uri.Equals("wsl://", StringComparison.OrdinalIgnoreCase)) return "default";
         foreach (var scheme in new[] { "wsl://", "workspace://", "ssh://" })
-            if (uri.StartsWith(scheme, StringComparison.Ordinal) && uri.Length > scheme.Length) return uri[scheme.Length..];
+            if (uri.StartsWith(scheme, StringComparison.OrdinalIgnoreCase) && uri.Length > scheme.Length) return uri[scheme.Length..];
         return uri;
     }
 }

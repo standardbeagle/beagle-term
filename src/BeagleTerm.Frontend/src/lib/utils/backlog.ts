@@ -107,6 +107,8 @@ export interface BacklogItem {
   why: ActivityWhy | null;
   /** A running item whose agent is not working: whether it still counts towards the running cap, and the daemon's words. */
   slot: BacklogSlot | null;
+  /** Its agent runs and has done nothing yet: what its screen waits for, in the daemon's words. Null for every other item. */
+  notBegun: string | null;
   /** Null while its agent works, and from a daemon that closes nothing by itself. */
   close: BacklogClose | null;
   /** It ended, and its agent can go on in the conversation it had (the daemon's word). */
@@ -328,6 +330,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     activity: ACTIVITIES.includes(r.activity as BacklogActivity) ? (r.activity as BacklogActivity) : null,
     why: readWhy(r.why) ?? null,
     slot: parseSlot(r.slot),
+    notBegun: str((r.notBegun as { text?: unknown } | null | undefined)?.text),
     close: parseClose(r.close),
     canReopen: r.canReopen === true,
     lastMessage: str(r.lastMessage),
@@ -630,7 +633,7 @@ export function moveTarget(sectionItems: readonly BacklogItem[], id: string, dir
  * "stalled". Starting is work; a running item is what its terminal reports; a failed one is
  * disconnected (its reason says why); a finished one is ready (done).
  */
-export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity'>): ActivityState | null {
+export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity'> & Partial<Pick<BacklogItem, 'notBegun'>>): ActivityState | null {
   switch (item.state) {
     case 'queued': case 'entered': case 'ready': return null;
     case 'starting': return 'working';
@@ -640,8 +643,9 @@ export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity
       const now = Date.now();
       return resolveActivityState({
         connected: true,
-        busy: item.activity === 'working',
-        blockedOnUser: item.activity === 'needs-input',
+        busy: item.activity === 'working' && !item.notBegun,
+        // Whatever its screen looks like: it stands at a page only the user gets it past.
+        blockedOnUser: item.activity === 'needs-input' || !!item.notBegun,
         // The daemon reported it working just now: the ring is about the report, not a silence measure.
         lastActivityAt: now,
         now
@@ -651,7 +655,7 @@ export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity
 }
 
 /** The state word a row leads its meta line with. */
-export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>): string {
+export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'> & Partial<Pick<BacklogItem, 'notBegun'>>): string {
   switch (item.state) {
     case 'queued': return 'queued';
     case 'entered': return 'entered';
@@ -660,6 +664,7 @@ export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>):
     case 'failed': return 'failed';
     case 'finished': return 'finished';
     case 'running':
+      if (item.notBegun) return 'not begun';
       return item.activity === 'needs-input' ? 'needs you' : item.activity === 'ready' ? 'idle' : 'running';
   }
 }
@@ -681,6 +686,7 @@ export function backlogDetail(item: BacklogItem): string | null {
       if (item.close) return closeText(item.close);
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
+      if (item.notBegun) return item.notBegun;
       // The state word already says "needs you": this says what for.
       if (item.activity === 'needs-input') return backlogAsk(item) ?? idleText(item);
       if (item.slot?.text) return idleText(item);
