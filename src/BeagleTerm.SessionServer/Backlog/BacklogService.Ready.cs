@@ -649,17 +649,33 @@ internal sealed partial class BacklogService
     private int _watching;
 
     /// <summary>
+    /// How often at most the folder of an agent at work is read for what it changed. The timer looks once in <see cref="BacklogMain.FetchEvery"/>;
+    /// whatever else asks for a look (an item is added, planned, moved) says nothing of what that agent did.
+    /// </summary>
+    internal static readonly TimeSpan WorkLookEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>When the folder of each item was last read. Only within <see cref="WatchAsync"/>.</summary>
+    private readonly Dictionary<string, DateTime> _workReadAt = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// One look at everything a status depends on: what agents changed, what of it is on main, and what else came to
     /// main. A repository is read only while one of its items has a plan and waits, works or has not landed.
     /// </summary>
-    public async Task WatchAsync(CancellationToken ct)
+    /// <param name="workEvery">The folder of an agent at work is left alone when it was read less than this ago. One that rests, has ended or was spoken of is read each time.</param>
+    public async Task WatchAsync(CancellationToken ct, TimeSpan workEvery = default)
     {
         if (!PlansFirst || Main is not { } main || IsFrozen || Interlocked.Exchange(ref _watching, 1) == 1) return;
         try
         {
             var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.IsActive || i.HoldsFiles)).ToList();
+            foreach (var gone in _workReadAt.Keys.Except(concerned.Select(i => i.Id), StringComparer.Ordinal).ToList()) _workReadAt.Remove(gone);
+            var refs = new GitRefs();
             foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
-                await LookAtWorkAsync(item.Id, ct).ConfigureAwait(false);
+            {
+                if (IsAtWork(item) && _workReadAt.TryGetValue(item.Id, out var last) && IsWithin(last, workEvery)) continue;
+                _workReadAt[item.Id] = Now;
+                await LookAtWorkAsync(item.Id, refs, ct).ConfigureAwait(false);
+            }
             foreach (var repository in concerned.GroupBy(i => (Name: RepositoryOf(i), BaseBranch: BaseBranchOf(i))))
             {
                 if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
@@ -678,6 +694,9 @@ internal sealed partial class BacklogService
 
     private string? FolderOf(BacklogItem item) => FolderOf(item, _store.List());
 
+    /// <summary>Its agent goes on and nobody said that its work is over: what is read of it now decides nothing but which files it holds.</summary>
+    private bool IsAtWork(BacklogItem item) => item is { IsActive: true, Landing: null, LandingSaid: null } && RestOf(item) is null;
+
     /// <summary>
     /// Marks an item's work as landed when all of it is on main: what its record names, and nothing newer is there. That of an open
     /// agent only while it rests, and when it has something to show (<see cref="HasOwnWorkAsync"/>).
@@ -693,9 +712,11 @@ internal sealed partial class BacklogService
         var tips = (item.BranchTips ?? new Dictionary<string, string>()).Where(t => MayBeOwn(item, t.Key)).ToDictionary(t => t.Key, t => t.Value, StringComparer.Ordinal);
         var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
         var (moved, unknown) = (false, false);
+        // Read for this item alone: what it decides frees files.
+        var refs = new GitRefs();
         foreach (var branch in BranchesToRead(item))
         {
-            if (await main.BranchAsync(folder, branch, ct, baseBranch).ConfigureAwait(false) is not { } work) continue;
+            if (await main.BranchAsync(folder, branch, ct, baseBranch, refs).ConfigureAwait(false) is not { } work) continue;
             if (work.Tip is not { } live) { unknown = true; continue; }
             if (tips.GetValueOrDefault(branch) == live) continue;
             tips[branch] = live;
@@ -711,9 +732,9 @@ internal sealed partial class BacklogService
             item = kept;
             Settle();
         }
-        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct, baseBranch, b => b == item.Worktree?.Branch || tips.GetValueOrDefault(b) == tip, refs).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
         foreach (var (branch, last) in tips)
-            if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch).ConfigureAwait(false)) return;
+            if (!await main.HasLandedAsync(folder, last, ct, baseBranch, b => b == branch, refs).ConfigureAwait(false)) return;
         var worked = item.Worked;
         if (item.IsActive)
         {
@@ -747,22 +768,27 @@ internal sealed partial class BacklogService
         && seen.Branches.Any(b => b.Facts.Uncommitted > 0 && b.Facts.Worktree != item.Worktree?.Path && own(b.Facts.Name));
 
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
-    private async Task LookAtWorkAsync(string id, CancellationToken ct)
+    /// <param name="shared">What this look has read of the branches; it counts only for an agent at work whose commit is the one known. Null: nothing yet.</param>
+    private async Task LookAtWorkAsync(string id, GitRefs? shared, CancellationToken ct)
     {
         if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt } before) return;
         WorkDone? work;
         Dictionary<string, string>? tips = null;
         try
         {
-            work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch).ConfigureAwait(false);
+            var refs = shared is not null && IsAtWork(before) ? shared : new();
+            work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch, refs).ConfigureAwait(false);
+            // It may have taken over a main that is newer than the one read before, whose commits would then count as its own.
+            if (work is not null && work.Tip != before.Tip && refs == shared)
+                work = await main.WorkAsync(wt.Path, ct, wt.BaseBranch, refs = new()).ConfigureAwait(false);
             if (work is not null && _store.Get(id) is { } item)
                 foreach (var branch in BranchesToRead(item))
                 {
-                    var other = await main.BranchAsync(wt.Path, branch, ct, wt.BaseBranch).ConfigureAwait(false);
+                    var other = await main.BranchAsync(wt.Path, branch, ct, wt.BaseBranch, refs).ConfigureAwait(false);
                     if (other is null && item.BranchTips?.GetValueOrDefault(branch) is { } last)
                     {
                         // The branch is gone, not the work. When git has thrown that away too, what it changed is still on record.
-                        other = await main.ChangedByAsync(wt.Path, last, ct, wt.BaseBranch).ConfigureAwait(false);
+                        other = await main.ChangedByAsync(wt.Path, last, ct, wt.BaseBranch, refs).ConfigureAwait(false);
                         if (ReferenceEquals(other.Paths, BacklogMain.Everything)) other = other with { Paths = item.ChangedPaths ?? [] };
                     }
                     if (other is null) continue;

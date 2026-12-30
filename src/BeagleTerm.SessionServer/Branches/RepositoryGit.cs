@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Branches;
@@ -37,39 +38,46 @@ internal static class RepositoryGit
             OutputEncoding = System.Text.Encoding.UTF8, Environment = Unattended,
         }, ct);
 
-    private static Task<ProcessRunner.BoundedResult> GitAsync(string folder, IReadOnlyList<string> args, ProcessRunner.Options options, CancellationToken ct) =>
-        ProcessRunner.RunCappedAsync("git",
+    /// <summary>Told of every git that is started here, with its folder and what it is asked: for counting them.</summary>
+    internal static event Action<string, IReadOnlyList<string>>? Asked;
+
+    private static Task<ProcessRunner.BoundedResult> GitAsync(string folder, IReadOnlyList<string> args, ProcessRunner.Options options, CancellationToken ct)
+    {
+        Asked?.Invoke(folder, args);
+        return ProcessRunner.RunCappedAsync("git",
             ["-C", folder, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"), .. args], ct, options);
+    }
 
     /// <summary>The git folder that all worktrees of a repository share, there as long as the repository is; null outside git.</summary>
     public static async Task<string?> CommonAsync(string folder, CancellationToken ct) =>
         await ReadAsync(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct).ConfigureAwait(false)
             is { ExitCode: 0, TimedOut: false } r ? r.Stdout.Trim() : null;
 
-    /// <summary>
-    /// The branch work ends up on: <c>origin</c>'s own default, else its main or master; without a remote the local one, else what is checked out.
-    /// With a <paramref name="baseBranch"/> it is that one, on <c>origin</c> or else here, and no other when there is none of that name.
-    /// </summary>
-    public static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct, string? baseBranch = null)
+    private static readonly KeptAnswers Kept = new();
+
+    /// <summary>The git folder all worktrees of a repository share, as the files name it, without asking git; null when they name none.</summary>
+    public static string? PlaceOf(string folder)
     {
-        if (baseBranch is not null) return await FirstOfAsync(folder, ["refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch], ct).ConfigureAwait(false);
-        var named = await ReadAsync(folder, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], ct).ConfigureAwait(false);
-        if (named.TimedOut) return (null, false);
-        var target = named.Stdout.Trim();
-        if (named.ExitCode == 0 && target.StartsWith("refs/remotes/origin/", StringComparison.Ordinal)) return (target, true);
-        return await FirstOfAsync(folder, ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master", "HEAD"], ct).ConfigureAwait(false);
+        try { return RepoIdentityResolver.Locate(folder) is { GitDir: { } own } ? RepoIdentityResolver.CommonDirOf(own) : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
 
-    private static async Task<(string? Reference, bool Remote)> FirstOfAsync(string folder, string[] candidates, CancellationToken ct)
+    /// <summary>
+    /// What git says about <paramref name="commits"/> and nothing else, asked once: a commit never changes, and neither do its files and what came
+    /// before it. An answer is kept only when it is one (no failure, nothing cut off or out of time), when every commit is named in full, and
+    /// where the repository has all of its history: a shallow one can learn more of it.
+    /// </summary>
+    /// <param name="args">The question. It names the commits, and nothing that can move: no branch, no folder, no uncommitted file.</param>
+    public static async Task<ProcessRunner.BoundedResult> AboutCommitsAsync(string folder, IReadOnlyList<string> commits, IReadOnlyList<string> args, CancellationToken ct)
     {
-        foreach (var candidate in candidates)
-        {
-            var (sha, told) = await CommitAsync(folder, candidate, ct).ConfigureAwait(false);
-            // The next one would be another branch, and work could count as merged into it.
-            if (!told) return (null, false);
-            if (sha is not null) return (candidate, candidate.StartsWith("refs/remotes/", StringComparison.Ordinal));
-        }
-        return (null, false);
+        var question = commits.All(IsWhole) && PlaceOf(folder) is { } repository && !File.Exists(Path.Combine(repository, "shallow")) ? $"{repository}\0{string.Join('\0', args)}" : null;
+        if (question is not null && Kept.Get(question) is { } known) return known;
+        var r = await ReadAsync(folder, args, ct).ConfigureAwait(false);
+        // 1 is git's "no"; whatever went wrong has another number, or says what it was.
+        if (question is not null && r is { TimedOut: false, Truncated: false } && (r.ExitCode == 0 || r.ExitCode == 1 && r.Stderr.Length == 0)) Kept.Keep(question, r);
+        return r;
+
+        static bool IsWhole(string commit) => commit.Length is 40 or 64 && commit.All(char.IsAsciiHexDigitLower);
     }
 
     /// <summary>The commit a name stands for, or null when there is no such name; <c>Told</c> is false when git gave no answer to that.</summary>
@@ -80,21 +88,29 @@ internal static class RepositoryGit
         return (null, !r.TimedOut && r.ExitCode == 1);
     }
 
-    /// <summary>Where the work up to <paramref name="tip"/> left <paramref name="reference"/>; null also when that cannot be told.</summary>
-    public static async Task<string?> ForkAsync(string folder, string tip, string reference, CancellationToken ct)
+    /// <summary>Where the work up to <paramref name="tip"/> left <paramref name="main"/>; null also when that cannot be told.</summary>
+    public static async Task<string?> ForkAsync(string folder, string tip, string main, CancellationToken ct)
     {
-        var r = await ReadAsync(folder, ["merge-base", tip, reference], ct).ConfigureAwait(false);
+        var r = await AboutCommitsAsync(folder, [tip, main], ["merge-base", tip, main], ct).ConfigureAwait(false);
         return r.ExitCode == 0 && r.Stdout.Trim() is { Length: > 0 } sha ? sha : null;
     }
 
     /// <summary>Whether two commits have no history in common; null when git gave no answer to that.</summary>
     public static async Task<bool?> UnrelatedAsync(string folder, string one, string other, CancellationToken ct) =>
-        await ReadAsync(folder, ["merge-base", one, other], ct).ConfigureAwait(false) switch
+        await AboutCommitsAsync(folder, [one, other], ["merge-base", one, other], ct).ConfigureAwait(false) switch
         {
             { TimedOut: false, ExitCode: 0 } => false,
             { TimedOut: false, ExitCode: 1 } => true,
             _ => null,
         };
+
+    /// <summary>Whether <paramref name="tip"/> has a commit in its history; false also when that cannot be told.</summary>
+    public static async Task<bool> HoldsAsync(string folder, string tip, string commit, CancellationToken ct) =>
+        await AboutCommitsAsync(folder, [commit, tip], ["merge-base", "--is-ancestor", commit, tip], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false };
+
+    /// <summary>The paths that differ between two commits; null when that cannot be told, or there are too many.</summary>
+    public static async Task<IReadOnlyList<string>?> ChangedAsync(string folder, string from, string to, CancellationToken ct) =>
+        Paths(await AboutCommitsAsync(folder, [from, to], ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--"], ct).ConfigureAwait(false));
 
     /// <summary>
     /// The checkouts of the repository, the main one first, without those that have no commit. One whose folder was removed is
@@ -131,9 +147,11 @@ internal static class RepositoryGit
     }
 
     /// <summary>The paths a command names, separated by <c>-z</c>; null when it failed, or there are too many.</summary>
-    public static async Task<IReadOnlyList<string>?> PathsAsync(string folder, IReadOnlyList<string> args, CancellationToken ct)
+    public static async Task<IReadOnlyList<string>?> PathsAsync(string folder, IReadOnlyList<string> args, CancellationToken ct) =>
+        Paths(await ReadAsync(folder, args, ct).ConfigureAwait(false));
+
+    private static IReadOnlyList<string>? Paths(ProcessRunner.BoundedResult r)
     {
-        var r = await ReadAsync(folder, args, ct).ConfigureAwait(false);
         if (r.ExitCode != 0 || r.TimedOut || r.Truncated) return null;
         var paths = r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
         return paths.Length > MaxPaths ? null : paths;

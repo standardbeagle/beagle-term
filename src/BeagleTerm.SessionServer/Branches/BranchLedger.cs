@@ -327,7 +327,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
                 if (!await BundleAsync(folder, facts, read.Main!, bundle, ct).ConfigureAwait(false)) return (DropOutcome.NotSaved, null);
             }
             var pushed = await PushedAsync(folder, facts, ct).ConfigureAwait(false);
-            if (pushed is not null && !await HoldsAsync(folder, facts.Tip, pushed, ct).ConfigureAwait(false)) pushed = null;
+            if (pushed is not null && !await RepositoryGit.HoldsAsync(folder, facts.Tip, pushed, ct).ConfigureAwait(false)) pushed = null;
             var drop = new BranchDrop(id, project, repository, name, facts.Tip, reason, by, Now, bundle is null ? null : Path.GetFileName(bundle), pushed);
             try { drops.Write(drop); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -383,7 +383,7 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
         if (facts.Remote is not { } remote) return null;
         if (await PushedAsync(folder, facts, ct).ConfigureAwait(false) is not { } seen) return null;
         // Something else was pushed there since: that is work of its own, and stays listed.
-        if (seen != facts.Tip && !await HoldsAsync(folder, facts.Tip, seen, ct).ConfigureAwait(false)) return null;
+        if (seen != facts.Tip && !await RepositoryGit.HoldsAsync(folder, facts.Tip, seen, ct).ConfigureAwait(false)) return null;
         var pushed = await RepositoryGit.RunUnattendedAsync(folder, ["push", "--quiet", "--no-verify", $"--force-with-lease=refs/heads/{NameThere(facts)}:{seen}", remote, ":refs/heads/" + NameThere(facts)], ct).ConfigureAwait(false);
         if (pushed.ExitCode == 0) return null;
         // GitHub removes a merged branch by itself, and only main is fetched here: then what we remember of it is all there is.
@@ -397,9 +397,6 @@ internal sealed class BranchLedger(BacklogMain main, BranchDrops drops, TimeProv
     private static async Task<string?> PushedAsync(string folder, BranchFacts facts, CancellationToken ct) =>
         facts.Remote is not { } remote ? null
             : (await RepositoryGit.CommitAsync(folder, $"refs/remotes/{remote}/{NameThere(facts)}", ct).ConfigureAwait(false)).Sha;
-
-    private static async Task<bool> HoldsAsync(string folder, string tip, string commit, CancellationToken ct) =>
-        await RepositoryGit.ReadAsync(folder, ["merge-base", "--is-ancestor", commit, tip], ct).ConfigureAwait(false) is { ExitCode: 0, TimedOut: false };
 
     /// <summary>A worktree that was added to a repository, not the folder the repository itself is in.</summary>
     private static async Task<bool> IsLinkedAsync(string folder, CancellationToken ct)
