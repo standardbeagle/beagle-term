@@ -52,7 +52,7 @@ describe('a key the page dropped', () => {
     field.focus();
     HTMLElement.prototype.focus.call(frame);
     expect(document.activeElement).toBe(field);
-    page.say({ type: 'dropped', key: 'a' });
+    page.say({ type: 'dropped', age: 0, key: 'a' });
     expect(field.value).toBe('');
     page.say({ type: 'letGo', n: page.told.findLast((m) => m.type === 'letGo')!.n });
     expect(field.value).toBe('a');
@@ -73,16 +73,16 @@ describe('a key that reached nobody', () => {
         return document.querySelector('[data-testid="frame-dropped"]') !== null;
       };
       expect(await told()).toBe(false);
-      page.say({ type: 'dropped', key: 'ArrowUp' });
+      page.say({ type: 'dropped', age: 0, key: 'ArrowUp' });
       expect(await told()).toBe(true);
       vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
-      page.say({ type: 'dropped', key: 'ArrowUp' });
+      page.say({ type: 'dropped', age: 0, key: 'ArrowUp' });
       vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
       expect(await told(), 'the later key had its time cut short').toBe(true);
       vi.advanceTimersByTime(1);
       expect(await told()).toBe(false);
 
-      page.say({ type: 'dropped', key: 'ArrowUp' });
+      page.say({ type: 'dropped', age: 0, key: 'ArrowUp' });
       await unmount(mounted);
       mounted = null;
       expect(vi.getTimerCount(), 'a timer is left behind').toBe(0);

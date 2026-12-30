@@ -39,10 +39,12 @@ if (parent !== window && self.origin === 'null') (() => {
     action(id, values) { say({ beagle: 1, type: 'action', actionId: String(id), values: copy(values ?? null) }); },
   });
   const root = () => document.documentElement;
+  let begun = false;
 
   inner.onmessage = (e) => {
-    const m = e.data;
-    if (m.type === 'page' && typeof m.html === 'string') draw(m.html, m.reader === true);
+    // Never `e.data`: the page can put its own in its place, and with a second drawing reach this script's listeners.
+    const m = read(e);
+    if (m.type === 'page' && typeof m.html === 'string') { if (!begun) { begun = true; draw(m.html, m.reader === true); } }
     else if (m.type === 'data') { data = m.data; for (const fn of fns) { try { fn(data); } catch (err) { console.error(err); } } }
     else if (m.type === 'html' && typeof m.html === 'string') { document.body.innerHTML = m.html; drawnAt = echoes = 0; if (innerWidth < asked - 2) asked = 0; measure(); report(); }
     else if (m.type === 'room' && typeof m.top === 'number' && typeof m.height === 'number') { seen = m; measure(); }
@@ -71,15 +73,18 @@ if (parent !== window && self.origin === 'null') (() => {
   const [shiftOf, ctrlOf, altOf, metaOf] = ['shiftKey', 'ctrlKey', 'altKey', 'metaKey'].map((name) => call(own(KeyboardEvent, name).get));
   // What somebody types: not Shift alone, the volume, or a key an input method has taken. Asked without anything a page could listen in on.
   const isTyping = Set.prototype.has.bind(new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Dead', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']));
+  // One key is told of once, whoever calls.
+  const told = new WeakSet(), wasTold = told.has.bind(told), nowTold = told.add.bind(told);
   const block = (e) => {
     if (keys || !e.isTrusted || dropped(e)) return;
     refuse(e);
     end(e);
     // Nobody has this key: the window types it where the user was, or tells them. Only one the user pressed gets here (`isTrusted`): what
     // is said now is typed into their terminal, so nothing of the page's own may ever lead to it.
-    if (typeOf(e) !== 'keydown') return;
+    if (typeOf(e) !== 'keydown' || wasTold(e)) return;
+    nowTold(e);
     const key = keyOf(e);
-    if (key.length === 1 || isTyping(key)) say({ beagle: 1, type: 'dropped', key, shiftKey: shiftOf(e), ctrlKey: ctrlOf(e), altKey: altOf(e), metaKey: metaOf(e) });
+    if (key.length === 1 || isTyping(key)) say({ beagle: 1, type: 'dropped', key, age: now() - madeAt(e), shiftKey: shiftOf(e), ctrlKey: ctrlOf(e), altKey: altOf(e), metaKey: metaOf(e) });
   };
   // The window asks when it has taken the focus back. The answer comes once the focus is gone, and so after every key that was dropped here.
   let askedLast = null;

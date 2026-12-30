@@ -28,6 +28,10 @@ describe('the empty page a program\'s page is drawn in', () => {
     expect(block).toMatch(/^const block = \(e\) => \{\s*if \(keys \|\| !e\.isTrusted/);
   });
 
+  it('reads a message only by what it kept from before the page: the page can put its own in the place of `data`', () => {
+    expect(html).not.toMatch(/= e\.data\b/);
+  });
+
   it('allows no network, no frames, no forms and no other base', () => {
     for (const none of ['default-src', 'connect-src', 'frame-src', 'form-action', 'base-uri']) expect(policy).toContain(`${none} 'none'`);
     expect(policy).not.toMatch(/https?:|\*|'self'|'unsafe-eval'/);

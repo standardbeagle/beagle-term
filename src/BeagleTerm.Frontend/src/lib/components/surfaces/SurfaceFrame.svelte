@@ -75,7 +75,7 @@
     | { type: 'show'; top: number; height: number; start: boolean }
     | { type: 'here'; n: number }
     | { type: 'gone' | 'loaded' | 'focused' }
-    | ({ type: 'dropped' } & PressedKey)
+    | ({ type: 'dropped'; age: number } & PressedKey)
     | { type: 'letGo'; n: number }
     | { type: 'pressed'; age: number }
     | { type: 'found'; found: boolean }
@@ -89,7 +89,7 @@
     if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
     if (m.type === 'dropped') {
       const { key, shiftKey, ctrlKey, altKey, metaKey } = raw as Record<string, unknown>;
-      return typeof key === 'string' ? { type: 'dropped', key, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, altKey: altKey === true, metaKey: metaKey === true } : null;
+      return typeof key === 'string' && typeof m.age === 'number' && m.age >= 0 ? { type: 'dropped', key, age: m.age, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, altKey: altKey === true, metaKey: metaKey === true } : null;
     }
     if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'link') {
@@ -393,7 +393,7 @@
     if (m.type === 'gone') return gone();
     if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
     if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
-    if (m.type === 'dropped') return iframe ? frameFocus.dropped(iframe, m) : undefined;
+    if (m.type === 'dropped') return iframe ? frameFocus.dropped(iframe, m, m.age) : undefined;
     if (m.type === 'letGo') return iframe ? frameFocus.letGo(iframe, m.n) : undefined;
     if (m.type === 'here') {
       if (m.n === question) clearTimeout(asked);

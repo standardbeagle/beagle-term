@@ -181,6 +181,58 @@ describe('a key typed in the instant a page takes the focus', () => {
     expect(next.value).toBe('');
   });
 
+  it('is refused from a page that did not have the focus: it can only be the page\'s own doing', () => {
+    const page = frame();
+    focus.dropped(page.el, pressed('a'));
+    page.el.focus();
+    focus.letGo(page.el, question(page));
+    focus.dropped(page.el, pressed('Enter'));
+    expect(page.lost).toHaveBeenCalledTimes(2);
+    expect(typed).toBe('');
+  });
+
+  it('does not go where the user went after it was pressed', () => {
+    const page = frame();
+    const next = document.body.appendChild(document.createElement('textarea'));
+    vi.advanceTimersByTime(1000);
+    next.focus();
+    vi.advanceTimersByTime(100);
+    page.el.focus();
+    focus.dropped(page.el, pressed('a'), 200);
+    focus.letGo(page.el, question(page));
+    expect(page.lost).toHaveBeenCalledTimes(1);
+    expect(next.value).toBe('');
+  });
+
+  it('stays in order when a busy page tells of two times at once', () => {
+    const page = frame();
+    page.el.focus();
+    vi.advanceTimersByTime(100);
+    inWindow('b');
+    vi.advanceTimersByTime(100);
+    asksAgain(page.el);
+    vi.advanceTimersByTime(100);
+    focus.dropped(page.el, pressed('a'), 310);
+    focus.dropped(page.el, pressed('c'), 100);
+    focus.letGo(page.el, question(page));
+    expect(typed).toBe('abc');
+  });
+
+  it('keeps an Enter in its place in a field, while the page has the focus once more', () => {
+    const page = frame();
+    const field = document.body.appendChild(document.createElement('textarea'));
+    const at: string[] = [];
+    field.addEventListener('keydown', (e) => { if (e.key === 'Enter') at.push(field.value); });
+    field.focus();
+    page.el.focus();
+    const first = question(page);
+    for (const name of ['a', 'Enter', 'b']) field.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+    focus.arrived(page.el);
+    focus.letGo(page.el, first);
+    expect(at).toEqual(['a']);
+    expect(field.value).toBe('ab');
+  });
+
   it('leaves the keys alone where nobody types', () => {
     const page = frame();
     const button = document.body.appendChild(document.createElement('button'));

@@ -29,6 +29,8 @@ export const LOOK_EVERY_MS = 250;
 export const TYPING_MS = 300;
 /** How long the user's keys wait for a busy page to say that it let go of the focus. */
 export const LET_GO_MS = 500;
+/** The page can still get a key this long after the window took the focus back: the browser moves it a little later. */
+const ON_ITS_WAY_BACK_MS = 50;
 
 type Tell = (allowed: boolean) => void;
 /** A press the shut page did not get, at its own coordinates: where it began, and where it was let go. */
@@ -52,6 +54,7 @@ interface Taking {
   since: string;
   /** The question put to the page when the focus went back; 0 before that. */
   asked: number;
+  askedAt: number;
   over: boolean;
 }
 
@@ -82,6 +85,10 @@ export class FrameFocus {
   /** The takings whose keys are not where they belong yet, the oldest first. */
   #takings: Taking[] = [];
   #questions = 0;
+  /** When the user last went to another place: a key from before that was not meant for this one. */
+  #movedAt = -Infinity;
+  /** An Enter typed into a field comes by here as a key once more. */
+  #typing = false;
   #late: ReturnType<typeof setTimeout> | undefined;
   /** Pages whose answer was not waited for, with the question: what they drop before it comes too late to be in order. */
   #owing = new Map<Element, number>();
@@ -149,17 +156,30 @@ export class FrameFocus {
     if (this.#within !== frame && document.activeElement !== frame && !this.#usersOwn(frame)) this.#giveBack(frame);
   }
 
-  /** The page's document kept this key from the page. */
-  dropped(frame: HTMLIFrameElement, key: PressedKey): void {
+  /** The page's document kept this key from the page, pressed `age` ms ago: a busy page tells late. */
+  dropped(frame: HTMLIFrameElement, key: PressedKey, age = 0): void {
+    const at = Date.now() - age;
     const data = givenBack(key);
     // Meant for the page, by a user who is in it or on the way there: it is nobody else's.
     const forPage = this.#within === frame || this.#usersOwn(frame);
-    if (data === null || forPage || this.#owing.has(frame) || !this.#typesInto()) return this.#frames.get(frame)?.lost();
-    let taking = this.#takings.find((t) => t.frame === frame && !t.over);
-    if (!taking) this.#takings.push((taking = { frame, inPage: '', since: '', asked: 0, over: false }));
-    taking.inPage += data;
-    // Else the window has not acted yet, and asks when it does.
-    if (!taking.asked && document.activeElement !== frame) this.#ask(taking);
+    const taking = data === null || forPage || at < this.#movedAt || this.#owing.has(frame) || !this.#typesInto() ? null : this.#takingAt(frame, at);
+    if (taking) taking.inPage += data;
+    else this.#frames.get(frame)?.lost();
+  }
+
+  /** The time the page had the focus in which a key was pressed. Null when it did not have it: no key of the user's can come from there. */
+  #takingAt(frame: Element, at: number): Taking | null {
+    const open = this.#takings.filter((t) => t.frame === frame && !t.over);
+    const then = open.find((t) => !t.asked || at <= t.askedAt + ON_ITS_WAY_BACK_MS);
+    // The window has not acted yet, and asks when it does.
+    if (!then && document.activeElement === frame) return this.#begin(frame);
+    return then ?? open.at(-1) ?? null;
+  }
+
+  #begin(frame: Element): Taking {
+    const taking = { frame, inPage: '', since: '', asked: 0, askedAt: 0, over: false };
+    this.#takings.push(taking);
+    return taking;
   }
 
   /** The page's document tells that it has the focus no more, as question `n` asked: it dropped nothing after this. */
@@ -175,6 +195,7 @@ export class FrameFocus {
       // The user left for nothing in particular: that is where the focus goes back to.
       if (at === document.body) {
         this.#settle();
+        if (this.#before) this.#movedAt = Date.now();
         this.#before = null;
       }
       for (const taking of this.#takings) if (!taking.asked) this.#ask(taking);
@@ -229,9 +250,8 @@ export class FrameFocus {
     const to = this.#within ?? this.#before;
     this.#put(to, from);
     if (this.#typesInto()) {
-      let taking = this.#takings.at(-1);
-      if (taking?.frame !== from || taking.asked) this.#takings.push((taking = { frame: from, inPage: '', since: '', asked: 0, over: false }));
-      this.#ask(taking);
+      const last = this.#takings.at(-1);
+      this.#ask(last?.frame === from && !last.asked ? last : this.#begin(from));
     }
     // Done while the focus was still moving, it can move the window's idea of it only: the keys would go on to the page.
     setTimeout(() => {
@@ -246,6 +266,7 @@ export class FrameFocus {
 
   #ask(taking: Taking): void {
     taking.asked = ++this.#questions;
+    taking.askedAt = Date.now();
     this.#late ??= setTimeout(() => this.#settle(), LET_GO_MS);
     this.#frames.get(taking.frame)?.ask(taking.asked);
   }
@@ -253,7 +274,7 @@ export class FrameFocus {
   /** A key pressed in the window while one from before it may still be on its way from a page. */
   #hold(event: KeyboardEvent): void {
     const taking = this.#takings.at(-1);
-    if (!taking || event.defaultPrevented || MODIFIERS.has(event.key) || document.activeElement !== this.#typesInto()) return;
+    if (!taking || this.#typing || event.defaultPrevented || MODIFIERS.has(event.key) || document.activeElement !== this.#typesInto()) return;
     const data = givenBack(event);
     // It goes its own way, after what is held.
     if (data === null) return this.#settle();
@@ -282,7 +303,13 @@ export class FrameFocus {
       this.#late = undefined;
     }
     const data = takings.map((t) => t.inPage + t.since).join('');
-    if (!data || (this.#before && this.typist.typeInto(this.#before, data))) return;
+    if (!data) return;
+    this.#typing = true;
+    try {
+      if (this.#before && this.typist.typeInto(this.#before, data)) return;
+    } finally {
+      this.#typing = false;
+    }
     for (const taking of takings) if (taking.inPage || taking.since) this.#frames.get(taking.frame)?.lost();
   }
 
@@ -374,7 +401,10 @@ export class FrameFocus {
       // Whatever the user did before has had its effect.
       this.#key = this.#press = null;
       this.#pressedOut = 0;
-      if (e.target !== this.#before) this.#settle();
+      if (e.target !== this.#before) {
+        this.#settle();
+        this.#movedAt = Date.now();
+      }
       this.#before = e.target as HTMLElement;
       this.#goOut();
     }, on);

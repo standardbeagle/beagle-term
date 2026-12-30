@@ -195,7 +195,7 @@ an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_
 document tells the window which one it was, over a channel the page's own code has no part in, and the window types it where the user was,
 once and in order. Keys pressed right after it wait until the page's document has said that it let go of the focus, half a second at most
 (`LET_GO_MS`). This holds for what types text, Enter and Backspace, in a terminal and in a field. An arrow or another key that moves, a
-key with Ctrl, Alt or Meta, Shift+Enter, one the user pressed on the way into the page, and one a busy page tells of too late are not given
+key with Ctrl, Alt or Meta, Shift+Enter, one pressed on a button, one the user pressed on the way into the page, and one a busy page tells of too late are not given
 back: a line at the page says that a key was lost.
 Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
 held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
