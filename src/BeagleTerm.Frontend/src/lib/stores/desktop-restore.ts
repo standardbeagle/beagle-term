@@ -892,6 +892,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       widgetPanelStore.restore(d.id, attachments, (ownerProcessId) =>
         ownerProcessId
           ? ctx.getDesktops().flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
+            ?? consoleStore.shellInfo(ownerProcessId)?.sessionManagerId
           : undefined
       );
 
@@ -907,7 +908,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // worktree that has vanished comes back marked missing rather than dropped. Each task waits
       // for ITS owner (or a same-host adopter) to connect — `bindOwner` below — and never takes
       // whichever process on the desktop happens to have a session: that was another host's.
-      taskStore.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
+      // The console's other machines are no processes of the desktop, but their shells own tasks too.
+      const rows = ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? [];
+      taskStore.restore(d.id, attachments, [...rows, ...rows.flatMap((p) =>
+        consoleStore.machineShellsOf(p.id).map((s) => ({ id: s.processId, sessionManagerId: s.sessionManagerId })))]);
 
       // The panel is a binding too (a host and a notice id): restored at once, the notice
       // re-read from the notices store, and one no longer posted comes back marked gone.
@@ -2107,6 +2111,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const info = consoleStore.shellInfo(shellId);
     if (!info?.sessionManagerId) return;
     const sessionManagerId = info.sessionManagerId;
+    const desktopId = ctx.ownerOf(info.cliId)?.desktopId;
+    if (desktopId) {
+      // The panels and tasks of this shell, as for a tab that connected (connectProcess).
+      drawSafely(() => widgetPanelStore.bindSession(desktopId, shellId, sessionManagerId));
+      drawSafely(() => taskStore.bindOwner(desktopId, shellId, sessionManagerId));
+    }
     bringBackShellWork(shellId, info.cliId, sessionManagerId);
     const seen = noteCompletions(sessionManagerId);
     listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null; clearedCommands?: string[] | null }>(

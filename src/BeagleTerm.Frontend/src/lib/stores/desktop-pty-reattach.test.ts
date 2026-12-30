@@ -98,6 +98,8 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 
 import { desktopStore } from './desktop.svelte';
 import { consoleStore } from './console.svelte';
+import { taskStore } from './tasks.svelte';
+import { widgetPanelStore } from './widget-panels.svelte';
 import { RESTART_OWNER_GONE } from './inline-pty-restart';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
@@ -774,6 +776,8 @@ describe('inline PTY reattach on restore', () => {
 
   it('connects a console\'s other machine again when its link is back, and ends what finished there meanwhile', async () => {
     const box = { sourceKind: 'ssh', sourceUri: 'workspace://box' };
+    const tasksBound = vi.spyOn(taskStore, 'bindOwner');
+    const panelsBound = vi.spyOn(widgetPanelStore, 'bindSession');
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A', connectedAt: 0 });
     mockCreateSessionManager.mockImplementation(async (...args: any[]) => ({ sessionManagerId: args[3] === 'm2' ? 'sm-box' : 'sm-wsl' }));
     emit('desktop:restored', { desktops: [{
@@ -786,6 +790,11 @@ describe('inline PTY reattach on restore', () => {
     }] });
     const connects = () => mockCreateSessionManager.mock.calls.filter((c) => c[3] === 'm2').length;
     await vi.waitFor(() => expect(sent('sm:get-history').some((p) => p.sessionManagerId === 'sm-box')).toBe(true));
+    // Its tasks and panels are read through its own session, as a tab's are.
+    expect(tasksBound).toHaveBeenCalledWith('d1', 'm2', 'sm-box');
+    expect(panelsBound).toHaveBeenCalledWith('d1', 'm2', 'sm-box');
+    tasksBound.mockRestore();
+    panelsBound.mockRestore();
     await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
     const id = desktopStore.executeOn({ desktopId: 'd1', processId: 'proc-ps', shell: { sessionManagerId: 'sm-box', hostKey: 'me@box:22' } }, 'make all', false);
     expect(id).toBe(true);
