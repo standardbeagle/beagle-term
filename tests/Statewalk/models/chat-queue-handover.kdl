@@ -1,4 +1,4 @@
-// Checked only: QueueTakenOverTests drives the new server's half; what takes a chat back is live-upgrade-rollback.kdl.
+// What takes a chat back is live-upgrade-rollback.kdl.
 //
 // A live upgrade hands a /claude chat over while it runs. Its queued prompts are in a file that both servers can read. The old server
 // can take the chat back until the new one has said that it serves, and then goes on with the queue it has in memory.
@@ -20,12 +20,12 @@ machine "Chat" {
     state "Back" terminal=#true observe="the new server failed, and the old one took the chat back"
     instance "chat"
 
-    action "take-over" description="the new server adopts the chat" {
+    action "take-over" environment=#true description="the new server adopts the chat" {
         move from="Old" to="Taken"
         roles "server"
         requires "prompt is Waiting" bound=#true
     }
-    action "serve" description="the new server says that it serves" {
+    action "serve" environment=#true description="the new server says that it serves" {
         move from="Taken" to="New"
         roles "server"
     }
@@ -40,7 +40,7 @@ machine "Prompt" {
     state "SentTwice" terminal=#true observe="the agent got the same prompt again"
     instance "prompt"
 
-    action "old-sends" description="the old server sends the prompt it has in memory, when the turn has ended" {
+    action "old-sends" environment=#true description="the old server sends the prompt it has in memory, when the turn has ended" {
         move from="Waiting" to="Sent"
         move from="Sent" to="SentTwice"
         roles "server"
@@ -51,7 +51,7 @@ machine "Prompt" {
     action "new-sends" description="the new server sends the prompt from the file" {
         move from="Waiting" to="Sent"
         roles "server"
-        requires "chat is New" bound=#true
+        requires "chat is New"
     }
 }
 

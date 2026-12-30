@@ -1,5 +1,3 @@
-// Checked only: ChatQueueServiceTests drives the cases (ACrashBetweenTheTwoFiles, AFormerId_ThatAnotherChatHasNow, AFormerIdsFile_ReadLate).
-//
 // A restarted chat gets a new id. Its queued prompts are written to a file under that id, and then the file under the old id is deleted.
 // A server that ends between the two leaves the prompts in both files. The next one showed them in two chats, and each could send them.
 //
@@ -7,14 +5,15 @@
 // deletes the old file before it sends anything. The name alone proves nothing, as it stays in the file after the old one is gone, and
 // another chat can get the id. So the old file is a copy only when both list the same prompt, which takes reading both.
 //
-// A prompt can leave the new chat while the old file cannot be read: the user sends it anyway, or removes it. The old file is then marked as
-// behind, so that a later server asks before it sends what that file lists (chat-queue-restart).
+// The old file can be held by another program when the next server starts. Until it was read, a prompt whose turn comes waits. It can leave
+// the new chat all the same: the user sends it anyway, or removes it. So the old file is marked as behind at the start, and a later server
+// asks before it sends what that file lists (chat-queue-restart).
 //
 // Left out: how a file that cannot be read holds a chat back and is tried again (chat-queue-late-read), a delete that fails (chat-queue-save),
 // two files that name each other, of which the later counts, a second restart of the chat before its file was read (ACopy_IsStillKnown), and
 // a new file that is read only after the old one's prompts were sent: then the user is asked.
 // The unprotected variants: `unprotected` lists what each file says; `name-only` deletes the file without a look at its prompts; `send`
-// sends while the copy is there; `no-mark` leaves the old file as it is when the prompt goes all the same.
+// sends while the copy is there; `no-mark` leaves a file that cannot be read as it is.
 model "chat-queue-copy"
 fixture "a-chat-with-queued-prompts-is-restarted"
 
@@ -30,26 +29,47 @@ machine "Server" {
     action "end" environment=#true description="the server crashes or is stopped, at any moment" {
         move from="Serving" to="Down"
     }
-    action "read-old" description="the next server finds the file under the old id only" {
+    action "read-old" environment=#true description="the next server finds the file under the old id only" {
         move from="Down" to="Next"
         roles "server"
         requires "files is OnlyOld" bound=#true
         effect instance="listed" from="Nowhere" to="OldChat"
     }
-    action "read-new" description="it finds the prompts under the new id, and perhaps another chat's under the old one" {
+    action "read-new" environment=#true description="it finds the prompts under the new id, and perhaps another chat's under an old one that is not named" {
         move from="Down" to="Next"
         roles "server"
-        requires "files is OnlyNew or files is Reused" bound=#true
+        requires "files is OnlyNew or (files is Reused and name is Missing)" bound=#true
         effect instance="listed" from="Nowhere" to="NewChat"
     }
-    action "read-both" description="it finds both files, and the new one names the old id" {
+    action "read-other" environment=#true description="it finds the prompts under the new id, and another chat's under the old one that the new file names" {
         move from="Down" to="Next"
         roles "server"
-        requires "files is Both" bound=#true
-        requires "name is Named" bound=#true
+        requires "files is Reused and name is Named" bound=#true
         effect instance="listed" from="Nowhere" to="NewChat"
+        effect instance="compared" from="NotYet" to="OtherPrompts"
     }
-    action "read-both-unnamed" description="it finds both files, and nothing says that they belong together" {
+    action "read-other-held" environment=#true description="the same, but another program holds the file under the old id" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is Reused and name is Named" bound=#true
+        effect instance="listed" from="Nowhere" to="NewChat"
+        effect instance="mark" from="None" to="Behind"
+    }
+    action "read-both" environment=#true description="it finds both files, the new one names the old id, and both list the same prompt" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is Both and name is Named" bound=#true
+        effect instance="listed" from="Nowhere" to="NewChat"
+        effect instance="compared" from="NotYet" to="SamePrompt"
+    }
+    action "read-both-held" environment=#true description="the new file names the old id, and another program holds the file under that" {
+        move from="Down" to="Next"
+        roles "server"
+        requires "files is Both and name is Named" bound=#true
+        effect instance="listed" from="Nowhere" to="NewChat"
+        effect instance="mark" from="None" to="Behind"
+    }
+    action "read-both-unnamed" environment=#true description="it finds both files, and nothing says that they belong together" {
         move from="Down" to="Next"
         roles "server"
         requires "files is Both" bound=#true
@@ -66,28 +86,29 @@ machine "Files" {
     state "OthersLost" terminal=#true observe="the prompts of that other chat are gone"
     instance "files"
 
-    action "write-new" description="the restarted chat's queue is written under the new id" {
+    action "write-new" environment=#true description="the restarted chat's queue is written under the new id" {
         move from="OnlyOld" to="Both"
         roles "server"
         requires "server is Serving" bound=#true
     }
-    action "delete-old" description="then the file under the old id is deleted" {
+    action "delete-old" environment=#true description="then the file under the old id is deleted" {
         move from="Both" to="OnlyNew"
         roles "server"
         requires "server is Serving" bound=#true
     }
-    action "use-id-again" description="a chat gets the old id and queues a prompt" {
+    action "use-id-again" environment=#true description="a chat gets the old id and queues a prompt" {
         move from="OnlyNew" to="Reused"
         roles "user"
         requires "server is Serving" bound=#true
     }
-    action "delete-named" description="the next server deletes the file whose id the new one names" {
+    action "delete-named" description="the next server deletes the file whose id the new one names, on its next try at saving" {
         move from="Both" to="OnlyNew"
         move from="Reused" to="OthersLost"
         roles "server"
-        requires "server is Next" bound=#true
-        requires "name is Named" bound=#true
-        requires "compared is SamePrompt" bound=#true
+        no-route "user"
+        requires "server is Next"
+        requires "name is Named"
+        requires "compared is SamePrompt"
     }
 }
 
@@ -109,17 +130,20 @@ machine "Compared" {
     state "OtherPrompts" terminal=#true observe="the two files have no prompt in common"
     instance "compared"
 
-    action "compare" description="the next server reads the file under the old id, at once or when nobody holds it any more" {
+    action "compare" environment=#true description="nobody holds the old file any more: it lists the same prompt, and is deleted" {
         move from="NotYet" to="SamePrompt"
         roles "server"
-        requires "server is Next" bound=#true
-        requires "files is Both" bound=#true
+        requires "server is Next and files is Both and name is Named" bound=#true
+        effect instance="files" from="Both" to="OnlyNew"
+        effect instance="mark" from="Behind" to="None"
+        effect instance="prompt" from="Due" to="Sent"
     }
-    action "compare-other" description="the same, and another chat's prompts are in it" {
+    action "compare-other" environment=#true description="the same, and another chat's prompts are in it, which that chat gets" {
         move from="NotYet" to="OtherPrompts"
         roles "server"
-        requires "server is Next" bound=#true
-        requires "files is Reused" bound=#true
+        requires "server is Next and files is Reused and name is Named" bound=#true
+        effect instance="mark" from="Behind" to="None"
+        effect instance="prompt" from="Due" to="Sent"
     }
 }
 
@@ -133,24 +157,36 @@ machine "Listed" {
 
 machine "Prompt" {
     state "Waiting" initial=#true terminal=#true observe="the prompt waits"
+    state "Due" terminal=#true observe="its turn has come, and the prompt waits for the old file"
     state "Sent" terminal=#true observe="an agent has the prompt"
     state "Left" terminal=#true observe="the user sent the prompt anyway, or removed it, before the old file was read"
     instance "prompt"
 
-    action "send" description="the next server sends the prompt" {
+    action "send" environment=#true description="its turn comes, and the next server sends the prompt" {
         move from="Waiting" to="Sent"
         roles "server"
-        requires "server is Next" bound=#true
-        requires "not (files is Both) or name is Missing" bound=#true
+        requires "server is Next and (name is Missing or files in (OnlyOld, OnlyNew) or compared is OtherPrompts)" bound=#true
     }
-    action "leave" description="the user sends the prompt anyway, or removes it, while the old file cannot be read" {
+    action "send-after-delete" environment=#true description="the same while the copy is still there: that is deleted first" {
+        move from="Waiting" to="Sent"
+        roles "server"
+        requires "server is Next and files is Both and compared is SamePrompt" bound=#true
+        effect instance="files" from="Both" to="OnlyNew"
+    }
+    action "comes-due" environment=#true description="its turn comes, and the old file could not be read yet" {
+        move from="Waiting" to="Due"
+        roles "server"
+        requires "server is Next and name is Named and files in (Both, Reused) and compared is NotYet" bound=#true
+    }
+    action "remove" environment=#true description="the user removes the prompt while the old file cannot be read" {
         move from="Waiting" to="Left"
         roles "user"
-        requires "server is Next" bound=#true
-        requires "files is Both" bound=#true
-        requires "name is Named" bound=#true
-        requires "compared is NotYet" bound=#true
-        effect instance="mark" from="None" to="Behind"
+        requires "server is Next and files is Both and name is Named and compared is NotYet" bound=#true
+    }
+    action "send-anyway" environment=#true description="the user sends it although the old file could not be read" {
+        move from="Due" to="Left"
+        roles "user"
+        requires "files is Both and compared is NotYet" bound=#true
     }
 }
 
@@ -166,7 +202,7 @@ invariant "a-copy-left-behind-is-marked" "(prompt is Left and files is Both) => 
 invariant "another-chats-prompts-stay" "not (files is OthersLost)"
 
 variant "unprotected" expect="a-prompt-is-in-one-chat" description="each file's prompts are listed in the chat it is under" {
-    remove "Server.read-both-unnamed" "requires" from="name is Missing"
+    change "Server.read-both" "effect" instance="listed" from="Nowhere" to="BothChats"
 }
 
 variant "name-only" expect="another-chats-prompts-stay" description="the file is deleted because its id is named" {
@@ -174,9 +210,9 @@ variant "name-only" expect="another-chats-prompts-stay" description="the file is
 }
 
 variant "send" expect="a-sent-prompt-has-no-copy" description="a prompt is sent while the copy is still there" {
-    remove "Prompt.send" "requires" from="not (files is Both) or name is Missing"
+    change "Prompt.comes-due" "move" from="Waiting" to="Sent"
 }
 
-variant "no-mark" expect="a-copy-left-behind-is-marked" description="the prompt goes and the unread file is left as it is" {
-    remove "Prompt.leave" "effect" instance="mark" from="None"
+variant "no-mark" expect="a-copy-left-behind-is-marked" description="a file that cannot be read is left as it is" {
+    remove "Server.read-both-held" "effect" instance="mark" from="None"
 }
