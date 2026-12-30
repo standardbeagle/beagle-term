@@ -186,7 +186,11 @@ const SCREENS: readonly Screen[] = [
   toggled('file-tree', 'files', 'files:tree', `${FRONT} .filetree .node`, true),
   toggled('ports', 'files', 'files:ports', '[data-testid="ports-panel"]'),
   toggled('environment', 'files', 'files:env', loaded('.env-panel'), true),
-  toggled('modules', 'files', 'files:modules', loaded('.modules-panel')),
+  {
+    ...toggled('modules', 'files', 'files:modules', loaded('.modules-panel')),
+    // With a row under the mouse: its background is another one, and its small text has to be read on that too.
+    open: async (p) => { await runLeader(p, 'files', 'files:modules'); await visible(p, '.module-main').first().hover(); },
+  },
   toggled('plugins', 'system', 'plugins:open', loaded('.plugins-panel', '[data-testid="plugins-load-error"]')),
   {
     id: 'password', in: ['tight', 'all'], shows: '[aria-label="Authentication required"]',

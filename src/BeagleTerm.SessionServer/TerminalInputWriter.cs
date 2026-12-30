@@ -331,7 +331,7 @@ internal sealed class TerminalInputWriter
                 if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
             }
             else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
-            else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist, payload.Answers, payload.Meant) is { } notAll)
+            else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist, payload.Answers, payload.Meant, policy.FromDevice) is { } notAll)
                 return notAll with { State = state, Draft = draft };
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
@@ -366,7 +366,7 @@ internal sealed class TerminalInputWriter
     private async Task<InputOutcome> TypeAndConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
         string? state, DraftWaitResult draft, CancellationToken ct)
     {
-        target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser);
+        target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser, fromDevice: policy.FromDevice);
         var written = new InputOutcome(true, State: state, Draft: draft);
         // From here the text is in the terminal. A cancellation, or an Enter that cannot be written (the
         // program exited under it), must not turn that into "not typed": the sender would type it again.
@@ -395,14 +395,14 @@ internal sealed class TerminalInputWriter
         // Nothing to read on this terminal (not an agent, or no box): one Enter, and nothing to confirm.
         if (box is null && target.DetectedAgent is null)
         {
-            target.WriteInput(Enter, policy.FromUser);
+            target.WriteInput(Enter, policy.FromUser, fromDevice: policy.FromDevice);
             return written with { EnterPresses = 1 };
         }
 
         var presses = 0;
         while (true)
         {
-            target.WriteInput(Enter, policy.FromUser);
+            target.WriteInput(Enter, policy.FromUser, fromDevice: policy.FromDevice);
             presses++;
             var wait = presses == 1 ? EnterSettle : EnterRetryDelays[Math.Min(presses - 2, EnterRetryDelays.Length - 1)];
             await Task.Delay(wait, Time, ct).ConfigureAwait(false);
@@ -635,11 +635,12 @@ internal enum DraftRule
 /// With <paramref name="CheckOwnership"/>: a held terminal is written only when the caller named its holder in
 /// <c>force</c> — no related-terminal pass, no consent question (<see cref="RemoteUserKeys"/>).
 /// </param>
+/// <param name="FromDevice">The user typed it on a paired device.</param>
 internal sealed record InputPolicy(
     bool RequireScreen, ActivityGate Activity, bool RequireAgentPrompt, bool CheckOwnership,
     DraftRule Draft, bool FromUser = false, string? LogName = null, TimeSpan? ReadyWait = null, int EnterRetries = 0,
     bool HolderMustBeNamed = false, bool AgentOnly = false, bool RefuseSecretPrompt = false,
-    ShellPromptRule Shell = ShellPromptRule.Unchecked, long? ShellKeys = null)
+    ShellPromptRule Shell = ShellPromptRule.Unchecked, long? ShellKeys = null, bool FromDevice = false)
 {
     /// <summary>The longest a when-ready typed message may be held.</summary>
     public static readonly TimeSpan MaxReadyWait = TimeSpan.FromHours(24);
@@ -675,7 +676,7 @@ internal sealed record InputPolicy(
     /// the keys.
     /// </summary>
     public static readonly InputPolicy RemoteUserKeys = new(false, ActivityGate.Unchecked, false, true, DraftRule.RefuseIfPresent,
-        LogName: "input.remote", HolderMustBeNamed: true, AgentOnly: true, RefuseSecretPrompt: true);
+        LogName: "input.remote", HolderMustBeNamed: true, AgentOnly: true, RefuseSecretPrompt: true, FromDevice: true);
 
     /// <summary><see cref="RemoteUserKeys"/> for a device with the Full terminal scope: plain shells too, every other guard kept.</summary>
     public static readonly InputPolicy RemoteFullTerminalKeys = RemoteUserKeys with { AgentOnly = false };
@@ -702,7 +703,7 @@ internal sealed record InputPolicy(
     public static InputPolicy DeviceMessageWhenReady(TimeSpan timeout, bool fullTerminal) =>
         TypedMessageWhenReady(timeout) with
         {
-            LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
+            LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true, FromDevice = true,
         };
 
     /// <summary>
@@ -716,7 +717,7 @@ internal sealed record InputPolicy(
         TypedMessage(interrupt) with
         {
             Draft = DraftRule.RefuseIfPresent, LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal,
-            RefuseSecretPrompt = true,
+            RefuseSecretPrompt = true, FromDevice = true,
         };
 
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>

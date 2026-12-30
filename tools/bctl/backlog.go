@@ -344,6 +344,8 @@ type backlogItem struct {
 	Close *struct {
 		Step string `json:"step"`
 		Text string `json:"text"`
+		// At is since when it is so: when a closed one closed.
+		At *time.Time `json:"at"`
 	} `json:"close"`
 	LastMessage *string `json:"lastMessage"`
 	// Planning is absent on a host that starts items without a plan.
@@ -504,6 +506,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 				note = it.Slot.note()
 			} else if it.Close != nil {
 				note = it.Close.Text
+				if it.Close.Step == "closed" && it.Close.At != nil {
+					note += " (" + clockText(*it.Close.At, time.Now()) + ")"
+				}
 			}
 			if r := deref(it.Reason); r != "" {
 				if note != "" {
@@ -581,7 +586,7 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 func init() {
 	// --project left out: pause, resume and clear mean every project.
 	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
-		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1, "stay_open": 1}, "--project")
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1, "stay_open": 1, "reopen": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {

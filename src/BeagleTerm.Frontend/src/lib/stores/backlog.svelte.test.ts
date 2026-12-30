@@ -280,6 +280,11 @@ describe('backlogStore', () => {
     expect(asked.at(-1)).toMatchObject({ type: 'backlog:retry', payload: { id: 'bl_f' } });
     expect(backlogStore.host('local')!.items.bl_f.state).toBe('queued');
 
+    answers['backlog:reopen'] = async () => ({ ok: true, value: { item: wire('bl_f', { state: 'running' }) } });
+    await backlogStore.reopen('local', 'bl_f');
+    expect(asked.at(-1)).toMatchObject({ type: 'backlog:reopen', payload: { id: 'bl_f' } });
+    expect(backlogStore.host('local')!.items.bl_f.state).toBe('running');
+
     answers['backlog:remove'] = async () => ({ ok: true, value: { id: 'bl_a', removed: true } });
     expect(await backlogStore.remove('local', 'bl_a')).toBeNull();
     expect(backlogStore.host('local')!.items.bl_a).toBeUndefined();

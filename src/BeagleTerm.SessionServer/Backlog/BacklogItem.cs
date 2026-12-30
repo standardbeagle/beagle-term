@@ -224,6 +224,11 @@ internal sealed record BacklogItem
     public BacklogClose? Close { get; init; }
     /// <summary>Its terminal is to stay open when its agent is finished; until a time, or its next turn.</summary>
     public BacklogStayOpen? StayOpen { get; init; }
+    /// <summary>
+    /// Its agent goes on with <see cref="Conversation"/> after it had ended. <see cref="StartedAt"/> stays that of its first start: what it did since
+    /// is its work, and how long it took is not measured from this.
+    /// </summary>
+    public bool Reopened { get; init; }
     /// <summary>What its agent said last when it was finished, or the end of it: to be read when its terminal is gone.</summary>
     public string? LastMessage { get; init; }
     /// <summary>Its agent was seen on commits that were not on main: one that rests has done something. A file it only touched is no sign of that.</summary>

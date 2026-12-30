@@ -60,6 +60,7 @@ function createWorkActs() {
     /** Among the items of its project that have no time a preview could show. */
     reorder: (r: WorkRow, to: ReorderTarget) => run(r, 'move', () => backlogStore.reorder(r.hostKey, r.item.id, to)),
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
+    reopen: (r: WorkRow) => run(r, 'reopen', () => backlogStore.reopen(r.hostKey, r.item.id)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
     /** What was changed of its title and its prompt. Another prompt has it planned again. */

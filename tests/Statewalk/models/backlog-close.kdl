@@ -3,8 +3,8 @@
 //
 // One item with a claude terminal of its own, fixture: backlog-one-close. Its agent works and ends its turn, with a background job or
 // without; what it did is on main, or a commit, a file or an open pull request is left; and one thing at a time may keep it open besides:
-// a question it posted, a message it has not read, a line the user is typing, a window that holds its terminal, its own word to stay open, or
-// the word that it did not solve its task. Then minutes pass, and the daemon looks.
+// a question it posted, a message it has not read, a line the user is typing, a window that holds its terminal, its own word to stay open, the
+// word that it needs the user at its prompt, or the word that it did not solve its task. Then minutes pass, and the daemon looks.
 //
 // Beside it another item's agent works in the same repository at the same time, and may make a branch in a folder of its own. That
 // never keeps the first item's session open: a session is held only by work it made itself. A third item waits for the first one's
@@ -12,8 +12,12 @@
 //
 // Safety: it closes only when nothing at all is left (one invariant for each reason, one variant that takes that reason out), and an agent
 // that is finished with nothing left does not stay open (`minutesPassClosed` is the only way time passes there). The word to stay open ends
-// with the next turn or its time (`stayPasses`); all the others end when their cause does. A closed item counts as done, whatever code the
-// ended program gave, keeps its last message and its conversation, and is never open again by itself.
+// with the next turn or its time (`stayPasses`), the word that it needs the user with what they type there (`prompt`) and not when it goes on
+// by itself (`goesOnItself`); all the others end when their cause does. A closed item counts as done, whatever code the
+// ended program gave, keeps its last message and its conversation, and is never open again by itself: the user reopens it (`reopen`), in the folder it had,
+// and it stays open until they have typed there and that turn is over too, whatever turns its agent has by itself, or for a day, which is not
+// walked here. The model reopens only once the third item has started: the daemon
+// asks nothing of the kind, but a way out of every closed session would hide a third item that never starts.
 // The steps between the look and the program's end (a key or a message that comes in meanwhile): checked/backlog-close-race.kdl.
 model "backlog-close"
 fixture "backlog-one-close"
@@ -25,6 +29,12 @@ machine "Session" {
     state "Closed" terminal=#true observe="the daemon ended its terminal: the item is finished and done, with its last message and its conversation"
     instance "session"
 
+    action "reopen" environment=#true description="backlog.reopen: it goes on in its conversation and its folder, both as they were" {
+        move from="Closed" to="Open"
+        roles "agent"
+        requires "next is Started" bound=#true
+        effect instance="keeps" from="Nothing" to="Reopened"
+    }
     action "minutesPassClosed" environment=#true description="five minutes pass, and nothing keeps it open" {
         move from="Open" to="Closed"
         roles "agent"
@@ -35,7 +45,7 @@ machine "Session" {
         move from="Open" to="Open"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Working or turn is Behind or work is Commit or work is File or work is Request or keeps is Question or keeps is Mail or keeps is Typing or keeps is Window or keeps is Stay or keeps is Unsolved" bound=#true
+        requires "turn is Working or turn is Behind or work is Commit or work is File or work is Request or keeps is Question or keeps is Mail or keeps is Typing or keeps is Window or keeps is Stay or keeps is Reopened or keeps is NeedsInput or keeps is Unsolved" bound=#true
     }
 }
 
@@ -55,12 +65,20 @@ machine "Turn" {
         roles "agent"
         requires "session is Open" bound=#true
     }
-    action "prompt" environment=#true description="UserPromptSubmit: it goes on, which ends its word to stay open" {
+    action "prompt" environment=#true description="the user types there, UserPromptSubmit: it goes on, which ends its word to stay open and to need them, and the wait of a reopened one" {
         move from="Done" to="Working"
         move from="Behind" to="Working"
         roles "agent"
         requires "session is Open" bound=#true
         effect instance="keeps" from="Stay" to="Nothing"
+        effect instance="keeps" from="NeedsInput" to="Nothing"
+        effect instance="keeps" from="Reopened" to="Nothing"
+    }
+    action "goesOnItself" environment=#true description="UserPromptSubmit for a line the daemon typed: a message waits for it" {
+        move from="Done" to="Working"
+        move from="Behind" to="Working"
+        roles "agent"
+        requires "session is Open and (keeps is NeedsInput or keeps is Reopened)" bound=#true
     }
 }
 
@@ -102,6 +120,8 @@ machine "Keeps" {
     state "Typing" observe="the user has begun a line in its terminal"
     state "Window" observe="a window holds its terminal"
     state "Stay" observe="its agent asked to stay open for an hour"
+    state "Reopened" observe="the user reopened it, and has not typed there since"
+    state "NeedsInput" observe="its agent said that it needs the user to type at its prompt"
     state "Unsolved" observe="it was said that it did not solve its task"
     instance "keeps"
 
@@ -129,6 +149,11 @@ machine "Keeps" {
         move from="Nothing" to="Stay"
         roles "agent"
         requires "session is Open" bound=#true
+    }
+    action "needsInput" environment=#true description="bctl activity report --state needs-input, within its turn" {
+        move from="Nothing" to="NeedsInput"
+        roles "agent"
+        requires "session is Open and turn is Working" bound=#true
     }
     action "giveUp" environment=#true description="backlog.finish: its task is not solved" {
         move from="Nothing" to="Unsolved"
@@ -185,6 +210,8 @@ invariant "an-unread-message-keeps-it-open" "session is Closed => not (keeps is 
 invariant "a-line-being-typed-keeps-it-open" "session is Closed => not (keeps is Typing)"
 invariant "a-window-on-it-keeps-it-open" "session is Closed => not (keeps is Window)"
 invariant "its-word-to-stay-keeps-it-open" "session is Closed => not (keeps is Stay)"
+invariant "a-reopened-one-waits-for-the-user" "session is Closed => not (keeps is Reopened)"
+invariant "its-need-of-the-user-keeps-it-open" "session is Closed => not (keeps is NeedsInput)"
 invariant "an-unsolved-task-keeps-it-open" "session is Closed => not (keeps is Unsolved)"
 
 variant "closes-over-a-job" expect="closes-only-after-its-turn" description="a turn that is over counts as finished, whatever still runs behind it" {
@@ -213,6 +240,12 @@ variant "closes-under-a-window" expect="a-window-on-it-keeps-it-open" descriptio
 }
 variant "closes-against-its-word" expect="its-word-to-stay-keeps-it-open" description="nobody can ask for more time" {
     change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Stay)"
+}
+variant "closes-before-the-user-typed" expect="a-reopened-one-waits-for-the-user" description="a reopened session closes again once its agent has read a message" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Reopened)"
+}
+variant "closes-while-it-needs-the-user" expect="its-need-of-the-user-keeps-it-open" description="its word that it needs the user is lost at its Stop" {
+    change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is NeedsInput)"
 }
 variant "closes-unsolved" expect="an-unsolved-task-keeps-it-open" description="a task that was not solved closes like one that was" {
     change "Session.minutesPassClosed" "requires" from="turn is Done and work is OnMain and keeps is Nothing" to="turn is Done and work is OnMain and (keeps is Nothing or keeps is Unsolved)"
