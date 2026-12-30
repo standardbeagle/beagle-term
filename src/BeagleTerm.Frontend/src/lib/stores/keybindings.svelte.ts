@@ -45,7 +45,6 @@ export type KeybindingAction =
   | 'dock:focus'
   | 'process:new'
   | 'process:kill'
-  | 'process:picker'
   // Tier 3: Ctrl+Alt — Advanced
   | 'desktop:overview'
   | 'goto:open'
@@ -207,7 +206,6 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   // Tier 2: Shift+Alt
   { keys: 'Shift+Alt+N', action: 'process:new', description: 'New process', context: 'global', tier: 2 },
   { keys: 'Shift+Alt+K', action: 'process:kill', description: 'Kill foreground process', context: 'global', tier: 2 },
-  { keys: 'Shift+Alt+P', action: 'process:picker', description: 'Open process picker', context: 'global', tier: 2 },
 
   // Tier 3: Ctrl+Alt
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },

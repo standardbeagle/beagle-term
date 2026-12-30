@@ -124,7 +124,7 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
     }
   });
 
-  test('WSL desktop keeps its cwd across a reload', async ({ browser }) => {
+  test('WSL desktop keeps its shell, variables and cwd, across a reload', async ({ browser }) => {
     test.skip(!wslReady, 'WSL fixture/session-server not available');
     test.setTimeout(240_000);
 
@@ -135,7 +135,9 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 30_000 });
 
-      await runCommand(page, 'Set-Location /tmp');
+      // A variable lives only in the runspace: a fresh one started in the same directory has not got it.
+      const marker = `kept-${Math.random().toString(36).slice(2, 10)}`;
+      await runCommand(page, `Set-Location /tmp; $global:beagleRestoreMarker = '${marker}'`);
       await runCommand(page, 'Get-Location | Select-Object -ExpandProperty Path');
       await expect(activeDesktop(page).locator('.execution-block').last()).toContainText('/tmp', {
         timeout: 30_000,
@@ -150,11 +152,11 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       // history reply lands is counted against an empty desktop and then outnumbered by it.
       await expect(activeDesktop(page).locator('.execution-block')).toHaveCount(2, { timeout: 30_000 });
 
-      // Reattach (not a fresh session) means the runspace still sits in /tmp.
-      await runCommand(page, 'Get-Location | Select-Object -ExpandProperty Path');
-      await expect(activeDesktop(page).locator('.execution-block').last()).toContainText('/tmp', {
-        timeout: 30_000,
-      });
+      // Reattach (not a fresh session) means the runspace still sits in /tmp and has the variable.
+      await runCommand(page, 'Write-Output "restored=$global:beagleRestoreMarker cwd=$((Get-Location).Path)"');
+      const restored = activeDesktop(page).locator('.execution-block').last();
+      await expect(restored, 'the reload connected a fresh runspace').toContainText(`restored=${marker}`, { timeout: 30_000 });
+      await expect(restored).toContainText('cwd=/tmp');
     } finally {
       await ctx.close();
     }

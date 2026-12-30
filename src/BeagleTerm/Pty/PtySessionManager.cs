@@ -256,44 +256,6 @@ public sealed class PtySessionManager : IDisposable
     }
 
     /// <summary>
-    /// Queries a remote workspace connection for its list of sessions.
-    /// Returns session info including id, name, command, cwd, pid, running state, and attached state.
-    /// </summary>
-    public async Task<IReadOnlyList<RemoteSessionInfo>> ListRemoteSessionsAsync(
-        Transport.ISessionBridge bridge,
-        CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
-
-        var response = await bridge.SendRequestAsync("session.list", ct: cancellationToken);
-
-        if (response.IsError)
-            throw new InvalidOperationException(
-                $"session.list failed: {response.Error!.Message} (code {response.Error.Code})");
-
-        var result = response.Result!.Value;
-        var sessions = new List<RemoteSessionInfo>();
-
-        if (result.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in result.EnumerateArray())
-            {
-                sessions.Add(RemoteSessionInfo.FromJson(item));
-            }
-        }
-        else if (result.TryGetProperty("sessions", out var sessionsElement) &&
-                 sessionsElement.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in sessionsElement.EnumerateArray())
-            {
-                sessions.Add(RemoteSessionInfo.FromJson(item));
-            }
-        }
-
-        return sessions;
-    }
-
-    /// <summary>
     /// Attaches to an existing remote session via a workspace connection.
     /// Creates a PtySession backed by WorkspacePtyTransport in attach mode,
     /// which works identically to a newly created session once connected.

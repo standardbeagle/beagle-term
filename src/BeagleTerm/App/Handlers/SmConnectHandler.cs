@@ -269,7 +269,7 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         // Per-desktop local isolation: a unique sessionKey makes the server create
         // a fresh runspace instead of reattaching to the shared local://localhost one.
         if (sessionKey is not null) rpcParams["sessionKey"] = sessionKey;
-        // Only a STRING naming the holder to displace (as connection:attach forwards it): the
+        // Only a STRING naming the holder to displace: the
         // daemon refuses a reconnect onto a shell another live client holds unless it is named.
         if (payload.TryGetProperty("takeover", out var takeoverEl)
             && takeoverEl.ValueKind == JsonValueKind.String

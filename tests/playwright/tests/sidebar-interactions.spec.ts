@@ -93,7 +93,7 @@ async function openMenuOn(page: Page, card: ReturnType<Page['locator']>) {
 // ── Context menu ────────────────────────────────────────────────────────────
 
 test('context menu: items, Rename, Duplicate, Move to Top, and Close (confirm kept / accepted)', async ({ localPage: page }) => {
-  // The six always-present items. "Attach Session" / "Detach" are appended only when a remote
+  // The six always-present items. "Disconnect <host>…" is appended only when a remote
   // connection is live, which depends on what other specs left connected — assert the stable
   // contract, not an exact total.
   await openMenuOn(page, page.locator('.sidebar .tab.active'));

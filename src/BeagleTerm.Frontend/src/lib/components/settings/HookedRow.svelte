@@ -33,7 +33,8 @@
   const retry = $derived(item.state === 'backoff' ? whenWords(item.retryAt) : null);
   const facts = $derived([
     ['Command', item.command, 'mono'],
-    ['Added by', item.addedBy, ''],
+    ['Version', item.version, ''],
+    [item.kind === 'plugin' ? 'Author' : 'Added by', item.addedBy, ''],
     ['Secrets', item.secrets?.length ? item.secrets.join(', ') : null, 'mono'],
     ['Started', item.state === 'running' ? whenWords(item.startedAt) : null, ''],
   ].filter((f): f is [string, string, string] => !!f[1]));
@@ -87,6 +88,10 @@
       <dl>
         {#each facts as [term, value, face] (term)}
           <dt>{term}</dt><dd class={face}>{value}</dd>
+        {/each}
+        {#each item.widgets ?? [] as widget (widget.kind)}
+          <dt>Widget</dt>
+          <dd data-testid="addon-widget">{widget.title} <span class="mono when">{widget.kind}</span>{#if widget.description}<br />{widget.description}{/if}</dd>
         {/each}
         {#if item.kind === 'program' && item.state === 'running' && !item.output}
           <dt>Last output</dt><dd class="when">Nothing printed yet</dd>
