@@ -20,14 +20,16 @@ vi.mock('./session-manager.svelte', () => ({
 const cancelConnect = vi.fn();
 vi.mock('./connection.svelte', () => ({
   LOCAL_CONNECTION_KEY: 'local',
-  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? `key:${p.source.uri}` : 'local'),
+  // As the real one: a scheme whose key only the backend can name reads as local until its session manager is there.
+  processConnectionKey: (p: { sessionManagerId?: string; source?: { uri?: string } }) =>
+    p.source?.uri && (p.sessionManagerId || !/^(psremote|docker):/.test(p.source.uri)) ? `key:${p.source.uri}` : 'local',
   connectionStore: { cancelConnect: (key: string) => cancelConnect(key) }
 }));
 const showToast = vi.fn();
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...args: unknown[]) => showToast(...args) } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 
-import { cliOf, consoleStore, LINK_DOWN, NO_ANSWER } from './console.svelte';
+import { cliOf, consoleStore, LINK_DOWN, NO_ANSWER, STILL_CONNECTING } from './console.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '../types/desktop';
 
@@ -126,6 +128,55 @@ describe("the console's own machine", () => {
     expect(consoleStore.errorOf(home(cli), cli)).toBeUndefined();
     const up = { ...cli, sessionManagerId: 'sm-1' };
     expect(consoleStore.statusOf(home(up), up)).toBe('ready');
+  });
+});
+
+describe('a remote tab whose connection key is not known yet', () => {
+  const uri = 'psremote://u@10.0.0.9:2232?transport=ssh';
+  const tab = shell('cli', { cliRole: 'cli', source: { kind: 'psremote', uri } });
+  const connected = { ...tab, sessionManagerId: 'sm-1' };
+
+  it('makes no console settings until it is connected, then under its own key and the shell chosen meanwhile', async () => {
+    await consoleStore.ensure(tab);
+    expect(await consoleStore.accept(tab, 'local', 'ls')).toBeNull();
+    expect(await consoleStore.setTarget(tab, consoleStore.targetOf(tab)!.hostKey, 'pwsh')).toBeNull();
+    expect(consoleStore.shellOf(tab)).toBe('pwsh');
+    expect(tryRequest).not.toHaveBeenCalled();
+    expect(consoleStore.isUnsupported('cli')).toBe(false);
+
+    tryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    await consoleStore.ensure(connected);
+    expect(tryRequest.mock.calls).toEqual([['desktop:ensureConsole', { consoleId: 'cli', homeHostKey: `key:${uri}`, shell: 'pwsh' }]]);
+  });
+
+  it('refuses another machine while it connects', async () => {
+    const box = { kind: 'ssh' as const, uri: 'workspace://u@box', label: 'box', detail: 'SSH' };
+    expect(await consoleStore.addMachine(tab, box)).toMatchObject({ reason: STILL_CONNECTING });
+    expect(await consoleStore.setTarget(tab, 'u@box', null)).toMatchObject({ reason: STILL_CONNECTING });
+    expect(tryRequest).not.toHaveBeenCalled();
+  });
+
+  it('keeps an older daemon\'s other shell in this window without storing a home for the tab', async () => {
+    await consoleStore.adoptExtra(tab, { id: 'x', sourceKind: 'ssh', sourceUri: 'workspace://u@box', name: 'box' });
+    expect(tryRequest).not.toHaveBeenCalled();
+    expect(createSessionManager).toHaveBeenCalledTimes(1);
+    consoleStore.applyRow('cli', { hosts: [{ hostKey: `key:${uri}`, number: 1 }], target: null, shell: 'pwsh' });
+    expect(consoleStore.settingsOf('cli')?.hosts.map((h) => h.processId)).toEqual([undefined, 'x']);
+  });
+
+  it('is named after its address, and after its own key once connected, also when `local` was stored for it', () => {
+    expect(consoleStore.targetOf(tab)?.label).toBe('u@10.0.0.9:2232');
+    consoleStore.applyRow('cli', { hosts: [{ hostKey: 'local', number: 1 }], target: 'local', shell: 'pwsh' });
+    expect(consoleStore.targetOf(tab)?.label).toBe('u@10.0.0.9:2232');
+    // The stored key stays what rows and targets are matched on.
+    expect(consoleStore.targetOf(connected)).toMatchObject({ hostKey: 'local', label: `key:${uri}`, home: true });
+  });
+
+  it('uses the settings its daemon already holds', async () => {
+    consoleStore.applyRow('cli', { hosts: [{ hostKey: 'stored', number: 1 }], target: 'stored', shell: 'pwsh' });
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { entry: { seq: 2 } } });
+    expect(await consoleStore.accept(tab, 'stored', 'ls')).toMatchObject({ seq: 2 });
+    expect(tryRequest.mock.calls[0][1]).toMatchObject({ homeHostKey: 'stored' });
   });
 });
 
