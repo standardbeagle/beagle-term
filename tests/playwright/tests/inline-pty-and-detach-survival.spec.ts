@@ -13,6 +13,7 @@ import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import {
   addTerminalBeside,
+  leaveOneShell,
   resetAppState,
   textarea,
   tabs,
@@ -30,6 +31,12 @@ test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
+});
+
+// The first test opens a second terminal on the shared page's desktop, which resetAppState keeps. The next spec then
+// found two terminals: `pty.spec`, right after this one, failed on a second header.
+test.afterEach(async ({ localPage }) => {
+  await leaveOneShell(localPage);
 });
 
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
