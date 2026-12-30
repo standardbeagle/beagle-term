@@ -330,31 +330,6 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SessionRename_UpdatesName()
-    {
-        var (sessionId, _) = await CreateSessionAsync();
-
-        var response = await _bridge.SendRequestAsync("session.rename", new
-        {
-            sessionId,
-            name = "renamed-test-session"
-        });
-
-        Assert.False(response.IsError,
-            $"session.rename failed: {response.Error?.Message}");
-
-        var result = response.Result!.Value;
-        Assert.Equal("renamed-test-session", result.GetProperty("name").GetString());
-
-        // Verify via session.list
-        var listResponse = await _bridge.SendRequestAsync("session.list");
-        var sessions = listResponse.Result!.Value.GetProperty("sessions");
-        var renamedSession = sessions.EnumerateArray()
-            .First(s => s.GetProperty("sessionId").GetString() == sessionId);
-        Assert.Equal("renamed-test-session", renamedSession.GetProperty("name").GetString());
-    }
-
-    [Fact]
     public async Task SessionDetach_DetachesClient()
     {
         var (sessionId, _) = await CreateSessionAsync();

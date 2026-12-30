@@ -290,14 +290,13 @@ public class AttachTakeoverTests
 
     /// <summary>
     /// The <c>session.*</c> twin of <see cref="Process_ForeignClientMutationIsRefused"/>: only
-    /// detach and close were checked, so a second window could type into, resize or rename a
+    /// detach and close were checked, so a second window could type into or resize a
     /// terminal another window holds.
     /// </summary>
     [Theory]
     [InlineData("session.detach", "")]
     [InlineData("session.input", ", \"data\": \"eA==\"")]
     [InlineData("session.resize", ", \"cols\": 100, \"rows\": 30")]
-    [InlineData("session.rename", ", \"name\": \"stolen\"")]
     public async Task Session_ForeignClientMutationIsRefused(string method, string extra)
     {
         var pty = new FakePty();
@@ -311,7 +310,6 @@ public class AttachTakeoverTests
             Request(method, $"\"sessionId\": \"s-foreign\"{extra}"), CancellationToken.None);
 
         Assert.Equal(owner.Id, session.AttachedClientId);
-        Assert.Equal("mine", session.Name);
         Assert.Equal(0, ((MemoryStream)pty.WriterStream).Length);
         var reply = Encoding.UTF8.GetString(foreignSink.Snapshot());
         Assert.Contains(OwnershipGuard.RefusedMessage, reply);
@@ -324,15 +322,16 @@ public class AttachTakeoverTests
     [InlineData(false)]
     public async Task Session_HolderOrUnheldSessionAcceptsMutation(bool attached)
     {
-        var session = new ManagedSession("s-own", "mine", "bash", "/work", new FakePty());
+        var pty = new FakePty();
+        var session = new ManagedSession("s-own", "mine", "bash", "/work", pty);
         var (caller, sink) = NewClient();
         if (attached) Assert.True(session.Attach(caller, expectPaint: false));
         var handler = SessionHandlerWith(session);
 
-        await handler.HandleAsync("session.rename", caller,
-            Request("session.rename", "\"sessionId\": \"s-own\", \"name\": \"renamed\""), CancellationToken.None);
+        await handler.HandleAsync("session.input", caller,
+            Request("session.input", "\"sessionId\": \"s-own\", \"data\": \"eA==\""), CancellationToken.None);
 
-        Assert.Equal("renamed", session.Name);
+        Assert.Equal("x", Encoding.UTF8.GetString(((MemoryStream)pty.WriterStream).ToArray()));
         Assert.DoesNotContain(OwnershipGuard.RefusedMessage, Encoding.UTF8.GetString(sink.Snapshot()));
     }
 

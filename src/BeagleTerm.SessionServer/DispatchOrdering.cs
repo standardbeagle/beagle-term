@@ -456,7 +456,7 @@ internal static class DispatchOrdering
         // Legacy PTY sessions (SessionRpcHandler).
         Add(Session,
             "session.create", "session.attach", "session.detach", "session.close", "session.list",
-            "session.rename", "session.resize", "session.input");
+            "session.resize", "session.input");
 
         // Agent conversations.
         Add(Conversation("acp"),
