@@ -9,7 +9,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings:
 ///   pull…                                  BacklogSources.PullAsync
 ///   start                                  BacklogService.TickAsync, which claims the task
-///   end-badly, end-well                    BacklogService.OnExited, and what the tracker is told of it
+///   end-badly, end-well                    BacklogService.OnExited, for the second after its agent's closing word (SetLanding), and what the tracker is told of it
 ///   remove-…                               BacklogService.Remove
 ///   clear-failed, forget-finished          BacklogService.ClearEnded
 ///   drop-failed                            enough newer ended items, and an end that has the oldest dropped
@@ -64,7 +64,10 @@ sealed class BacklogRemovedImportDriver : IScenarioDriver, IBacklogSource
             case "pull" or "pull-leaves-it-out": await _sources.PullAsync(CancellationToken.None).WaitAsync(Bound); break;
             case "start": await _backlog.TickAsync(CancellationToken.None).WaitAsync(Bound); break;
             case "end-badly": End(Item!.ProcessId!, 1); break;
-            case "end-well": End(Item!.ProcessId!, 0); break;
+            case "end-well":
+                if (_backlog.SetLanding(Item!.Id, BacklogLanding.Landed, Item.ProcessId) is var said and not BacklogService.Outcome.Done) return Reply.Refused(said.ToString(), "its closing word");
+                End(Item!.ProcessId!, 0);
+                break;
             case "remove-queued" or "remove-running" or "remove-failed":
                 _takenOut = true;
                 if (_backlog.Remove(Item!.Id) is var removed and not BacklogService.Outcome.Done) return Reply.Refused(removed.ToString(), "the removal");
