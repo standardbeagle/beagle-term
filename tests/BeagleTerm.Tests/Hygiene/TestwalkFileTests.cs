@@ -9,8 +9,9 @@ namespace BeagleTerm.Tests.Hygiene;
 /// driven against the daemon), over models/window (checked, then driven against the window's own code) and over
 /// models/checked (checked alone). It named every model in four
 /// nodes once, and every two branches that each added a model conflicted on those lines. Which directory a model is in
-/// is what decides whether it is run, so a model in checked/ says in its header what drives its cases instead, and no
-/// other model says so.
+/// is what decides whether it is run. A model in checked/ is one of two things: an application model without a driver, which stands on
+/// the file's <c>known-undriven</c> list and says in its header what drives its cases meanwhile, or a model of a design
+/// (<c>kind="concept"</c>). testwalk holds the list to main's, so that it only gets shorter.
 /// </summary>
 public partial class TestwalkFileTests
 {
@@ -22,6 +23,9 @@ public partial class TestwalkFileTests
 
     [GeneratedRegex(@"^// (Checked only|Check and TLC only):", RegexOptions.Multiline)]
     private static partial Regex CheckedOnly();
+
+    [GeneratedRegex(@"^model ""[^""]+"".*\bkind=""concept""", RegexOptions.Multiline)]
+    private static partial Regex Concept();
 
     [Fact]
     public void TheFile_Parses_AndHasBothModelTiers()
@@ -43,6 +47,21 @@ public partial class TestwalkFileTests
         Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Checked}/*.kdl", $"tlc {Window}/*.kdl"], Kinds(tiers["models-tlc"]));
         foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
             Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
+    }
+
+    [Fact]
+    public void AModelNothingDrives_IsOnTheList_OrIsAConcept_AndNoOtherModelIsEither()
+    {
+        var list = new KdlTreeReader(Read(s_file)).ReadDocument().Where(n => n.Name == "known-undriven").SelectMany(n => n.Args.OfType<string>()).ToArray();
+        Assert.Equal(list.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), list);
+        var concepts = new[] { Run, Window, Checked }.SelectMany(dir => Models(dir).Select(m => $"{dir}/{m}.kdl"))
+            .Where(m => Concept().IsMatch(Read(Path.Combine(s_root, m)))).ToHashSet(StringComparer.Ordinal);
+        var undriven = Models(Checked).Select(m => $"{Checked}/{m}.kdl").ToHashSet(StringComparer.Ordinal);
+        Assert.All(undriven, m => Assert.True(list.Contains(m) != concepts.Contains(m), concepts.Contains(m)
+            ? $"{m} is a concept, which needs no driver: take its known-undriven line out of testwalk.kdl."
+            : $"{m} is a model of the application that nothing drives. Give it a driver and move it out of {Checked} (tests/Statewalk/README.md), or mark a model of a design with kind=\"concept\". The known-undriven list takes no new model."));
+        Assert.All(list, m => Assert.True(undriven.Contains(m), $"testwalk.kdl lists {m} as undriven, and no such model is in {Checked}: take the line out."));
+        Assert.All(concepts, m => Assert.True(undriven.Contains(m), $"{m} is a concept, and its folder's models are driven: move it to {Checked}."));
     }
 
     [Fact]

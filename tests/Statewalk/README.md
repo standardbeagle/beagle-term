@@ -37,13 +37,25 @@ compares the whole text, where statewalk is installed.
 The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
 "The window driver" below).
 
-Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
-processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
-only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
+## What a model proves
+
+A model that is only checked says nothing about BeagleTerm: neither statewalk's search nor TLC starts it. So a model is one of two kinds:
+
+- An **application model** describes what the product's code does. It is driven against that code. This is what a model is unless it says
+  otherwise, and it stays one when ordinary tests cover the same cases, since nothing compares those tests with the model.
+- A **concept** (`model "lease-idea" kind="concept"`) thinks a design through that has no code to drive. It never counts as a test of the application.
+
+An application model that nothing drives fails the `models` tier. The ones from before this rule are on the list at the end of `testwalk.kdl`
+(`known-undriven`), which may only get shorter: testwalk compares it with the commit the change starts from, so CI needs the whole git history.
+They live in `models/checked/` with the concepts. Each one's header has a line that begins `Checked only:` or `Check and TLC
+only:` and names the ordinary tests of its cases, so its page says it too. To give one its driver: write the driver, move the model to `models/` (or
+`models/window/`), and take out its header line and its line on the list; then `tman state-docs`.
+
+`testwalk.kdl` names each directory once, with a glob
 (`statewalk "run" "tests/Statewalk/models/*.kdl" ...`): a model added to a directory is checked, and run or not, with no
 edit to it, so two branches that each add a model touch no line in common. Moving a model between the two directories
-is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs and each directory's models to
-their headers.
+is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs, `models/checked/` to the list and the concepts, and each
+directory's models to their headers.
 
 At its end a model declares variants: itself without a protection, as the few edits that take it out, and the rule that must then break
 (`variant "unprotected" expect="..." { remove "Machine.action" "requires"; }`). It is evidence that the rule needs the protection.
@@ -75,7 +87,7 @@ code, since one list is what every branch that adds a model would edit.
 
 To add a model, add these files and edit no list:
 
-1. the model in `models/` (or in `models/checked/`, with its `Checked only:` line);
+1. the model in `models/` or `models/window/` (a concept goes in `models/checked/`, with its `Checked only:` line);
 2. in it, a `variant` without the protection;
 3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`);
 4. its page, by `tman state-docs`.
