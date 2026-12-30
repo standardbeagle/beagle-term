@@ -93,7 +93,6 @@ internal sealed partial class ProcessRpcHandler
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
         Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
         Register("process.threadHint", RpcWork.Plumbing, HandleThreadHint);
-        StartRestTimer();
     }
 
     string? IHandoverParticipant.HoldWrites() => _chatQueue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
@@ -108,7 +107,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Ends the queue's timers. The daemon's dispose.</summary>
     internal void DisposeChatQueue()
     {
-        _restTimer?.Dispose();
+        EndRestTimer();
         _chatQueue.Dispose();
         _claudeQueue.Dispose();
     }

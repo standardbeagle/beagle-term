@@ -58,4 +58,10 @@ internal static class AgentPluginEnvironment
             return;
         env[key] = string.IsNullOrEmpty(existing) ? plugin : existing.TrimEnd(separator) + separator + plugin;
     }
+
+    /// <summary>Whether a terminal with this environment has the plugin, and so Claude's hooks report to the daemon.</summary>
+    public static bool IsIn(IReadOnlyDictionary<string, string> env, string directory) =>
+        !string.IsNullOrEmpty(directory) && env.TryGetValue(ClaudePluginDirsVar, out var dirs)
+        && dirs.Split(Path.PathSeparator).Any(d => string.Equals(Path.TrimEndingDirectorySeparator(d), Path.TrimEndingDirectorySeparator(PluginDirectory(directory)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
 }

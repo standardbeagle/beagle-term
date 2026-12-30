@@ -42,47 +42,100 @@ internal static class ClaudeWorktreeTrust
     /// </summary>
     public static async Task<bool> TrustAsync(string configFile, string worktree, CancellationToken ct, TimeSpan? waitAtMost = null)
     {
+        var outcome = await EditAsync(configFile, config => Trust(config, worktree), ct, waitAtMost).ConfigureAwait(false);
+        if (outcome is Edit.Locked or Edit.Failed)
+            ServerLog.Log($"backlog: claude's trust of a worktree was not recorded ({outcome}); it will ask");
+        return outcome == Edit.Done;
+    }
+
+    /// <summary>What became of a change of Claude's file. Only after <see cref="Done"/> does it say what was wanted.</summary>
+    internal enum Edit
+    {
+        Done,
+        /// <summary>Others held its lock all the while.</summary>
+        Locked,
+        Missing,
+        /// <summary>It does not look like the file this knows, or whoever changes it refused.</summary>
+        Refused,
+        Failed,
+    }
+
+    /// <summary>
+    /// Changes the file as a running Claude does: under its lock, from what it says there then, replaced whole.
+    /// <paramref name="change"/> says whether it changed something; null leaves the file as it is and is <see cref="Edit.Refused"/>.
+    /// </summary>
+    /// <param name="keepToOwner">Only its owner may read the file from now on, and one that is not there is made.</param>
+    internal static async Task<Edit> EditAsync(string configFile, Func<JsonObject, bool?> change, CancellationToken ct, TimeSpan? waitAtMost = null, bool keepToOwner = false)
+    {
         try
         {
-            var held = await LockAsync(configFile + ".lock", waitAtMost ?? WaitAtMost, ct).ConfigureAwait(false);
-            if (held is null)
-            {
-                ServerLog.Log("backlog: claude's settings stayed locked; it will ask whether to trust the worktree");
-                return false;
-            }
-            using (held)
-            {
-                // Only now: while another writer replaces it, the file can be gone for a moment (Windows).
-                if (!File.Exists(configFile)) return false;
-                if (new FileInfo(configFile).Length > MaxBytes) return false;
-                if (JsonNode.Parse(SharedFile.ReadAllText(configFile)) is not JsonObject config) return false;
-                if (config["projects"] is not JsonObject projects)
-                {
-                    if (config["projects"] is not null) return false;
-                    config["projects"] = projects = [];
-                }
-                var key = OperatingSystem.IsWindows() ? worktree.Replace('\\', '/') : worktree;
-                if (projects[key] is not JsonObject project)
-                {
-                    if (projects[key] is not null) return false;
-                    projects[key] = project = [];
-                }
-                if (project["hasTrustDialogAccepted"] is JsonValue v && v.TryGetValue(out bool already) && already) return true;
-                project["hasTrustDialogAccepted"] = true;
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(config, Json);
-                await AtomicFile.WriteAsync(configFile, async (stream, token) => await stream.WriteAsync(bytes, token).ConfigureAwait(false),
-                    // A host that stood still this long may have lost the lock to another writer, whose change this would undo.
-                    beforeReplace: _ => held.IsStale ? throw new IOException("the lock was held too long") : Task.CompletedTask, ct).ConfigureAwait(false);
-                return true;
-            }
+            using var held = await LockAsync(configFile + ".lock", waitAtMost ?? WaitAtMost, ct).ConfigureAwait(false);
+            if (held is null) return Edit.Locked;
+            // Only now: while another writer replaces it, the file can be gone for a moment (Windows).
+            var there = File.Exists(configFile);
+            if (!there && !keepToOwner) return Edit.Missing;
+            if ((there ? Read(configFile) : []) is not { } config || change(config) is not { } changed) return Edit.Refused;
+            if (!changed) return Edit.Done;
+            if (keepToOwner) KeepToOwner(configFile, there);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(config, Json);
+            await AtomicFile.WriteAsync(configFile, async (stream, token) => await stream.WriteAsync(bytes, token).ConfigureAwait(false),
+                // A host that stood still this long may have lost the lock to another writer, whose change this would undo.
+                beforeReplace: _ => held.IsStale ? throw new IOException("the lock was held too long") : Task.CompletedTask, ct).ConfigureAwait(false);
+            return Edit.Done;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (IsUnreadable(ex))
         {
             // Not its message: that can quote the file, which holds the account's details.
-            ServerLog.Log($"backlog: claude's trust of a worktree was not recorded ({ex.GetType().Name}); it will ask");
-            return false;
+            ServerLog.Log($"backlog: claude's settings could not be changed ({ex.GetType().Name})");
+            return Edit.Failed;
         }
     }
+
+    /// <summary>What replaces the file keeps the mode it has. Under its lock.</summary>
+    private static void KeepToOwner(string configFile, bool there)
+    {
+        const UnixFileMode ownersAlone = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (there)
+        {
+            if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(configFile) != ownersAlone) File.SetUnixFileMode(configFile, ownersAlone);
+            return;
+        }
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = ownersAlone;
+        using var made = new FileStream(configFile, options);
+        made.Write("{}"u8);
+    }
+
+    /// <summary>The file's object; null when it is another kind of file. Throws what <see cref="IsUnreadable"/> names.</summary>
+    internal static JsonObject? Read(string configFile) =>
+        new FileInfo(configFile).Length > MaxBytes ? null : JsonNode.Parse(SharedFile.ReadAllText(configFile)) as JsonObject;
+
+    internal static bool IsUnreadable(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException;
+
+    /// <summary>Has <paramref name="config"/> trust the folder: whether that changed it, or null when it is not laid out as known.</summary>
+    internal static bool? Trust(JsonObject config, string folder)
+    {
+        if (config["projects"] is not JsonObject projects)
+        {
+            if (config["projects"] is not null) return null;
+            config["projects"] = projects = [];
+        }
+        var key = KeyOf(folder);
+        if (projects[key] is not JsonObject project)
+        {
+            if (projects[key] is not null) return null;
+            projects[key] = project = [];
+        }
+        if (IsYes(project["hasTrustDialogAccepted"])) return false;
+        project["hasTrustDialogAccepted"] = true;
+        return true;
+    }
+
+    /// <summary>A folder as Claude names it in the file.</summary>
+    internal static string KeyOf(string folder) => OperatingSystem.IsWindows() ? folder.Replace('\\', '/') : folder;
+
+    internal static bool IsYes(JsonNode? value) => value is JsonValue v && v.TryGetValue(out bool yes) && yes;
 
     private static async Task<HeldLock?> LockAsync(string path, TimeSpan waitAtMost, CancellationToken ct)
     {

@@ -248,24 +248,22 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 });
 
 test('every tab offers Close from its menu', async ({ localPage: page }) => {
-  // Two processes so the taskbar shows; the second is local and connects at once.
-  // A shell tab connecting to the host, through the store's own path (see the first test).
+  // Two rows under the desktop: its console, and a tab still connecting. An SSH or WSL host joins the console and gets
+  // no tab; a Mosh host gets one (process-state.svelte.ts), and signs in over SSH, so the tarpit holds it as well.
   await page.evaluate(async (port) => {
     const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { activeDesktopId: string | null; createAndConnectProcess(d: string, k: string, uri: string, name: string): string } };
-    if (m.desktopStore.activeDesktopId) {
-      m.desktopStore.createAndConnectProcess(m.desktopStore.activeDesktopId, 'ssh', `workspace://beagle@127.0.0.1:${port}`, `beagle@127.0.0.1:${port}`);
-    }
+      desktopStore: { activeDesktopId: string; createAndConnectProcess(d: string, k: string, uri: string, name: string): string } };
+    m.desktopStore.createAndConnectProcess(m.desktopStore.activeDesktopId, 'mosh', `mosh://beagle@127.0.0.1:${port}`, `beagle@127.0.0.1:${port}`);
   }, tarpit.port);
-  const local = page.locator('.children[data-active] [data-testid="process-row"]').first();
-  await expect(local).toBeVisible({ timeout: 10_000 });
-  await local.click({ button: 'right' });
-  await expect(page.locator('.context-menu .context-menu-item', { hasText: /^(Close|Cancel connection and close)$/ }))
-    .toBeVisible({ timeout: 5_000 });
+  const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+  await expect(rows).toHaveCount(2, { timeout: 10_000 });
+  // The console is always the first row.
+  await rows.first().click({ button: 'right' });
+  await expect(page.locator('.context-menu .context-menu-item', { hasText: /^Close$/ })).toBeVisible({ timeout: 5_000 });
   await page.locator('.context-menu-backdrop').click({ position: { x: 2, y: 2 } });
 
   // Leave nothing connecting behind for the next spec.
-  const stuck = page.locator('.children[data-active] [data-testid="process-row"]', { hasText: '127.0.0.1' });
+  const stuck = rows.filter({ hasText: '127.0.0.1' });
   await stuck.click({ button: 'right' });
   await page.locator('.context-menu .context-menu-item', { hasText: 'Cancel connection and close' }).click();
   await expect(stuck).toHaveCount(0, { timeout: 5_000 });

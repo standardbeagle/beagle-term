@@ -2508,6 +2508,9 @@ internal sealed partial class SessionManagerInstance : IDisposable
         PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
             claudeTui: ClaudeTuiSetting);
 
+    /// <summary>Whether a Claude started in a terminal of this session now would report its hooks (<see cref="AgentPluginEnvironment"/>).</summary>
+    internal bool GivesAgentPlugin => AgentPluginEnvironment.IsIn(BuildProcessEnvironment(80, 24, autoSecrets: false), ServerImage.ToolDirectory);
+
     /// <summary>
     /// The window's choice of Claude Code renderer for this session's terminals (Settings &gt; Shell,
     /// <c>sm.connect {claudeTui}</c>): <c>fullscreen</c>, <c>classic</c> or <c>off</c>, or null when

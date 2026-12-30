@@ -43,11 +43,15 @@ internal sealed partial class ProcessRpcHandler
         {
             // An agent of its own: on the account picked for agents, not on its chat's.
             var (account, none) = AgentAccounts is { } accounts ? await accounts.PickAsync(ct) : (null, null);
+            var reason = "no-account";
+            // Its folder is a worktree made here, whatever part of it the thread works in.
+            if (none is null && !IsNormalClaude(account) && await PrepareClaudeAsync(account, place.Root, own: true, ct) is { } unready)
+                (none, reason) = (unready.Reason, "account-not-ready");
             if (none is null) await start(AsThread(request, chat, place), managed => started = managed, account);
             else
             {
                 back = none;
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, none, new { reason = "no-account" }, ct);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, none, new { reason }, ct);
             }
         }
         finally

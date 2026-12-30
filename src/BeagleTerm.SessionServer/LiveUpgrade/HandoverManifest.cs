@@ -354,12 +354,15 @@ internal sealed record HandedActivity
     public HandedArrow? Arrow { get; init; }
     /// <summary>A question an answer button answered that has not left the screen: it is not offered again. Absent from an older donor.</summary>
     public HandedAnswer? Answer { get; init; }
+    /// <summary>The agent's reports showed work, and it asked which status records the terminal understands: whether it has begun. False from an older donor.</summary>
+    public bool Worked { get; init; }
+    public bool AskedForStatus { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && NeedsAtPrompt is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null && Answer is null && !Worked && !AskedForStatus;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
