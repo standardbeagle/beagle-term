@@ -401,6 +401,8 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
       await second.close();
       for (const name of await rememberedPasswords(localPage)) await rpc(localPage, 'secret:delete', { name });
       await closeAllSessions();
+      // The open connection outlives its sessions: a later spec on this host would reuse it and never be asked.
+      await dropPasswordHostConnection(localPage);
       await waitForSession(localPage, '/?auto-session');
     }
   });
