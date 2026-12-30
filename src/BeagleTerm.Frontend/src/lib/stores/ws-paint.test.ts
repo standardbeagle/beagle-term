@@ -47,7 +47,7 @@ describe('WebSocket handlers paint what they change', () => {
     const before = notificationStore.toasts.length;
 
     emit('notification:new', {
-      id: 'ws-paint-1', sourceId: 's', source: 'WatchRule', severity: 'info', title: 't',
+      id: 'ws-paint-1', sourceId: 's', source: 'BackgroundProcess', severity: 'info', title: 't',
       message: 'm', timestamp: new Date().toISOString(), demand: 'Outcome'
     });
 

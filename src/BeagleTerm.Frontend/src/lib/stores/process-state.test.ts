@@ -300,16 +300,14 @@ describe('killProcess names what it ends', () => {
     expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
-  it('a PTY tile says it is ending, with its terminal; pty:close still goes', () => {
+  it('a PTY tile says it is ending, with its terminal', () => {
     desktopStore.createPtyProcess('d1', 'shell', [], 'sm-pty');
-    handlers.get('pty:created')?.forEach((h) => h({ sessionId: 'pty-sess-1', command: 'shell' }));
     const proc = procsOf('d1').find((p) => p.type === 'pty')!;
     patch('d1', proc.id, { daemonProcessId: 'dp-1' });
     mockSend.mockClear();
 
     desktopStore.killProcess('d1', proc.id);
 
-    expect(mockSend.mock.calls.find((c) => c[0] === 'pty:close')![1]).toEqual({ sessionId: 'pty-sess-1' });
     expect(mockDisconnect).toHaveBeenCalledOnce();
     const [smId, ending] = mockDisconnect.mock.calls[0] as [string, Record<string, unknown>];
     expect(smId).toBe('sm-pty');

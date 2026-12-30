@@ -228,10 +228,6 @@ async function offerWhenListening(sessionManagerId: string, detection: ServeDete
     return;
   }
   if (port === undefined) return;
-  // The dev server may have said so itself ("Local: http://…", the built-in watch rule): one offer per port.
-  const offered = notificationStore.toasts.some((t) => t.notification.payload?.$type === 'serverReady'
-    && (t.notification.payload.port === port || t.notification.payload.url.includes(`:${port}`)));
-  if (offered) return;
   const url = `http://localhost:${port}/`;
   notificationStore.showToast('Server Ready', `${entry.title} is listening on :${port}`, 'success', {
     payload: { $type: 'serverReady', url, port },

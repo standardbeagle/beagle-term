@@ -1442,14 +1442,13 @@ import type { Execution } from '$lib/types';
   const paneTestId = (i: number) => (i === 0 ? 'pane-main' : i === 1 ? 'pane-split' : `pane-${i}`);
 
   /**
-   * The foreground process of THIS terminal's desktop, when its pty-space session has been
-   * frozen by `pty:unverified` — a re-attach the daemon refused, or an exhausted reconnect.
+   * The foreground process of THIS terminal's desktop, when it has a session: a failed reconnect
+   * is reported under that id (process-session.ts `failPendingConnect`).
    *
-   * The pane simply stopped producing output and nothing on screen said why; the marker is
-   * where the user finds that out and where Retry lives. It renders nothing unless the
-   * interruption store has actually marked this session, so the happy path is untouched.
+   * The marker is where the user finds out why the pane stopped, and where Retry lives. It renders
+   * nothing unless the interruption store has marked this session.
    */
-  const unverifiedProcess = $derived.by(() => {
+  const frontSessionProcess = $derived.by(() => {
     const desktop = desktopId
       ? desktopStore.desktops.find((d) => d.id === desktopId)
       : desktopStore.activeDesktop;
@@ -2821,10 +2820,10 @@ import type { Execution } from '$lib/types';
           onRetry={() => restoreStatus.retryConnect(setupFailure.processId, true)}
         />
       {/if}
-      {#if unverifiedProcess?.sessionId}
+      {#if frontSessionProcess?.sessionId}
         <PaneInterruptionMarker
-          sessionId={unverifiedProcess.sessionId}
-          sessionManagerId={unverifiedProcess.sessionManagerId}
+          sessionId={frontSessionProcess.sessionId}
+          sessionManagerId={frontSessionProcess.sessionManagerId}
         />
       {/if}
     {/snippet}

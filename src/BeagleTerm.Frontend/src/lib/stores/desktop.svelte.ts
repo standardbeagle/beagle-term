@@ -23,7 +23,7 @@ import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { FailedLaunch, RepoIdentity, TileStart } from '$lib/types/terminal';
-import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
+import type { TerminalOutput } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
   type PendingOverlayRestore, type DetachedDesktop, type DesktopCloseSummary, type TabState,
@@ -35,7 +35,6 @@ import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
 import { createHistoryStore } from './history-store.svelte';
 import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
-import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
@@ -117,7 +116,6 @@ const SLOT_CANCELLED = 'slot-cancelled';
 /** The `code` on a refusal that asks the user: may the terminal's helper be compiled on the other computer. */
 const REMOTE_COMPILE = 'remote-compile';
 
-const inlinePtyCorrelations = new Set<string>();
 
 /** The note on a terminal that another window started, and that was over before this window asked. */
 const ENDED_ELSEWHERE_NOTE = 'Another window started this, and it has ended.';
@@ -882,14 +880,6 @@ function createDesktopStore() {
       }
       return restores ?? [];
     },
-    registerInlinePtyCorrelation: (id) => { inlinePtyCorrelations.add(id); },
-    consumeInlinePtyCorrelation: (id) => {
-      if (inlinePtyCorrelations.has(id)) {
-        inlinePtyCorrelations.delete(id);
-        return true;
-      }
-      return false;
-    },
     getLiveInlinePtySession: (executionId) => runtime.liveSession(executionId),
     hasPendingInlineSpawn: (executionId) => pendingInlineSpawns.has(executionId),
     spawnInlineNow: (executionId, request) => spawnInlineNow(executionId, request),
@@ -983,9 +973,6 @@ function createDesktopStore() {
     on,
     flush: () => flushSync()
   });
-  // `pty:unverified` — freeze, never remove. Its own module rather than another block in
-  // subscribeLifecycleEvents (`.claude/rules/god-objects`).
-  const unverified = createPtyUnverified(ctx);
   // On the owner's CURRENT session manager. The one the loss was reported with is a manager the
   // tab has usually replaced by the time Restart is clicked — the daemon restarted, and the tab
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
@@ -2089,33 +2076,6 @@ function createDesktopStore() {
     forgetRecord: (processId) => forgetInlinePtySession(processId)
   });
 
-  /**
-   * Adds a tile for a PTY the backend created that no pending tile was waiting for: an
-   * uncorrelated `pty:created`.
-   */
-  function adoptCreatedPty(payload: PtyCreatedPayload): string | null {
-    const targetDesktopId = payload.desktopId || activeDesktopId;
-    if (!targetDesktopId || !payload.sessionId) return null;
-    const processId = crypto.randomUUID();
-    const process: DesktopProcess = {
-      id: processId, sessionId: payload.sessionId, type: 'pty',
-      name: payload.name || payload.command, command: payload.command,
-      state: 'running',
-      source: {
-        kind: payload.transport === 'ssh' ? 'ssh' :
-               payload.transport === 'wsl' ? 'wsl' :
-               payload.transport === 'workspace' ? 'workspace' : 'local',
-        hostname: payload.host !== 'local' ? payload.host : undefined,
-        cwd: payload.cwd
-      },
-      startedAt: new Date().toISOString(), pid: payload.pid
-    };
-    addProcess(targetDesktopId, process);
-    // Called from a WS handler or an awaited reply, both outside a Svelte event (flush-sync rule).
-    flushSync();
-    return processId;
-  }
-
   /** See ProcessStateDeps.endInlinePtys. */
   function endProcessInlinePtys(processId: string, opts: { spawnsOnly?: boolean } = {}) {
     const state = processStates.get(processId);
@@ -2291,164 +2251,6 @@ function createDesktopStore() {
       })
     );
 
-    unsubs.push(
-      on<PtyCreatedPayload>('pty:created', (payload) => {
-        if (payload.correlationId && ctx.consumeInlinePtyCorrelation(payload.correlationId)) return;
-
-        if (payload.error) {
-          // PtyEventCoordinator.cs:143 sends this with neither correlationId nor desktopId when
-          // the PTY exited before its session finished creating. Previously this fell straight
-          // into the success path below and bound a dead session to whatever pending PTY it
-          // found first — including one on an unrelated desktop. Only bind the failure to a
-          // pending PTY when it is the SOLE candidate; otherwise there is nothing safe to guess.
-          const pendingCandidates: { desktopId: string; processId: string }[] = [];
-          for (const desktop of desktops) {
-            for (const p of desktop.processes) {
-              if (p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId) {
-                pendingCandidates.push({ desktopId: desktop.id, processId: p.id });
-              }
-            }
-          }
-          if (pendingCandidates.length === 1) {
-            const { desktopId, processId } = pendingCandidates[0];
-            flushSync(() => {
-              removeProcess(desktopId, processId);
-            });
-          } else if (pendingCandidates.length > 1) {
-            console.warn(
-              `[pty:created] error but ${pendingCandidates.length} pending PTYs exist and the ` +
-              `event carries no correlationId/desktopId — leaving them in place: ${payload.error}`);
-          }
-          console.error(`[pty:created] ${payload.error}`);
-          notificationStore.showToast(
-            'Terminal failed to start',
-            payload.error,
-            'error',
-            { demand: 'Outcome' }
-          );
-          return;
-        }
-
-        const targetDesktopId = payload.desktopId || activeDesktopId;
-
-        // Bind to a pending PTY (created but awaiting its sessionId) ONLY within the desktop this
-        // event targets. Scanning every desktop for "the first pending PTY" let a pty:created for
-        // desktop B claim a pending process on desktop A, so two quick starts could swap sessionIds
-        // — input/kill would then hit the wrong PTY.
-        //
-        // A correlationId is matched exactly or not at all. Falling back to "the first pending
-        // PTY" when the id did NOT match re-created the same swap for two PTYs started on one
-        // desktop: the reply for the second bound to the first. The guess is allowed only when
-        // the reply carries no id, which is the one case where there is nothing to match on.
-        const targetDesktop = targetDesktopId
-          ? desktops.find((d) => d.id === targetDesktopId)
-          : undefined;
-        if (targetDesktop) {
-          const pending = payload.correlationId
-            ? targetDesktop.processes.find(
-                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId
-                  && p.correlationId === payload.correlationId
-              )
-            : targetDesktop.processes.find(
-                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId
-              );
-          if (pending) {
-            // flushSync: binds sessionId/pid to a pending PTY from a WS handler — paint now.
-            flushSync(() => {
-              updateProcess(targetDesktop.id, pending.id, (p) => ({
-                ...p, sessionId: payload.sessionId, pid: payload.pid, name: payload.name || p.name
-              }));
-            });
-            return;
-          }
-        }
-
-        // A reply to a correlated request that no pending tile here claimed is another window's.
-        // The reply is a
-        // broadcast; adopting it from the bus added the same terminal as a tile in EVERY window.
-        if (payload.correlationId) return;
-
-        adoptCreatedPty(payload);
-      })
-    );
-
-    unsubs.push(
-      on<PtyExitedPayload>('pty:exited', (payload) => {
-        for (const desktop of desktops) {
-          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
-          if (p) {
-            const desktopId = desktop.id;
-            const processId = p.id;
-            const remaining = desktop.processes.filter((pp) => pp.id !== processId);
-            const fallbackId = (
-              [...remaining].reverse().find((pp) => pp.type === 'powershell') ??
-              remaining[remaining.length - 1]
-            )?.id ?? null;
-            queueMicrotask(() => {
-              // flushSync: this runs in a microtask outside the WS handler's own synchronous
-              // tick (and outside any Svelte-driven flush), so the $state writes inside
-              // removeProcess/setForeground need their own explicit flush — see
-              // .claude/rules/flush-sync.md.
-              flushSync(() => {
-                removeProcess(desktopId, processId);
-                if (fallbackId) {
-                  setForeground(desktopId, fallbackId);
-                }
-              });
-              if (fallbackId) {
-                const fallbackProc = desktop.processes.find((pp) => pp.id === fallbackId);
-                if (fallbackProc?.sessionId) environmentStore.refresh(fallbackProc.sessionId);
-              }
-            });
-            return;
-          }
-        }
-      })
-    );
-
-    unsubs.push(
-      on<PtyBackgroundedPayload>('pty:backgrounded', (payload) => {
-        for (const desktop of desktops) {
-          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
-          if (p) {
-            // flushSync: backgrounds a PTY from a WS handler — paint now.
-            flushSync(() => {
-              updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'backgrounded' }));
-              // Never an empty front: null left the input on "Connecting..." for good.
-              const next = desktop.foregroundProcessId === p.id
-                ? successorForegroundProcessId(desktop.processes, p.id, dockedOn(desktop.id))
-                : null;
-              if (next && next !== p.id) setForeground(desktop.id, next);
-            });
-            return;
-          }
-        }
-      })
-    );
-
-    unsubs.push(
-      on<PtyForegroundedPayload>('pty:foregrounded', (payload) => {
-        for (const desktop of desktops) {
-          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
-          if (p) {
-            // flushSync: foregrounds a PTY (and backgrounds the prior fg) from a WS handler — paint now.
-            flushSync(() => {
-              if (desktop.foregroundProcessId && desktop.foregroundProcessId !== p.id) {
-                const currentFg = desktop.processes.find((pp) => pp.id === desktop.foregroundProcessId);
-                if (currentFg && currentFg.state === 'running') {
-                  updateProcess(desktop.id, currentFg.id, (pp) => ({ ...pp, state: 'backgrounded' }));
-                }
-              }
-              updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'running' }));
-              setForeground(desktop.id, p.id);
-            });
-            if (p.sessionId) environmentStore.refresh(p.sessionId);
-            return;
-          }
-        }
-      })
-    );
-
     return unsubs;
   }
 
@@ -2473,7 +2275,6 @@ function createDesktopStore() {
     unsubscribes.push(...tmuxPanes.subscribe());
     unsubscribes.push(...exec.subscribeTerminalEvents());
     unsubscribes.push(...hist.subscribeHistoryEvents());
-    unsubscribes.push(...unverified.subscribe());
     // A browser panel is a `browser` process: the layout below is where panels are.
     unsubscribes.push(browserPanelStore.start({
       activeDesktop: () => activeDesktopId,
@@ -2530,7 +2331,6 @@ function createDesktopStore() {
     browserPanelStore.reset();
     restore.reset();
     membership.reset();
-    unverified.reset();
     restoreStatus.reset();
   }
 
@@ -2918,7 +2718,6 @@ function createDesktopStore() {
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,
     createXtermSnapshot: exec.createXtermSnapshot,
-    registerInlinePtyCorrelation: ctx.registerInlinePtyCorrelation,
     createPtyExecution: exec.createPtyExecution,
     completePtyExecution: exec.completePtyExecution,
     recordInlinePtySession,
@@ -2933,10 +2732,6 @@ function createDesktopStore() {
     reportProcessesLostWithDaemon: (processIds: string[], connectionKey?: string) =>
       reportProcessesLostWithDaemon(processIds, connectionKey),
     /** How a Restart expands a typed alias before spawning it (installed by Terminal). */
-    /** Re-issues the attach for a session frozen by `pty:unverified`. */
-    retryUnverifiedSession: unverified.retry,
-    /** True while a session is frozen by an unverified report — the pane must not read as live. */
-    isSessionUnverified: unverified.isFrozen,
     /** An inline PTY spawn in flight, so a remount adopts it rather than spawning twice. */
     registerInlineSpawn,
     getPendingInlineSpawn,

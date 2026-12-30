@@ -549,10 +549,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         if (next?.sessionId) environmentStore.refresh(next.sessionId);
       }
     }
-
-    if (proc.type === 'pty' && proc.sessionId) {
-      send('pty:background', { sessionId: proc.sessionId });
-    }
   }
 
   function foregroundProcess(desktopId: string, processId: string): void {
@@ -583,9 +579,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));
     ctx.setForeground(desktopId, processId);
 
-    if (proc.type === 'pty' && proc.sessionId) {
-      send('pty:foreground', { sessionId: proc.sessionId });
-    }
     // Bringing a Ctrl+Z-suspended terminal to the front is `fg`: a program left stopped in front
     // would be a terminal that ignores every key. A no-op for one that is not suspended.
     if (proc.type === 'pty') void processSuspension.resume(proc.daemonProcessId, proc.sessionManagerId);
@@ -674,9 +667,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // bridge registry keyed by sessionManagerId, not the process .sessionId.
       endInSessionManager(desktopId, proc, shownInline);
     } else if (proc.type === 'pty') {
-      // Three id spaces meet here: proc.id (the client tile, which is also the session key of a
-      // tile's own session), proc.sessionId (the legacy pty:* space, never set for a process:spawn
-      // PTY), and daemonProcessId (the id the daemon assigned at spawn — the terminal itself).
+      // Two id spaces meet here: proc.id (the client tile, which is also the session key of a
+      // tile's own session) and daemonProcessId (the id the daemon assigned at spawn — the terminal itself).
       // Without the daemon end the tile went and the shell kept running.
       //
       // One disconnect naming the tile's terminal (and its own session, when keyed on the tile):
@@ -688,8 +680,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         // (desktop-restore `releaseClosedTile`).
         endThroughItsHost(proc, 'Its computer is not connected, so it could not be ended.');
       }
-
-      if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
     }
 
     ctx.removeProcess(desktopId, processId);

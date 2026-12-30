@@ -42,7 +42,7 @@ export interface RaiseOptions {
   member?: CoalesceMember;
   /** Says the burst in one sentence from its members. Defaults to the title plus their names. */
   summarize?: CoalesceSummary;
-  /** Typed content the toast renders an action for (`serverReady` → Open), as a backend notification carries. */
+  /** Typed content the toast renders an action for (`serverReady` → Open). */
   payload?: NotificationPayload;
 }
 

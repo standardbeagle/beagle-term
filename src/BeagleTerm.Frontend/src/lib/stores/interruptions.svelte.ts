@@ -33,7 +33,7 @@ import {
  * and its record; what the user decides is whether to take it over from the other window.
  *
  * `unverified` is the other not-dead case: a remote PTY's re-attach was refused after a bridge
- * loss, or reconnect was exhausted (`pty:unverified`). "Could not verify" is not "gone" — the
+ * loss, or reconnect was exhausted. "Could not verify" is not "gone" — the
  * daemon-side session is very likely still running — so nothing is deleted and nothing is
  * retired; the pane freezes and the user retries.
  *
@@ -85,8 +85,8 @@ export interface Interruption {
    */
   holderClientId?: string;
   /**
-   * The reporter's own words for what went wrong, when it has any — `pty:unverified` carries a
-   * reason string from the transport. Shown after the generic sentence rather than replacing it:
+   * The reporter's own words for what went wrong, when it has any (the error of a
+   * refused attach). Shown after the generic sentence rather than replacing it:
    * the generic half is what a user can act on, the detail is what an issue report needs.
    */
   detail?: string;
@@ -105,10 +105,9 @@ export interface Interruption {
   /**
    * Re-issues whatever attach would bring this session back, when the reporter knows which one.
    *
-   * Two id-spaces reach this store and their attaches are different messages, so the knowledge
-   * belongs with the reporter rather than in the marker: a `process.*` pane takes
-   * `process:attach`, a pty-space one takes `pty:foreground`. Absent, the marker falls back to
-   * the `process.*` path, which is what every pre-existing reporter used.
+   * The knowledge belongs with the reporter rather than in the marker: a failed connect connects
+   * again, an agent chat attaches its own way. Absent, the marker sends the terminal's
+   * `process:attach`.
    */
   /** `byUser`: somebody pressed Retry, rather than the quiet recovery (user-open.ts). */
   retry?: (byUser?: boolean) => void | Promise<unknown>;
@@ -231,7 +230,7 @@ export function describeInterruption(i: Interruption): string {
   const noun = i.what ?? (n === 1 ? 'session' : 'sessions');
   // "unverified" is deliberately phrased as an unknown, not a loss: saying it "could not be
   // reattached" would report a session that is probably still running on the daemon as dead,
-  // which is the same mistake as routing it to pty:exited.
+  // which is the same mistake as calling it exited.
   if (i.reason === 'unverified') {
     if (isStillRunning(i.detail)) {
       return `${n} ${noun} ${n === 1 ? 'is' : 'are'} still running. BeagleTerm hasn't reconnected to ${n === 1 ? 'it' : 'them'} yet, and keeps trying.`;

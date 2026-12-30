@@ -33,7 +33,6 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
 
   // What a terminal on screen is: its size, whether it is in front, what it has taken in.
   'process:attach', 'acp:attach', 'process:resize', 'process:ack-output', 'process:foreground', 'process:background',
-  'pty:foreground', 'pty:background',
   'session:reconcile',
 
   // Words for a reader, sent by a caller that shows them as unsent if it gives up.

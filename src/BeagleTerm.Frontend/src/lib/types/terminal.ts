@@ -110,7 +110,6 @@ export type WidgetKind =
   | 'testResult'
   | 'compilationError'
   | 'buildResult'
-  | 'stdinPrompt'
   | 'httpRequest'
   | 'sqlResult'
   | 'noSqlResult'

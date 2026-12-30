@@ -17,7 +17,7 @@ function arrive(over: { demand?: Demand; groupKey?: string; severity?: string; t
   handlers.get('notification:new')?.({
     id: `n${seq++}`,
     sourceId: 'src',
-    source: 'WatchRule',
+    source: 'BackgroundProcess',
     severity: over.severity ?? 'info',
     title: over.title ?? 'thing happened',
     message: 'body',
@@ -298,7 +298,7 @@ describe('one fact, one entry (dedupeKey)', () => {
   it('dedupes a backend notification that carries a key', () => {
     for (let i = 0; i < 3; i++) {
       handlers.get('notification:new')?.({
-        id: `b${i}`, sourceId: 'src', source: 'watchRule', severity: 'info', title: 'Server ready',
+        id: `b${i}`, sourceId: 'src', source: 'BackgroundProcess', severity: 'info', title: 'Server ready',
         message: `:${3000 + i}`, timestamp: new Date().toISOString(), demand: 'Outcome', dedupeKey: 'ready:web'
       });
     }

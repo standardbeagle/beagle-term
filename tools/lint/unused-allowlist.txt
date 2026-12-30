@@ -14,7 +14,6 @@
 
 message-unheard filetree:unwatchResult  # the answer to filetree:unwatch, which the page does not wait for
 message-unheard process:resized  # old, nothing waits for it; delete it with its test
-message-unheard pty:modeChanged  # the window's own terminals, removed with them (old-code-audit.md, A5)
 message-unheard sessions:allClosed  # the browser tests wait for it (fixtures/index.ts)
 message-unheard ui:pref:saved  # the answer to ui:pref:set, which the page does not wait for
 message-unsent addon:list  # a browser test sends it (addon-startup.spec.ts)

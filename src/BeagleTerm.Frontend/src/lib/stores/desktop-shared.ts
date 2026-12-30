@@ -481,10 +481,6 @@ export interface DesktopContext {
    */
   rebindProcess?(processId: string, byUser?: boolean): Promise<string | null>;
 
-  // Inline PTY correlations
-  registerInlinePtyCorrelation(correlationId: string): void;
-  consumeInlinePtyCorrelation(correlationId: string): boolean;
-
   // Inline PTYs still running inside an execution block, by execution id.
   //
   // The store keeps this rather than the Terminal component because the paths that REMOVE
