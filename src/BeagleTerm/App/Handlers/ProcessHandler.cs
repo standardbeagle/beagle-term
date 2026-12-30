@@ -1012,10 +1012,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     }
 
     private Task HandleProcessBackgroundAsync(JsonElement payload)
-        => RelayStateChangeAsync(payload, "process.background", "process:backgrounded");
+        => RelayStateChangeAsync(payload, "process.background");
 
     private Task HandleProcessForegroundAsync(JsonElement payload)
-        => RelayStateChangeAsync(payload, "process.foreground", "process:foregrounded");
+        => RelayStateChangeAsync(payload, "process.foreground");
 
     /// <summary>
     /// fg for a Ctrl+Z-suspended program. The reply (<c>{processId, resumed, suspended}</c>) is the
@@ -1024,8 +1024,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     private Task HandleProcessResumeAsync(JsonElement payload)
         => RelayStateChangeAsync(payload, "process.resume", "process:resume:result");
 
-    /// <summary>background / foreground: one RPC naming a process, its result relayed as an event.</summary>
-    private async Task RelayStateChangeAsync(JsonElement payload, string rpcMethod, string resultType)
+    /// <summary>
+    /// background / foreground / resume: one RPC naming a process. A failure is always answered; the result only
+    /// where the page waits for it (<paramref name="resultType"/>).
+    /// </summary>
+    private async Task RelayStateChangeAsync(JsonElement payload, string rpcMethod, string? resultType = null)
     {
         var ids = RequestIds.From(payload);
         var sessionManagerId = SessionManagerIdOf(ids);
@@ -1052,7 +1055,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(BridgeRefusals.NoResult(rpcMethod));
             return;
         }
-        scope.ResultAs(resultType, MessageSenderReplyExtensions.Flatten(result));
+        if (resultType is not null) scope.ResultAs(resultType, MessageSenderReplyExtensions.Flatten(result));
     }
 
     private async Task HandleProcessAttachAsync(JsonElement payload)

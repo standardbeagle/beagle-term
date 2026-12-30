@@ -119,18 +119,7 @@ internal sealed class JobMessageHandler : IMessageHandler
         await WithJobAsync("stopJob", payload, ids, async (proxy, instanceId) =>
         {
             var result = await proxy.StopJobAsync(instanceId);
-            if (result.Value is not { } value)
-            {
-                _sender.ReplyError("stopJob", ids, result.Error ?? "Failed to stop job");
-                return;
-            }
-
-            _sender.Send("job:stopped", new
-            {
-                sessionManagerId = proxy.SessionManagerId,
-                instanceId,
-                success = value.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True
-            });
+            if (result.Value is null) _sender.ReplyError("stopJob", ids, result.Error ?? "Failed to stop job");
         });
     }
 

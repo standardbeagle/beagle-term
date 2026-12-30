@@ -2202,20 +2202,6 @@ function createDesktopStore() {
     );
 
     unsubs.push(
-      on<{ desktopId: string; name: string; args?: string }>('slash:unknown', (payload) => {
-        const argsPart = payload.args ? ` ${payload.args}` : '';
-        // Outcome, not Decide: the user typed something that did nothing, and the fix is to
-        // type something else. Nothing is waiting on them.
-        notificationStore.showToast(
-          'Unknown command',
-          `/${payload.name}${argsPart} — no handler registered`,
-          'warning',
-          { demand: 'Outcome', origin: { desktopId: payload.desktopId } }
-        );
-      })
-    );
-
-    unsubs.push(
       on<{ sessionId: string }>('session:closed', (payload) => {
         for (const desktop of desktops) {
           const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);

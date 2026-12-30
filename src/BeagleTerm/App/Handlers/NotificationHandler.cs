@@ -16,20 +16,10 @@ internal sealed class NotificationHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("notification:dismiss", p => { HandleNotificationDismiss(p); return Task.CompletedTask; });
+        // The page keeps what is dismissed.
+        register("notification:dismiss", _ => Task.CompletedTask);
         register("notification:dismissAll", _ => Task.CompletedTask);
         register("notification:list", _ => { HandleNotificationList(); return Task.CompletedTask; });
-    }
-
-    private void HandleNotificationDismiss(JsonElement payload)
-    {
-        var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-        if (id is null)
-        {
-            _sender.ReplyError("notification:dismiss", RequestIds.From(payload), "notification:dismiss requires 'id'");
-            return;
-        }
-        _sender.Send("notification:dismissed", new { id });
     }
 
     private void HandleNotificationList()

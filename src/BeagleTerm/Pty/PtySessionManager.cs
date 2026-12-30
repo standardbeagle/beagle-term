@@ -17,11 +17,6 @@ public sealed class PtySessionManager : IDisposable
     private int _disposed; // 0 = not disposed, 1 = disposed (for thread-safe atomic operations)
 
     /// <summary>
-    /// Event fired when a new session is created
-    /// </summary>
-    public event EventHandler<PtySessionCreatedEventArgs>? SessionCreated;
-
-    /// <summary>
     /// Event fired when a session exits
     /// </summary>
     public event EventHandler<PtyExitEventArgs>? SessionExited;
@@ -32,11 +27,6 @@ public sealed class PtySessionManager : IDisposable
     /// verify" is not "dead", and the process may still be running on the daemon.
     /// </summary>
     public event EventHandler<PtyUnverifiedEventArgs>? SessionUnverified;
-
-    /// <summary>
-    /// Event fired when a session is detached
-    /// </summary>
-    public event EventHandler<PtySessionDetachedEventArgs>? SessionDetached;
 
     /// <summary>
     /// Event fired when raw output is received from any session (for xterm.js)
@@ -130,7 +120,6 @@ public sealed class PtySessionManager : IDisposable
                 });
             }
 
-            SessionCreated?.Invoke(this, new PtySessionCreatedEventArgs(session.Id, session.Command, session.Pid));
             return session;
         }
         catch
@@ -248,15 +237,6 @@ public sealed class PtySessionManager : IDisposable
             });
         }
 
-        try
-        {
-            SessionDetached?.Invoke(this, new PtySessionDetachedEventArgs(sessionId, session.Name, session.Pid));
-        }
-        catch (Exception ex)
-        {
-            BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionDetached handler for session {sessionId}: {ex.Message}");
-        }
-
         return true;
     }
 
@@ -271,18 +251,7 @@ public sealed class PtySessionManager : IDisposable
         foreach (var session in sessionsToDetach)
         {
             if (!session.IsDetached && session.IsRunning)
-            {
                 session.Detach();
-
-                try
-                {
-                    SessionDetached?.Invoke(this, new PtySessionDetachedEventArgs(session.Id, session.Name, session.Pid));
-                }
-                catch (Exception ex)
-                {
-                    BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionDetached handler for session {session.Id}: {ex.Message}");
-                }
-            }
         }
     }
 
@@ -370,7 +339,6 @@ public sealed class PtySessionManager : IDisposable
                 });
             }
 
-            SessionCreated?.Invoke(this, new PtySessionCreatedEventArgs(session.Id, session.Command, session.Pid));
             return session;
         }
         catch
@@ -551,65 +519,6 @@ public sealed class PtySessionManager : IDisposable
 
         // Close all remaining sessions
         CloseAllSessions();
-    }
-}
-
-/// <summary>
-/// Event arguments for session creation events
-/// </summary>
-public class PtySessionCreatedEventArgs : EventArgs
-{
-    /// <summary>
-    /// The ID of the created session
-    /// </summary>
-    public string SessionId { get; }
-
-    /// <summary>
-    /// The command being executed in the session
-    /// </summary>
-    public string Command { get; }
-
-    /// <summary>
-    /// The process ID of the session
-    /// </summary>
-    public int Pid { get; }
-
-    public PtySessionCreatedEventArgs(string sessionId, string command, int pid)
-    {
-        SessionId = sessionId;
-        Command = command;
-        Pid = pid;
-    }
-}
-
-/// <summary>
-/// Event arguments for session detach events
-/// </summary>
-public class PtySessionDetachedEventArgs : EventArgs
-{
-    /// <summary>
-    /// The ID of the detached session
-    /// </summary>
-    public string SessionId { get; }
-
-    /// <summary>
-    /// The display name of the detached session
-    /// </summary>
-    public string Name { get; }
-
-    /// <summary>
-    /// The OS process ID of the detached session's backing PTY process.
-    /// Populated at raise site so EventBridge doesn't need to look up the
-    /// session (which may have already been removed by the time the handler
-    /// fires).
-    /// </summary>
-    public int Pid { get; }
-
-    public PtySessionDetachedEventArgs(string sessionId, string name, int pid)
-    {
-        SessionId = sessionId;
-        Name = name;
-        Pid = pid;
     }
 }
 

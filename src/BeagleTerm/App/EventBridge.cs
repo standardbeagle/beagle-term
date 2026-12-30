@@ -77,20 +77,6 @@ internal sealed class EventBridge : IDisposable
         };
         _tracker.Track(() => mgr.OutputReceived += onOutput, () => mgr.OutputReceived -= onOutput);
 
-        EventHandler<PtySessionCreatedEventArgs> onCreated = (_, e) =>
-        {
-            try { _sender.Send("pty:sessionCreated", new { sessionId = e.SessionId, command = e.Command, pid = e.Pid }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:sessionCreated for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.SessionCreated += onCreated, () => mgr.SessionCreated -= onCreated);
-
-        EventHandler<PtySessionDetachedEventArgs> onDetached = (_, e) =>
-        {
-            try { _sender.Send("pty:detached", new { sessionId = e.SessionId, name = e.Name, pid = e.Pid }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:detached for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.SessionDetached += onDetached, () => mgr.SessionDetached -= onDetached);
-
         EventHandler<PtyRichOutputEventArgs> onRich = (_, e) =>
         {
             try { _sender.Send("pty:richOutput", new { sessionId = e.SessionId, data = e.Data }); }

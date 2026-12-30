@@ -105,7 +105,6 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
             watch.Dispose();
             return;
         }
-        _sender.Send("process:watching", new { watchId, sessionManagerId = watch.SessionManagerId, pids });
         _ = Task.Run(() => RunAsync(watch));
     }
 
