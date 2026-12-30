@@ -25,9 +25,9 @@ if (parent !== window && self.origin === 'null') (() => {
   const copy = structuredClone;
   port.onmessage = (e) => {
     const m = read(e);
-    if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') { keys = within = m.allowed === true; if (within) later(catchUp); }
+    if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') { keys = within = m.allowed === true; if (within) { letGo(); later(catchUp); } }
     // Read here, where the page cannot put another in its place, and done outside this port's event.
-    else if (m.type === 'press') later(() => press(m)); else pass(m);
+    else if (m.type === 'press') later(() => press(m)); else if (m.type === 'letGo') { const waits = askedLast !== null; askedLast = m.n; if (!waits) untilGone(); } else pass(m);
   };
   // After its own load, so the next one the window sees is the program's page.
   addEventListener('load', () => parent.postMessage({ beagle: 1, type: 'hello' }, '*', [port2]), { once: true });
@@ -68,16 +68,29 @@ if (parent !== window && self.origin === 'null') (() => {
   // What the user drops into the page is meant for it.
   const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
   const typeOf = call(own(Event, 'type').get), keyOf = call(own(KeyboardEvent, 'key').get);
+  const [shiftOf, ctrlOf, altOf, metaOf] = ['shiftKey', 'ctrlKey', 'altKey', 'metaKey'].map((name) => call(own(KeyboardEvent, name).get));
   // What somebody types: not Shift alone, the volume, or a key an input method has taken. Asked without anything a page could listen in on.
   const isTyping = Set.prototype.has.bind(new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Dead', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']));
   const block = (e) => {
     if (keys || !e.isTrusted || dropped(e)) return;
     refuse(e);
     end(e);
-    // Nobody has this key: the window says so to the user. Which one it was stays in here.
+    // Nobody has this key: the window types it where the user was, or tells them. Only one the user pressed gets here (`isTrusted`): what
+    // is said now is typed into their terminal, so nothing of the page's own may ever lead to it.
     if (typeOf(e) !== 'keydown') return;
     const key = keyOf(e);
-    if (key.length === 1 || isTyping(key)) say({ beagle: 1, type: 'dropped' });
+    if (key.length === 1 || isTyping(key)) say({ beagle: 1, type: 'dropped', key, shiftKey: shiftOf(e), ctrlKey: ctrlOf(e), altKey: altOf(e), metaKey: metaOf(e) });
+  };
+  // The window asks when it has taken the focus back. The answer comes once the focus is gone, and so after every key that was dropped here.
+  let askedLast = null;
+  const letGo = () => {
+    if (askedLast !== null) say({ beagle: 1, type: 'letGo', n: askedLast });
+    askedLast = null;
+  };
+  // Besides the window's own `blur`: there is none here when the focus was in a frame inside the page.
+  const untilGone = () => {
+    if (askedLast === null) return;
+    if (hasFocus()) later(untilGone, 10); else letGo();
   };
   let pressedAt = -Infinity;
   const pressed = (e) => {
@@ -392,7 +405,7 @@ if (parent !== window && self.origin === 'null') (() => {
     ['blur', (e) => {
       if (!e.isTrusted) return;
       // A field hears it before the window does, and a page may take the focus back there.
-      if (target(e) === window) keys = false; else if (hasFocus()) return;
+      if (target(e) === window) { keys = false; letGo(); } else if (hasFocus()) return;
       blurredAt = now();
     }, true],
     ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],

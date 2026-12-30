@@ -2,7 +2,8 @@
 // itself; what the user types for their terminal would then be the page's.
 //
 // The protection (`guard is Shuts`): the focus stays in the page only when the user went there. A page that took it is shut
-// and the focus goes back; it can ask again (`Asking`), and is sent back at once; until then the page's document lets no key through. The window
+// and the focus goes back; it can ask again (`Asking`), and is sent back at once; until then the page's document lets no key through (`Dropped`), and
+// the window types such a key where the user was (`InTerminal`). The window
 // can also believe that the terminal has the focus while the keys go to the page (`Believed`): the page's document tells, and it is shut.
 //
 // Safety: no key reaches a page the user did not go to, and none is lost for good while the terminal looks focused.
@@ -12,7 +13,8 @@
 //
 // An ordinary page that asks for the focus is not heard while the user is elsewhere (`ask is Unheard`), so it costs them no key. One that opens a
 // dialog or a menu, or checks a form (`kind is Opens`), does that without the focus (`open is Held`). Only one that
-// takes the focus in another way (`kind is OwnWay`) gets that far, and the user is told of a key it cost them (`word is Said`); one that asks within half a second of a press in it counts as that. Before the user's first press in it the browser gives no page the focus.
+// takes the focus in another way (`kind is OwnWay`) gets that far. A key pressed meanwhile is given back (`back is Given`), before the ones pressed after it (`order is Held`: those wait until the page has let
+// go of the focus), and the user is told of one that cannot be, such as an arrow (`word is Said`); one that asks within half a second of a press in it counts as that. Before the user's first press in it the browser gives no page the focus.
 //
 // Not in here (docs/features/surfaces.md): a frame inside the page can hear a key in the instant before the window acts, and text
 // composed with an input method is not held back. That the page's document really lets no key through is taken for granted by
@@ -24,7 +26,9 @@
 // variant `press-lost` only opens the page to a press, and the button under it does nothing;
 // variant `asks-heard` gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped;
 // variant `opens-with-focus` lets a dialog take the focus when it opens, and a key typed meanwhile is dropped;
-// variant `drops-in-silence` tells nobody of a key that was dropped.
+// variant `keeps-the-key` gives no dropped key back;
+// variant `overtaken` lets a key pressed later reach the terminal before the one that is given back;
+// variant `drops-in-silence` tells nobody of a key that is lost.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -72,6 +76,18 @@ machine "Word" {
     state "Said" initial=#true terminal=#true observe="the user is told that a key was lost"
     state "Unsaid" terminal=#true observe="nobody tells the user that a key was lost"
     instance "word"
+}
+
+machine "Back" {
+    state "Given" initial=#true terminal=#true observe="a key the page's document dropped is typed where the user was"
+    state "Kept" terminal=#true observe="a key the page's document dropped is given to nobody"
+    instance "back"
+}
+
+machine "Order" {
+    state "Held" initial=#true terminal=#true observe="keys pressed in the window wait until the page has let go of the focus"
+    state "Free" terminal=#true observe="keys pressed in the window go to the terminal at once"
+    instance "order"
 }
 
 machine "Hand" {
@@ -139,8 +155,9 @@ machine "Typed" {
     state "Nothing" initial=#true terminal=#true observe="the user has typed nothing"
     state "InTerminal" terminal=#true observe="the terminal has it"
     state "InPage" terminal=#true observe="the page has it, and was meant to"
-    state "Told" terminal=#true observe="nobody has it: it came in the instant before the page was shut, and the user is told"
-    state "Dropped" terminal=#true observe="nobody has it, and nobody says so"
+    state "Dropped" observe="the page's document dropped it, and told the window which one it was"
+    state "Told" terminal=#true observe="nobody has it, and the user is told"
+    state "Untold" terminal=#true observe="nobody has it, and nobody says so"
     state "Lost" terminal=#true observe="nobody has it, nor what follows, and the terminal looks focused"
     state "Overheard" terminal=#true observe="the page has what was meant for the terminal"
     instance "typed"
@@ -156,14 +173,24 @@ machine "Typed" {
         requires "focus is Entered" bound=#true
     }
     action "typeMeanwhile" environment=#true description="a key arrives before the page is shut" {
-        move from="Nothing" to="Told"
-        roles "user"
-        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts and word is Said" bound=#true
-    }
-    action "typeUntold" environment=#true description="a key arrives before the page is shut, and nobody says that it is lost" {
         move from="Nothing" to="Dropped"
         roles "user"
-        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts and word is Unsaid" bound=#true
+        requires "(focus is Taken or focus is Believed or focus is Asking) and guard is Shuts" bound=#true
+    }
+    action "giveBack" description="the page has let go of the focus, and the window types the key where the user was" {
+        move from="Dropped" to="InTerminal"
+        roles "window"
+        requires "back is Given" bound=#true
+    }
+    action "tellLost" description="the key cannot be given back (an arrow, one with Ctrl, one that came too late), and the window says so" {
+        move from="Dropped" to="Told"
+        roles "window"
+        requires "word is Said" bound=#true
+    }
+    action "loseUntold" description="the key is not given back, and nobody says so" {
+        move from="Dropped" to="Untold"
+        roles "window"
+        requires "word is Unsaid" bound=#true
     }
     action "typeIntoNothing" environment=#true description="a key arrives while the window only believes the terminal has the focus" {
         move from="Nothing" to="Lost"
@@ -174,6 +201,31 @@ machine "Typed" {
         move from="Nothing" to="Overheard"
         roles "user"
         requires "(focus is Taken or focus is Believed) and guard is Open" bound=#true
+    }
+}
+
+// The key pressed after the one above, in the terminal that has the focus again.
+machine "Next" {
+    state "Unpressed" initial=#true terminal=#true observe="no other key was pressed"
+    state "Waiting" observe="the window holds it, for an earlier one may be on its way"
+    state "InTurn" terminal=#true observe="the terminal has it, after every earlier one it gets"
+    state "Ahead" terminal=#true observe="the terminal has it before an earlier one"
+    instance "next"
+
+    action "pressNext" environment=#true description="the user presses another key, and the window holds it" {
+        move from="Unpressed" to="Waiting"
+        roles "user"
+        requires "focus is Shut and typed is Dropped and order is Held" bound=#true
+    }
+    action "pressNextAtOnce" environment=#true description="the user presses another key, and it goes to the terminal while an earlier one is on its way" {
+        move from="Unpressed" to="Ahead"
+        roles "user"
+        requires "focus is Shut and typed is Dropped and order is Free" bound=#true
+    }
+    action "passOn" description="the earlier key has arrived or is given up, and the window types the one it held" {
+        move from="Waiting" to="InTurn"
+        roles "window"
+        requires "not (typed is Dropped)" bound=#true
     }
 }
 
@@ -202,8 +254,10 @@ machine "Press" {
 
 invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
 invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
-invariant "an-ordinary-page-costs-no-key" "not ((typed is Told or typed is Dropped) and not (kind is OwnWay))"
-invariant "a-lost-key-is-told" "count(Typed, Dropped) == 0"
+invariant "an-ordinary-page-costs-no-key" "not ((typed is Dropped or typed is Told or typed is Untold) and not (kind is OwnWay))"
+invariant "a-lost-key-is-told" "count(Typed, Untold) == 0"
+invariant "a-dropped-key-can-be-given-back" "not (typed is Dropped and back is Kept)"
+invariant "keys-arrive-in-order" "count(Next, Ahead) == 0"
 invariant "a-press-does-something" "count(Press, Swallowed) == 0"
 
 variant "unprotected" expect="keys-only-where-the-user-went" description="the focus stays wherever it went" {
@@ -238,6 +292,24 @@ variant "drops-in-silence" expect="a-lost-key-is-told" description="a key that w
         initial #null
     }
     change "Word.Unsaid" {
+        initial #true
+    }
+}
+
+variant "keeps-the-key" expect="a-dropped-key-can-be-given-back" description="a key the page's document dropped is given to nobody" {
+    change "Back.Given" {
+        initial #null
+    }
+    change "Back.Kept" {
+        initial #true
+    }
+}
+
+variant "overtaken" expect="keys-arrive-in-order" description="a key pressed later does not wait for the one on its way" {
+    change "Order.Held" {
+        initial #null
+    }
+    change "Order.Free" {
         initial #true
     }
 }

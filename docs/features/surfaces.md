@@ -190,8 +190,13 @@ takes the page's own `click()`, and `reportValidity()` gives its answer, all wit
 message at the field. A dialog or a menu that opened that way gets the focus when the user goes into the page, unless they do so by a press, which chooses its own place. What follows is for a page that gets the focus all the same, by such a late call or in another way (a frame inside it
 takes it, an address that ends in `#field`, or a dialog that closes and was opened from a drawing (SVG)).
 
-Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped, and a line at the page says that one was lost. It is an instant as a
-rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
+Until the window has acted, the page's document lets no key through. That is an instant as a rule, up to 100 ms while the pointer is over
+an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`). A key pressed in that time is not lost: the
+document tells the window which one it was, over a channel the page's own code has no part in, and the window types it where the user was,
+once and in order. Keys pressed right after it wait until the page's document has said that it let go of the focus, half a second at most
+(`LET_GO_MS`). This holds for what types text, Enter and Backspace, in a terminal and in a field. An arrow or another key that moves, a
+key with Ctrl, Alt or Meta, Shift+Enter, one the user pressed on the way into the page, and one a busy page tells of too late are not given
+back: a line at the page says that a key was lost.
 Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
 held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
 and moving the pointer opens it again: **Go into the page** is the sure way to a field in such a frame. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.

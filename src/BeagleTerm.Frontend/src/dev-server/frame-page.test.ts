@@ -22,6 +22,12 @@ describe('the empty page a program\'s page is drawn in', () => {
     expect(html).toContain(`const ON_THE_WAY_MS = ${ON_THE_WAY_MS};`);
   });
 
+  it('tells of a key only when the user pressed it: the window types it into their terminal', () => {
+    expect(html.match(/type: 'dropped'/g)).toHaveLength(1);
+    const block = html.slice(html.indexOf('const block = '), html.indexOf("type: 'dropped'"));
+    expect(block).toMatch(/^const block = \(e\) => \{\s*if \(keys \|\| !e\.isTrusted/);
+  });
+
   it('allows no network, no frames, no forms and no other base', () => {
     for (const none of ['default-src', 'connect-src', 'frame-src', 'form-action', 'base-uri']) expect(policy).toContain(`${none} 'none'`);
     expect(policy).not.toMatch(/https?:|\*|'self'|'unsafe-eval'/);

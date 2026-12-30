@@ -42,6 +42,25 @@ describe('a page put in the place of another', () => {
   });
 });
 
+describe('a key the page dropped', () => {
+  it('is typed into the field the user was in, once the page let go of the focus', async () => {
+    const field = document.body.appendChild(document.createElement('textarea'));
+    mounted = mount(SurfaceFrame, { target: document.body, props: { html: '<p>1</p>', title: 'A page' } });
+    await tick();
+    const frame = document.querySelector('iframe')!;
+    const page = pageIn(frame);
+    field.focus();
+    HTMLElement.prototype.focus.call(frame);
+    expect(document.activeElement).toBe(field);
+    page.say({ type: 'dropped', key: 'a' });
+    expect(field.value).toBe('');
+    page.say({ type: 'letGo', n: page.told.findLast((m) => m.type === 'letGo')!.n });
+    expect(field.value).toBe('a');
+    await tick();
+    expect(document.querySelector('[data-testid="frame-dropped"]')).toBeNull();
+  });
+});
+
 describe('a key that reached nobody', () => {
   it('is told until a while after the last one', async () => {
     vi.useFakeTimers();
@@ -54,16 +73,16 @@ describe('a key that reached nobody', () => {
         return document.querySelector('[data-testid="frame-dropped"]') !== null;
       };
       expect(await told()).toBe(false);
-      page.say({ type: 'dropped' });
+      page.say({ type: 'dropped', key: 'ArrowUp' });
       expect(await told()).toBe(true);
       vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
-      page.say({ type: 'dropped' });
+      page.say({ type: 'dropped', key: 'ArrowUp' });
       vi.advanceTimersByTime(DROPPED_SHOWN_MS - 1);
       expect(await told(), 'the later key had its time cut short').toBe(true);
       vi.advanceTimersByTime(1);
       expect(await told()).toBe(false);
 
-      page.say({ type: 'dropped' });
+      page.say({ type: 'dropped', key: 'ArrowUp' });
       await unmount(mounted);
       mounted = null;
       expect(vi.getTimerCount(), 'a timer is left behind').toBe(0);

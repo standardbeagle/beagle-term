@@ -8,10 +8,16 @@
  * once. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
  * still finds it shut (a finger has no pointer to announce it) leads in and is handed to the page, at the place it was made. It also opens
  * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in public/frame.html);
- * that alone is not enough, since a frame inside the page has a document of its own. A key typed in that instant is dropped, and the
- * page's place says so (`SurfaceFrame.svelte`). So the bridge also sees to it that an ordinary page does not get the focus while the user is
- * elsewhere: its asking is not heard, and a dialog or a menu it opens, or a form it checks, moves no focus.
+ * that alone is not enough, since a frame inside the page has a document of its own. The bridge also sees to it that an ordinary page does
+ * not get the focus while the user is elsewhere: its asking is not heard, and a dialog or a menu it opens, or a form it checks, moves no focus.
+ *
+ * A key typed in that instant is dropped by the bridge, which tells the window which one it was; it is typed where the user was
+ * (`centerFocus.typeInto`), once and in order. The keys pressed after it come to the window by another way and could be there first, so
+ * they are held until the page has said that it let go of the focus (`letGo`): nothing it dropped can come after that. A key that cannot be
+ * given back (an arrow, one with Ctrl, one that came too late) is lost, and the page's place says so (`SurfaceFrame.svelte`).
  */
+import { centerFocus, typedData, type CenterFocus } from '$lib/stores/center-focus.svelte';
+import { isTypingTarget } from '$lib/utils/center-focus';
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */
 export const ON_THE_WAY_MS = 500;
@@ -21,11 +27,37 @@ export const PRESS_WORD_MS = 100;
 export const LOOK_EVERY_MS = 250;
 /** A pointer that moves this soon after a key does not open a page: the hand is on the keyboard, and the page could take the next key. */
 export const TYPING_MS = 300;
+/** How long the user's keys wait for a busy page to say that it let go of the focus. */
+export const LET_GO_MS = 500;
 
 type Tell = (allowed: boolean) => void;
 /** A press the shut page did not get, at its own coordinates: where it began, and where it was let go. */
 export interface HandedPress { fromX: number; fromY: number; x: number; y: number; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }
-interface Guarded { tell: Tell; hand: (press: HandedPress) => void }
+/** A key as the page's document tells of it. */
+export type PressedKey = Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>;
+export interface Guarded {
+  /** Lets the page's document take keys, or not. */
+  tell: Tell;
+  /** Gives it a press it was shut to. */
+  hand: (press: HandedPress) => void;
+  /** Asks it to say `n` (`letGo`) once it has the focus no more. */
+  ask: (n: number) => void;
+  /** A key of the user's reached nobody. */
+  lost: () => void;
+}
+/** One time a page had the focus it took: what the user typed meanwhile, in the page and then in the window. */
+interface Taking {
+  frame: Element;
+  inPage: string;
+  since: string;
+  /** The question put to the page when the focus went back; 0 before that. */
+  asked: number;
+  over: boolean;
+}
+
+/** What a key types, if it can be given back. Shift+Enter is a new line in some fields and none in others: only the browser's own does it. */
+const givenBack = (key: PressedKey & { isComposing?: boolean }) => (key.key === 'Enter' && key.shiftKey ? null : typedData(key));
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock']);
 
 export class FrameFocus {
   #frames = new Map<Element, Guarded>();
@@ -47,10 +79,17 @@ export class FrameFocus {
   #sentBack: { frame: Element; at: number } | null = null;
   #waiting: ReturnType<typeof setTimeout> | undefined;
   #stop: (() => void) | null = null;
+  /** The takings whose keys are not where they belong yet, the oldest first. */
+  #takings: Taking[] = [];
+  #questions = 0;
+  #late: ReturnType<typeof setTimeout> | undefined;
+  /** Pages whose answer was not waited for, with the question: what they drop before it comes too late to be in order. */
+  #owing = new Map<Element, number>();
 
-  /** `tell` lets the page's document take keys, or not. `hand` gives it a press it was shut to. */
-  guard(frame: HTMLIFrameElement, tell: Tell, hand: Guarded['hand'] = () => {}): () => void {
-    this.#frames.set(frame, { tell, hand });
+  constructor(private readonly typist: Pick<CenterFocus, 'typeInto'> = centerFocus) {}
+
+  guard(frame: HTMLIFrameElement, page: Guarded): () => void {
+    this.#frames.set(frame, page);
     this.#stop ??= this.#listen();
     // The app gives the focus back to what had it when a dialog or a menu closes.
     frame.focus = (options) => {
@@ -59,6 +98,8 @@ export class FrameFocus {
     };
     return () => {
       this.#frames.delete(frame);
+      if (this.#takings.some((t) => t.frame === frame)) this.#settle();
+      this.#owing.delete(frame);
       if (this.#within === frame) this.#within = null;
       if (this.#lastIn === frame) this.#lastIn = null;
       if (this.#frames.size > 0) return;
@@ -108,11 +149,36 @@ export class FrameFocus {
     if (this.#within !== frame && document.activeElement !== frame && !this.#usersOwn(frame)) this.#giveBack(frame);
   }
 
+  /** The page's document kept this key from the page. */
+  dropped(frame: HTMLIFrameElement, key: PressedKey): void {
+    const data = givenBack(key);
+    // Meant for the page, by a user who is in it or on the way there: it is nobody else's.
+    const forPage = this.#within === frame || this.#usersOwn(frame);
+    if (data === null || forPage || this.#owing.has(frame) || !this.#typesInto()) return this.#frames.get(frame)?.lost();
+    let taking = this.#takings.find((t) => t.frame === frame && !t.over);
+    if (!taking) this.#takings.push((taking = { frame, inPage: '', since: '', asked: 0, over: false }));
+    taking.inPage += data;
+    // Else the window has not acted yet, and asks when it does.
+    if (!taking.asked && document.activeElement !== frame) this.#ask(taking);
+  }
+
+  /** The page's document tells that it has the focus no more, as question `n` asked: it dropped nothing after this. */
+  letGo(frame: HTMLIFrameElement, n: number): void {
+    if (n >= (this.#owing.get(frame) ?? Infinity)) this.#owing.delete(frame);
+    for (const taking of this.#takings) if (taking.frame === frame && taking.asked && taking.asked <= n) taking.over = true;
+    this.#giveKeys();
+  }
+
   look(waited = false): void {
     const at = document.activeElement;
     if (!(at instanceof HTMLIFrameElement) || !this.#frames.has(at)) {
       // The user left for nothing in particular: that is where the focus goes back to.
-      if (at === document.body) this.#before = null;
+      if (at === document.body) {
+        this.#settle();
+        this.#before = null;
+      }
+      for (const taking of this.#takings) if (!taking.asked) this.#ask(taking);
+      this.#giveKeys();
       return this.#goOut();
     }
     if (at === this.#within) return;
@@ -143,7 +209,10 @@ export class FrameFocus {
   }
 
   #goIn(frame: HTMLIFrameElement): void {
-    if (this.#within !== frame) this.#goOut();
+    if (this.#within !== frame) {
+      this.#settle();
+      this.#goOut();
+    }
     this.#within = this.#lastIn = frame;
     this.#frames.get(frame)?.tell(true);
   }
@@ -159,10 +228,62 @@ export class FrameFocus {
     from.inert = true;
     const to = this.#within ?? this.#before;
     this.#put(to, from);
+    if (this.#typesInto()) {
+      let taking = this.#takings.at(-1);
+      if (taking?.frame !== from || taking.asked) this.#takings.push((taking = { frame: from, inPage: '', since: '', asked: 0, over: false }));
+      this.#ask(taking);
+    }
     // Done while the focus was still moving, it can move the window's idea of it only: the keys would go on to the page.
     setTimeout(() => {
       if (from.inert && (document.activeElement === to || document.activeElement === from)) this.#put(to, from);
     });
+  }
+
+  /** Where the user is typing, if they are. */
+  #typesInto(): HTMLElement | null {
+    return !this.#within && isTypingTarget(this.#before) ? this.#before : null;
+  }
+
+  #ask(taking: Taking): void {
+    taking.asked = ++this.#questions;
+    this.#late ??= setTimeout(() => this.#settle(), LET_GO_MS);
+    this.#frames.get(taking.frame)?.ask(taking.asked);
+  }
+
+  /** A key pressed in the window while one from before it may still be on its way from a page. */
+  #hold(event: KeyboardEvent): void {
+    const taking = this.#takings.at(-1);
+    if (!taking || event.defaultPrevented || MODIFIERS.has(event.key) || document.activeElement !== this.#typesInto()) return;
+    const data = givenBack(event);
+    // It goes its own way, after what is held.
+    if (data === null) return this.#settle();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    taking.since += data;
+  }
+
+  /** Types what the user typed while pages had the focus, as far as it is known to be complete. */
+  #giveKeys(): void {
+    // Taken again: a field gets text only while it has the focus. The next look gives it back.
+    if (!this.#within && this.#frames.has(document.activeElement as Element)) return;
+    const upTo = this.#takings.findIndex((t) => !t.over);
+    this.#type(this.#takings.splice(0, upTo < 0 ? this.#takings.length : upTo));
+  }
+
+  /** Waits for no page any longer. */
+  #settle(): void {
+    for (const taking of this.#takings) if (taking.asked && !taking.over) this.#owing.set(taking.frame, taking.asked);
+    this.#type(this.#takings.splice(0));
+  }
+
+  #type(takings: Taking[]): void {
+    if (this.#takings.length === 0) {
+      clearTimeout(this.#late);
+      this.#late = undefined;
+    }
+    const data = takings.map((t) => t.inPage + t.since).join('');
+    if (!data || (this.#before && this.typist.typeInto(this.#before, data))) return;
+    for (const taking of takings) if (taking.inPage || taking.since) this.#frames.get(taking.frame)?.lost();
   }
 
   #put(to: HTMLElement | null, from: HTMLIFrameElement): void {
@@ -210,6 +331,7 @@ export class FrameFocus {
     window.addEventListener('keydown', (event) => {
       this.#typedAt = Date.now();
       this.#key = { event, at: this.#typedAt };
+      this.#hold(event);
     }, on);
     window.addEventListener('pointermove', (e) => {
       // A page that opened under a press would get its end without its beginning.
@@ -217,6 +339,8 @@ export class FrameFocus {
       this.#open(this.#shutUnder(e));
     }, { ...on, passive: true });
     window.addEventListener('pointerdown', (e) => {
+      // Before the press moves the focus.
+      this.#settle();
       this.#key = this.#press = null;
       this.#pressedElsewhere = Date.now() - Math.max(0, performance.now() - e.timeStamp);
       const frame = this.#under(e);
@@ -250,6 +374,7 @@ export class FrameFocus {
       // Whatever the user did before has had its effect.
       this.#key = this.#press = null;
       this.#pressedOut = 0;
+      if (e.target !== this.#before) this.#settle();
       this.#before = e.target as HTMLElement;
       this.#goOut();
     }, on);
@@ -260,6 +385,7 @@ export class FrameFocus {
       clearInterval(looking);
       clearTimeout(this.#waiting);
       this.#waiting = undefined;
+      this.#settle();
       this.#within = this.#lastIn = this.#before = this.#key = this.#press = this.#sentBack = null;
       this.#pressOn = undefined;
     };
