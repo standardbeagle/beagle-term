@@ -673,6 +673,191 @@ public sealed class BacklogCloseTests : IDisposable
         Assert.Null(BacklogCloseRule.Decide(item with { Conversation = "c-1" }, _facts!, DateTime.UtcNow, _ => ""));
     }
 
+    private const string Session = "0b1f7a52-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    /// <summary>Closed by itself with its work on main, its worktree and its branch gone.</summary>
+    private async Task<BacklogItem> Closed(BacklogService s)
+    {
+        var item = await Finished(s, commit: true);
+        s.Runs(item.ProcessId!, "claude:" + Session);
+        await Git(Checkout, "merge", "-q", "--ff-only", item.Worktree!.Branch);
+        await Look(s, item);
+        await s.CleanupsSettled();
+        item = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogCloseStep.Closed, "removed", false), (item.Close!.Step, item.WorktreeState, Directory.Exists(item.Worktree!.Path)));
+        return item;
+    }
+
+    [Fact]
+    public async Task A_closed_one_reopens_in_its_folder_made_again_from_main_and_stays_open_until_the_user_types()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        Assert.True(BacklogService.CanReopen(item));
+        (BacklogItem Item, string Cwd)? started = null;
+        s.Start = (i, _, cwd, _) =>
+        {
+            Assert.True(Directory.Exists(cwd));
+            started = (i, cwd);
+            _live.Add(i.ProcessId!);
+            return Task.FromResult(BacklogStartResult.Started(i.ProcessId!));
+        };
+
+        var (outcome, now, _) = await s.ReopenAsync(item.Id, CancellationToken.None);
+
+        Assert.Equal(BacklogService.Outcome.Done, outcome);
+        Assert.Equal((BacklogStates.Running, null, null, "claude:" + Session, "active"), (now!.State, now.Close, now.EndedAt, now.Conversation, now.WorktreeState));
+        Assert.Equal((item.RanIn!, true), (started!.Value.Cwd, started.Value.Item.Reopened));
+        Assert.NotEqual(item.ProcessId, now.ProcessId);
+        // What it brought to main is there.
+        Assert.True(File.Exists(Path.Combine(item.RanIn!, "work.txt")));
+        Assert.Equal(BacklogService.Outcome.Refused, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);
+
+        // Its agent rests at its prompt without a turn since: it holds no place, and only the word given for it keeps it open.
+        var facts = s.FactsOf;
+        DateTime? typed = null;
+        var turns = false;
+        s.FactsOf = pid => facts(pid) is { } f ? (turns ? f : f with { TurnEnded = false, WakeUps = null, Asked = null }) with { UserPromptAt = typed } : null;
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(s.SlotOf(s.Store.Get(item.Id)!)!.Free);
+        KeptFor(BacklogKeepsOpen.Stay, await Look(s, now));
+        // A turn for a message that waited is not the user's.
+        turns = _works = true;
+        await Look(s, now);
+        _works = false;
+        await Look(s, now);
+        _time.Advance(BacklogService.IdleGrace);
+        KeptFor(BacklogKeepsOpen.Stay, await Look(s, now));
+        _works = true;
+        typed = _time.GetUtcNow().UtcDateTime;
+        await Look(s, now);
+        _works = false;
+        await Look(s, now);
+        var over = await Look(s, now);
+        await s.CleanupsSettled();
+        Assert.Equal((BacklogStates.Finished, BacklogCloseStep.Closed), (over.State, over.Close!.Step));
+        Assert.False(Directory.Exists(item.RanIn));
+        // The run was measured the first time.
+        Assert.Single(s.Store.Runs());
+    }
+
+    [Fact]
+    public async Task One_reopened_and_left_alone_closes_after_its_day()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        var facts = s.FactsOf;
+        s.FactsOf = pid => facts(pid) is { } f ? f with { TurnEnded = false, WakeUps = null, Asked = null } : null;
+        s.Start = (i, _, _, _) => { _live.Add(i.ProcessId!); return Task.FromResult(BacklogStartResult.Started(i.ProcessId!)); };
+        var now = (await s.ReopenAsync(item.Id, CancellationToken.None)).Item!;
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogStayOpen.Most);
+        Assert.Equal(BacklogCloseStep.Closed, (await Look(s, now)).Close!.Step);
+    }
+
+    [Fact]
+    public async Task Nobody_takes_it_out_or_starts_it_anew_while_it_is_reopened()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        var tried = new List<BacklogService.Outcome>();
+        s.Worktrees = new Meddled(s.Worktrees!, () => tried.AddRange([s.Remove(item.Id), s.Retry(item.Id).Outcome]));
+        s.Start = (i, _, _, _) =>
+        {
+            tried.Add(s.Remove(item.Id));
+            Assert.Equal(0, s.ClearEnded(null).Removed);
+            _live.Add(i.ProcessId!);
+            return Task.FromResult(BacklogStartResult.Started(i.ProcessId!));
+        };
+        Assert.Equal(BacklogService.Outcome.Done, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);
+        Assert.Equal([BacklogService.Outcome.Busy, BacklogService.Outcome.Busy, BacklogService.Outcome.Busy], tried);
+    }
+
+    /// <summary>What git prints names folders of this host, and is for the log.</summary>
+    [Fact]
+    public async Task What_git_says_of_a_folder_it_can_not_make_again_is_not_told()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        await File.WriteAllTextAsync(item.RanIn!, "in the way");
+        var (outcome, _, why) = await s.ReopenAsync(item.Id, CancellationToken.None);
+        Assert.Equal((BacklogService.Outcome.Refused, "Its worktree could not be made again: git refused to add it"), (outcome, why));
+    }
+
+    [Fact]
+    public async Task Only_the_user_reopens_one_over_the_pause_or_the_limit()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        s.SetPaused(null, true);
+        Assert.Equal(BacklogService.Outcome.Refused, (await s.ReopenAsync(item.Id, CancellationToken.None, byUser: false)).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);
+    }
+
+    private sealed class Meddled(IBacklogWorktrees real, Action meanwhile) : IBacklogWorktrees
+    {
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null) =>
+            real.CreateAsync(checkout, itemId, ct, record, at);
+
+        public Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record)
+        {
+            meanwhile();
+            return real.RemakeAsync(removed, ct, record);
+        }
+
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => real.CleanupAsync(worktree, ct);
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_still_there_is_gone_on_with_as_it_is()
+    {
+        using var s = await NewService();
+        var item = await Finished(s, commit: true);
+        s.Runs(item.ProcessId!, "claude:" + Session);
+        _live.Remove(item.ProcessId!);
+        s.OnExited(item.ProcessId!, 0);
+        await s.CleanupsSettled();
+        var tip = await Git(item.Worktree!.Path, "rev-parse", "HEAD");
+
+        var (outcome, now, _) = await s.ReopenAsync(item.Id, CancellationToken.None);
+
+        Assert.Equal((BacklogService.Outcome.Done, item.Worktree), (outcome, now!.Worktree));
+        Assert.Equal(tip, await Git(item.Worktree.Path, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task One_that_could_not_be_reopened_is_as_it_was_and_says_why()
+    {
+        using var s = await NewService();
+        var item = await Closed(s);
+        s.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Failed("agent-not-found: claude is not installed on this host", final: true));
+
+        var (outcome, _, why) = await s.ReopenAsync(item.Id, CancellationToken.None);
+        await s.CleanupsSettled();
+
+        Assert.Equal((BacklogService.Outcome.Refused, "It could not be reopened: claude is not installed on this host"), (outcome, why));
+        var now = s.Store.Get(item.Id)!;
+        Assert.Equal((item.State, item.Close, item.EndedAt, item.ProcessId, "removed"), (now.State, now.Close, now.EndedAt, now.ProcessId, now.WorktreeState));
+        Assert.False(Directory.Exists(item.RanIn));
+        Assert.True(BacklogService.CanReopen(now));
+    }
+
+    [Theory]
+    [InlineData(BacklogAgents.Claude, null)]
+    [InlineData(BacklogAgents.Claude, "claude:not-an-id")]
+    [InlineData(BacklogAgents.Agy, "claude:" + Session)]
+    public async Task Without_a_conversation_its_agent_can_go_on_with_it_does_not_reopen(string agent, string? conversation)
+    {
+        using var s = await NewService();
+        var item = await Closed(s) with { Agent = agent, Conversation = conversation };
+        s.Store.Put(item);
+        Assert.False(BacklogService.CanReopen(item));
+        Assert.Equal(BacklogService.Outcome.Refused, (await s.ReopenAsync(item.Id, CancellationToken.None)).Outcome);
+        Assert.Equal(item, s.Store.Get(item.Id));
+    }
+
     /// <summary>
     /// An agent whose card was answered, and which then told the user to type a command at its own prompt (the slop-mcp release, 29 Dec 2026). Its
     /// words are not read: it reports needs-input, and that stands over its Stop, a ping the daemon types, and until the user's own prompt.

@@ -42,7 +42,8 @@ internal enum BacklogKeepsOpen
 internal sealed record BacklogKept(BacklogKeepsOpen By, string Why);
 
 /// <summary>Somebody asked that an item's terminal stays open: until then, or until its agent goes on.</summary>
-internal sealed record BacklogStayOpen(DateTime Until, DateTime At)
+/// <param name="UntilTyped">It was reopened: only a turn the user begins ends this before its time.</param>
+internal sealed record BacklogStayOpen(DateTime Until, DateTime At, bool UntilTyped = false)
 {
     internal static readonly TimeSpan Most = TimeSpan.FromHours(24);
 }

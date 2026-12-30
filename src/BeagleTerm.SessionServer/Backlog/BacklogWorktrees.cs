@@ -29,6 +29,12 @@ internal sealed record BacklogArrival(string By, DateTime At)
 /// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
 internal sealed record BacklogKeptWorktree(BacklogWorktree Worktree, string State);
 
+/// <summary>Why a worktree can't be made again. <paramref name="Said"/> is for any client; what git printed is for the log alone.</summary>
+internal sealed class BacklogRemakeRefusedException(string said, string? printed = null) : Exception(printed is null ? said : $"{said}: {printed}")
+{
+    internal string Said { get; } = said;
+}
+
 /// <summary>Where the worktree would be could not be put on record, so it was not made.</summary>
 internal sealed class BacklogWorktreeNotRecordedException() : Exception("the worktree could not be put on record");
 
@@ -46,6 +52,13 @@ internal interface IBacklogWorktrees
     /// <paramref name="at"/> is the commit it is a copy of; null: the <c>HEAD</c> of <paramref name="checkout"/>.
     /// </summary>
     Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null);
+
+    /// <summary>
+    /// A worktree that was removed, made again in the same folder, from the newest main that is known here. Its branch has the old name, or
+    /// that with a number when somebody has made one of that name since. <paramref name="record"/> as for <see cref="CreateAsync"/>.
+    /// </summary>
+    Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record) =>
+        throw new NotSupportedException("these worktrees can't be made again");
 
     /// <summary>
     /// After the item ends: removes the worktree and its branch when nothing in it would be lost, else keeps it.
@@ -137,6 +150,30 @@ internal sealed class GitBacklogWorktrees(string prefix = GitBacklogWorktrees.It
         if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
         var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-b", planned.Branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new InvalidOperationException("git worktree add failed: " + FirstLine(add.Stderr));
+        return planned;
+    }
+
+    public async Task<BacklogWorktree> RemakeAsync(BacklogWorktree removed, CancellationToken ct, Func<BacklogWorktree, bool> record)
+    {
+        var root = removed.Checkout;
+        if (!Directory.Exists(root)) throw new BacklogRemakeRefusedException("its repository is gone");
+        var (main, _) = await RepositoryGit.MainOfAsync(root, ct).ConfigureAwait(false);
+        if (main is null || (await RepositoryGit.CommitAsync(root, main, ct).ConfigureAwait(false)).Sha is not { } baseSha)
+            throw new BacklogRemakeRefusedException("the repository has no commit to branch from");
+        string? branch = null;
+        for (var n = 1; branch is null; n++)
+        {
+            if (n > MaxNames) throw new BacklogRemakeRefusedException($"{MaxNames} branches of this item exist already");
+            var name = n == 1 ? removed.Branch : $"{removed.Branch}-{n}";
+            var (tip, told) = await RepositoryGit.CommitAsync(root, "refs/heads/" + name, ct).ConfigureAwait(false);
+            if (!told) throw new BacklogRemakeRefusedException("git can't tell which branches there are");
+            if (tip is null) branch = name;
+        }
+        var planned = removed with { Branch = branch, BaseSha = baseSha };
+        if (!record(planned)) throw new BacklogWorktreeNotRecordedException();
+        // -f: git may still have the folder on its list, when somebody deleted it without git.
+        var add = await RepositoryGit.RunAsync(root, ["worktree", "add", "-f", "-b", branch, "--", planned.Path, baseSha], ct).ConfigureAwait(false);
+        if (add.ExitCode != 0) throw new BacklogRemakeRefusedException("git refused to add it", FirstLine(add.Stderr));
         return planned;
     }
 

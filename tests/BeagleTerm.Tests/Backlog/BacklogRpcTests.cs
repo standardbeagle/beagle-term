@@ -428,6 +428,25 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task An_ended_item_says_when_it_can_be_reopened_and_why_it_was_not()
+    {
+        var peer = NewPeer();
+        var id = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        Assert.Equal("not-reopened", Reason(await CallAsync(peer, "backlog.reopen", new { id })));
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.reopen", new { id = "bl_none" })));
+        var service = _handler.Service;
+        service.Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started(item.ProcessId!));
+        var ended = service.Store.Get(id)! with { State = BacklogStates.Finished, Agent = "claude", RanIn = _root, Conversation = "claude:0b1f7a52-3c4d-4e5f-8a9b-0c1d2e3f4a5b" };
+        service.Store.Put(ended);
+        Assert.True(JsonSerializer.SerializeToElement(_handler.Wire(ended)).GetProperty("canReopen").GetBoolean());
+
+        var item = (await CallAsync(peer, "backlog.reopen", new { id })).GetProperty("result").GetProperty("item");
+
+        Assert.Equal("running", item.GetProperty("state").GetString());
+        Assert.False(item.TryGetProperty("canReopen", out _));
+    }
+
+    [Fact]
     public async Task List_says_which_idle_agent_holds_a_slot_and_which_gave_it_up()
     {
         var peer = NewPeer();
