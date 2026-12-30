@@ -91,16 +91,16 @@ test('local: editor saves to its original owner after a same-desktop foreground 
   writeFileSync(join(otherDir, 'same.txt'), 'other-untouched');
   try {
     await addDesktop(page, 'local');
-    await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
+    // The terminal is opened while the console is in the other folder, which has a file of the same name.
+    await runCommand(page, `Set-Location -LiteralPath ${psQuote(otherDir)}`);
     const { terminal } = await addTerminalBeside(page);
+    await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
     await textarea(page).fill('/edit same.txt');
     await textarea(page).press('Enter');
     await expect(cmContent(page)).toHaveText('owner-original', { timeout: 15_000 });
     await cmContent(page).click();
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.insertText('owner-saved-after-switch');
-    // The shell goes to a folder with a file of the same name, and a terminal comes to the front.
-    await runCommand(page, `Set-Location -LiteralPath ${psQuote(otherDir)}`);
     const row = processTabs(page).and(page.locator(`[data-process-id="${terminal}"]`));
     await row.click();
     await expect(row).toHaveClass(/foreground/);

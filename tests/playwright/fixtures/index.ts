@@ -50,8 +50,9 @@ export const outputBlock = (page: Page): Locator =>
 export const activePty = (page: Page): Locator =>
   page.locator(`${active}.inline-pty:not(.exited) .xterm, ${active}.pty-terminal:not(.exited) .xterm`);
 
+/** The terminals on screen. One of a process that is not in front stays mounted in a parked slot: not that one. */
 export const xtermContainer = (page: Page): Locator =>
-  page.locator(`${active}.pty-terminal .xterm, ${active}.inline-pty .xterm`);
+  page.locator(`${active}.pty-terminal .xterm:not(.exec-slot.parked *), ${active}.inline-pty .xterm:not(.exec-slot.parked *)`);
 
 export const statusBar = (page: Page): Locator => page.locator(".status-bar");
 
@@ -881,6 +882,24 @@ export async function waitForSession(page: Page, url: string): Promise<void> {
   e2eSessionState.pages.set(page, { url, generation });
 }
 
+/**
+ * A new page restores the layout, and an earlier spec can have left a remote host's desktop in front. A page opened
+ * for a local session then shows a desktop whose console is on this computer, a new one when there is none.
+ */
+async function showLocalDesktop(page: Page): Promise<void> {
+  await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(async () => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    type Row = { cliRole?: string; source?: { kind?: string } };
+    const cliOf = (d: { processes: Row[] }) => d.processes.find((p) => p.cliRole === 'cli');
+    const remote = (d: { processes: Row[] }) => { const k = cliOf(d)?.source?.kind; return !!k && k !== 'local'; };
+    if (!desktopStore.activeDesktop || !remote(desktopStore.activeDesktop)) return;
+    const local = desktopStore.desktops.find((d: { processes: Row[] }) => cliOf(d) && !remote(d));
+    if (local) desktopStore.setActiveDesktop(local.id);
+    else desktopStore.createPowerShellProcess(desktopStore.createDesktop());
+  });
+}
+
 async function establishSession(page: Page, url: string): Promise<void> {
   // A remote session's FIRST connect after a rebuild deploys the payload and cold-starts the
   // daemon and its PowerShell host: measured 25-60s on WSL, more on a cold distro. Every spec
@@ -891,8 +910,10 @@ async function establishSession(page: Page, url: string): Promise<void> {
   const remoteUri = remoteUriIn(url);
   const connectBudget = remoteUri ? 150_000 : 30_000;
   if (remoteUri) widenForRemoteConnect(connectBudget);
+  const fresh = page.url() === 'about:blank';
 
   await page.goto(url);
+  if (fresh && !remoteUri && url.includes('auto-session')) await showLocalDesktop(page);
 
   // A remote auto-session is not "ready" when the textarea first says "Enter command": the
   // restored Desktop 1 comes up on its LOCAL session first and the remote connect rebinds the
@@ -1462,6 +1483,14 @@ export async function resetAppState(page: Page): Promise<void> {
       timeout: 30_000,
     });
   }
+
+  // A test can end with a terminal in front, where the command line is disabled: the console comes back to the front.
+  await page.evaluate(async () => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const d = desktopStore.activeDesktop;
+    const cli = d?.processes.find((p: { cliRole?: string }) => p.cliRole === 'cli');
+    if (cli && d.foregroundProcessId !== cli.id) desktopStore.foregroundProcess(d.id, cli.id);
+  });
 
   // ── Step 2: UI cleanup — all on the now-active first desktop ────────────────
   const ta = textarea(page);

@@ -638,17 +638,10 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
   test('an agent splits the window while the user types', async ({ localPage: page }) => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
-    await addTerminalBeside(page);
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    const { terminal } = await addTerminalBeside(page);
     await textarea(page).click();
     const typed = 'typing-through-the-split';
-    const ids: string[] = await page.evaluate(async () => {
-      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-        desktopStore: { activeDesktop?: { processes: { id: string }[] } };
-      };
-      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
-    });
-    await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', ids[0])]);
+    await Promise.all([page.keyboard.type(typed, { delay: 60 }), ctlAsync('term', 'split', terminal)]);
     await expect(page.locator('.desktop-content:not(.hidden) [data-testid="pane-split"]')).toBeVisible({ timeout: 10_000 });
     expect(await focusedWhere(page)).toMatch(new RegExp(`^input:${d1}$`));
     await expect.poll(() => textarea(page).inputValue()).toBe(typed);

@@ -96,10 +96,9 @@ test.describe('Process docking', () => {
     await expect(rows.and(page.locator(`[data-process-id="${id}"]`))).toHaveAttribute('data-foreground', /.*/);
     expect(await order()).toEqual(before);
 
-    // The daemon moved no row either: a reload agrees. The page's URL is `?auto-session`, so the reload
-    // opens a fresh shell of its own; the order that must hold is among the processes there before it.
+    // The daemon moved no row either: a reload agrees, with the terminal still in front.
     await page.reload();
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+    await expect(page.locator('[role="treeitem"][aria-selected="true"]').first()).toBeVisible({ timeout: 45_000 });
     await expect(dockCards(page)).toHaveCount(0);
     const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
     if (await folded.count()) {
