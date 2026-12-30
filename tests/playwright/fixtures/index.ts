@@ -1461,8 +1461,7 @@ export async function resetAppState(page: Page): Promise<void> {
     tabCount--;
     // A tab closed before the kept one moves it one place left: follow it, or a third pass closes it.
     if (closeIndex < keepIndex) keepIndex--;
-    // Down to the last one too: the click below goes by place, and with the closed tab still there it opened that one
-    // again (interactive.spec: `htop` ran on this computer instead of the distro).
+    // Down to the last one too: the click below goes by place, and must not meet the closed tab.
     await expect(tabs(page)).toHaveCount(tabCount, { timeout: 3_000 });
   }
   // Always click the tab being kept (the first when none is) to ensure it's the active desktop. After a

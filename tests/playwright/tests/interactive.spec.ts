@@ -287,9 +287,7 @@ test.describe('PTY keystroke handling', () => {
 });
 
 // ── Workspace session htop tests (own contexts — run AFTER all local-page tests) ──
-// NOTE: These must come LAST. The beforeAll calls gotoAppWithConnection which calls
-// closeAllSessions(), killing the local page's session. Running them last ensures
-// vim, nano, and PTY tests complete before the local session is interrupted.
+// They come last: each opens a host's desktop beside the shared page's own.
 
 /** Shared helper: launch htop without /x, verify auto-PTY, quit, check shell+history restored. */
 async function runHtopAutoptyTest(p: Page) {
@@ -317,14 +315,15 @@ async function runHtopAutoptyTest(p: Page) {
 }
 
 test.describe('htop (auto-PTY in workspace sessions)', () => {
-  // These describe blocks need their own connections — each navigates once in beforeAll.
+  // Each has a connection of its own, opened after the reset of the shared page above: the pages share one layout, and
+  // that reset closes every desktop but its own, the host's too.
 
   test.describe('WSL htop', () => {
     let wslCtx: BrowserContext;
     let wslPage: Page;
     let htopInWsl = false;
 
-    test.beforeAll(async ({ browser }) => {
+    test.beforeEach(async ({ browser }) => {
       if (!isWindows) return;
       try {
         const { execSync } = await import('child_process');
@@ -350,7 +349,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
       }
     });
 
-    test.afterAll(async () => {
+    test.afterEach(async () => {
       await wslCtx?.close();
     });
 
@@ -368,7 +367,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
     let sshAvailable = false;
     let workspaceServerDeployed = false;
 
-    test.beforeAll(async ({ browser }) => {
+    test.beforeEach(async ({ browser }) => {
       sshAvailable = await checkSshFixture();
       if (!sshAvailable) return;
 
@@ -388,7 +387,7 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
       }
     });
 
-    test.afterAll(async () => {
+    test.afterEach(async () => {
       await sshCtx?.close();
     });
 
