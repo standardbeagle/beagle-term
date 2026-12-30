@@ -26,7 +26,8 @@ sealed class TypedKeysDriver : IScenarioDriver
     private Peer _window = null!;
     private int _front = Meant;
     private HandedTypedKeys? _described;
-    private bool _recordLost, _reconnected, _givenUp, _misdirected;
+    private bool _recordLost, _reconnected, _givenUp, _misdirected, _ended;
+    private readonly HashSet<char> _held = [];
     private readonly Dictionary<char, int> _copies = [];
 
     public TypedKeysDriver() => TakeOver(null);
@@ -77,6 +78,14 @@ sealed class TypedKeysDriver : IScenarioDriver
             // After a crash the run that was given up may be forgotten with the rest: refused all the same, as unknown.
             case "sendAClosed": return await SendAsync('a', "typed-closed", _recordLost ? "typed-unknown" : null);
             case "sendBEarly": return await SendAsync('b', "typed-gap");
+            case "sendAEnded": return await SendAsync('a', "process-exited");
+            case "sendBEnded": return await SendAsync('b', "process-exited");
+            case "ends":
+                _terminals[^1].Pty.Finish("\r\n");
+                if (!SpinWait.SpinUntil(() => Term.Model.State == ProcessModelState.Exited, TimeSpan.FromSeconds(30)))
+                    return Reply.Fault("the terminal did not end");
+                _ended = true;
+                return Reply.Done();
             case "comesToFront":
                 _front = Other;
                 return Reply.Done();
@@ -128,6 +137,8 @@ sealed class TypedKeysDriver : IScenarioDriver
         if (_front == Other && Count(key) > had) _misdirected = true;
         var code = frame.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data)
             && (data.TryGetProperty("code", out var c) || data.TryGetProperty("reason", out c)) ? c.GetString() : null;
+        // The session server's word that it keeps the key for the window (InputRefusalCodes.ProcessExited).
+        if (code == "process-exited") _held.Add(key);
         if (refusal is null) return Rpc.Refusal(frame) ?? Reply.Done();
         return code is not null && (code == refusal || code == orRefusal) ? Reply.Done() : Reply.Fault($"expected {refusal}, got {code ?? "an answer"}");
     }
@@ -136,15 +147,16 @@ sealed class TypedKeysDriver : IScenarioDriver
         Rpc.CallAsync(_processes, _window, "process.input", new JsonObject
         {
             ["processId"] = Term.Id, ["data"] = Convert.ToBase64String(Encoding.UTF8.GetBytes([key])), ["typist"] = "block-1",
-            ["typed"] = new JsonObject { ["run"] = run, ["seq"] = seq, ["again"] = again, ["place"] = run == 1 ? $"{Meant}.runs" : null },
+            ["typed"] = new JsonObject { ["run"] = run, ["seq"] = seq, ["again"] = again, ["place"] = run == 1 && !_ended ? $"{Meant}.runs" : null },
         });
 
     private int Count(char key) => _terminals.Sum(t => t.Pty.Typed.Count(c => c == key));
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(machine switch
     {
-        "First" => Reply.Ok(_misdirected ? "Misdirected" : Count('a') switch { 0 => "NotTyped", 1 => "Typed", _ => "Twice" }),
-        "Second" => Count('b') switch { 0 => Reply.Ok("NotTyped"), 1 => Reply.Ok("Typed"), _ => Reply.Fault("b was typed twice") },
+        "First" => Reply.Ok(_misdirected ? "Misdirected" : _held.Contains('a') ? "Held" : Count('a') switch { 0 => "NotTyped", 1 => "Typed", _ => "Twice" }),
+        "Second" => _held.Contains('b') ? Reply.Ok("Held") : Count('b') switch { 0 => Reply.Ok("NotTyped"), 1 => Reply.Ok("Typed"), _ => Reply.Fault("b was typed twice") },
+        "Program" => Reply.Ok(_ended ? "Ended" : "Running"),
         "Front" => Reply.Ok(_front == Meant ? "Meant" : "Other"),
         "Record" => Reply.Ok(_recordLost ? "Lost" : _described is not null ? "Described" : "Kept"),
         "Client" => Reply.Ok(_reconnected ? "Another" : "First"),
