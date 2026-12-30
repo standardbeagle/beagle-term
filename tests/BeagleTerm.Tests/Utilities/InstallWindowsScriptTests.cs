@@ -244,6 +244,13 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return null; }
     }
 
+    /// <summary>What the <see cref="FakeInstall"/> recorded; when it never ran, the test fails with what the deploy said instead.</summary>
+    private protected static string[] InstallCalls(string count, string output)
+    {
+        Assert.True(File.Exists(count), $"the install script never ran: {output}");
+        return File.ReadAllLines(count);
+    }
+
     /// <summary>An install script that records each call and exits 3 the first <paramref name="refusals"/> times.</summary>
     private protected (string Count, string Script) FakeInstall(int refusals, string? path = null)
     {
@@ -845,9 +852,9 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
             "-Source", source, "-InstallScript", fake, "-NoRelaunch");
 
         Assert.True(code == 0, output);
-        Assert.Equal(3, File.ReadAllLines(count).Length);
+        Assert.Equal(3, InstallCalls(count, output).Length);
         Assert.Contains("retrying (attempt 3 of 3)", output);
-        Assert.All(File.ReadAllLines(count), line => Assert.Contains("-CloseGui", line));
+        Assert.All(InstallCalls(count, output), line => Assert.Contains("-CloseGui", line));
     }
 
     /// <summary>
@@ -862,14 +869,16 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
         var (count, fake) = FakeInstall(refusals: 0);
         string seen = new('1', 40), sent = new('2', 32);
 
+        var said = "";
         for (var push = 0; push < 2; push++)
         {
             var (code, output) = Run("powershell.exe", FindScript("push-windows-apply.ps1"), home,
                 "-Source", source, "-InstallScript", fake, "-NoRelaunch", "-ExpectInstalled", seen, "-ExpectSource", sent);
             Assert.True(code == 0, output);
+            said = output;
         }
 
-        var calls = File.ReadAllLines(count);
+        var calls = InstallCalls(count, said);
         Assert.Equal(2, calls.Length);
         Assert.All(calls, call => Assert.Contains($"installed={seen} source={sent} web=", call));
         Assert.NotEqual(calls[0], calls[1]);
@@ -886,7 +895,7 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
             "-Source", source, "-InstallScript", fake, "-NoRelaunch", "-InstallAttempts", "2");
 
         Assert.True(code != 0, output);
-        Assert.Equal(2, File.ReadAllLines(count).Length);
+        Assert.Equal(2, InstallCalls(count, output).Length);
         Assert.Contains("exit 3", output);
     }
 
@@ -911,6 +920,6 @@ public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
             "-Source", source, "-NoRelaunch");
 
         Assert.True(code == 0, output);
-        Assert.Single(File.ReadAllLines(count));
+        Assert.Single(InstallCalls(count, output));
     }
 }
