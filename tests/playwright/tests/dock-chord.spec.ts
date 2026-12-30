@@ -12,7 +12,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeAllSessions, isWindows, runCommand, statusMenu, textarea, waitForSession } from '../fixtures';
+import { addTerminalBeside, closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 import { runLeader } from '../fixtures/leader';
 import { dockOpen } from '../fixtures/dock';
@@ -79,17 +79,6 @@ async function startDocked(page: Page, name: string): Promise<string> {
   return outcome.processId!;
 }
 
-async function addShell(page: Page): Promise<string> {
-  const before = Object.keys((await state(page)).processes);
-  await statusMenu(page, 'new');
-  const auto = page.locator('.autocomplete-input');
-  await expect(auto).toBeVisible({ timeout: 5_000 });
-  await auto.fill('local');
-  await auto.press('Enter');
-  await expect.poll(async () => Object.keys((await state(page)).processes).length, { timeout: 30_000 }).toBe(before.length + 1);
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-  return Object.keys((await state(page)).processes).find((id) => !before.includes(id))!;
-}
 
 /** Every placement the page sends the daemon from here on. */
 function watchPlacements(page: Page): { processId: string; placement?: string }[] {
@@ -177,9 +166,8 @@ test.describe('the dock chords', () => {
     });
 
     test(`${name} in split panes docks the terminal with the keyboard, and the panes stay`, async ({ page }) => {
-      const left = (await state(page)).front!;
       const docked = [await startDocked(page, 'one')];
-      const right = await addShell(page);
+      const { console: shell, terminal: beside } = await addTerminalBeside(page);
       await page.keyboard.press('Control+Alt+s');
       await expect(page.getByTestId('split-panes')).toBeVisible({ timeout: 5_000 });
       const agent = await start(page, 'claude');
@@ -191,26 +179,24 @@ test.describe('the dock chords', () => {
       const added = now.docked.find((id) => !docked.includes(id))!;
       expect(now.processes[added].terminal).toBe(agent.terminal);
       expect(now.docked).toContain(docked[0]);
-      expect(now.front).toBe(right);
+      expect(now.front).toBe(shell);
       await expect(page.locator(`${active} [data-testid="layout-pane"]`)).toHaveCount(2);
-      await expect(page.locator(`${active} [data-testid="layout-pane"][data-process-id="${left}"]`)).toHaveCount(1);
+      await expect(page.locator(`${active} [data-testid="layout-pane"][data-process-id="${beside}"]`)).toHaveCount(1);
       expect(sent).toEqual([expect.objectContaining({ processId: added, placement: 'drawer' })]);
     });
 
-    test(`${name} never puts a docked shell in front`, async ({ page }) => {
-      const first = (await state(page)).front!;
-      const second = await addShell(page);
+    test(`${name} never puts a docked process in front`, async ({ page }) => {
+      const { console: shell, terminal } = await addTerminalBeside(page);
       await textarea(page).focus();
       await press(page);
-      await expect.poll(async () => (await state(page)).docked).toEqual([second]);
-      expect((await state(page)).front).toBe(first);
+      await expect.poll(async () => (await state(page)).docked).toEqual([shell]);
+      expect((await state(page)).front).toBe(terminal);
       await press(page);
-      await expect.poll(async () => (await state(page)).docked).toEqual([second, first]);
+      await expect.poll(async () => (await state(page)).docked).toEqual([shell, terminal]);
       await page.waitForTimeout(500);
       const now = await state(page);
-      expect(now.docked, 'a docked shell left the dock').toEqual([second, first]);
-      expect(now.front, 'a docked shell was put in front').toBe(first);
-      await expect(textarea(page)).toBeEnabled();
+      expect(now.docked, 'a docked shell left the dock').toEqual([shell, terminal]);
+      expect(now.front, 'a docked shell was put in front').toBe(terminal);
     });
   }
 });

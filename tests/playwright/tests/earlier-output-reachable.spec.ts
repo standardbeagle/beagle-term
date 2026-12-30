@@ -533,9 +533,9 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page);
     await page.setViewportSize({ width: 1900, height: 820 });
     await print(page, 'right', 200);
-    await addTerminalBeside(page);
+    const { console: shell } = await addTerminalBeside(page);
     await page.keyboard.press('Control+Alt+s');
-    const right = page.locator('[data-testid="pane-main"], [data-testid="pane-split"]').filter({ has: page.locator('.execution-block') });
+    const right = page.locator(`[data-testid="layout-pane"][data-process-id="${shell}"]`).locator('[data-testid="pane-main"], [data-testid="pane-split"]');
     // An idle pane is drawn as a strip: move the border (its keys) until the console is drawn wide.
     await page.getByTestId('split-handle').focus();
     await expect(async () => {

@@ -34,7 +34,7 @@ async function dockMiddleRow(page: Page, rows: Locator): Promise<string> {
 }
 
 test.describe('Process docking', () => {
-  // These tests dock "the first process": a terminal an earlier spec left first goes back into its shell when its
+  // These tests dock a terminal by its row: one an earlier spec left goes back into its shell when its
   // card is clicked, and is then no process at all.
   test.beforeAll(async ({ localPage }) => {
     test.setTimeout(120_000);
@@ -63,7 +63,7 @@ test.describe('Process docking', () => {
     await expect(dockCards(page)).toHaveCount(0);
 
     await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
+    await contextMenuAction(page, 1, /Dock to right rail/);
 
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
     await expect(dockCards(page)).toHaveCount(1);
@@ -146,7 +146,7 @@ test.describe('Process docking', () => {
     test.setTimeout(120_000);
 
     await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
+    await contextMenuAction(page, 1, /Dock to right rail/);
     await expect(dockCards(page)).toHaveCount(1, { timeout: 5_000 });
 
     await page.reload();
@@ -163,7 +163,7 @@ test.describe('Process docking', () => {
     test.setTimeout(90_000);
 
     await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
+    await contextMenuAction(page, 1, /Dock to right rail/);
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
 
     const expanded = await dockSidebar(page).evaluate((el) => el.getBoundingClientRect().width);
@@ -189,7 +189,7 @@ test.describe('Process docking', () => {
     test.setTimeout(90_000);
 
     await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
+    await contextMenuAction(page, 1, /Dock to right rail/);
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
 
     const hide = dockSidebar(page).getByTestId('dock-hide');

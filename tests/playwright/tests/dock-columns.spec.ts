@@ -1,7 +1,7 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { clearBackgroundWork, leaveOneShell, resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { addTerminalBeside, clearBackgroundWork, leaveOneShell, resetAppState, textarea, statusMenu } from '../fixtures/index';
 import { dockOpen } from '../fixtures/dock';
 import { fixedTerminals, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
 
@@ -27,22 +27,18 @@ async function addProcess(page: Page): Promise<void> {
   }
   const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const before = await rows.count();
-  await statusMenu(page, 'new');
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill('local');
-  await page.locator('.autocomplete-item').first().click();
+  await addTerminalBeside(page);
   await expect(rows).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 }
 
-/** Docks the first process of the active desktop that is not docked yet; returns its id. */
+/** Docks the active desktop's first terminal that is not docked yet; returns its id. The console, row 0, stays. */
 async function dockOne(page: Page): Promise<string> {
   const before = new Set(await dock(page).getByTestId('dock-card')
     .evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id'))).catch(() => [] as (string | null)[]));
   const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const menu = page.locator('.context-menu');
-  for (let i = 0; i < await rows.count(); i++) {
+  for (let i = 1; i < await rows.count(); i++) {
     await rows.nth(i).click({ button: 'right' });
     await expect(menu).toBeVisible({ timeout: 3_000 });
     const item = menu.locator('.context-menu-item', { hasText: /Dock to/ });
@@ -56,7 +52,7 @@ async function dockOne(page: Page): Promise<string> {
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden({ timeout: 3_000 });
   }
-  throw new Error('no undocked process on the active desktop');
+  throw new Error('no undocked terminal on the active desktop');
 }
 
 /** Back to one preview column with nothing docked: the desktop's dock outlives a test. */
