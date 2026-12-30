@@ -94,8 +94,9 @@ public sealed class ThreadRestartSlotTests : IAsyncLifetime
         Assert.Equal((false, true), (IsFree(donor, asks), IsFree(donor, waits)));
         var rested = donor.BacklogForTests.RestOf(asks.Id)!.SeenAt;
 
-        _clock.Advance(TimeSpan.FromMinutes(1));
+        // The CPU first: the donor may look at any moment, and a look at the new time with the old CPU says quiet.
         _cpu[waits.Pid] = TimeSpan.FromMinutes(1); // its job ran here while the servers changed
+        _clock.Advance(TimeSpan.FromMinutes(1));
         var successor = await UpgradeAsync(donor);
 
         Assert.Equal((false, false), (IsFree(successor, asks), IsFree(successor, waits)));
