@@ -11,7 +11,10 @@ namespace BeagleTerm.SessionServer;
 internal sealed partial class ProcessRpcHandler
 {
     private readonly ClaudeThreadRests _rests = new();
+    private readonly Lock _restTimerGate = new();
+    // Both under _restTimerGate.
     private ITimer? _restTimer;
+    private bool _restTimerOver;
     private int _restTicking;
 
     /// <summary>How long a thread stays finished before it is stopped.</summary>
@@ -20,7 +23,10 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>How long a started CLI may stay silent before the start counts as failed.</summary>
     internal TimeSpan ThreadWakeTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
-    private static readonly TimeSpan ThreadRestTick = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan ThreadRestTick = TimeSpan.FromSeconds(15);
+
+    /// <summary>What the timer of the looks runs on. Apart from <see cref="ActivityClock"/>: a test that moves that one makes its looks itself.</summary>
+    internal TimeProvider ThreadRestClock { get; set; } = TimeProvider.System;
 
     /// <summary>Whether something the terminal posted still waits for the user (the notice and surface stores know).</summary>
     internal Func<string, bool> HasOpenQuestion { get; set; } = _ => false;
@@ -33,11 +39,19 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
     internal Action? BeforeWakeSpawnForTest { get; set; }
 
-    /// <summary>The one count of agents running at once (§3.8). Unset: threads have no limit.</summary>
+    /// <summary>The one count of agents running at once (§3.8). Unset: threads have no limit, and none is stopped when it is finished.</summary>
     internal IThreadSlots? ThreadSlots
     {
         get => _chatQueue.Slots;
-        set => _chatQueue.Slots = value;
+        set
+        {
+            lock (_restTimerGate)
+            {
+                _chatQueue.Slots = value;
+                if (value is null) StopRestTimer();
+                else if (!_restTimerOver) _restTimer ??= StartRestTimer();
+            }
+        }
     }
 
     /// <summary>A slot may be free: messages waiting to become a thread, and threads waiting to start again, ask for it.</summary>
@@ -49,8 +63,25 @@ internal sealed partial class ProcessRpcHandler
 
     private Dictionary<string, object?>? RestWireOf(string processId) => _rests.WireOf(processId);
 
-    private void StartRestTimer() =>
-        _restTimer = TimeProvider.System.CreateTimer(_ => _ = TickThreadRestsAsync(), null, ThreadRestTick, ThreadRestTick);
+    /// <summary>Only while there are slots: a running timer holds this handler, and with it every terminal and screen it knows.</summary>
+    private ITimer StartRestTimer() =>
+        ThreadRestClock.CreateTimer(_ => _ = TickThreadRestsAsync(), null, ThreadRestTick, ThreadRestTick);
+
+    private void StopRestTimer()
+    {
+        _restTimer?.Dispose();
+        _restTimer = null;
+    }
+
+    /// <summary>Stops the timer for good: slots set later start none.</summary>
+    private void EndRestTimer()
+    {
+        lock (_restTimerGate)
+        {
+            _restTimerOver = true;
+            StopRestTimer();
+        }
+    }
 
     /// <summary>One look at every live thread: stops those that have been finished for <see cref="ThreadRestAfter"/>.</summary>
     internal async Task TickThreadRestsAsync()
