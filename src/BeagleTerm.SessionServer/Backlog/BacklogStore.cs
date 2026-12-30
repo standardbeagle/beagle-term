@@ -27,6 +27,8 @@ internal sealed class BacklogStore
     internal const int SchemaVersion = 1;
     /// <summary>Measured runs kept for the plan: enough for every project's usual time, and old ones say little about new work.</summary>
     internal const int MaxRuns = 500;
+    /// <summary>Chat threads whose rest is kept: a row nobody comes back for goes when this many newer ones are there. One dropped too early only starts its grace again.</summary>
+    internal const int MaxThreadSlots = 500;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -45,6 +47,8 @@ internal sealed class BacklogStore
     private List<BacklogRun> _runs = [];
     /// <summary>The running items whose agent rests, by item id: what the last look at the agents saw.</summary>
     private Dictionary<string, RestingAgent> _slots = new(StringComparer.Ordinal);
+    /// <summary>The chat threads whose agent rests, by process id, also of terminals that are not here (yet).</summary>
+    private Dictionary<string, RestingThread> _threadSlots = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
     /// <summary>There was a file at some time: when it is missing later, that says nothing about what was in it.</summary>
@@ -62,6 +66,7 @@ internal sealed class BacklogStore
     private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSlots = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unsavedThreadSlots = new(StringComparer.Ordinal);
     private readonly HashSet<(string ItemId, DateTime StartedAt)> _unsavedRuns = [];
     private bool _unsavedPause;
     private PlanSettings _plans = PlanSettings.Default;
@@ -90,7 +95,7 @@ internal sealed class BacklogStore
         {
             Prepare();
             using var db = Open();
-            (_items, _sources, _slots, _runs, _pause) = ReadAll(db);
+            (_items, _sources, _slots, _threadSlots, _runs, _pause) = ReadAll(db);
             _known = MarksOf(_items);
             _plans = ReadPlans(db);
             _persistent = true;
@@ -129,6 +134,8 @@ internal sealed class BacklogStore
             Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
             // The slots of agents at rest (DESIGN.md §5.2), for the next daemon. An older build leaves them alone: no version move.
             Exec(db, "CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY, slot_json TEXT NOT NULL)");
+            // The same of chat threads (docs/design/chat-threads.md §3.8): apart, since a slot of no item is dropped from the table above.
+            Exec(db, "CREATE TABLE IF NOT EXISTS thread_slots(id TEXT PRIMARY KEY, slot_json TEXT NOT NULL)");
             // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
             Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
@@ -168,13 +175,14 @@ internal sealed class BacklogStore
         }
     }
 
-    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, Dictionary<string, RestingAgent> Slots, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db)
+    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, Dictionary<string, RestingAgent> Slots, Dictionary<string, RestingThread> ThreadSlots, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db)
     {
         var items = ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id);
         return (items,
             ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
             ReadRows<RestingAgent>(db, "SELECT slot_json FROM slots", s =>
                 s is { ItemId: { } id, Slot: not null } && items.TryGetValue(id, out var item) && item.ProcessId == s.ProcessId && item.DaemonInstanceId == s.Daemon ? id : ""),
+            ReadRows<RestingThread>(db, "SELECT slot_json FROM thread_slots", t => t.Slot is null ? "" : t.ProcessId),
             ReadRuns(db),
             ReadPause(db));
     }
@@ -231,6 +239,7 @@ internal sealed class BacklogStore
                 _unsavedItems.Clear();
                 _unsavedSources.Clear();
                 _unsavedSlots.Clear();
+                _unsavedThreadSlots.Clear();
                 _unsavedRuns.Clear();
                 _unsavedPause = _unsavedPlans = false;
             }
@@ -242,8 +251,8 @@ internal sealed class BacklogStore
                 if ((!_persistent || !isThere) && Prepare() && keepUnsaved) MarkAllUnsaved();
                 using var db = Open();
                 EnsureReadable(db);
-                var (before, sources, slots, runs, pause) = (_items, _sources, _slots, _runs, _pause);
-                (_items, _sources, _slots, _runs, _pause) = ReadAll(db);
+                var (before, sources, slots, threadSlots, runs, pause) = (_items, _sources, _slots, _threadSlots, _runs, _pause);
+                (_items, _sources, _slots, _threadSlots, _runs, _pause) = ReadAll(db);
                 _known = MarksOf(_items);
                 if (!_unsavedPlans) _plans = ReadPlans(db);
                 _persistent = true;
@@ -251,6 +260,7 @@ internal sealed class BacklogStore
                 Keep(_unsavedItems, before, _items);
                 Keep(_unsavedSources, sources, _sources);
                 Keep(_unsavedSlots, slots, _slots);
+                Keep(_unsavedThreadSlots, threadSlots, _threadSlots);
                 foreach (var run in runs.Where(r => _unsavedRuns.Contains(KeyOf(r)))) KeepRun(run);
                 if (_unsavedPause) _pause = pause;
                 if (HasUnsaved) Save();
@@ -296,6 +306,7 @@ internal sealed class BacklogStore
         _unsavedItems.UnionWith(_items.Keys);
         _unsavedSources.UnionWith(_sources.Keys);
         _unsavedSlots.UnionWith(_slots.Keys);
+        _unsavedThreadSlots.UnionWith(_threadSlots.Keys);
         _unsavedRuns.UnionWith(_runs.Select(KeyOf));
         _unsavedPause = _unsavedPlans = true;
     }
@@ -330,6 +341,7 @@ internal sealed class BacklogStore
             _unsavedItems.Clear();
             _unsavedSources.Clear();
             _unsavedSlots.Clear();
+            _unsavedThreadSlots.Clear();
             _unsavedRuns.Clear();
             _unsavedPause = _unsavedPlans = false;
         }
@@ -500,7 +512,7 @@ internal sealed class BacklogStore
     /// <summary>For a backlog whose file could not be opened. How long runs took is not asked: a few measures never stop an upgrade.</summary>
     private bool NothingToLose => _items.Count == 0 && _sources.Count == 0 && !_pause.Global && _pause.Projects.Count == 0;
 
-    private bool HasUnsaved => _unsavedPause || _unsavedPlans || _unsavedItems.Count + _unsavedSources.Count + _unsavedSlots.Count + _unsavedRuns.Count > 0;
+    private bool HasUnsaved => _unsavedPause || _unsavedPlans || _unsavedItems.Count + _unsavedSources.Count + _unsavedSlots.Count + _unsavedThreadSlots.Count + _unsavedRuns.Count > 0;
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
@@ -611,6 +623,45 @@ internal sealed class BacklogStore
             _slots = now;
             if (changed.Count == 0 || _anothers) return;
             _unsavedSlots.UnionWith(changed);
+            SaveUnlessFailing();
+        }
+    }
+
+    /// <summary>The slot of the thread that runs as <paramref name="processId"/>, as last seen by this daemon or the one before it; null: it works, or is not known.</summary>
+    public BacklogSlot? ThreadSlotOf(string processId)
+    {
+        lock (_lock) return _threadSlots.GetValueOrDefault(processId)?.Slot;
+    }
+
+    /// <summary>The file says of this thread what this daemon last saw. Not while a write fails, nor when the file is another daemon's.</summary>
+    public bool KeepsThreadSlot(string processId)
+    {
+        lock (_lock) return !_anothers && _saveError is null && !_unsavedThreadSlots.Contains(processId);
+    }
+
+    /// <summary>
+    /// What a look at one thread saw; null: it does not rest. One at a time, unlike <see cref="SetSlots"/>: a thread whose terminal is not
+    /// here yet keeps its row. Only what differs is written.
+    /// </summary>
+    public void SetThreadSlot(string processId, BacklogSlot? slot)
+    {
+        lock (_lock)
+        {
+            if (_threadSlots.GetValueOrDefault(processId)?.Slot == slot) return;
+            List<string> changed = [processId];
+            if (slot is null) _threadSlots.Remove(processId);
+            else
+            {
+                _threadSlots[processId] = new RestingThread(processId, slot);
+                if (_threadSlots.Count > MaxThreadSlots)
+                {
+                    var oldest = _threadSlots.Values.Where(t => t.ProcessId != processId).MinBy(t => t.Slot.SeenAt)!.ProcessId;
+                    _threadSlots.Remove(oldest);
+                    changed.Add(oldest);
+                }
+            }
+            if (_anothers) return;
+            _unsavedThreadSlots.UnionWith(changed);
             SaveUnlessFailing();
         }
     }
@@ -781,6 +832,7 @@ internal sealed class BacklogStore
             _unsavedItems.Clear();
             _unsavedSources.Clear();
             _unsavedSlots.Clear();
+            _unsavedThreadSlots.Clear();
             _unsavedRuns.Clear();
             _unsavedPause = _unsavedPlans = false;
             Saved();
@@ -833,6 +885,7 @@ internal sealed class BacklogStore
             foreach (var id in _unsavedItems) written[id] = SaveItem(db, id, _items.GetValueOrDefault(id));
             foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
             foreach (var id in _unsavedSlots) SaveRow(db, "slots", "slot_json", id, _slots.GetValueOrDefault(id));
+            foreach (var id in _unsavedThreadSlots) SaveRow(db, "thread_slots", "slot_json", id, _threadSlots.GetValueOrDefault(id));
             SaveRuns(db);
             if (_unsavedPause)
             {

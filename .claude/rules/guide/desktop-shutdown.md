@@ -44,7 +44,10 @@ otherwise it is a failure. Any failure keeps the desktop and the error's `data.f
 record and why; rows are never forgotten for work that may still run. `expected` (what the caller
 saw) is honoured by REFUSING (`reason: changed`) before anything stops when the desktop has gained
 a process or session since — ending work nobody saw is the unsafe side — and the forget is guarded
-again by the snapshot that was stopped. `force: true` forgets rows without stopping (the GUI's
+again by the snapshot that was stopped. A terminal started a moment before may have no row yet: the daemon goes by its own
+notes (`TileStarts`), a tile's process (`startOf`) and an inline terminal's console (`ownerProcessId` on `process.spawn`, dropped
+once the window records it), and asks again just before the rows go (`desktop-shutdown-race.kdl`). Only for a desktop this daemon owns: an inline terminal on
+another host than its desktop's is known by its row alone. `force: true` forgets rows without stopping (the GUI's
 confirmed force, and the test reset's `ClearAsync`). The per-client `OwnershipGuard` is not asked:
 the daemon's own record names the work, and the windows showing it are told by `desktop.changed`.
 
