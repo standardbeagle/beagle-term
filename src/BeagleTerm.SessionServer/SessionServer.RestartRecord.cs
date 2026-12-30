@@ -45,6 +45,7 @@ public sealed partial class SessionServer
             isLive: id => _processHandler.TryGetLiveProcess(id, out _),
             mayRun: id => LeftRunning is var left && (left.Unnamed || left.StillRunning.Contains(id)));
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
+        _processHandler.DescribeForRestart = DescribedOrNull;
         SetRestartScreens(RestartScreens.In(_isolatedStateRoot is { } root ? Path.Combine(root, "screens") : BeagleTermPaths.ScreensDirectory,
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, forTests: _isolatedStateRoot is not null));
         _savedScreensHandler = new(() => _restartScreens, TellScreensChoiceAsync);
@@ -145,13 +146,9 @@ public sealed partial class SessionServer
             {
                 // Output shown by another program: there is nothing here to open again.
                 if (p.IsReadOnly) continue;
-                try
-                {
-                    if (RestartEntryOf(p) is not { } entry) continue;
-                    running[p.Id] = entry;
-                    if (savesScreens && _restartScreens.Wants(p.Id, p.Pump.ScreenRevision)) changed.Add(p);
-                }
-                catch (Exception ex) { ServerLog.Log($"restart-record: {Short(p.Id)} was not described ({ex.GetType().Name})"); }
+                if (DescribedOrNull(p) is not { } entry) continue;
+                running[p.Id] = entry;
+                if (savesScreens && _restartScreens.Wants(p.Id, p.Pump.ScreenRevision)) changed.Add(p);
             }
             foreach (var chat in _acpHandler.LiveChats())
                 if (chat.ConversationKey is { } conversation) running[chat.ProcessId] = RestartEntry.OfChat(conversation);
@@ -159,11 +156,13 @@ public sealed partial class SessionServer
             RestartRecordReadForTests?.Invoke();
             // A stop that began meanwhile ends terminals while they are being read.
             if (RestartRecordStands) return;
+            // Before the record is read: a shell opened again leaves the ledger only once the record names it, so one of the two always shows it here.
+            var toOpenAgain = _restartLedger?.ShellsToOpenAgain() ?? [];
             // The record first: it is small, and the screens can take long. Then again if a terminal now has a screen of its own.
             var leadsTo = _restartRecord.Write(running, _restartScreens.Has);
             if (SaveScreens(changed) && !RestartRecordStands) leadsTo = _restartRecord.Write(running, _restartScreens.Has);
             if (leadsTo is not null && !RestartRecordStands)
-                _restartScreens.Sweep(leadsTo.Concat(_restartLedger?.ShellsToOpenAgain() ?? []).ToHashSet(StringComparer.Ordinal), running.Keys);
+                _restartScreens.Sweep(leadsTo.Concat(toOpenAgain).ToHashSet(StringComparer.Ordinal), running.Keys);
         }
         catch (Exception ex) { ServerLog.Log($"restart-record: the pass failed ({ex.GetType().Name})"); }
         finally { Monitor.Exit(_restartRecordPass); }
@@ -260,6 +259,17 @@ public sealed partial class SessionServer
     /// <summary>Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.</summary>
     private bool IsOnAnotherComputer(ManagedProcess p) =>
         BeagleTerm.Sessions.ConnectionKinds.IsOnAnotherComputer(ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind);
+
+    /// <summary><see cref="RestartEntryOf"/>, which never throws: one terminal that cannot be described costs no other its place, nor its own start.</summary>
+    private RestartEntry? DescribedOrNull(ManagedProcess p)
+    {
+        try { return RestartEntryOf(p); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"restart-record: {Short(p.Id)} was not described ({ex.GetType().Name})");
+            return null;
+        }
+    }
 
     private RestartEntry? RestartEntryOf(ManagedProcess p)
     {
