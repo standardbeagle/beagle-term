@@ -141,7 +141,7 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   return { status: res.status, json };
 }
 
-/** Why a pairing step failed, in the host's fixed words (contract §2.1) or `offline` / `denied` / `expired`. */
+/** Why a pairing step failed, in the host's fixed words (contract §2.1) or `offline` / `denied` / `expired` / `fingerprint-mismatch`. */
 export class PairError extends Error {
   constructor(readonly code: string) {
     super(code);
@@ -149,7 +149,7 @@ export class PairError extends Error {
 }
 
 export interface PairProgress {
-  /** The pairing is waiting for the desktop: show this fingerprint so the user can match it. */
+  /** The pairing is waiting for the desktop: show this fingerprint, of the key made here, so the user can match it. */
   onPending?: (fingerprint: string, expiresAt: string) => void;
   signal?: AbortSignal;
   /** Poll interval (tests shorten it). */
@@ -169,7 +169,10 @@ export async function pairDevice(code: string, label: string, progress: PairProg
     throw new PairError('offline');
   }
   if (start.status !== 201) throw new PairError(start.json?.error ?? 'failed');
-  progress.onPending?.(start.json.fingerprint, start.json.expiresAt);
+  // The desktop's card shows the fingerprint of the key the host holds; another one means it is not this key.
+  const fingerprint = await fingerprintOf(publicKeyJwk);
+  if (start.json?.fingerprint !== fingerprint) throw new PairError('fingerprint-mismatch');
+  progress.onPending?.(fingerprint, start.json.expiresAt);
 
   const pollMs = progress.pollMs ?? 1500;
   for (;;) {
