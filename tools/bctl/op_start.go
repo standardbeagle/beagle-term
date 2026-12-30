@@ -172,20 +172,16 @@ type spawnSpec struct {
 	secrets       []string
 }
 
-// startOperation runs command in the daemon and returns its operation and process ids. cwd must already
+// startSpawn runs spec's command in the daemon and returns its operation and process ids. cwd must already
 // be absolute for the daemon's host. Shared by the CLI and the MCP server, so it never exits.
+// With a template, only its name and the task are sent: the daemon of the host that runs it reads the
+// template file and builds the argv.
 // secrets are names the daemon resolves from its own leases (process.spawn {secrets}): the value never
 // passes through this process.
 // tags label the process for the tag: event selector; the daemon refuses a malformed one.
 // endWithParent asks the daemon to end the command when its parent goes (process.spawn {endWithParent}):
 // the parent is env's BEAGLE_REPORT_TO, else the terminal this runs in. The daemon decides whether the
 // link counts and refuses the spawn when it does not; nothing is decided here.
-func startOperation(client *Client, cwd string, command []string, env map[string]string, endWithParent bool, tags []string, secrets ...string) (opID, processID string, err error) {
-	return startSpawn(client, spawnSpec{cwd: cwd, command: command, env: env, endWithParent: endWithParent, tags: tags, secrets: secrets})
-}
-
-// startSpawn is startOperation for a full spec: with a template, only its name and the task are sent —
-// the daemon of the host that runs it reads the template file and builds the argv.
 func startSpawn(client caller, spec spawnSpec) (opID, processID string, err error) {
 	cwd, command, env, tags, secrets := spec.cwd, spec.command, spec.env, spec.tags, spec.secrets
 	if len(command) == 0 && spec.template == "" {
