@@ -110,12 +110,13 @@ public sealed class ThreadRestartSlotTests : IAsyncLifetime
     {
         Skip.IfNot(CanRun, NeedsLinux);
         var first = await CrashRecoveryTests.StartAsync(Wired(Daemon.CreateIsolatedForTests()));
-        var threads = await StartThreadsAsync(first, 2);
-        var (waits, works) = (threads[0], threads[1]);
+        var threads = await StartThreadsAsync(first, 3);
+        var (waits, works, late) = (threads[0], threads[1], threads[2]);
         await WaitsForAJobAsync(first, waits);
         await WorksAsync(first, works);
+        await WorksAsync(first, late);
         await PassAsync(first, TimeSpan.FromMinutes(5));
-        Assert.Equal((true, 1), (IsFree(first, waits), first.BacklogForTests.ThreadCount));
+        Assert.Equal((true, 2), (IsFree(first, waits), first.BacklogForTests.ThreadCount));
         using (var limit = new CancellationTokenSource(TestTimeouts.Hang))
         {
             // What the next server goes by: a note from before the thread was seen to be quiet can't vouch for it.
@@ -127,7 +128,7 @@ public sealed class ThreadRestartSlotTests : IAsyncLifetime
         var silent = true;
         var next = Wired(Daemon.CreateSuccessorForTests(first));
         next.CrashRecoveryWait = TimeSpan.Zero;
-        next.UnansweredForTests = id => id == waits.Id && Volatile.Read(ref silent);
+        next.UnansweredForTests = id => id != works.Id && Volatile.Read(ref silent);
         await CrashRecoveryTests.StartAsync(next);
         await next.ProcessHandlerForTests.TickThreadRestsAsync(); // looks without it, and keeps its row
         Assert.False(next.ProcessHandlerForTests.TryGetLiveProcess(waits.Id, out _));
@@ -139,7 +140,7 @@ public sealed class ThreadRestartSlotTests : IAsyncLifetime
 
         Assert.True(next.ProcessHandlerForTests.TryGetLiveProcess(waits.Id, out _));
         Assert.True(IsFree(next, waits), $"kept: {next.BacklogForTests.RestOf(waits.Id)}; read: {next.ProcessHandlerForTests.BacklogFactsOf(waits.Id)}");
-        Assert.Equal(1, next.BacklogForTests.ThreadCount);
+        Assert.Equal(2, next.BacklogForTests.ThreadCount);
     }
 
     // ---- the daemons ----

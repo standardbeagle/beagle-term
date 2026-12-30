@@ -278,6 +278,7 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
         public void KeepLive(Func<string, bool> lives) { }
         public BacklogSlot? RestOf(string processId) => null;
         public void KeepRest(string processId, BacklogSlot? slot) { }
+        public bool KeepsRest(string processId) => false;
         public Task ServingAsync(CancellationToken ct) => Task.CompletedTask;
         public Task<IBacklogGrant?> BookAsync(CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
     }

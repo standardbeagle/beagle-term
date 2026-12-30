@@ -2315,6 +2315,40 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task What_a_successor_sees_of_threads_before_it_can_read_the_file_is_kept_and_wins()
+    {
+        var donor = NewService(Db);
+        var began = _time.GetUtcNow().UtcDateTime;
+        var free = new BacklogSlot(BacklogSlotKind.Waiting, "waits", began, began, Finished: false, Free: true);
+        donor.KeepRest("unseen", free);
+        donor.KeepRest("ended", free);
+        donor.KeepRest("rests", free);
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(donor.KeepsRest("rests"));
+        donor.Store.LetGo();
+        Sql("PRAGMA user_version = 99");
+        successor.ResumeAfterHandover();
+        Assert.True(successor.IsUnread);
+
+        Assert.Null(successor.RestOf("rests"));
+        var seen = free with { SeenAt = began.AddMinutes(1), Free = false };
+        successor.KeepRest("rests", seen);
+        successor.KeepRest("ended", null);
+        Assert.Equal(seen, successor.RestOf("rests")); // its grace goes on from here at the next look
+        Assert.False(successor.KeepsRest("rests")); // the file does not say so yet
+
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await successor.TickAsync(CancellationToken.None);
+        Assert.False(successor.IsUnread);
+        Assert.Equal((free, null, seen), (successor.RestOf("unseen"), successor.RestOf("ended"), successor.RestOf("rests")));
+        Assert.True(successor.KeepsRest("rests"));
+        successor.GiveUp();
+        Assert.False(successor.KeepsRest("rests")); // what it sees from now on never reaches the file
+    }
+
+    [Fact]
     public async Task What_happens_while_the_file_takes_nothing_does_not_wait_for_it_each_time()
     {
         var s = NewService(Db);

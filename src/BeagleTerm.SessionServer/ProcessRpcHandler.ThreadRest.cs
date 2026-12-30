@@ -64,10 +64,9 @@ internal sealed partial class ProcessRpcHandler
             foreach (var managed in LiveThreads())
             {
                 var chatId = managed.Id;
-                if (LookAtThread(chatId, slots) is not { Free: true } slot) continue;
-                // As with the backlog's items, a finished one that has to stay up does not hold the next one back.
-                if (!slot.Finished) slots.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
-                else if (!_chatQueue.IsThread(chatId) || !await RestThreadAsync(managed).ConfigureAwait(false)) slots.Free(chatId);
+                if (LookAtThread(chatId, slots) is not { Free: true, Finished: true }) continue;
+                // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Looked at again: it may have gone on.
+                if (!_chatQueue.IsThread(chatId) || !await RestThreadAsync(managed).ConfigureAwait(false)) LookAtThread(chatId, slots, staysUp: true);
             }
             slots.KeepLive(id => TryGetLiveProcess(id, out _));
             RetryWaitingThreads();
@@ -94,9 +93,10 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// Moves a thread's kept slot on (<see cref="IThreadSlots.RestOf"/>), whichever server saw it rest first, and counts the thread unless
-    /// its slot is free now, also one the user started again by hand. Whether a free slot is given back is the caller's to say.
+    /// its slot is free now, also one the user started again by hand. One that only waits gives its slot back at once: its CLI stays, and it
+    /// counts again when it goes on. A finished one is to be stopped first, unless it <paramref name="staysUp"/>.
     /// </summary>
-    private BacklogSlot? LookAtThread(string chatId, IThreadSlots slots)
+    private BacklogSlot? LookAtThread(string chatId, IThreadSlots slots, bool staysUp = false)
     {
         lock (_threadLooks)
         {
@@ -110,9 +110,17 @@ internal sealed partial class ProcessRpcHandler
             // Unread is not idle: it keeps its slot.
             catch (Exception ex) { RpcErrorScrub.LogFault("thread look", ex); }
             slots.KeepRest(chatId, slot);
+            // Under the same lock as the look: a newer one that saw the thread go on is not undone.
             if (slot is not { Free: true }) slots.Hold(chatId);
+            else if (staysUp || !slot.Finished) slots.Free(chatId);
             return slot;
         }
+    }
+
+    /// <summary>Nothing is known of the thread's rest any more: it ended, started, or was in the hands of a server that kept none.</summary>
+    private void ForgetThreadRest(string chatId)
+    {
+        lock (_threadLooks) ThreadSlots?.KeepRest(chatId, null);
     }
 
     /// <summary>

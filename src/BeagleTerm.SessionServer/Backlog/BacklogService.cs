@@ -1193,7 +1193,11 @@ internal sealed partial class BacklogService : IDisposable
         (string ProcessId, int? ExitCode, DateTime At)[] exits;
         lock (_gate)
         {
-            if (queueIsRead) _queueIsOld = false;
+            if (queueIsRead)
+            {
+                _queueIsOld = false;
+                SaveRestsMeanwhile();
+            }
             exits = [.. _exits];
             _exits.Clear();
         }

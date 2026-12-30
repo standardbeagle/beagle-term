@@ -142,14 +142,16 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What was measured of an agent at rest, for the daemon that takes its terminal over; null when nothing was.</summary>
     internal LiveUpgrade.HandedRest? DescribeRest(string processId)
     {
-        var rest = new LiveUpgrade.HandedRest(_hostUse.Hand(processId), OnlyWaits.Hand(processId));
-        return rest is { Host: null, Waits: null } ? null : rest;
+        var rest = new LiveUpgrade.HandedRest(_hostUse.Hand(processId), OnlyWaits.Hand(processId),
+            _queuedChats.ContainsKey(processId) ? ThreadSlots?.KeepsRest(processId) : null);
+        return rest is { Host: null, Waits: null, SlotKept: null } ? null : rest;
     }
 
     private void RestoreRest(string processId, LiveUpgrade.HandedRest? rest)
     {
         _hostUse.TakeOver(processId, rest?.Host);
         OnlyWaits.TakeOver(processId, rest?.Waits);
+        if (rest?.SlotKept != true) ForgetThreadRest(processId); // what is kept of it is from before the donor had it
     }
 
     /// <summary>Which agents only wait for something that is not their work here.</summary>

@@ -633,6 +633,12 @@ internal sealed class BacklogStore
         lock (_lock) return _threadSlots.GetValueOrDefault(processId)?.Slot;
     }
 
+    /// <summary>The file says of this thread what this daemon last saw. Not while a write fails, nor when the file is another daemon's.</summary>
+    public bool KeepsThreadSlot(string processId)
+    {
+        lock (_lock) return !_anothers && _saveError is null && !_unsavedThreadSlots.Contains(processId);
+    }
+
     /// <summary>
     /// What a look at one thread saw; null: it does not rest. One at a time, unlike <see cref="SetSlots"/>: a thread whose terminal is not
     /// here yet keeps its row. Only what differs is written.

@@ -130,7 +130,7 @@ internal sealed partial class ProcessRpcHandler
         if (!midStream)
         {
             _claudeQueue.Started(id, _rests.Get(id)?.Settings);
-            ThreadSlots?.KeepRest(id, null); // of an earlier CLI under this id, whose end nobody saw
+            ForgetThreadRest(id); // of an earlier CLI under this id, whose end nobody saw
         }
         managed.TurnObserved = (_, announcement) => _claudeQueue.OnTurnAnnounced(id, announcement);
         managed.StreamWatcher = new ClaudeStreamWatcher(fact =>
@@ -171,14 +171,14 @@ internal sealed partial class ProcessRpcHandler
         if (!_queuedChats.ContainsKey(processId)) return;
         _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : _rests.HoldText(processId));
         // Lost with its host is not seen to end: it may run on, and the next server takes it over with its rest.
-        if (!lostWithHost) ThreadSlots?.KeepRest(processId, null);
+        if (!lostWithHost) ForgetThreadRest(processId);
     }
 
     /// <summary>The user ended the chat (kill, or the close of a recovered one): its queue and its file go.</summary>
     private async Task ForgetChatQueueAsync(string processId, CancellationToken ct)
     {
         _queuedChats.TryRemove(processId, out _);
-        ThreadSlots?.KeepRest(processId, null);
+        ForgetThreadRest(processId);
         try { await _chatQueue.ForgetAsync(processId, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { RpcErrorScrub.LogFault("claude queue forget", ex); }
     }

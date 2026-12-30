@@ -40,6 +40,12 @@ internal interface IThreadSlots
     /// <summary>Keeps what a look at a thread saw. Null when it does not rest: it works, has ended, or can't be told.</summary>
     void KeepRest(string processId, BacklogSlot? slot);
 
+    /// <summary>
+    /// Whether the next server finds in the file what this one last saw of the thread. When it does not, an older look there says
+    /// nothing any more: the thread may have worked since.
+    /// </summary>
+    bool KeepsRest(string processId);
+
     /// <summary>Completes once <see cref="RestOf"/> can answer: a server that takes over has yet to read what the one before it kept.</summary>
     Task ServingAsync(CancellationToken ct);
 
@@ -154,16 +160,33 @@ internal sealed partial class BacklogService : IThreadSlots
             if (!lives(id)) Free(id);
     }
 
-    // What this server read at its start is old until it has read again what the one before it wrote.
+    /// <summary>
+    /// What was seen of threads before the file could be read (<see cref="Hold"/>): what this server read at its start is old. It is
+    /// newer than what the file says of them, and goes into it then. Under <c>_gate</c>.
+    /// </summary>
+    private readonly Dictionary<string, BacklogSlot?> _restsMeanwhile = new(StringComparer.Ordinal);
+
     public BacklogSlot? RestOf(string processId)
     {
-        lock (_gate) return _queueIsOld ? null : _store.ThreadSlotOf(processId);
+        lock (_gate) return _queueIsOld ? _restsMeanwhile.GetValueOrDefault(processId) : _store.ThreadSlotOf(processId);
     }
 
     public void KeepRest(string processId, BacklogSlot? slot)
     {
         lock (_gate)
-            if (!_queueIsOld) _store.SetThreadSlot(processId, slot);
+        {
+            if (_queueIsOld) _restsMeanwhile[processId] = slot;
+            else _store.SetThreadSlot(processId, slot);
+        }
+    }
+
+    public bool KeepsRest(string processId) => !_unread && _store.KeepsThreadSlot(processId);
+
+    /// <summary>The file was read. Under <c>_gate</c>.</summary>
+    private void SaveRestsMeanwhile()
+    {
+        foreach (var (id, slot) in _restsMeanwhile) _store.SetThreadSlot(id, slot);
+        _restsMeanwhile.Clear();
     }
 
     public async Task<IBacklogGrant?> BookAsync(CancellationToken ct)
