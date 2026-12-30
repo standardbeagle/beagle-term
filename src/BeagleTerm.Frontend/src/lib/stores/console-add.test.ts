@@ -48,7 +48,7 @@ vi.mock('./desktop.svelte', () => ({
 }));
 
 import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, firstInstallNow, openInConsole, openPageOnHost, plainInsteadOf, sendHelperTo } from './console-add';
-import { consoleStore, type OtherMachine } from './console.svelte';
+import { consoleStore, KEY_UNKNOWN, type OtherMachine } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
 
@@ -261,6 +261,13 @@ describe('a shell asked for on a desktop that has its console', () => {
     vi.spyOn(consoleStore, 'isUnsupported').mockReturnValue(true);
     await openInConsole('d', cli, DEAD);
     expect(desk.made).toHaveLength(1);
+  });
+
+  it('gets a desktop of its own while its key is not known, never this computer\'s shell', async () => {
+    vi.spyOn(consoleStore, 'addMachine').mockResolvedValueOnce({ message: 'x', reason: KEY_UNKNOWN });
+    await openInConsole('d', cli, { kind: 'psremote', uri: 'psremote://me@far', label: 'far', detail: '' });
+    expect(desk.made).toEqual([['new', 'psremote', 'psremote://me@far', 'far', expect.anything()]]);
+    expect(showToast).not.toHaveBeenCalled();
   });
 });
 

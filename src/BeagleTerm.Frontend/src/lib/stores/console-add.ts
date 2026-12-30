@@ -10,7 +10,7 @@
 import { connectionStore, processConnectionKey, type HostSetup } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
 import { notificationStore } from './notifications.svelte';
-import { cliOf, consoleStore, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
+import { cliOf, consoleStore, KEY_UNKNOWN, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConsoleMachine } from '../utils/console-target';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectionKind } from '../types/session-models';
@@ -61,7 +61,7 @@ export function addMachineTo(cli: DesktopProcess, other: OtherMachine, opts: Mac
 /**
  * A shell asked for on a desktop that has its console: a machine of that console, which comes to the front. The desktop
  * store sends every such request here, so no path can open a second console. A console whose daemon is an older build
- * takes no machines: the shell then opens on a desktop of its own.
+ * takes no machines, and none takes one whose key is not known yet: the shell then opens on a desktop of its own.
  */
 export async function openInConsole(desktopId: string, cli: DesktopProcess, other: OtherMachine, opts: MachineConnectHooks = {}): Promise<void> {
   const elsewhere = () => {
@@ -76,7 +76,7 @@ export async function openInConsole(desktopId: string, cli: DesktopProcess, othe
   desktopStore.foregroundProcess(desktopId, cli.id);
   const r = await addMachineTo(cli, other, opts);
   if (!('message' in r)) return;
-  if (consoleStore.isUnsupported(cli.id)) return elsewhere();
+  if (consoleStore.isUnsupported(cli.id) || r.reason === KEY_UNKNOWN) return elsewhere();
   notificationStore.showToast('Could not add the machine', `${other.label}: ${r.message}`, 'error',
     { demand: 'Decide', groupKey: 'connection:failed' });
 }

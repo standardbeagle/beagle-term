@@ -29,7 +29,7 @@ const showToast = vi.fn();
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...args: unknown[]) => showToast(...args) } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 
-import { cliOf, consoleStore, LINK_DOWN, NO_ANSWER, STILL_CONNECTING } from './console.svelte';
+import { cliOf, consoleStore, KEY_UNKNOWN, LINK_DOWN, NO_ANSWER, STILL_CONNECTING } from './console.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '../types/desktop';
 
@@ -170,6 +170,18 @@ describe('a remote tab whose connection key is not known yet', () => {
     expect(consoleStore.targetOf(tab)?.label).toBe('u@10.0.0.9:2232');
     // The stored key stays what rows and targets are matched on.
     expect(consoleStore.targetOf(connected)).toMatchObject({ hostKey: 'local', label: `key:${uri}`, home: true });
+  });
+
+  it('is never added to another console as that console\'s own machine', async () => {
+    const local = shell('here', { cliRole: 'cli' });
+    const other = { kind: 'psremote' as const, uri, label: 'far', detail: '' };
+    expect(consoleStore.holdsMachine(local, other)).toBe(false);
+    expect(await consoleStore.addMachine(local, other)).toMatchObject({ reason: KEY_UNKNOWN });
+    expect(tryRequest).not.toHaveBeenCalled();
+    // A saved connection carries the backend's key.
+    answerAdd('psremote:ssh:u@10.0.0.9:2232');
+    expect(await consoleStore.addMachine(local, { ...other, hostKey: 'psremote:ssh:u@10.0.0.9:2232' }))
+      .toEqual({ hostKey: 'psremote:ssh:u@10.0.0.9:2232' });
   });
 
   it('uses the settings its daemon already holds', async () => {

@@ -112,6 +112,8 @@ export const LINK_DOWN = 'link-down';
 export const NO_ANSWER = 'no-answer';
 /** The console's own machine has no connection key yet, so nothing may be stored for it. */
 export const STILL_CONNECTING = 'still-connecting';
+/** Only a first connect tells the machine's connection key, so no console can hold it yet. */
+export const KEY_UNKNOWN = 'key-unknown';
 
 function refusalOf(error: RpcError): ConsoleRefusal {
   const payload = error.payload as { error?: string; reason?: string; code?: string } | undefined;
@@ -557,7 +559,9 @@ function createConsoleStore() {
       if (!homeHostKey) return stillConnecting();
       const hostKey = other.kind === 'local'
         ? LOCAL_CONNECTION_KEY
-        : heldKeyOf(cli.id, other) ?? other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
+        : heldKeyOf(cli.id, other) ?? other.hostKey ?? tabHostKey({ source: { kind: other.kind, uri: other.uri } });
+      // Asked for under `local`, the daemon would answer with this computer, and the commands would run here.
+      if (!hostKey) return { message: 'Open it on a desktop of its own first: its first connect tells how to name it here.', reason: KEY_UNKNOWN };
       const processId = crypto.randomUUID();
       const r = await op('addMachineShell', cli.id, {
         consoleId: cli.id, homeHostKey, hostKey,
@@ -631,8 +635,8 @@ function createConsoleStore() {
 
     /** Whether the CLI has a shell on the machine of this address already. */
     holdsMachine(cli: DesktopProcess, other: OtherMachine): boolean {
-      const key = other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
-      return this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
+      const key = other.hostKey ?? tabHostKey({ source: { kind: other.kind, uri: other.uri } });
+      return !!key && this.machinesOf(cli).some((m) => isSameMachine(m.hostKey, key));
     },
 
     /** Restores the machine shells a desktop's rows named (they are never tabs). */
