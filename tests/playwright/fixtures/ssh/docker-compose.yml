@@ -1,3 +1,5 @@
+# Every port is published on 127.0.0.1: these logins are public, and docker opens a port without an address to the
+# whole network. FixturePortBindingInvariantTests checks it.
 services:
   # Primary fixture: RSA key auth + workspace server (existing beagle-test-ssh)
   ssh-keyauth:
@@ -19,7 +21,7 @@ services:
       # other service squats 0.0.0.0:2222, which blocks the publish and shadows the
       # container. 2232 keeps the primary fixture reachable. SSH alias beagle-test-ssh
       # and all callers point here; see setup.sh.
-      - "2232:22"
+      - "127.0.0.1:2232:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -39,7 +41,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2223:22"
+      - "127.0.0.1:2223:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -59,7 +61,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2224:22"
+      - "127.0.0.1:2224:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -79,7 +81,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2225:22"
+      - "127.0.0.1:2225:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -99,7 +101,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2226:22"
+      - "127.0.0.1:2226:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -119,7 +121,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2227:22"
+      - "127.0.0.1:2227:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -139,7 +141,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2228:22"
+      - "127.0.0.1:2228:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -160,7 +162,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2229:22"
+      - "127.0.0.1:2229:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -180,7 +182,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2231:22"
+      - "127.0.0.1:2231:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
@@ -199,7 +201,7 @@ services:
       tman.run: "${TMAN_RUN_ID:-}"
     mem_limit: 768m
     ports:
-      - "2230:22"
+      - "127.0.0.1:2230:22"
     healthcheck:
       test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
       interval: 5s
