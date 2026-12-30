@@ -836,6 +836,8 @@
     const canDock = desktopId === desktopStore.activeDesktopId;
     if (e.button > 0 || (desktopStore.desktops.length < 2 && !canDock)) return;
     const row = e.currentTarget as HTMLElement;
+    // A console stays on its desktop (desktopStore.moveProcess refuses it), so no other desktop lights up to take it.
+    const stays = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId)?.type === 'powershell';
     endDrag?.();
     const startY = e.clientY;
     const cancel = startPointerDrag(e, {
@@ -851,7 +853,7 @@
         const d = drag;
         if (d?.kind !== 'process') return;
         processDrag.move(ev.clientX, ev.clientY);
-        const target = processDrag.current?.overDock || processDrag.current?.pane ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
+        const target = stays || processDrag.current?.overDock || processDrag.current?.pane ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
         drag = { ...d, dy: ev.clientY - startY, target };
       },
       onEnd: (commit) => {

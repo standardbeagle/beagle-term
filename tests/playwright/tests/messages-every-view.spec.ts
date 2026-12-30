@@ -179,6 +179,8 @@ test.describe('messages in every view', () => {
       const first = desktopRow(0);
       const second = desktopRow(1);
       if ((await first.getAttribute('aria-expanded')) === 'true') await first.locator('.chev').dispatchEvent('mousedown');
+      // The reader's folder names the desktop once it is known, which makes the row a line higher by itself.
+      await expect(first).toContainText(`bt-mail-${token}`, { timeout: 15_000 });
       const box = (await first.boundingBox())!;
       for (const text of [`first ${token}`, `second ${token}`]) {
         expect(await sender.run(ctl('msg', 'send', reader.id, text)), 'the message was not sent').not.toMatch(/refused|error/i);
