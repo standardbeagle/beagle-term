@@ -22,6 +22,8 @@ internal enum BacklogKeepsOpen
     Unsolved,
     /// <summary>Somebody asked for it, until a time (<see cref="BacklogStayOpen"/>).</summary>
     Stay,
+    /// <summary>Its agent said that it needs words the user types at its own prompt.</summary>
+    NeedsInput,
     Mail,
     /// <summary>The user has begun a line in it, or somebody has just turned to it.</summary>
     Typing,

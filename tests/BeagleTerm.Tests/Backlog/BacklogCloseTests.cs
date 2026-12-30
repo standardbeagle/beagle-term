@@ -1,6 +1,10 @@
+using System.Collections.Concurrent;
 using BeagleTerm.Capabilities;
+using BeagleTerm.Sessions;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Branches;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Microsoft.Extensions.Time.Testing;
@@ -667,5 +671,93 @@ public sealed class BacklogCloseTests : IDisposable
         var item = new BacklogItem { Id = "bl_1", Project = Project, ProjectName = "app", Title = "t", Prompt = "p" };
         Assert.Equal(BacklogKeepsOpen.Conversation, BacklogCloseRule.Decide(item, _facts!, DateTime.UtcNow, _ => "")!.By);
         Assert.Null(BacklogCloseRule.Decide(item with { Conversation = "c-1" }, _facts!, DateTime.UtcNow, _ => ""));
+    }
+
+    /// <summary>
+    /// An agent whose card was answered, and which then told the user to type a command at its own prompt (the slop-mcp release, 29 Dec 2026). Its
+    /// words are not read: it reports needs-input, and that stands over its Stop, a ping the daemon types, and until the user's own prompt.
+    /// </summary>
+    [Fact]
+    public async Task One_that_said_it_needs_the_user_at_its_prompt_stays_open_until_they_have_typed_there()
+    {
+        using var s = await NewService();
+        using var agent = new AgentTerminal(_time);
+        var item = await Finished(s, commit: true);
+        var processes = agent.Processes;
+        s.FactsOf = _ => processes.BacklogFactsOf(agent.Id);
+        s.CloseFactsOf = pid => _live.Contains(pid) ? processes.CloseFactsOf(agent.Id) : null;
+        var end = s.CloseTerminal!;
+        s.CloseTerminal = (pid, mark) => processes.CloseFactsOf(agent.Id)?.Mark == mark ? end(pid, mark) : Task.FromResult(false);
+
+        await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        await agent.ReportAsync(new { processId = agent.Id, callerToken = agent.Token, state = "needs-input", evidence = "Type /plugin update slop-mcp here" });
+        await agent.HookAsync("PostToolUse", ActivityClassifier.Working);
+        await agent.HookAsync("Stop", ActivityClassifier.Idle);
+        await Git(Checkout, "merge", "-q", "--ff-only", item.Worktree!.Branch);
+        await Look(s, item);
+        var now = await Look(s, item);
+        KeptFor(BacklogKeepsOpen.NeedsInput, now);
+        Assert.Contains("Type /plugin update slop-mcp here", now.Close!.Text);
+
+        // The daemon types a ping, and the agent answers that.
+        agent.Type("You have mail\r", fromUser: false);
+        await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        await agent.HookAsync("Stop", ActivityClassifier.Idle);
+        await Look(s, item);
+        KeptFor(BacklogKeepsOpen.NeedsInput, await Look(s, item));
+
+        agent.Type("/plugin update slop-mcp\r", fromUser: true);
+        await agent.HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+        await agent.HookAsync("Stop", ActivityClassifier.Idle);
+        await Look(s, item);
+        Assert.Equal(BacklogStates.Finished, (await Look(s, item)).State);
+        await s.CleanupsSettled();
+    }
+
+    /// <summary>A claude terminal in the daemon's own handler, whose hooks report as bctl sends them.</summary>
+    private sealed class AgentTerminal : IDisposable
+    {
+        private readonly FakeTimeProvider _time;
+        private readonly ServerClient _client = WireCapture.NewClient().Client;
+        private readonly ManagedProcess _term;
+
+        public string Id { get; } = "close-" + Guid.NewGuid().ToString("N");
+        public string Token { get; }
+        public ProcessRpcHandler Processes { get; }
+
+        public AgentTerminal(FakeTimeProvider time)
+        {
+            _time = time;
+            var clients = new ConcurrentDictionary<string, ServerClient> { [_client.Id] = _client };
+            Processes = new ProcessRpcHandler(new(), clients) { ActivityClock = time, HostCpuOverride = _ => TimeSpan.Zero };
+            _term = new ManagedProcess(new ProcessModel
+            {
+                Id = Id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+            }, new QuietPty(), onExited: null, hasScreen: true) { ProcessTable = () => [], StatusClock = time };
+            Processes.SeedProcessForTest(_term);
+            Token = ProcessTokens.Issue(Id);
+        }
+
+        public async Task ReportAsync(object args)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(10));
+            var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.reportActivity", args))!;
+            await Processes.HandleAsync("process.reportActivity", _client, request, CancellationToken.None);
+        }
+
+        public Task HookAsync(string hook, string state) => ReportAsync(new
+        {
+            processId = Id, callerToken = Token, hook = ClaudeHookScope.Agent, @event = hook, state, lifecycle = "hook:" + hook,
+            at = _time.GetUtcNow().AddMilliseconds(10).ToUnixTimeMilliseconds(),
+            background = hook == "Stop" ? new { tasks = Array.Empty<object>(), wakeups = 0, said = "Released." } : null,
+        });
+
+        public void Type(string keys, bool fromUser) => _term.WriteInput(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(keys)), fromUser);
+
+        public void Dispose()
+        {
+            ProcessTokens.Revoke(Id);
+            _term.Dispose();
+        }
     }
 }
