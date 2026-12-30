@@ -91,9 +91,10 @@ public class CheckTableTests
         Assert.DoesNotContain(Lines("when"), l => l[1] == "hygiene");
     }
 
+    /// <summary>A renamed script would leave its check behind. A build file at the root (global.json) counts from the day it is added.</summary>
     [Fact]
-    public void EveryPatternWithoutAStar_IsAFileThatExists() =>
-        Assert.All(Lines("when").SelectMany(l => l[2..]).Where(p => !p.Contains('*')),
+    public void EveryFileInAFolder_Exists() =>
+        Assert.All(Lines("when").SelectMany(l => l[2..]).Where(p => p.Contains('/') && !p.Contains('*')),
             p => Assert.True(File.Exists(Path.Combine(s_root, p)), $"scripts/ci/checks.txt: no file {p}"));
 
     private static IEnumerable<string[]> Lines(string kind) => s_lines.Where(l => l[0] == kind);
