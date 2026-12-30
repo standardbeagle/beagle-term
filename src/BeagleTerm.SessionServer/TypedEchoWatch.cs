@@ -51,8 +51,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     private TypedName _newest;
     /// <summary>What was unread when the newest key got its number. More than that later: it is in the terminal, though its write may not have returned.</summary>
     private int? _unreadBefore;
-    private volatile string? _toldShows;
-    private string? _toldPlace;
+    private string? _toldShows, _toldPlace;
     /// <summary>Output came while nothing was pending: the shell may be back at its prompt, or another program in front.</summary>
     private volatile bool _moved;
     private volatile bool _pending, _ended, _followed;
@@ -188,13 +187,10 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <summary>An answer to the window is about to say <paramref name="shows"/>.</summary>
     public void Answering(string shows) => _open |= Opens(shows);
 
-    /// <summary>
-    /// It has the answer. If that is no longer so, the word that said so may have come before it. Also where that word was that letters
-    /// may be shown: the window believes what came last, and would wait for an echo.
-    /// </summary>
+    /// <summary>It has the answer. If that is no longer so, the word that said so may have come before it.</summary>
     public Task AnsweredAsync(string shows)
     {
-        if (!Opens(shows)) return _toldShows is { } told && Opens(told) ? LookAsync(drew: false, again: true) : Task.CompletedTask;
+        if (!Opens(shows)) return Task.CompletedTask;
         _open = true;
         return Opens(terminal.Shows()) ? Task.CompletedTask : LookAsync(drew: false);
     }
@@ -244,8 +240,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         }
     }
 
-    /// <param name="again">That letters may be shown is said once more, if it is still so.</param>
-    internal async Task LookAsync(bool drew, bool again = false)
+    internal async Task LookAsync(bool drew)
     {
         await _turn.WaitAsync().ConfigureAwait(false);
         try
@@ -290,13 +285,12 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             if (shows == "hidden") lock (_echo) _echo.BoxUnknown();
             // With nothing pending the window looks for the place itself; only what typing shows and goes to is news.
             var closes = _open && !Opens(shows);
-            again &= Opens(shows);
             place = terminal.Place(shown.Typist);
-            if (!closes && !waited && !again && shows == _toldShows && place == _toldPlace) return;
+            if (!closes && !waited && shows == _toldShows && place == _toldPlace) return;
             (_toldShows, _toldPlace) = (shows, place);
             var at = follows ? TypingPoint.Of(shows, field) : null;
             var tell = new { processId, typist = shown.Typist, run = shown.Run, through = shown.Through, shows, place, at };
-            if (!closes && !again && tell.Equals(_told)) return;
+            if (!closes && tell.Equals(_told)) return;
             _told = tell;
             _open = Opens(shows);
             await terminal.TellAsync(JsonRpcProtocol.SerializeNotification(Method, tell)).ConfigureAwait(false);

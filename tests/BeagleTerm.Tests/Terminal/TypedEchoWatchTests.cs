@@ -175,35 +175,7 @@ public sealed class TypedEchoWatchTests
         public bool EchoesItself() => false;
         public string Shows() => "shown";
         public string? Place(string? typist = null) => "100.runs";
-        public List<string> Told { get; } = [];
-        public Task TellAsync(string notification)
-        {
-            Told.Add(notification);
-            return Task.CompletedTask;
-        }
-    }
-
-    /// <summary>
-    /// The answer to Ctrl+U was made before the shell drew its empty line, and is written behind the word that it did. The window
-    /// believes the last it hears, and would draw none of the next letters until one is echoed.
-    /// </summary>
-    [Fact]
-    public async Task AWordThatOvertookTheAnswer_IsSaidAgain()
-    {
-        var shell = new Shell();
-        var watch = new TypedEchoWatch("overtaken", shell, new FakeTimeProvider());
-        watch.Typed(Name(1), "\x15"u8);
-        watch.Settled(Name(1));
-        watch.Answering("unknown");
-        await watch.LookAsync(drew: true);
-        Assert.Contains("\"shown\"", Assert.Single(shell.Told));
-
-        await watch.AnsweredAsync("unknown");
-        Assert.Equal(2, shell.Told.Count);
-        Assert.Equal(shell.Told[0], shell.Told[1]);
-        await watch.AnsweredAsync("shown");
-        Assert.Equal(2, shell.Told.Count);
-        watch.End();
+        public Task TellAsync(string notification) => Task.CompletedTask;
     }
 
     /// <summary>
