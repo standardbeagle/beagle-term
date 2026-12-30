@@ -99,6 +99,21 @@ func TestBacklogListSaysWhatBecomesOfAFinishedSession(t *testing.T) {
 	}
 }
 
+func TestBacklogListShowsWhatEndedWithoutClosing(t *testing.T) {
+	list := `{"items":[
+ {"id":"bl_1","project":"k","projectName":"web","title":"One","priority":"high","state":"finished","exitCode":0,"unclosed":"ended without closing"},
+ {"id":"bl_2","project":"k","projectName":"web","title":"Two","priority":"high","state":"finished","exitCode":0,"unclosed":null}],
+ "paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
+	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	if code != 0 || !strings.Contains(out, "bctl backlog done bl_1 [--given-up]: ended without closing") || strings.Contains(out, "bl_2") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	if kept := string(filterFinished(json.RawMessage(list))); !strings.Contains(kept, "bl_1") || strings.Contains(kept, "bl_2") {
+		t.Errorf("an agent's list has %s", kept)
+	}
+}
+
 func TestBacklogDoneWithinTheTurnSaysWhenItCounts(t *testing.T) {
 	for planning, want := range map[string]string{`{"saidDone":true}`: "once your turn is over", `{"landing":"landed"}`: "its files are free"} {
 		c := &fakeCaller{answers: map[string][]string{"backlog.finish": {`{"item":{"id":"bl_a","state":"running","priority":"high","planning":` + planning + `}}`}}}

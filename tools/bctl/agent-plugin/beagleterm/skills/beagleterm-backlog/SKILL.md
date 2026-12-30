@@ -106,6 +106,9 @@ are first), or `not-saved`. A command refused as `not-saved` changed nothing; it
   It holds until the user has typed there. If your own work is done, end your turn with a statement and no leftover background job; a closing
   question keeps the slot for 15 minutes, a posted card gives it up at once. An agy doesn't say whether it asked something, so its place is free only after 15 minutes.
 - **finished** - the agent exited (`exitCode`), or its terminal closed by itself (`close`); `lastMessage` is what it said last. Hidden from the list unless `--all`.
+- **ended without closing** (`unclosed` has the words) - its agent ended its turn, or exited with 0, and never said how the task ended. It was
+  reminded twice first. The task is neither done nor given back. Look at what it did, then `bctl backlog done ID` or `--given-up`, or
+  `bctl backlog reopen ID` to go on. It stays in the list without `--all`.
 - **finished**, work not on main yet - other items that change more than three of the same files wait until it is (`planning.landing`).
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 
@@ -197,10 +200,16 @@ the queue at the next pull.
 
 The task's lease is taken just before the item starts, never earlier, so queued work stays free
 for others. If someone else took it meanwhile the item is skipped without a word (the source's
-counters say so). While the agent runs the server renews the lease; when it exits 0 the task is
-closed (or moved to review when the tracker will not close it yet), and when it fails or is removed
-the task goes back to todo with a comment saying why. The started agent's first prompt names its
+counters say so). While the agent runs the server renews the lease. When it ends with the word that the task is solved, or with
+its work on main, the task is closed (or moved to review when the tracker will not close it yet); when it fails, was given up or is
+removed, the task goes back to todo with a comment saying why. An exit without a word leaves the task taken until somebody says. The started agent's first prompt names its
 task and lease holder, so it can comment on the task or set its status itself.
+
+## When you are an item's agent
+
+Say how it ended as the last thing you do: `bctl backlog done ID` when the task is solved and what you changed is on main, `--given-up` when it is not
+(`backlog_done`, `landed: false`). An item that changes nothing needs the word too. Need the user first? Post a question card instead. The
+word outlives a turn that a message begins, and ends when the user gives you more to do.
 
 ## After it starts
 

@@ -20,7 +20,8 @@ teammate's PR, or touching another live agent's checkout.
 - **This thread:** the branch and worktree of your working directory, its PR, its backlog item.
 - **A sweep** ("catch me up on the project", "clean out old branches"): every worktree from
   `git worktree list`, plus local branches with an open PR of ours, plus finished or failed backlog
-  items (`bctl backlog list --all`). Triage each with step 1. For more than ~5, fan out one
+  items (`bctl backlog list --all`). One that "ended without closing" waits for somebody to say how it ended: check its work, then
+  `bctl backlog done ID`, or `--given-up`, or reopen it. Triage each with step 1. For more than ~5, fan out one
   sub-agent per thread for step 1 only; you do the decisions and the actions.
 
 Before touching any checkout, see who is in it: `process_list {all_hosts: true}`. If a live agent's
