@@ -292,7 +292,7 @@ internal sealed record HandedActivity
     public HandedLifecycle? Lifecycle { get; init; }
     public HandedReport? Reported { get; init; }
     /// <summary>What the agent said it needs the user to do at its prompt; null also from a build that did not keep it.</summary>
-    public PromptHold.Need? NeedsAtPrompt { get; init; }
+    public PromptHold.Needs? NeedsAtPrompt { get; init; }
     public bool HasReportedBackground { get; init; }
     public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
     /// <summary>The rest of the agent's Stop account; null from a build that did not keep it: "not told".</summary>

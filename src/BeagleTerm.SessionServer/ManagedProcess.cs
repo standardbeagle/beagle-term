@@ -973,10 +973,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What the agent said it needs the user to do at its prompt, and has not got yet; null: nothing.</summary>
     internal PromptHold.Need? NeedsAtPrompt { get { lock (_activityLock) return _promptHold.Now; } }
 
+    /// <summary><see cref="PromptHold.UserPromptAt"/>.</summary>
+    internal DateTime? UserPromptAt { get { lock (_activityLock) return _promptHold.UserPromptAt; } }
+
     /// <summary>The terminal's own agent said, beside <see cref="ReportActivity"/>, what it is doing; not one of its hooks.</summary>
     internal void ReportOwnWord(string state, string? evidence, DateTime now)
     {
-        lock (_activityLock) _promptHold.Reported(state, evidence, now);
+        if (state != ActivityClassifier.NeedsInput) return;
+        lock (_activityLock) _promptHold.Said(evidence, now);
     }
 
     /// <summary>Whether keys go into a dialog the agent shows within its turn, and so are no prompt. Under <c>_activityLock</c>.</summary>
@@ -2146,8 +2150,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                         && (_programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked)
                             || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
                     var saidAt = StatusClock.GetUtcNow().UtcDateTime;
+                    // A clear leaves no record to ask.
+                    var had = AppOf(_promptHold.All.Record ?? report.Id);
                     statusChanged = _programStatus.Apply(report, saidAt);
-                    var app = _programStatus.Snapshot.FirstOrDefault(v => (v.Record.Id ?? "") == (report.Id ?? ""))?.EffectiveApp ?? report.App;
+                    var app = report.State == ProgramStatusProtocol.Clear ? had : AppOf(report.Id) ?? report.App;
                     _promptHold.Reported(report, app, saidAt);
                     // An agent without hooks says only by this that a turn began.
                     if (_lifecycle is null && report.State == ProgramStatusProtocol.Working && AgentStatusApps.IsAgents(app)) _promptHold.Prompted(saidAt);
@@ -2867,19 +2873,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             SettleReported(reported, records, answered: true, waits ? at : null);
             return partly;
         }
-        var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
+        var (answers, interrupts, sent) = (Draft.AnswerSeq, Draft.InterruptSeq, Draft.SentSeq);
         if (!fromUser)
         {
             ObserveKeys(bytes, fromUser: false, typist, asked);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
-            NoteTypedAtPrompt(byUser: fromDevice, answers, asked);
+            NoteTypedAtPrompt(byUser: fromDevice, answers, sent, asked);
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
         ObserveKeys(bytes, fromUser: true, typist, asked);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
-        NoteTypedAtPrompt(byUser: true, answers, asked);
+        NoteTypedAtPrompt(byUser: true, answers, sent, asked);
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
         try { typed(this); }
@@ -2887,9 +2893,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return partly;
     }
 
-    private void NoteTypedAtPrompt(bool byUser, long answersBefore, bool asked)
+    private string? AppOf(string? record) => _programStatus.Snapshot.FirstOrDefault(v => (v.Record.Id ?? "") == (record ?? ""))?.EffectiveApp;
+
+    private void NoteTypedAtPrompt(bool byUser, long answersBefore, long sentBefore, bool asked)
     {
-        if (Draft.AnswerSeq == answersBefore) return;
+        // The user's Esc, or a line they have only begun, is no prompt of theirs; anything of another's makes the next one not theirs.
+        if (byUser ? Draft.SentSeq == sentBefore : Draft.AnswerSeq == answersBefore) return;
         lock (_activityLock)
             if (!InDialogLocked(asked)) _promptHold.Typed(byUser);
     }
@@ -4155,7 +4164,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired, Math.Max(0, Draft.AnswerSeq - lc.AnswerMark))
                     : null,
                 Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At, _movedAt) : null,
-                NeedsAtPrompt = _promptHold.Now,
+                NeedsAtPrompt = _promptHold.Now is null ? null : _promptHold.All,
                 HasReportedBackground = _hasReportedBackground,
                 ReportedBackground = _reportedBackground,
                 TurnFloor = _turnFloor,
@@ -4211,7 +4220,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
-            _promptHold.Restore(state.NeedsAtPrompt is { } need ? need with { Words = Clip(need.Words) } : null);
+            _promptHold.Restore(state.NeedsAtPrompt);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;

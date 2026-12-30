@@ -271,9 +271,39 @@ public class AgentHandoverStateTests
         // It goes on by itself: nobody has typed anything.
         adopter.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(2)));
         Assert.NotNull(adopter.NeedsAtPrompt);
+        // Nor is a key of theirs a prompt while the line is not sent.
+        adopter.WriteInput(Convert.ToBase64String("x"u8), fromUser: true);
+        adopter.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(2)));
+        Assert.NotNull(adopter.NeedsAtPrompt);
+        // The documented hooks of native Windows report these as the agent's own.
+        adopter.ReportOwnWord(ActivityClassifier.Working, null, now.AddSeconds(2));
+        adopter.ReportOwnWord(ActivityClassifier.Idle, null, now.AddSeconds(2));
+        Assert.NotNull(adopter.NeedsAtPrompt);
         adopter.WriteInput(Convert.ToBase64String("/login\r"u8), fromUser: true);
         adopter.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(3)));
         Assert.Null(adopter.NeedsAtPrompt);
+    }
+
+    /// <summary>Over the terminal's own output, where the clear says neither id nor app.</summary>
+    [Fact]
+    public async Task WhatAProgramNeeds_EndsWithItsClear()
+    {
+        var pipe = new FeedablePipe();
+        var process = NewProcess(pipe, hasScreen: true);
+        process.AttachAndStartReading(null);
+        pipe.Feed("\u001b]7501;state=blocked:app=deploy:msg=Sign in\u0007");
+        await WaitUntilAsync(() => process.NeedsAtPrompt is not null);
+        pipe.Feed("\u001b]7501;state=clear\u0007");
+        await WaitUntilAsync(() => process.NeedsAtPrompt is null);
+
+        static async Task WaitUntilAsync(Func<bool> so)
+        {
+            for (var tries = 0; !so(); tries++)
+            {
+                Assert.True(tries < 1000, "the status was not read");
+                await Task.Delay(10);
+            }
+        }
     }
 
     /// <summary>The order of the hooks outlives an upgrade: one that was late before it is late after it, and the session is the same.</summary>

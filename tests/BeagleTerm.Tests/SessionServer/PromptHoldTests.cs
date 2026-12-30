@@ -11,28 +11,18 @@ public class PromptHoldTests
     private static PromptHold Holding()
     {
         var hold = new PromptHold();
-        hold.Reported(ActivityClassifier.NeedsInput, "Type /login", T0);
+        hold.Said("Type /login", T0);
         return hold;
     }
 
     private static ProgramStatusProtocol.Report Status(string state, string? id = null) => new(state, Id: id, Msg: "Sign in first");
-
-    [Theory]
-    [InlineData(ActivityClassifier.Idle)]
-    [InlineData(ActivityClassifier.Working)]
-    public void Its_own_next_word_takes_it_back(string state)
-    {
-        var hold = Holding();
-        hold.Reported(state, null, T0.AddSeconds(1));
-        Assert.Null(hold.Now);
-    }
 
     [Fact]
     public void Only_a_prompt_the_user_typed_since_ends_it()
     {
         var hold = new PromptHold();
         hold.Typed(byUser: true); // the prompt of the turn in which it is said
-        hold.Reported(ActivityClassifier.NeedsInput, "Type /login", T0);
+        hold.Said("Type /login", T0);
         hold.Prompted(T0.AddSeconds(1));
         Assert.NotNull(hold.Now);
         hold.Typed(byUser: true);
@@ -59,6 +49,31 @@ public class PromptHoldTests
         Assert.NotNull(hold.Now);
         hold.Reported(Status(ProgramStatusProtocol.Clear), app: null, T0.AddSeconds(2));
         Assert.Null(hold.Now);
+    }
+
+    /// <summary>A clear names no app, and takes the records beneath the one it addresses as well.</summary>
+    [Theory]
+    [InlineData("a/b", null, true)]
+    [InlineData("a/b", "a", true)]
+    [InlineData("a/b", "a/b", true)]
+    [InlineData("a/b", "", false)]
+    [InlineData("a/b", "b", false)]
+    [InlineData(null, null, true)]
+    public void A_clear_ends_what_a_named_program_needs(string? blocked, string? cleared, bool ends)
+    {
+        var hold = new PromptHold();
+        hold.Reported(Status(ProgramStatusProtocol.Blocked, blocked), app: "deploy", T0);
+        hold.Reported(Status(ProgramStatusProtocol.Clear, cleared), app: "deploy", T0.AddSeconds(1));
+        Assert.Equal(ends, hold.Now is null);
+    }
+
+    [Fact]
+    public void A_program_that_goes_on_leaves_what_the_agent_needs()
+    {
+        var hold = Holding();
+        hold.Reported(Status(ProgramStatusProtocol.Blocked), app: "deploy", T0.AddSeconds(1));
+        hold.Reported(Status(ProgramStatusProtocol.Working), app: null, T0.AddSeconds(2));
+        Assert.Equal("Type /login", hold.Now?.Words);
     }
 
     [Theory]
