@@ -236,8 +236,8 @@ describe('connectionStatus lifecycle', () => {
       message: 'This should not apply'
     });
 
-    // connectionStatus stays at the value set before session:created
-    expect(proc.connectionStatus).toBe('Ready');
+    // The session ended the status, and the late progress set none.
+    expect(foregroundProcess()!.connectionStatus).toBeUndefined();
   });
 });
 
