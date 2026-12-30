@@ -54,10 +54,13 @@ $asked = $false
 # The one device this web host has paired, once the window allowed it (device.setScope changes its scopes).
 $script:device = $null
 $deadline = (Get-Date).AddSeconds($Seconds)
+$read = $null
 while ((Get-Date) -lt $deadline) {
-    $read = $reader.ReadLineAsync()
+    # One read until it has a line: a second one beside it is refused, and ended this script after 5 quiet seconds.
+    if (-not $read) { $read = $reader.ReadLineAsync() }
     if (-not $read.Wait([TimeSpan]::FromSeconds(5))) { continue }
     $line = $read.Result
+    $read = $null
     if ($null -eq $line) { Say 'closed'; exit 3 }
     $m = $line | ConvertFrom-Json
     if ($m.id -eq 1 -and $m.error) { Say 'auth-refused'; exit 2 }
