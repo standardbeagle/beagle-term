@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { d, u, sms } = vi.hoisted(() => ({
+const { d, u, sms, h } = vi.hoisted(() => ({
   d: {
-    activeDesktopId: 'd1', desktops: [{ id: 'd1', name: 'Desktop 1' }],
+    activeDesktopId: 'd1' as string | null, desktops: [{ id: 'd1', name: 'Desktop 1' }],
     panes: new Map<string, { desktopId: string; processId: string; executionId?: string }>(),
     detached: new Map<string, { desktopId: string; name: string }>(),
     calls: [] as string[], adopts: true,
     adopted: [] as Array<{ pane: Record<string, unknown>; source?: unknown }>
   },
-  u: { hosts: [] as unknown[], afterRefresh: null as unknown[] | null, onHost: new Map<string, string>(), routes: new Map<string, string>() },
-  sms: new Map<string, unknown>()
+  u: { hosts: [] as unknown[], afterRefresh: null as unknown[] | null, answered: Promise.resolve() as Promise<void>, onHost: new Map<string, string>(), routes: new Map<string, string>() },
+  sms: new Map<string, unknown>(),
+  // Another host's desktops that are no tab here: which terminal each holds, and what opening one answers.
+  h: { away: new Map<string, { key: string; id: string; name: string }>(), listedLater: null as null | [string, { key: string; id: string; name: string }], refuses: null as string | null }
 }));
 
 vi.mock('./desktop.svelte', () => ({
@@ -25,6 +27,7 @@ vi.mock('./desktop.svelte', () => ({
       for (const [pid, away] of d.detached) if (away.desktopId === id) d.panes.set(pid, { desktopId: id, processId: `pane-${pid}` });
       onShown?.();
     },
+    createDesktop: () => { d.calls.push('new desktop'); d.activeDesktopId = 'd-new'; return 'd-new'; },
     showTerminalInline: () => false,
     adoptTerminal: (id: string, t: { processId: string }, source?: unknown) => {
       if (!d.adopts) return false;
@@ -39,7 +42,7 @@ vi.mock('./unplaced.svelte', () => ({
   unplacedStore: {
     get hosts() { return u.hosts; },
     forget: (id: string) => d.calls.push(`forget ${id}`),
-    refresh: async () => { if (u.afterRefresh) u.hosts = u.afterRefresh; }
+    refresh: async () => { d.calls.push('ask'); await u.answered; if (u.afterRefresh) u.hosts = u.afterRefresh; }
   }
 }));
 vi.mock('./center-focus.svelte', () => ({ centerFocus: {
@@ -51,10 +54,22 @@ vi.mock('$lib/utils/reveal-latest', () => ({
 vi.mock('./readonly-terminals.svelte', () => ({ readonlyTerminals: { note: vi.fn() } }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: (id: string) => sms.get(id) } }));
 
+vi.mock('./host-desktops.svelte', () => ({ hostDesktopsStore: {
+  notOpenWith: (pid: string) => h.away.get(pid),
+  refreshConnected: async () => { if (h.listedLater) h.away.set(...h.listedLater); },
+  listingFor: () => ({ attachError: h.refuses ? { message: h.refuses } : null }),
+  attach: async (key: string, id: string) => {
+    d.calls.push(`open ${key}/${id}`);
+    if (h.refuses) return false;
+    for (const [pid, at] of h.away) if (at.id === id) { d.panes.set(pid, { desktopId: id, processId: `pane-${pid}` }); h.away.delete(pid); }
+    return true;
+  }
+} }));
 vi.mock('./host-links.svelte', () => ({ hostLinks: { managerOn: (k: string) => u.onHost.get(k), routeTo: (k: string) => u.routes.get(k) } }));
 
-import { placeAndGo, pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
+import { canShowTerminal, placeAndGo, pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
 
+const press = () => pressShowTerminal('p1', () => showTerminal('p1'));
 const listed = (uri: string | null, processId = 'p1') => [{
   key: uri ? 'ssh:box' : 'local', label: uri ? 'box' : 'This computer', uri,
   processes: [{ processId, sessionManagerId: 'sm1', command: 'claude' }]
@@ -68,6 +83,11 @@ beforeEach(() => {
   d.adopted.length = 0;
   u.hosts = [];
   u.afterRefresh = null;
+  u.answered = Promise.resolve();
+  d.activeDesktopId = 'd1';
+  h.away.clear();
+  h.listedLater = null;
+  h.refuses = null;
   sms.clear();
   u.onHost.clear();
   u.routes.clear();
@@ -171,11 +191,55 @@ describe('showing a terminal', () => {
   });
 
   it('says so when it is nowhere to be found, or could not be drawn', async () => {
-    expect(await pressShowTerminal('p1', () => showTerminal('p1'))).toMatch(/no desktop open/);
+    expect(await press()).toBe('It is on no desktop, and no connected host lists it as running. It has probably just ended.');
     u.hosts = listed(null);
     d.adopts = false;
+    d.calls.length = 0;
     expect(showTerminal('p1')).toBe(false);
     expect(d.calls).toEqual([]);
+    expect(await press()).toBe('It could not be put on this desktop. Open a new tab, then press again.');
+  });
+
+  it('pressed twice while the hosts are asked: asks once, opens once, and tells both', async () => {
+    let answer!: () => void;
+    u.answered = new Promise((r) => { answer = r; });
+    u.afterRefresh = listed(null);
+    const presses = [press(), press()];
+    answer();
+    expect(await Promise.all(presses)).toEqual([null, null]);
+    expect(d.calls).toEqual(['ask', 'adopt d1/p1', 'forget p1', 'terminal d1/pane-p1', 'focus d1']);
+  });
+
+  it('looks again on the next press after one that found nothing', async () => {
+    expect(await press()).not.toBeNull();
+    u.afterRefresh = listed(null);
+    expect(await press()).toBeNull();
+  });
+
+  it('opens another host\'s desktop that is no tab here, and brings the terminal to the front', async () => {
+    h.away.set('p1', { key: 'ssh:box', id: 'd7', name: 'Build' });
+    expect(canShowTerminal('p1')).toBe(true);
+    expect(await press()).toBeNull();
+    expect(d.calls).toEqual(['ask', 'open ssh:box/d7', 'terminal d7/pane-p1', 'focus d7']);
+  });
+
+  it('reads the hosts\' desktops again for one made since', async () => {
+    h.listedLater = ['p1', { key: 'ssh:box', id: 'd7', name: 'Build' }];
+    expect(await press()).toBeNull();
+    expect(d.calls).toContain('terminal d7/pane-p1');
+  });
+
+  it('names the desktop that could not be opened, and why', async () => {
+    h.away.set('p1', { key: 'ssh:box', id: 'd7', name: 'Build' });
+    h.refuses = 'The host did not answer.';
+    expect(await press()).toBe('It is on “Build”, which could not be opened: The host did not answer. Press again, or open it from the sidebar.');
+  });
+
+  it('makes a desktop when none is open', async () => {
+    d.activeDesktopId = null;
+    u.hosts = listed(null);
+    expect(await press()).toBeNull();
+    expect(d.calls).toEqual(['ask', 'new desktop', 'adopt d-new/p1', 'forget p1', 'terminal d-new/pane-p1', 'focus d-new']);
   });
 });
 

@@ -290,6 +290,21 @@ describe('hostDesktopsStore', () => {
     expect(hostDesktopsStore.listings[KEY].status).toBe('unreachable');
   });
 
+  it('finds the desktop a terminal is recorded on, as a tile or in a block, unless it is a tab here or the host is away', async () => {
+    const at = { key: KEY, id: 'a', name: 'a' };
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [
+      { ...rec('a'), processes: [{ id: 't', daemonProcessId: 'tile' }], attachments: [{ kind: 'pty', id: 'block' }, { kind: 'editor', id: 'file' }] }
+    ] } });
+    await hostDesktopsStore.refresh(KEY, AT);
+    expect(['tile', 'block', 'file', 'other'].map((id) => hostDesktopsStore.notOpenWith(id))).toEqual([at, at, undefined, undefined]);
+    openTabs.list = [{ id: 'a' }];
+    expect(hostDesktopsStore.notOpenWith('tile')).toBeUndefined();
+    openTabs.list = [];
+    await hostDesktopsStore.refreshConnected(); // not connected any more
+    expect(hostDesktopsStore.listings[KEY].stale).toBe(true);
+    expect(hostDesktopsStore.notOpenWith('tile')).toBeUndefined();
+  });
+
   it('attaches an attached desktop without a reattach round trip', async () => {
     tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
     await hostDesktopsStore.refresh(KEY, AT);

@@ -299,6 +299,31 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-refused'))).toContain('It is on no desktop.');
   });
 
+  it('says calmly that a terminal is opening, takes a second press for the same one, and offers none for a start that failed', async () => {
+    await seed([wire('run', { state: 'running', activity: 'working', processId: 'p9' }), wire('bad', { state: 'failed', processId: 'p8' })]);
+    await render();
+    await click(titleOf('run'));
+    openTerminalOf.mockClear();
+    let done!: (why: string | null) => void;
+    openTerminalOf.mockReturnValueOnce(new Promise((r) => { done = r; }));
+    const button = one<HTMLButtonElement>('work-detail-terminal')!;
+    await click(button);
+    expect(words(button)).toBe('Opening…');
+    expect(button.disabled).toBe(true);
+    await click(one('work-terminal', row('run')));
+    expect(openTerminalOf).toHaveBeenCalledTimes(1);
+    expect(one('work-refused')).toBeNull();
+    done('It is on no desktop.');
+    await settle();
+    expect(words(button)).toBe('Terminal');
+    expect(words(one('work-refused'))).toContain('It is on no desktop.');
+
+    await click(one('work-show-failed'));
+    await click(titleOf('bad'));
+    expect(one('work-detail')!.dataset.item).toBe('bad');
+    expect(one('work-detail-terminal')).toBeNull();
+  });
+
   it('pauses and resumes the whole host', async () => {
     await seed([wire('a')]);
     await render();
