@@ -12,7 +12,6 @@
 // tell, then readAfter.
 //
 // Not covered: a manager that ended while the page had no link to the backend; nothing says so to the page.
-// Checked only: session-manager.test.ts and port-forward.test.ts drive it.
 model "retired-manager"
 fixture "one-replaced-server"
 
@@ -30,7 +29,7 @@ machine "Replacement" {
     state "Told" terminal=#true observe="it has"
     instance "news"
 
-    action "tell" description="sm:retired names the manager" {
+    action "tell" environment=#true description="sm:retired names the manager" {
         move from="Untold" to="Told"
         roles "backend"
         effect instance="old" from="Connected" to="Retired"
@@ -42,12 +41,12 @@ machine "LateWord" {
     state "Read" terminal=#true observe="the page has read it"
     instance "word"
 
-    action "readBefore" description="it arrives before sm:retired" {
+    action "readBefore" environment=#true description="it arrives before sm:retired" {
         move from="Coming" to="Read"
         roles "page"
         requires "news is Untold"
     }
-    action "readAfter" description="it arrives after sm:retired, and changes nothing" {
+    action "readAfter" environment=#true description="it arrives after sm:retired, and changes nothing" {
         move from="Coming" to="Read"
         roles "page"
         requires "news is Told"

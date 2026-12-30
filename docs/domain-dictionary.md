@@ -184,6 +184,20 @@ A conversation with an **agent** in its own **pane**, owned by the **session ser
 A message of a **chat** that runs as separate work, in a chat and folder of its own.
 - Avoid: task, subagent (made by the agent itself).
 
+**Tool call**
+One use of a tool by an **agent**, shown in its **chat** where it happened as a line that opens to the change, the command with its
+output, or the file. The code's entry is `ToolCallEntry`.
+- Avoid: action, step, activity (what a terminal or chat is doing).
+
+**Subagent**
+An **agent** that another one starts for a part of its work, and that reports to it. Its **tool calls** are shown under the one that started it.
+- Avoid: child, worker, task (a **backlog**'s).
+
+**Passing line**
+A line of an **agent**'s output that is only of use while it is written: a piece of an answer. A **window** that watches gets it; the
+**transcript** and the replay do not. The others are lasting lines.
+- Avoid: partial message (what Claude Code calls it), delta.
+
 **Transcript**
 The kept record of a **chat** or **session**, which outlives a restart and is never deleted for age or size.
 - Avoid: log, history (the list of commands).

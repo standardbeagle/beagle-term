@@ -895,6 +895,32 @@ describe('rule h: what was typed first reaches the program first', () => {
   });
 });
 
+describe('typeInto: keys that went astray on their way to where the user types', () => {
+  it('types into a terminal through its sink, and into a field only while it has the focus', () => {
+    const store = createCenterFocus();
+    const d = desktop('a');
+    const b = block(d.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    d.input.focus();
+    expect(store.typeInto(b.helper, 'a\r')).toBe(true);
+    expect(typed).toEqual(['a\r']);
+    expect(store.typeInto(d.input, 'xy\x7f')).toBe(true);
+    expect(d.input.value).toBe('x');
+    b.helper.focus();
+    expect(store.typeInto(d.input, 'z')).toBe(false);
+    expect(d.input.value).toBe('x');
+  });
+
+  it('refuses what takes no text, or is gone', () => {
+    const store = createCenterFocus();
+    const button = el('button', {}, document.body);
+    button.focus();
+    expect(store.typeInto(button, 'a')).toBe(false);
+    expect(store.typeInto(document.createElement('textarea'), 'a')).toBe(false);
+  });
+});
+
 describe('rule i: going to one terminal among several', () => {
   /** One console with two live terminals: the front's own spec is the newer one. */
   function twoAgents() {

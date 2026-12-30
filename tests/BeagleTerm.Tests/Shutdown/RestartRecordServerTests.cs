@@ -318,6 +318,47 @@ public sealed class RestartRecordServerTests
         }
     }
 
+    /// <summary>
+    /// The power goes right after a shell was opened again, before any pass wrote what runs. An update can leave the lost shell in the
+    /// ledger alone, and then nothing on disk led to its old lines (statewalk model restart-screen: show, nameTheNewOne, restartWhileOpen).
+    /// SIMULATED: the next server reads the files of one that did not get to a pass.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AReopenedShell_KeepsItsOldLines_WhenThePowerGoesBeforeAPass(bool recordNamesItToo)
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var root = server.IsolatedStateRootForTests!;
+        var record = Path.Combine(root, RestartRecord.FileName);
+        RestartScreens Screens() => new(Path.Combine(root, "test-screens"), Path.Combine(root, "test-screens.json"), new UnprotectedTestKey(),
+            () => BeagleTerm.Utilities.PolicyAnswer.None);
+        var before = Screens();
+        before.Begin();
+        Assert.True(before.Save("p-lost", "old line", 1));
+        // Too old to be a file another server is about to name.
+        File.SetLastWriteTimeUtc(before.PathOf("p-lost"), DateTime.UtcNow.AddHours(-1));
+        server.SetRestartScreens(Screens());
+        new ShutdownLedger(Path.Combine(root, ShutdownLedger.FileName), instanceId: "before").Record(ShutdownPlanner.ActionReplace,
+            [new LedgerTerminal("p-lost", "idle", null, "bash") { PlainShell = true, StartedAs = BeagleTerm.SessionServer.TileStarts.DigestOf("bash", ["--norc", "--noprofile"]) }]);
+        if (recordNamesItToo) LoseAShell(server, "p-lost");
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+
+        var (id, _) = await SpawnAsync(client, null, "p-lost");
+
+        File.WriteAllText(record, File.ReadAllText(record).Replace(Daemon.InstanceId, "gone"));
+        var next = new RestartRecord(record, _ => false, _ => false, instanceId: "next", boot: AnotherStart);
+        var lost = next.Peek(id);
+        Assert.Equal("p-lost", lost?.Entry.ScreenOf);
+        Assert.True(lost!.Entry.Shell);
+        Assert.NotNull(lost.Entry.Started);
+        var screens = Screens();
+        screens.Begin();
+        screens.Sweep(next.Write(new Dictionary<string, RestartEntry>(), screens.Has)!, []);
+        Assert.True(File.Exists(before.PathOf("p-lost")), "the old lines are gone, and the reopened shell has no others");
+    }
+
     [SkippableFact]
     public async Task TwoWindowsOpeningOneLostShell_GetOneShell()
     {

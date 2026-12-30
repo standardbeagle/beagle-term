@@ -625,6 +625,137 @@ describe('ClaudeChat Stop and dialogs', () => {
     }]);
   });
 
+  describe('what Claude did and does', () => {
+    const says = (id: string, block: object, extra: object = {}) =>
+      ({ type: 'assistant', message: { id, content: [block], stop_reason: null }, parent_tool_use_id: null, ...extra });
+    const call = (id: string, name: string, input: object, extra: object = {}) => says('m-' + id, { type: 'tool_use', id, name, input }, extra);
+    const answer = (id: string, content: string) =>
+      ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+    const piece = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+    const init = (extra: object = {}) => ({ type: 'system', subtype: 'init', session_id: 's', ...extra });
+    const lines = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="chat-work"]')];
+    const statusText = () => host!.querySelector('.status')!.textContent!.trim();
+
+    it('shows text while it is written', async () => {
+      await liveChat('proc-1');
+      output('proc-1', { type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } },
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } } }, piece('Half an ans'));
+      await settle();
+      expect(host!.querySelector('.message.assistant')!.textContent).toContain('Half an ans');
+    });
+
+    it('keeps each call as a folded line, opened by a click, and all of them by Ctrl+O', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('t1', 'Bash', { command: 'npm test' }), answer('t1', '12 passed'), call('t2', 'Bash', { command: 'ls' }), answer('t2', 'a.txt'));
+      await settle();
+      expect(lines().map((l) => l.textContent!.includes('npm test'))).toEqual([true, false]);
+      expect(host!.textContent).not.toContain('12 passed');
+      lines()[0].querySelector('button')!.click();
+      await settle();
+      expect(host!.textContent).toContain('12 passed');
+      const ctrlO = () => host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', ctrlKey: true, bubbles: true, cancelable: true }));
+      ctrlO();
+      await settle();
+      expect(host!.querySelectorAll('[data-testid="chat-work-detail"]')).toHaveLength(2);
+      ctrlO();
+      await settle();
+      expect(host!.querySelectorAll('[data-testid="chat-work-detail"]')).toHaveLength(0);
+    });
+
+    it('caps a long output, with a way to see all of it', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('t1', 'Bash', { command: 'seq 100' }), answer('t1', Array.from({ length: 100 }, (_, i) => `row ${i + 1}`).join('\n')));
+      await settle();
+      lines()[0].querySelector('button')!.click();
+      await settle();
+      expect(host!.textContent).not.toContain('row 100');
+      [...host!.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Show all 100 lines')!.click();
+      await settle();
+      expect(host!.textContent).toContain('row 100');
+    });
+
+    it('says that it waits while a call needs the user, and which subagent asks', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('a', 'Agent', { description: 'write the file', subagent_type: 'writer', prompt: 'Write.' }),
+        call('w', 'Write', { file_path: '/x', content: 'y' }, { parent_tool_use_id: 'a' }), call('b', 'Bash', { command: 'ls' }), writePrompt('r1', 'w'));
+      await settle();
+      expect(statusText()).toBe('Waiting for you: Write');
+      expect(host!.querySelector('[data-testid="permission-asked-by"]')!.textContent).toContain('writer: write the file');
+      expect(lines()[0].dataset.state).toBe('waiting');
+    });
+
+    it('does not call a call running that comes after the one the user must answer about', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), call('b', 'Bash', { command: 'npm test' }), writePrompt('r1', 'w'));
+      await settle();
+      expect(lines().map((l) => l.dataset.state)).toEqual(['waiting', 'next']);
+      expect(lines()[1].textContent).toContain('not started');
+    });
+
+    it('stays ready while a subagent goes on after the turn', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('a', 'Agent', { description: 'look', subagent_type: 'Explore', prompt: 'Look.', run_in_background: true }),
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'started' }] }, tool_use_result: { status: 'async_launched' } },
+        { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } });
+      await settle();
+      expect(statusText()).toBe('Ready');
+      output('proc-1', call('b', 'Bash', { command: 'ls' }, { parent_tool_use_id: 'a' }), answer('b', 'x'));
+      await settle();
+      expect(statusText()).toBe('Ready');
+    });
+
+    it('does not name a subagent for a call of Claude itself', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), writePrompt('r1', 'w'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-asked-by"]')).toBeNull();
+    });
+
+    it('says which model answers when it is not the chosen one, once, and names none it does not know', async () => {
+      const session = await liveChat('proc-1');
+      const notes = () => session.messages.filter((m) => m.role === 'system').map((m) => m.content);
+      const text = (id: string, model: string) =>
+        ({ type: 'assistant', message: { id, model, content: [{ type: 'text', text: id }], stop_reason: null } });
+      output('proc-1', init({ model: 'claude-haiku-5-5-20260901', permissionMode: 'plan' }), text('m1', 'claude-haiku-5-5'), text('m2', '<synthetic>'));
+      await settle();
+      expect(notes()).toEqual([]);
+      output('proc-1', text('m3', 'claude-sonnet-5-6'), text('m4', 'claude-sonnet-5-6'));
+      await settle();
+      expect(notes()).toEqual(['Claude answers with Sonnet 5.6 in plan mode, not with Haiku 5.5, the model this chat is set to.']);
+      expect(host!.textContent).not.toContain('synthetic');
+    });
+
+    it('does not say "unknown" for a model it has not heard of yet', async () => {
+      await liveChat('proc-1');
+      output('proc-1', init());
+      await settle();
+      expect(statusText()).not.toContain('unknown');
+    });
+
+    it('shows the same work from a stored record, and nothing of it as still going on', async () => {
+      const session = openSession();
+      mountChat(session, { attachProcessId: 'proc-1', recovered: true });
+      await settle();
+      const records = [call('t1', 'Bash', { command: 'npm test' }), answer('t1', '12 passed'), call('t2', 'Bash', { command: 'sleep 9' })];
+      deliver('process:transcript:result', {
+        correlationId: sent('process:transcript')[0].correlationId,
+        result: { found: true, cwd: '/src', chunks: records.map((r) => btoa(JSON.stringify(r) + '\n')) }
+      });
+      await settle();
+      expect(lines().map((l) => l.dataset.state)).toEqual(['done', 'interrupted']);
+      expect(statusText()).toContain('Saved record');
+    });
+
+    it('marks an interrupted answer', async () => {
+      await liveChat('proc-1');
+      output('proc-1', says('m1', { type: 'text', text: 'Half' }, { aborted: true }),
+        { type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming', usage: { input_tokens: 0, output_tokens: 0 } });
+      await settle();
+      expect(host!.querySelectorAll('[data-testid="chat-interrupted"]')).toHaveLength(1);
+      expect(host!.querySelector('.message-usage')).toBeNull();
+    });
+  });
+
   describe('what the CLI says in a turn', () => {
     // Records of one real turn (CLI 2.1.358): one content block each, blocks of a message under its id, stop_reason always null.
     const say = (id: string, text: string, extra: object = {}) =>

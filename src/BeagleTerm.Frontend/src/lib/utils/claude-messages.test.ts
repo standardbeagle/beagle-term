@@ -343,10 +343,10 @@ describe('classifyClaudeMessage', () => {
 		expect(classifyClaudeMessage({
 			type: 'user',
 			message: { role: 'user', content: [{ tool_use_id: 'toolu_01L', type: 'tool_result', content: 'ok' }] },
-		})).toEqual({ type: 'user', toolResultIds: ['toolu_01L'] });
+		})).toEqual({ type: 'user', toolResults: [{ id: 'toolu_01L', text: 'ok' }] });
 		expect(classifyClaudeMessage({
 			type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
-		})).toEqual({ type: 'user', toolResultIds: [], interrupted: true });
+		})).toEqual({ type: 'user', toolResults: [], interrupted: true });
 	});
 
 	// The shapes below are the real CLI's (2.1.358), shortened.
@@ -376,23 +376,23 @@ describe('classifyClaudeMessage', () => {
 	it('keeps which message a record belongs to, and whether a subagent wrote it', () => {
 		const record = { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'hi' }] } };
 		expect(classifyClaudeMessage(record)).toMatchObject({ type: 'assistant', message: { id: 'msg_1' } });
-		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: null })).not.toHaveProperty('subagent');
-		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: 'toolu_1' })).toMatchObject({ subagent: true });
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: null })).not.toHaveProperty('parentToolUseId');
+		expect(classifyClaudeMessage({ ...record, parent_tool_use_id: 'toolu_1' })).toMatchObject({ parentToolUseId: 'toolu_1' });
 	});
 
 	it('shows a seeded prompt (a terminal conversation opened as a chat) and never a CLI line\'s text', () => {
 		expect(classifyClaudeMessage({
 			type: 'user', beagleterm_seed: true, message: { role: 'user', content: 'Remember AUBERGINE-42' },
-		})).toEqual({ type: 'user', toolResultIds: [], seededText: 'Remember AUBERGINE-42' });
+		})).toEqual({ type: 'user', toolResults: [], seededText: 'Remember AUBERGINE-42' });
 		expect(classifyClaudeMessage({
 			type: 'user', beagleterm_seed: true,
 			message: { role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] },
-		})).toEqual({ type: 'user', toolResultIds: [], seededText: 'a\nb' });
+		})).toEqual({ type: 'user', toolResults: [], seededText: 'a\nb' });
 		// A seeded tool result settles its call like any other and is not a prompt.
 		expect(classifyClaudeMessage({
 			type: 'user', beagleterm_seed: true,
 			message: { role: 'user', content: [{ tool_use_id: 'toolu_9', type: 'tool_result', content: 'ok' }] },
-		})).toEqual({ type: 'user', toolResultIds: ['toolu_9'] });
+		})).toEqual({ type: 'user', toolResults: [{ id: 'toolu_9', text: 'ok' }] });
 	});
 
 	it('classifies a result message with usage and cost', () => {

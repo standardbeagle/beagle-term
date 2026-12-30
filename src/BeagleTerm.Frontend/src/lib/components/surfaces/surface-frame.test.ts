@@ -24,9 +24,20 @@ describe('readFrameMessage', () => {
 
 describe('readFrameMessage here', () => {
   it('takes an answer only with the number of its question', () => {
-    expect(readFrameMessage({ beagle: 1, type: 'dropped', key: 'a' }), 'which key it was is nobody\'s business').toEqual({ type: 'dropped' });
     expect(readFrameMessage({ beagle: 1, type: 'here', n: 2 })).toEqual({ type: 'here', n: 2 });
     expect(readFrameMessage({ beagle: 1, type: 'here' })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'letGo', n: 3 })).toEqual({ type: 'letGo', n: 3 });
+    expect(readFrameMessage({ beagle: 1, type: 'letGo' })).toBeNull();
+  });
+});
+
+describe('readFrameMessage dropped', () => {
+  it('takes a key with what was held down with it, and not without its name', () => {
+    const plain = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    expect(readFrameMessage({ beagle: 1, type: 'dropped', age: 5, key: 'a' })).toEqual({ type: 'dropped', age: 5, key: 'a', ...plain });
+    expect(readFrameMessage({ beagle: 1, type: 'dropped', age: 5, key: 'c', ctrlKey: true })).toEqual({ type: 'dropped', age: 5, key: 'c', ...plain, ctrlKey: true });
+    expect(readFrameMessage({ beagle: 1, type: 'dropped', age: 5 })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'dropped', key: 'a' })).toBeNull();
   });
 });
 

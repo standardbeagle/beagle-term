@@ -102,6 +102,14 @@ export interface CenterFocusServer {
  */
 export type TypeSink = (data: string, paste?: boolean) => void;
 
+/** What a key types, as a {@link TypeSink} takes it: text, `\r` for Enter, `\x7f` for Backspace. Null for any other key. */
+export function typedData(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey'> & { isComposing?: boolean }): string | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return null;
+  if (event.key === 'Enter') return '\r';
+  if (event.key === 'Backspace') return '\x7f';
+  return event.key.length === 1 ? event.key : null;
+}
+
 /** Something typed or pasted while focus was nowhere, in the order it came. */
 interface HeldInput {
   data: string;
@@ -513,13 +521,6 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     }
   }
 
-  function keyData(event: KeyboardEvent): string | null {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return null;
-    if (event.key === 'Enter') return '\r';
-    if (event.key === 'Backspace') return '\x7f';
-    return event.key.length === 1 ? event.key : null;
-  }
-
   /**
    * Window keydown, capture phase: a key pressed while a request is still on its way and focus is
    * nowhere (or on an element a switch just hid) is the user typing into where they are going.
@@ -531,7 +532,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     if (!doc || !lost(doc.activeElement, doc)) return;
     // In the gap after a submit only: never under a dialog, whose own keys these are.
     if (!current && modalOpen(doc, isDeferred)) return;
-    const data = keyData(event);
+    const data = typedData(event);
     if (data === null || typeahead.length >= TYPEAHEAD_MAX) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -933,6 +934,17 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     registerTypeSink(el: Element, sink: TypeSink): () => void {
       sinks.set(el, sink);
       return () => { if (sinks.get(el) === sink) sinks.delete(el); };
+    },
+
+    /**
+     * Types `data` ({@link typedData}) into `target`, where the user was typing when the keys went astray (frame-focus.ts).
+     * False when it cannot go in there: a field takes text only while it has the focus.
+     */
+    typeInto(target: HTMLElement, data: string): boolean {
+      if (!target.isConnected || !isTypingTarget(target)) return false;
+      if (!sinkFor(target) && deps.doc()?.activeElement !== target) return false;
+      replay(target, data);
+      return true;
     },
 
     /** Serve requests for one desktop's center: see {@link serveCenterFocus}. */

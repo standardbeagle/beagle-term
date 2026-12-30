@@ -17,6 +17,7 @@
   import type { AiChatProviderConfig } from '$lib/components/AiChat.svelte';
   import { systemNote, type AiChatInit, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads } from '$lib/stores/chat-queue-state.svelte';
+  import { subagentOf } from '$lib/stores/chat-turns';
   import { createClaudeControls } from '$lib/stores/claude-controls.svelte';
   import {
     createClaudeProcessLink, type ClaudeChatContext, type ClaudeChatParts, type ClaudeProcessLink
@@ -225,6 +226,12 @@
     return link.processId ? { kind: 'process', processId: link.processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
   }
 
+  /** The subagent whose call waits for the user, by name and assignment. */
+  const asker = $derived.by(() => {
+    const by = subagentOf(session.messages, session.pendingPermission?.toolUseId)?.subagent;
+    return by && [by.name, by.assignment].filter(Boolean).join(': ');
+  });
+
   /** The thread whose changes are on screen. */
   let reviewing = $state<ChatThreadRow | null>(null);
 
@@ -334,6 +341,7 @@
     {#if session.pendingPermission}
       <PermissionDialog
         request={session.pendingPermission}
+        askedBy={asker}
         onApprove={() => prompts.sendPermissionResponse(true)}
         onAlwaysAllow={() => prompts.sendPermissionResponse(true, true)}
         onDeny={() => prompts.sendPermissionResponse(false)}
