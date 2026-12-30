@@ -52,7 +52,7 @@ import { mount, unmount, flushSync, tick } from 'svelte';
 import DockSidebar from './DockSidebar.svelte';
 import { dockStore } from '$lib/stores/dock.svelte';
 import { dockWork, WORK_SETTLE_MS } from '$lib/stores/dock-work.svelte';
-import { backgroundCommands } from '$lib/stores/background-commands.svelte';
+import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
 import { workKinds } from '$lib/stores/work-kinds.svelte';
 import { unplacedStore } from '$lib/stores/unplaced.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
@@ -79,8 +79,7 @@ function emit(type: string, payload: unknown) {
 }
 
 const running = (id: string) => ({
-  id, executionId: `e-${id}`, command: 'htop', sessionId: 's1', startTime: '2026-01-01T00:00:00Z',
-  isRunning: true, wasCancelled: false, outputCount: 0
+  id: 1, instanceId: id, name: 'Job1', command: 'htop', state: 'Running', hasMoreData: false, startTime: '2026-01-01T00:00:00Z'
 });
 
 /** Every column drawn, in order: which, how wide, and how much background work is in it. */
@@ -99,7 +98,7 @@ function layout() {
 beforeEach(() => {
   dockStore.cleanup();
   dockWork.reset();
-  backgroundCommands.reset();
+  backgroundJobs.reset();
   workKinds.reset();
   described.kind = null;
   bus.handlers.clear();
@@ -124,8 +123,8 @@ function render(shown: Desktop = desktop) {
 
 describe('DockSidebar — background work among the docked terminals', () => {
   const items = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-work-item"]')];
-  const work = async (...processes: ReturnType<typeof running>[]) => {
-    emit('background:list', { processes });
+  const work = async (...jobs: ReturnType<typeof running>[]) => {
+    emit('job:list', { sessionManagerId: 's1', jobs });
     await settle();
   };
   const pass = async (ms: number) => {
@@ -135,7 +134,7 @@ describe('DockSidebar — background work among the docked terminals', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 
-  it('a command that is background work for a moment never moves the dock', async () => {
+  it('a job that is background work for a moment never moves the dock', async () => {
     render();
     await settle();
     const before = layout();
@@ -156,7 +155,7 @@ describe('DockSidebar — background work among the docked terminals', () => {
     const main = layout().columns[0];
     await work(running('bg1'), running('bg2'));
     await pass(WORK_SETTLE_MS);
-    expect(items().map((e) => e.dataset.processId)).toEqual(['command:bg1', 'command:bg2']);
+    expect(items().map((e) => e.dataset.processId)).toEqual(['job:bg1', 'job:bg2']);
     expect(layout().columns[0]).toMatchObject({ id: main.id, width: main.width });
     expect(host!.querySelector('[data-testid="dock-background"]')).toBeNull();
     await work();
@@ -164,13 +163,13 @@ describe('DockSidebar — background work among the docked terminals', () => {
     expect(layout().columns).toEqual([main]);
   });
 
-  it('a failed command stays where it is, and says how it ended', async () => {
+  it('a failed job stays where it is, and says how it ended', async () => {
     render();
     await work(running('bg1'), running('bg2'));
     await pass(WORK_SETTLE_MS);
-    emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
+    emit('job:stateChanged', { instanceId: 'bg2', state: 'Failed', hasMoreData: false, endTime: '2026-01-01T00:01:00Z' });
     await settle();
-    expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['command:bg1', 'running'], ['command:bg2', 'failed']]);
+    expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['job:bg1', 'running'], ['job:bg2', 'failed']]);
   });
 
   it('an agent that needs the user and a failed run stay in their places', async () => {
@@ -181,10 +180,10 @@ describe('DockSidebar — background work among the docked terminals', () => {
     render({ ...desktop, processes: [...desktop.processes, { ...desktop.processes[0], id: 'asks', daemonProcessId: 'dp-asks' }] });
     await work(running('bg1'), running('bg2'));
     await pass(WORK_SETTLE_MS);
-    emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
+    emit('job:stateChanged', { instanceId: 'bg2', state: 'Failed', hasMoreData: false, endTime: '2026-01-01T00:01:00Z' });
     await settle();
     const cards = () => [...host!.querySelectorAll<HTMLElement>('.dock-card')].map((e) => e.dataset.processId);
-    expect(cards()).toEqual(['a', 'asks', 'command:bg1', 'command:bg2']);
+    expect(cards()).toEqual(['a', 'asks', 'job:bg1', 'job:bg2']);
   });
 
   it('a waiting terminal shown nowhere says what it asks when pointed at', async () => {

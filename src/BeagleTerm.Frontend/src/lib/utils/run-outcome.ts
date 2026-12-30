@@ -70,7 +70,7 @@ const CUT_OFF_CAUSE = 'cut-off-not-run-again';
 const CUT_OFF_UNSURE_CAUSE = 'cut-off-restart-unsure';
 
 /** Whether the session server went while it ran, so it has no result. */
-export function wasCutOff(o: RunOutcome | undefined | null): boolean {
+function wasCutOff(o: RunOutcome | undefined | null): boolean {
   return o?.cause === CUT_OFF_CAUSE || o?.cause === CUT_OFF_UNSURE_CAUSE;
 }
 

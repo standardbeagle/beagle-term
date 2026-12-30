@@ -1,15 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { sent } = vi.hoisted(() => ({ sent: vi.fn() }));
-vi.mock('./background-commands.svelte', () => ({ backgroundCommands: { markSeen: (ref: string) => sent('command', ref) } }));
-vi.mock('./background-jobs.svelte', () => ({ backgroundJobs: { markSeen: (ref: string) => sent('job', ref) } }));
+vi.mock('./background-jobs.svelte', () => ({ backgroundJobs: { markSeen: (ref: string) => sent(ref) } }));
 import { dockWork, WORK_SETTLE_MS } from './dock-work.svelte';
 import { SEEN_MS } from './ended-leave';
 import type { WorkEntry } from './work-items.svelte';
 
 const entry = (id: string, item: Partial<WorkEntry['item']> = {}): WorkEntry => ({
-  source: 'command', command: {} as never,
-  item: { id, source: 'command', ref: id, running: true, failed: false, seen: false, endedAt: null, ...item } as WorkEntry['item']
+  source: 'job', job: {} as never,
+  item: { id, source: 'job', ref: id, running: true, failed: false, seen: false, endedAt: null, ...item } as WorkEntry['item']
 });
 const failed = (id: string, item: Partial<WorkEntry['item']> = {}) => entry(id, { running: false, failed: true, endedAt: 1, ...item });
 const ended = (id: string, endedAt = 1) => entry(id, { running: false, endedAt });
@@ -56,7 +55,7 @@ describe('dockWork', () => {
     expect(sent).not.toHaveBeenCalled();
     dockWork.look({ drawn: new Set(['a']), open: null, watched: true });
     vi.advanceTimersByTime(SEEN_MS);
-    expect(sent.mock.calls).toEqual([['command', 'a']]);
+    expect(sent.mock.calls).toEqual([['a']]);
   });
 
   it('a failure its record says was seen is never drawn, only listed as finished', () => {
@@ -65,7 +64,7 @@ describe('dockWork', () => {
     expect(ids(dockWork.drawn(now))).toEqual(['b']);
     expect(ids(dockWork.finished(now))).toEqual(['a']);
     vi.advanceTimersByTime(SEEN_MS);
-    expect(sent.mock.calls).toEqual([['command', 'b']]);
+    expect(sent.mock.calls).toEqual([['b']]);
   });
 
   it('a failed item in a column that is not drawn was not seen', () => {
@@ -86,7 +85,6 @@ describe('dockWork', () => {
 
   it('seen is told to whoever holds the record', () => {
     dockWork.markSeen(failed('a').item);
-    dockWork.markSeen(failed('j', { source: 'job' }).item);
-    expect(sent.mock.calls).toEqual([['command', 'a'], ['job', 'j']]);
+    expect(sent.mock.calls).toEqual([['a']]);
   });
 });

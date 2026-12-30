@@ -143,51 +143,16 @@ test('the connection doctor ends a silent run in an error, and Run Again runs it
   await doctor.locator('.close-btn').click();
 });
 
-test('background output ends an unanswered load in an error, and Refresh recovers it', async ({ localPage: page }) => {
+test('a job\'s output ends an unanswered load in an error, and Refresh recovers it', async ({ localPage: page }) => {
   test.setTimeout(90_000);
-  const command = `e2e-background-${Date.now()}`;
-  // A background record, made the way backgrounding a running command makes one — in this page's
-  // own session. This page is the worker's, and outlives earlier specs: their closeAllSessions
-  // (a test-only message) clears the GUI's session registry while the daemon keeps this page's
-  // manager, so its id is registered nowhere and the request is refused. A command first (which
-  // rebinds the page if its manager is gone), then the registration restore always sends
-  // (createSession). A reload instead raced the restore: a command typed as the prompt appeared
-  // was refused as "not run" before the session was bound.
-  await runCommand(page, 'Write-Output ready');
-  const refused = await page.evaluate(async (cmd) => {
-    const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    const fg = (ds as { desktopStore: { activeForegroundProcess?: { id: string; sessionManagerId?: string } } })
-      .desktopStore.activeForegroundProcess;
-    const sessionId = fg?.sessionManagerId;
-    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
-    // The backend dispatches messages concurrently: let the registration land before the request.
-    await new Promise<void>((done) => {
-      const onCreated = (e: MessageEvent) => {
-        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { processId?: string } };
-        if (msg.type === 'session:created' && msg.payload?.processId === fg?.id) { socket.removeEventListener('message', onCreated); done(); }
-      };
-      socket.addEventListener('message', onCreated);
-      socket.send(JSON.stringify({ type: 'createSession', payload: { name: 'PowerShell', processId: fg?.id, sessionManagerId: sessionId } }));
-      setTimeout(() => { socket.removeEventListener('message', onCreated); done(); }, 5_000);
-    });
-    return new Promise<string | null>((resolve) => {
-      const onMessage = (e: MessageEvent) => {
-        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { error?: string } };
-        if (msg.type === 'background:created') { socket.removeEventListener('message', onMessage); resolve(null); }
-        if (msg.type === 'backgroundExecution:error') { socket.removeEventListener('message', onMessage); resolve(msg.payload?.error ?? 'refused'); }
-      };
-      socket.addEventListener('message', onMessage);
-      socket.send(JSON.stringify({ type: 'backgroundExecution', payload: { executionId: `bg-${Date.now()}`, command: cmd, sessionId } }));
-      setTimeout(() => resolve('no answer to backgroundExecution'), 10_000);
-    });
-  }, command);
-  expect(refused, 'the backend did not create the background record').toBeNull();
-  const card = workItems(page).filter({ hasText: command });
+  const name = `e2e-job-${Date.now()}`;
+  await runCommand(page, `Start-Job -Name ${name} { Write-Output 'job-says-hello'; Start-Sleep 120 } | Out-Null`);
+  const card = workItems(page).filter({ hasText: name });
   // Opened the way a user does: the status bar's ⋯ > Show the dock (it may already be open).
   await showDock(page);
-  await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
+  await expect(card, 'the job never appeared in the dock').toBeVisible({ timeout: 15_000 });
 
-  await dropOutbound(page, ['getBackgroundOutput']);
+  await dropOutbound(page, ['getJobOutput']);
   await scaleSilence(page);
   try {
     await card.click();
@@ -203,7 +168,8 @@ test('background output ends an unanswered load in an error, and Refresh recover
   const output = page.getByTestId('work-output');
   await output.getByTestId('work-output-refresh').click();
   await expect(output.getByTestId('background-output-error')).toHaveCount(0, { timeout: 15_000 });
-  await expect(output).not.toContainText('Reading the output', { timeout: 15_000 });
+  await expect(output.getByTestId('work-output-text')).toContainText('job-says-hello', { timeout: 15_000 });
+  await output.getByTestId('work-output-stop').click();
   await output.getByTestId('work-output-close').click();
 });
 

@@ -5,7 +5,7 @@
    * compact column a phone-sized icon with badges — so terminals sort by how closely they are
    * watched. The columns are the desktop's, held by its daemon (`desktop.setDockColumns`), and a
    * terminal's column is its placement's; widths and collapse are this window's.
-   * What runs in the background without a tile (terminals no desktop shows, commands, PowerShell
+   * What runs in the background without a tile (terminals no desktop shows, PowerShell
    * jobs) is drawn after the docked terminals in the same columns, each with a drawing of what kind
    * of work it is: a mini or an icon as the session server says, or as the user chose for that
    * command (work-columns.ts, dock-work.svelte.ts). The desktop's tasks have a column of their own.
@@ -58,12 +58,10 @@
   import { endProcess } from '$lib/stores/process-close';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
-  import { backgroundCommands } from '$lib/stores/background-commands.svelte';
   import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
   import { gatherWork, type WorkEntry } from '$lib/stores/work-items.svelte';
   import { workKinds } from '$lib/stores/work-kinds.svelte';
   import { dockedAsks } from '$lib/stores/docked-kind';
-  import { workFindings } from '$lib/stores/work-findings.svelte';
   import { dockWork } from '$lib/stores/dock-work.svelte';
   import { canShow, removeWork, routeTo, showTerminal, stopWork } from '$lib/stores/work-actions';
   import { itemLines, itemState, orderItems, type WorkView } from '$lib/utils/work-items';
@@ -156,14 +154,12 @@
 
   // Work in the background, whichever session it runs in: it belongs to no desktop, so the active one's dock draws it.
   $effect(() => unplacedStore.start());
-  $effect(() => backgroundCommands.start());
   $effect(() => backgroundJobs.start());
   const work = $derived(gatherWork(desktop, desktopStore.desktops));
   $effect(() => {
     const asks = work.asks;
     untrack(() => workKinds.ask(asks));
   });
-  $effect(() => workFindings.note(work.failedChecks));
   $effect(() => dockWork.note(work.entries));
   /** What the dock has to draw, in its order; what the user put away stays counted. */
   const workNow = $derived.by(() => {
@@ -289,7 +285,7 @@
       }] : []),
       ...(taskCount > 0 ? [{ label: tasksDrawn ? 'Hide the Tasks column' : 'Show the Tasks column', testId: 'dock-menu-tasks',
         action: () => dockStore.setTasksColumn(tasksDrawn ? 'hidden' : 'shown') }] : []),
-      ...(running.length > 1 ? [{ label: `Stop all ${running.length} background commands and jobs`, testId: 'dock-menu-stop-all',
+      ...(running.length > 1 ? [{ label: `Stop all ${running.length} background jobs`, testId: 'dock-menu-stop-all',
         action: () => running.forEach(stopWork) }] : []),
       ...finishedWork.slice(0, FINISHED_LISTED).map((e) => {
         const line = itemLines(e.item, 'mini');

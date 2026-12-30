@@ -1,24 +1,20 @@
 <script lang="ts">
   /**
-   * The output of one background command or job, beside the dock and over the work area, clear of the command bar.
+   * The output of one PowerShell job, beside the dock and over the work area, clear of the command bar.
    * It opens from an item of the dock and closes in one press (X, Escape). Closing it ends nothing: Stop does.
    */
   import { count } from '$lib/utils/formats.svelte';
   import { onMount, untrack } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import type { WorkEntry } from '$lib/stores/work-items.svelte';
-  import { backgroundCommands } from '$lib/stores/background-commands.svelte';
   import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
   import { humanClock } from '$lib/stores/human-clock.svelte';
   import { itemLines, itemState, jobLine, WORK_KIND_LABEL } from '$lib/utils/work-items';
   import { projectFace } from '$lib/utils/project-face';
-  import OutputBlock from './OutputBlock.svelte';
-  import ObjectTable from './ObjectTable.svelte';
-  import WidgetRenderer from './widgets/WidgetRenderer.svelte';
   import WorkGlyph from './WorkGlyph.svelte';
 
   interface Props {
-    entry: Extract<WorkEntry, { source: 'command' | 'job' }>;
+    entry: Extract<WorkEntry, { source: 'job' }>;
     /** The dock's box: the panel stands beside it. */
     dock: () => DOMRect | undefined;
     onStop: () => void;
@@ -31,20 +27,14 @@
   const item = $derived(entry.item);
   const line = $derived(itemLines(item, 'mini'));
   const face = $derived(item.project ? projectFace(item.project) : null);
-  const command = $derived(item.source === 'command' ? backgroundCommands.outputOf(item.ref) : null);
-  const job = $derived(item.source === 'job' ? backgroundJobs.outputOf(item.ref) : null);
-  const loading = $derived(command?.loading ?? job?.loading ?? false);
+  const job = $derived(backgroundJobs.outputOf(item.ref));
   $effect(() => humanClock.acquire());
 
   $effect(() => {
-    const { source, ref } = item;
-    return untrack(() => {
-      if (source === 'job') return backgroundJobs.watch(ref);
-      backgroundCommands.read(ref);
-      return undefined;
-    });
+    const { ref } = item;
+    return untrack(() => backgroundJobs.watch(ref));
   });
-  const refresh = () => (item.source === 'job' ? backgroundJobs.refresh(item.ref) : backgroundCommands.refresh(item.ref));
+  const refresh = () => backgroundJobs.refresh(item.ref);
 
   const GAP = 14;
   /** Room left under it for the command bar. */
@@ -73,7 +63,7 @@
   // The end is what one opens it for; someone who scrolled up to read is left where they are.
   let atEnd = true;
   $effect(() => {
-    void (command?.items ?? job?.output);
+    void job.output;
     if (atEnd && outputEl) outputEl.scrollTop = outputEl.scrollHeight;
   });
 </script>
@@ -112,37 +102,15 @@
   </header>
   <div class="output" bind:this={outputEl} data-testid="work-output-text"
     onscroll={() => { if (outputEl) atEnd = outputEl.scrollHeight - outputEl.scrollTop - outputEl.clientHeight < 24; }}>
-    {#if command}
-      {#if command.error}
-        <p class="note" data-testid="background-output-error">{command.error} Use ↻ to try again.</p>
-      {/if}
-      {#if command.dropped > 0}
-        <p class="note">Showing the most recent output only: {count(command.dropped)} earlier {command.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
-      {/if}
-      {#each command.items as output}
-        {#if output.type === 'text'}
-          <OutputBlock block={output.block} />
-        {:else if output.type === 'object'}
-          <ObjectTable objects={[output.data]} />
-        {:else if output.type === 'error'}
-          <div class="problem">{output.message}</div>
-        {:else if output.type === 'widget'}
-          <WidgetRenderer widget={output.widget} />
-        {/if}
-      {:else}
-        {#if !command.error}<p class="note">{loading ? 'Reading the output…' : 'No output yet'}</p>{/if}
-      {/each}
-    {:else if job}
-      {#if job.error}<p class="note" data-testid="background-output-error">Could not read the job's output: {job.error}. Use ↻ to try again.</p>{/if}
-      {#each job.output as value}<pre>{jobLine(value)}</pre>{/each}
-      {#each job.warnings as text}<div class="warning">{text}</div>{/each}
-      {#each job.errors as text}<div class="problem">{text}</div>{/each}
-      {#if job.dropped > 0}
-        <p class="note">Output limit reached: {count(job.dropped)} later {job.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
-      {/if}
-      {#if !job.error && job.output.length + job.errors.length + job.warnings.length === 0}
-        <p class="note">{loading ? 'Reading the output…' : 'No output yet'}</p>
-      {/if}
+    {#if job.error}<p class="note" data-testid="background-output-error">Could not read the job's output: {job.error}. Use ↻ to try again.</p>{/if}
+    {#each job.output as value}<pre>{jobLine(value)}</pre>{/each}
+    {#each job.warnings as text}<div class="warning">{text}</div>{/each}
+    {#each job.errors as text}<div class="problem">{text}</div>{/each}
+    {#if job.dropped > 0}
+      <p class="note">Output limit reached: {count(job.dropped)} later {job.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
+    {/if}
+    {#if !job.error && job.output.length + job.errors.length + job.warnings.length === 0}
+      <p class="note">{job.loading ? 'Reading the output…' : 'No output yet'}</p>
     {/if}
   </div>
 </div>

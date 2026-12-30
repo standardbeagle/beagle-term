@@ -19,8 +19,8 @@ const sources = import.meta.glob<string>('/src/**/*.{ts,svelte}', {
 
 const isTest = (file: string) => /\.test\.ts$/.test(file);
 const SHARED = '/src/lib/stores/desktop-shared.ts';
-/** Their `endTime` is a field of the host's own record of a background command or a PowerShell job, not an execution's. */
-const HOST_RECORDS = ['/src/lib/stores/background-commands.svelte.ts', '/src/lib/stores/background-jobs.svelte.ts'];
+/** Their `endTime` is a field of the host's own record of a PowerShell job, not an execution's. */
+const HOST_RECORDS = ['/src/lib/stores/background-jobs.svelte.ts'];
 
 /** Replaces comments (and, with `strings`, string and template contents) by spaces, keeping offsets and newlines. */
 function blank(source: string, strings: boolean): string {

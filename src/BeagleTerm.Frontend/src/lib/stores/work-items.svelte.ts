@@ -1,24 +1,22 @@
 /**
  * What runs in the background, gathered into the items the dock draws among its docked terminals: terminals no desktop
- * shows, commands and PowerShell jobs. The rules (what an item is called, its order, how it ended) are pure, in
+ * shows and PowerShell jobs. The rules (what an item is called, its order, how it ended) are pure, in
  * work-items.ts; what kind of work it is, is the session server's word (work-kinds.svelte.ts).
  *
  * `gatherWork` is read inside a `$derived`. It draws nothing and ends nothing: an item is a view of a record its own store holds.
  */
 import { askText } from '$lib/utils/ask-text';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
-import type { BackgroundProcess, PowerShellJob } from '$lib/types';
+import type { PowerShellJob } from '$lib/types';
 import type { DaemonActivity } from './process-activity.svelte';
 import { processActivityState } from '$lib/utils/process-activity-state';
-import { describeEnd, parseWorkDescription, type WorkItem } from '$lib/utils/work-items';
+import { parseWorkDescription, type WorkItem } from '$lib/utils/work-items';
 import { unplacedLabel, type UnplacedProcess } from '$lib/utils/unplaced';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { unplacedStore, type UnplacedHost } from './unplaced.svelte';
-import { backgroundCommands } from './background-commands.svelte';
 import { backgroundJobs } from './background-jobs.svelte';
 import { workKinds, type WorkAsk } from './work-kinds.svelte';
-import { workFindings, type FailedCheck } from './work-findings.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { remoteConnectionKey } from './connection.svelte';
 import { processProjectName } from './process-identity';
@@ -26,7 +24,6 @@ import { processProjectName } from './process-identity';
 /** An item and the record behind it: what its presses act on. */
 export type WorkEntry =
   | { item: WorkItem; source: 'terminal'; process: UnplacedProcess; host: UnplacedHost }
-  | { item: WorkItem; source: 'command'; command: BackgroundProcess }
   | { item: WorkItem; source: 'job'; job: PowerShellJob };
 
 const at = (iso: string | null | undefined): number | null => {
@@ -80,28 +77,8 @@ function terminalEntry(process: UnplacedProcess, host: UnplacedHost): WorkEntry 
       name: process.title || process.agent ? unplacedLabel(process) : null,
       project: process.project?.name ?? null,
       host: host.uri ? hostLabelOf(host.key, host.label) : null,
-      running: true, needsUser: state === 'needs-input', asks: state === 'needs-input' ? askText(process.evidence) : null, failed: false, seen: false, alarm: false, state, ended: null,
+      running: true, needsUser: state === 'needs-input', asks: state === 'needs-input' ? askText(process.evidence) : null, failed: false, seen: false, state, ended: null,
       startedAt: at(process.startedAt), endedAt: null, agent: process.agent ?? null
-    }
-  };
-}
-
-function commandEntry(command: BackgroundProcess, desktops: readonly Desktop[]): { entry: WorkEntry; ask: WorkAsk } {
-  const place = placeOf(command.sessionId, desktops);
-  const ask: WorkAsk = { sessionManagerId: place.sessionManagerId, command: command.command, cwd: place.cwd, job: false };
-  const end = command.isRunning ? null : describeEnd({ exitCode: command.exitCode, cancelled: command.wasCancelled, outcome: command.outcome });
-  return {
-    ask,
-    entry: {
-      source: 'command', command,
-      item: {
-        ...workKinds.of(ask), id: `command:${command.id}`, source: 'command', ref: command.id,
-        commandLine: command.command, name: null, project: place.project, host: place.host,
-        running: command.isRunning, needsUser: false, failed: end?.failed ?? false,
-        seen: command.seen ?? false, alarm: end?.alarm ?? false,
-        state: command.isRunning ? 'working' : 'ready', ended: end && (workFindings.of(command.id) ?? end.words),
-        startedAt: at(command.startTime), endedAt: at(command.endTime), agent: null
-      }
     }
   };
 }
@@ -122,33 +99,23 @@ function jobEntry(job: PowerShellJob, desktops: readonly Desktop[]): { entry: Wo
         // `Job3` is a number PowerShell gave it; a name someone chose is what the user looks for.
         name: /^Job\d+$/.test(job.name) ? null : job.name,
         project: place.project, host: place.host, running: ended === null, needsUser: blocked,
-        failed: job.state === 'Failed', seen: job.seen ?? false, alarm: false, state: blocked ? 'needs-input' : ended === null ? 'working' : 'ready',
+        failed: job.state === 'Failed', seen: job.seen ?? false, state: blocked ? 'needs-input' : ended === null ? 'working' : 'ready',
         ended, startedAt: at(job.startTime), endedAt: at(job.endTime), agent: null
       }
     }
   };
 }
 
-/** Kinds of work whose failure is a count of findings. */
-const CHECKS: ReadonlySet<string> = new Set(['test', 'lint', 'build']);
-
-const failedCheck = ({ entry, ask }: { entry: WorkEntry; ask: WorkAsk }): FailedCheck[] =>
-  entry.source === 'command' && entry.item.failed && !entry.item.alarm && CHECKS.has(entry.item.kind) ? [{ id: entry.item.ref, ask }] : [];
-
 /** Everything in the background, for the dock of `desktop`: a session is looked for on it before the others. */
-export function gatherWork(desktop: Desktop, desktops: readonly Desktop[]): { entries: WorkEntry[]; asks: WorkAsk[]; failedChecks: FailedCheck[] } {
+export function gatherWork(desktop: Desktop, desktops: readonly Desktop[]): { entries: WorkEntry[]; asks: WorkAsk[] } {
   const near = [desktop, ...desktops.filter((d) => d.id !== desktop.id)];
-  const described = [
-    ...backgroundCommands.commands.map((c) => commandEntry(c, near)),
-    ...backgroundJobs.jobs.map((j) => jobEntry(j, near))
-  ];
+  const jobs = backgroundJobs.jobs.map((j) => jobEntry(j, near));
   return {
     entries: [
       // A service is one line of its own (services.svelte.ts) until it waits for the user: then it is an entry like any other.
       ...unplacedStore.hosts.flatMap((h) => h.processes.filter((p) => !p.service || p.state === 'needs-input').map((p) => terminalEntry(p, h))),
-      ...described.map((d) => d.entry)
+      ...jobs.map((j) => j.entry)
     ],
-    asks: described.map((d) => d.ask),
-    failedChecks: described.flatMap(failedCheck)
+    asks: jobs.map((j) => j.ask)
   };
 }

@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ sent: [] as unknown[], forgot: [] as string[], route: undefined as string | undefined, placed: 0, places: true, toasts: [] as string[] }));
-vi.mock('./background-commands.svelte', () => ({ backgroundCommands: {} }));
 vi.mock('./background-jobs.svelte', () => ({ backgroundJobs: {} }));
 vi.mock('./late-delivery', () => ({ neverSent: () => false }));
 vi.mock('./messages', () => ({ send: (type: string, payload: unknown) => h.sent.push({ type, payload }) }));

@@ -1460,7 +1460,7 @@
                 Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
               </button>
             {/each}
-            <!-- Commands, jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
+            <!-- Jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
               aria-checked={dockStore.visible && !dockStore.workHidden}
               onclick={() => {

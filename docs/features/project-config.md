@@ -124,7 +124,7 @@ is a build, `kw verify` a test and `kw check` a lint. That kind is what the Chec
 
 ### Dock lines
 
-The dock shows what runs behind the desktop (background commands, jobs, terminals no desktop shows) as items beside
+The dock shows what runs behind the desktop (jobs, terminals no desktop shows) as items beside
 the docked terminals. The daemon says what each one is, which picks its icon, and whether it starts as a mini (a small
 live picture) or an icon. A `dock` line names a command the daemon does not know, or changes its answer:
 

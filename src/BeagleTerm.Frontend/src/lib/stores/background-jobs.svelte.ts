@@ -1,8 +1,8 @@
 /**
  * PowerShell jobs of every session this window is connected to (`job:*`), and their output.
  *
- * A store for the same reason as background-commands.svelte.ts: a job's changes and completion must land whatever the
- * dock draws. Jobs belong to the session manager that announced them, and every control is addressed to it.
+ * A store, not a list component: a job's changes and completion must land whatever the dock draws (its column may be
+ * closed, collapsed or showing another view). Jobs belong to the session manager that announced them, and every control is addressed to it.
  */
 import { flushSync } from 'svelte';
 import type {

@@ -16,7 +16,7 @@ reference site's "Background tasks and the dock" page.
 
 **Show the dock** / **Hide the dock** in the status bar's **More** menu (or `Ctrl+Shift+F`)
 shows and hides it. When the dock is hidden and holds something, the **More** button shows a
-dot. Hiding it while it holds work keeps it hidden: a job, a task or a background command
+dot. Hiding it while it holds work keeps it hidden: a job or a task
 arriving does not bring it back.
 
 It is one list of items, each a miniature or an icon:
@@ -24,7 +24,7 @@ It is one list of items, each a miniature or an icon:
 | Item | Source | Component |
 |------|--------|-----------|
 | Docked process | A terminal or agent chat docked or backgrounded on this desktop | `DockCard.svelte` |
-| Background work | A command moved to the background, a PowerShell job, a terminal no desktop shows | `DockWorkItem.svelte` |
+| Background work | A PowerShell job, a terminal no desktop shows | `DockWorkItem.svelte` |
 
 The desktop's `/task` workers have a column of their own
 (`TaskPanel.svelte`), because their order is the user's.
@@ -41,7 +41,7 @@ monitor, job) in the project's colour, and says how long it has run.
 - **Kind and first view are the session server's answer**, `process.describeWork`
   (`WorkKindRule`): what it knows of the program first, a short list of names last. Builds,
   monitors, linters, tests, scripts and agents start as miniatures with the end of their output;
-  servers, jobs, terminals and plain commands start as icons. A `dock` line in
+  servers, terminals and other jobs start as icons. A `dock` line in
   [project config](/features/project-config) overrides it, and
   **Always show as ...** in an item's menu overrides both, for that command
   (`dock.itemViews`).
@@ -50,8 +50,7 @@ monitor, job) in the project's colour, and says how long it has run.
 - **Only running work is drawn**, once it has stayed two seconds. One that failed stays, right
   after the terminals that need the user, until it has been seen: its output opened, or a few
   seconds in front of the user (`dock-work.svelte.ts`). That it was seen is kept with its record,
-  so a reload does not show it again. Failed tests and lint findings are said in words, "2 failed",
-  counted by the Checks panel's parser (`WorkFindings`); red is for a run that broke.
+  so a reload does not show it again.
 - **Nothing is dropped when it finishes.** The dock's ⋯ menu lists what finished, clears it, stops
   all of it, and hides or shows background work (`dock.backgroundWork`).
 

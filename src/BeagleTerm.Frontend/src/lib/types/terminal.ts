@@ -419,8 +419,3 @@ export type TerminalOutput =
    * block from the transcript, which records the closed prompt as text (`token: [hidden input]`).
    */
   | { type: 'prompt'; promptId: string };
-
-// Extended TerminalOutput with widget support (used by the dock's background lists)
-export type RichTerminalOutput =
-  | TerminalOutput
-  | { type: 'widget'; widget: WidgetData };
