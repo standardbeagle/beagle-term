@@ -49,7 +49,7 @@ public sealed partial class SessionStore
     /// <summary>
     /// The namespace of stamped rows. Tombstones exist only here, so the plain readers
     /// (<see cref="GetUiPreference"/>, <see cref="GetAllUiPreferences"/> — port forwarding,
-    /// SmConnectHandler, watch rules) never meet one, and the plain set may not write here.
+    /// SmConnectHandler) never meet one, and the plain set may not write here.
     /// </summary>
     public const string StampedKeyPrefix = "inbox.";
 

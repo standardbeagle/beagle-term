@@ -485,7 +485,7 @@ question; a dismissal and a timeout are treated identically.
 
 ## Notifications
 
-Toast notifications and watch rule engine.
+Toast notifications.
 
 ### Frontend to Backend
 

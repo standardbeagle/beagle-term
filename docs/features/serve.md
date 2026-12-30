@@ -71,16 +71,14 @@ terminal's resources): from `/proc` on Linux and WSL, and on Windows from the sy
 connection.
 
 - **Static server**: the page opens in a browser panel as soon as the port answers.
-- **Dev server**: you get a **Server Ready** notification with **Open**. This is the same offer a
-  dev server that prints `Local: http://…` raises, and it appears only once per port. Open goes
+- **Dev server**: you get a **Server Ready** notification with **Open**. There is one per port. Open goes
   where Settings > General > "Open web pages in" says. In your own browser that is the profile chosen under "Browser profile".
 
 A port on a WSL or SSH host is forwarded to this computer first, as for any page opened from a
 host.
 
 On a macOS host the session server cannot read a terminal's ports yet, so **open in browser** is
-not offered for a running dev server there, and no **Server Ready** notification comes from Serve.
-A dev server that prints its `Local:` address still raises one.
+not offered for a running dev server there, and no **Server Ready** notification appears.
 
 ## From a terminal or an agent
 

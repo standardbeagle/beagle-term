@@ -5,8 +5,8 @@
  * a terminal on the same host, in that folder, on the current desktop beside the explorer.
  *
  * Once started, the host is asked to say when the terminal listens (`serve:waitListening`, the daemon's own
- * process-tree port reading). A static server's page then opens in a browser panel; a dev server is offered the
- * way any dev server that says it is ready is offered today: a "Server Ready" toast with Open.
+ * process-tree port reading). A static server's page then opens in a browser panel; a dev server is offered
+ * in a "Server Ready" toast with Open.
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from '$lib/stores/rpc';
