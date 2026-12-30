@@ -15,6 +15,7 @@ import {
   activeTab,
   sessionsList,
   clickNewDesktop,
+  addTerminalBeside,
 } from '../fixtures';
 
 test.beforeEach(async ({ localPage }) => {
@@ -221,6 +222,7 @@ async function mouseDragTo(page: Page, from: ReturnType<Page['locator']>, x: num
 
 test('drag: a desktop reorders by its row, a process row moves to another desktop, and a touch hold drags', async ({ localPage: page }) => {
   await addConnectedDesktop(page);
+  const { console: consoleId, terminal: processId } = await addTerminalBeside(page);
   const idAt = async (n: number) => idOf(tabs(page).nth(n));
   const order = async () => [await idAt(0), await idAt(1)];
   const firstId = await idAt(0);
@@ -237,17 +239,24 @@ test('drag: a desktop reorders by its row, a process row moves to another deskto
   await expect(page.locator('.sidebar .tab.dragging')).toHaveCount(0);
   await expect(tree(page).locator(`[data-row-key="desktop:${firstId}"]`)).not.toHaveClass(/active/);
 
-  // A process row of the open desktop, dropped on the other desktop's row, moves there running.
+  // A terminal of the open desktop, dropped on the other desktop's row, moves there running.
   const openRow = tree(page).locator(`[data-row-key="desktop:${secondId}"]`);
   if ((await openRow.getAttribute('aria-expanded')) !== 'true') {
     await openRow.hover();
     await openRow.locator('.chev').dispatchEvent('mousedown');
   }
-  const proc = group(page, secondId).locator('[data-testid="process-row"]').first();
+  const row = (id: string) => group(page, secondId).locator(`[data-testid="process-row"][data-process-id="${id}"]`);
+  const proc = row(processId);
   await expect(proc).toBeVisible({ timeout: 10_000 });
-  const processId = (await proc.getAttribute('data-process-id'))!;
   const firstRow = tree(page).locator(`[data-row-key="desktop:${firstId}"]`);
   const onto = (await firstRow.boundingBox())!;
+  // The console stays on its desktop, so no other desktop offers to take it.
+  await mouseDragTo(page, row(consoleId), onto.x + 40, onto.y + onto.height / 2);
+  await expect(row(consoleId)).toHaveClass(/dragging/);
+  await expect(firstRow).not.toHaveAttribute('data-drop-target', 'true');
+  await page.mouse.up();
+  await expect(row(consoleId)).toHaveCount(1);
+
   await mouseDragTo(page, proc, onto.x + 40, onto.y + onto.height / 2);
   await expect(firstRow).toHaveAttribute('data-drop-target', 'true');
   await page.mouse.up();
