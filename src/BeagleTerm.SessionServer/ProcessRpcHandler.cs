@@ -1468,7 +1468,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 if (turnTasks is null) managed.ReportLifecycle(state, lifecycle, evidence, at, fired, wakeUps, asked, said);
                 else managed.ReportTurnEnd(state, lifecycle, evidence, at, fired, turnTasks, claudeHook ? ClaudeHookScope.Agent : null, wakeUps, asked, said);
             }
-            else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
+            else
+            {
+                var at = ActivityClock.GetUtcNow().UtcDateTime;
+                managed.ReportActivity(state, evidence, at);
+                // Anybody may report a state; only the terminal's own word outlasts its turn.
+                if (hookEvent is null && CallerIdentity.Of(client, request).ProcessId == processId) managed.ReportOwnWord(state, evidence, at);
+            }
             ActivityNudge?.Invoke();
         }
 

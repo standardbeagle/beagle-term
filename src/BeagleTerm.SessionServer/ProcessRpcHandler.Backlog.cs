@@ -210,7 +210,8 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What a terminal shows of itself that could keep a finished agent's session open; null when it is gone.</summary>
     internal BacklogTerminalFacts? CloseFactsOf(string processId) =>
         !TryGetLiveProcess(processId, out var p) ? null
-            : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said);
+            : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said,
+                p.NeedsAtPrompt is { } need ? new(need.Words is { } words ? ProcessTokens.Redact(words) : null) : null);
 
     private static string MarkOf(ManagedProcess p) => $"{p.Draft.UserInputSeq}.{p.Draft.OtherInputSeq}.{p.RestAccount.Stop?.At.Ticks}";
 
@@ -220,7 +221,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal async Task<bool> CloseFinishedAsync(string processId, string mark)
     {
-        if (!TryGetLiveProcess(processId, out var p) || CloseFactsOf(processId) is not { Unread: 0, Typing: false, Window: false } now || now.Mark != mark
+        if (!TryGetLiveProcess(processId, out var p) || CloseFactsOf(processId) is not { Unread: 0, Typing: false, Window: false, Needs: null } now || now.Mark != mark
             || HasOpenQuestion(processId)) return false;
         await p.TerminateAsync().ConfigureAwait(false);
         return true;

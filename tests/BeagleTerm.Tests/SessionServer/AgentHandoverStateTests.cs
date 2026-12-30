@@ -255,6 +255,27 @@ public class AgentHandoverStateTests
         Assert.Null(fromOlder.RestAccount.Stop);
     }
 
+    /// <summary>That it needs the user at its prompt outlives an upgrade, and ends there as it would have here.</summary>
+    [Fact]
+    public void WhatItNeedsAtItsPrompt_IsHandedOver_UntilTheUsersOwnPrompt()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, now, now);
+        donor.ReportOwnWord(ActivityClassifier.NeedsInput, "Type /login here", now);
+        donor.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now.AddSeconds(1), now.AddSeconds(1), wakeUps: 0, asked: false);
+
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+        Assert.Equal("Type /login here", adopter.NeedsAtPrompt?.Words);
+        // It goes on by itself: nobody has typed anything.
+        adopter.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(2)));
+        Assert.NotNull(adopter.NeedsAtPrompt);
+        adopter.WriteInput(Convert.ToBase64String("/login\r"u8), fromUser: true);
+        adopter.ReportHook(new AgentHook("UserPromptSubmit", null, null, null, null, now.AddSeconds(3)));
+        Assert.Null(adopter.NeedsAtPrompt);
+    }
+
     /// <summary>The order of the hooks outlives an upgrade: one that was late before it is late after it, and the session is the same.</summary>
     [Fact]
     public void TheOrderOfTheHooks_IsHandedOver()

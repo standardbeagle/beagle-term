@@ -811,6 +811,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 {
                     gone = true;
                     var dropped = _programStatus.DropTransient();
+                    _promptHold.Gone();
                     _runningTaskIds = null;
                     // So does its account of the work it left running behind its turn: kept, it held the shell at
                     // "working · background" for as long as the terminal lived, with nothing left to run.
@@ -830,6 +831,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 {
                     _agentSession = null;
                     _sessionNotHanded = false;
+                    _promptHold.Gone();
                 }
                 _foundAgentPid = agentProcess?.Pid ?? 0;
                 if (gone) CountStatementLocked(utcNow);
@@ -964,6 +966,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         SignalActivityChange();
     }
+
+    // What the agent needs the user to type at its prompt. Under _activityLock.
+    private readonly PromptHold _promptHold = new();
+
+    /// <summary>What the agent said it needs the user to do at its prompt, and has not got yet; null: nothing.</summary>
+    internal PromptHold.Need? NeedsAtPrompt { get { lock (_activityLock) return _promptHold.Now; } }
+
+    /// <summary>The terminal's own agent said, beside <see cref="ReportActivity"/>, what it is doing; not one of its hooks.</summary>
+    internal void ReportOwnWord(string state, string? evidence, DateTime now)
+    {
+        lock (_activityLock) _promptHold.Reported(state, evidence, now);
+    }
+
+    /// <summary>Whether keys go into a dialog the agent shows within its turn, and so are no prompt. Under <c>_activityLock</c>.</summary>
+    private bool InDialogLocked(bool asked) => asked && (_stopAccount ?? AgyAccountLocked()) is null;
 
     // The agent's lifecycle, as its own hooks report it (AgentLifecycle): held until the next report, never
     // expired by output or input. Null until the agent reports one; then it is the authority on this terminal.
@@ -1200,6 +1217,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
                     if (main) _work.TurnEnded(hook.At);
                     else _work.Heard(hook.At);
+                    if (main && hook.Event == "UserPromptSubmit") _promptHold.Prompted(hook.At);
                     break;
                 case "SessionStart":
                     if (main) { _work.Gone(); _work.Heard(hook.At); }
@@ -1245,6 +1263,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _heldFor = null;
         _runningTaskIds = null;
         _programStatus.DropTransient();
+        _promptHold.Gone();
         _work.Gone(fired);
         ServerLog.Log($"activity: {Model.Id} its agent's session ended: lifecycle, background report and status records dropped");
     }
@@ -1430,9 +1449,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         get { lock (_activityLock) return _work.RunsOnlyCommands; }
     }
 
-    /// <summary>The app Google Antigravity's CLI (agy) names itself by in its OSC 7501 records.</summary>
-    private const string AgyApp = "antigravity";
-
     /// <summary>
     /// The account agy's own <c>done</c> gives. agy has no Stop hook here: it stays at <c>working</c> while anything it left runs
     /// or is scheduled, and says <c>idle</c>, not <c>done</c>, for a turn stopped with Esc (measured on 1.6.4). Its message is only
@@ -1444,7 +1460,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (_programStatus.Count == 0) return null;
         foreach (var v in _programStatus.Snapshot)
             if (v.Record is { State: ProgramStatusProtocol.Done, Source: ProgramStatusProtocol.SourceOsc7501 } r
-                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgyApp
+                && string.IsNullOrEmpty(r.Id) && v.EffectiveApp == AgentStatusApps.Agy
                 // Reported to be at work since, by whatever means.
                 && !(_reported is { } later && later.State != ActivityClassifier.Idle && later.At > r.UpdatedAt))
                 return new StopAccount(WakeUps: 0, Asked: Posts.TextQuestion.Find(r.Msg) is null ? null : true, r.UpdatedAt, NeverSaysAsked: true);
@@ -2129,10 +2145,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     asks = report.State == ProgramStatusProtocol.Blocked
                         && (_programStatus.Snapshot.Any(known => known.Record.State == ProgramStatusProtocol.Blocked)
                             || CardAsksLocked(StatusClock.GetUtcNow().UtcDateTime));
-                    statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
+                    var saidAt = StatusClock.GetUtcNow().UtcDateTime;
+                    statusChanged = _programStatus.Apply(report, saidAt);
+                    var app = _programStatus.Snapshot.FirstOrDefault(v => (v.Record.Id ?? "") == (report.Id ?? ""))?.EffectiveApp ?? report.App;
+                    _promptHold.Reported(report, app, saidAt);
+                    // An agent without hooks says only by this that a turn began.
+                    if (_lifecycle is null && report.State == ProgramStatusProtocol.Working && AgentStatusApps.IsAgents(app)) _promptHold.Prompted(saidAt);
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
+                    _promptHold.Gone();
                     Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
@@ -2718,15 +2740,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
     /// <param name="meant">The only place it may be typed into (<see cref="TypingPlace"/>), for a key that waited. Asked again here,
     /// with the terminal's input held: what was in front, or asked, when the key was let through may be over.</param>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null, string? meant = null)
+    /// <param name="fromDevice">The user typed it on a paired device: not a line of the window's, and still theirs (<see cref="PromptHold"/>).</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null, string? meant = null, bool fromDevice = false)
     {
         if (answers is not { } name)
         {
-            if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist);
+            if (meant is null || typist is null) return WriteInputUnless(null, base64Data, fromUser, typist, fromDevice: fromDevice);
             long? began = null;
             while (true)
             {
-                var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist);
+                var outcome = WriteInputUnless(() => IsStillAt(meant, typist) ? null : InputOutcome.Refused(InputRefusalCodes.TypedElsewhere), base64Data, fromUser, typist, fromDevice: fromDevice);
                 if (outcome is not { Reason: InputOutcome.DraftPresent }) return outcome;
                 // Another input is under way, and what it leaves the program asking is known in a moment.
                 // Counted from here: the wait for the terminal's input to be free is not part of it.
@@ -2809,14 +2832,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
 
-    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named = false)
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named = false, bool fromDevice = false)
     {
         Interlocked.Increment(ref _inputsUnderWay);
-        try { return WriteCounted(refuse, base64Data, fromUser, typist, named); }
+        try { return WriteCounted(refuse, base64Data, fromUser, typist, named, fromDevice); }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
-    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named)
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named, bool fromDevice)
     {
         byte[] bytes;
         try { bytes = DecodeInput(base64Data); }
@@ -2849,17 +2872,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             ObserveKeys(bytes, fromUser: false, typist, asked);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
+            NoteTypedAtPrompt(byUser: fromDevice, answers, asked);
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
         ObserveKeys(bytes, fromUser: true, typist, asked);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
+        NoteTypedAtPrompt(byUser: true, answers, asked);
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
         return partly;
+    }
+
+    private void NoteTypedAtPrompt(bool byUser, long answersBefore, bool asked)
+    {
+        if (Draft.AnswerSeq == answersBefore) return;
+        lock (_activityLock)
+            if (!InDialogLocked(asked)) _promptHold.Typed(byUser);
     }
 
     private ((string, string?, DateTime)? Reported, IReadOnlyList<ProgramStatusView> Records) ReportedNow()
@@ -4123,6 +4155,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired, Math.Max(0, Draft.AnswerSeq - lc.AnswerMark))
                     : null,
                 Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At, _movedAt) : null,
+                NeedsAtPrompt = _promptHold.Now,
                 HasReportedBackground = _hasReportedBackground,
                 ReportedBackground = _reportedBackground,
                 TurnFloor = _turnFloor,
@@ -4178,6 +4211,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
+            _promptHold.Restore(state.NeedsAtPrompt is { } need ? need with { Words = Clip(need.Words) } : null);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;

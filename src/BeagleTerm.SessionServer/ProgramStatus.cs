@@ -709,4 +709,11 @@ internal static class AgentStatusApps
     /// <summary>The apps <paramref name="agent"/>'s records carry, or null for an agent this build has no word for.</summary>
     public static IReadOnlySet<string>? For(string? agent) =>
         agent is not null && Apps.TryGetValue(agent, out var apps) ? apps : null;
+
+    /// <summary>The app Google Antigravity's CLI (agy) names itself by.</summary>
+    internal const string Agy = "antigravity";
+
+    /// <summary>Whether <paramref name="app"/> is an agent CLI's own, not a program's that it ran.</summary>
+    public static bool IsAgents(string? app) =>
+        app is not null && (app.Equals(Agy, StringComparison.OrdinalIgnoreCase) || Apps.Values.Any(a => a.Contains(app)));
 }
