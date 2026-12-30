@@ -123,6 +123,13 @@ needed them, and each set of copies had drifted:
   such as `CheckHostIP`, are left out by `SshConfigPreprocessor`; `ForwardAgent` / `ForwardX11` are
   switched off in `SshSettingsBuilder`.)
 
+- *Which address of a host is dialled* — `SshAddressDial`, for the connect, the raw PTY, Mosh's sign-in and
+  the doctor's checks: all of them in resolve order, 250 ms apart, first to answer wins, within the 5 s TCP
+  limit. Tmds.Ssh is always given the NAME, because it checks and records the host key under what it is
+  given; never hand it an address that answered. The dial replaces the library's private
+  `Connect._defaultConnect` (no public seam up to 0.91.0), so a Tmds.Ssh update runs `SshAddressDialTests`
+  first. A host behind a ProxyJump is opened by the bastion and never resolved here.
+
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
