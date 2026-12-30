@@ -6,7 +6,7 @@
  * phone would come to disagree (rule single-source-of-truth).
  */
 import type { Snippet } from 'svelte';
-import type { ChatMessage } from './ai-chat.svelte';
+import type { ChatMessage, ProseMessage } from './ai-chat.svelte';
 
 export type ChatTurnState = 'running' | 'completed' | 'stopped' | 'failed';
 
@@ -211,8 +211,8 @@ export function foldElapsedMs(fold: ChatTurnFold, now: number, live: boolean): n
 
 /** One entry of a laid-out transcript: a message as it is, or a turn's fold line with its folded prose. */
 export type TranscriptItem =
-  | { kind: 'message'; message: ChatMessage }
-  | { kind: 'fold'; key: string; fold: ChatTurnFold; folded: ChatMessage[] };
+  | { kind: 'message'; message: ProseMessage }
+  | { kind: 'fold'; key: string; fold: ChatTurnFold; folded: ProseMessage[] };
 
 /**
  * Lays a transcript out around its turns' folds (D17: your message, the work, the answer). Each fold
@@ -227,8 +227,9 @@ export function layoutTranscript(messages: ChatMessage[], folds: Record<string, 
     for (const seg of fold.segments) bySegment.set(seg.key, { turnKey, fold, seg });
   }
 
-  const folded = new Map<string, ChatMessage[]>();
+  const folded = new Map<string, ProseMessage[]>();
   for (const m of messages) {
+    if (m.role === 'tools') continue;
     const ref = m.segKey ? bySegment.get(m.segKey) : undefined;
     if (ref?.seg.folded) {
       const list = folded.get(ref.turnKey) ?? [];
@@ -269,7 +270,7 @@ export type FoldEntry = { kind: 'text'; message: ChatMessage } | { kind: 'row'; 
 export function foldEntries(fold: ChatTurnFold, folded: ChatMessage[]): FoldEntry[] {
   const segIndex = new Map(fold.segments.map((s) => [s.key, s.index]));
   const texts = folded
-    .map((message) => ({ message, index: segIndex.get(message.segKey ?? '') ?? Number.MAX_SAFE_INTEGER }))
+    .map((message) => ({ message, index: segIndex.get((message.role !== 'tools' && message.segKey) || '') ?? Number.MAX_SAFE_INTEGER }))
     .sort((a, b) => a.index - b.index);
   const entries: FoldEntry[] = [];
   let t = 0;
