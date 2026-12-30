@@ -128,6 +128,35 @@ public sealed partial class ClaudeChatQueueIntegrationTests
         finally { await server.DisposeAsync(); }
     }
 
+    /// <summary>Nobody asks for the look here: the timer that started with the slots makes it.</summary>
+    [SkippableFact]
+    public async Task AFinishedThread_IsStoppedByTheTimer_OnceSlotsAreSet()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var processes = server.ProcessHandlerForTests;
+            var slots = processes.ThreadSlots;
+            processes.ThreadSlots = null; // stops the timer the server started on the real clock
+            var clock = new FakeTimeProvider();
+            processes.ThreadRestClock = clock;
+            processes.ThreadRestAfter = TimeSpan.Zero;
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await using (var agent = await DaemonWireClient.ConnectAsync(server)) await SaysDoneAsync(agent, thread, "All done.");
+            clock.Advance(ProcessRpcHandler.ThreadRestTick);
+            Assert.Null(processes.ThreadRestsForTest.PhaseOf(thread));
+
+            processes.ThreadSlots = slots;
+            clock.Advance(ProcessRpcHandler.ThreadRestTick);
+            await UntilAsync(() => RestStates(client, thread).Contains("resting"), "the timer's look to stop the thread");
+            Assert.Equal(ClaudeRestPhase.Resting, processes.ThreadRestsForTest.PhaseOf(thread));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     [SkippableFact]
     public async Task WithNoRoom_AThreadStaysStopped_SaysWhy_AndStartsOnceThereIs()
     {
