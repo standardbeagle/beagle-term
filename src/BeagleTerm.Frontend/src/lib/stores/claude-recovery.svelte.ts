@@ -5,7 +5,7 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { closeClaudeProcess } from './agent-close';
-import { systemNote, type AiChatInit } from './ai-chat.svelte';
+import { endStreaming, systemNote, type AiChatInit } from './ai-chat.svelte';
 import { applyAttachedQueue, chatQueueStateOf } from './chat-queue-state.svelte';
 import {
   parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode, type ClaudeHandover
@@ -72,7 +72,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
   /** Shows a chat at rest: its conversation, and a composer that works. What is typed waits in the queue, which wakes it. */
   function showRest() {
     if (!rest) return;
-    session.messages = session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
+    session.messages = endStreaming(session.messages);
     session.isConnected = true;
     session.isProcessing = false;
     session.pendingPermission = null;
@@ -248,7 +248,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
     claudeSessionId ??= session.daemonRestarted?.agentSessionId ?? null;
     resumeRecord ??= parseResumeRecord(session.daemonRestarted?.resume);
     // Whatever was streaming is history: nothing will finish it.
-    session.messages = session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
+    session.messages = endStreaming(session.messages);
     session.isConnected = false;
     session.agentMayRun = false;
     session.isProcessing = false;
@@ -341,7 +341,7 @@ export function createClaudeRecovery(chat: ClaudeChatContext, parts: Omit<Claude
         return;
       }
       // Whatever the parser left streaming is history: nothing will finish it.
-      session.messages = session.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
+      session.messages = endStreaming(session.messages);
       session.isConnected = false;
       session.isProcessing = false;
       session.pendingPermission = null;

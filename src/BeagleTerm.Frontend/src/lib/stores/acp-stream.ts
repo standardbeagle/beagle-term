@@ -7,7 +7,7 @@ import { flushSync } from 'svelte';
 import { acpChatStateOf, type AcpConfigOption } from './acp-chat-state.svelte';
 import type { AgentChatLifecycle } from './agent-chat-lifecycle';
 import { agentTurns, readTurnState } from './agent-turns.svelte';
-import type { AiChatSession } from './ai-chat.svelte';
+import { endStreaming, type AiChatSession } from './ai-chat.svelte';
 import { applyQueueNotification } from './chat-queue-state.svelte';
 import { parseTurnFold } from './chat-turn-fold';
 import type { AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -50,12 +50,12 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
       // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
       // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
       const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
-      const existingIdx = sess.messages.findIndex(m => m.role === 'assistant' && m.isStreaming);
-      if (existingIdx >= 0 && sess.messages[existingIdx].segKey === segKey) {
-        sess.messages[existingIdx].content += payload.content;
+      const existing = sess.messages.find((m) => m.role === 'assistant' && m.isStreaming);
+      if (existing?.role === 'assistant' && existing.segKey === segKey) {
+        existing.content += payload.content;
       } else {
         sess.messages = [
-          ...sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+          ...endStreaming(sess.messages),
           {
             id: crypto.randomUUID(),
             role: 'assistant',
@@ -105,7 +105,7 @@ export function listenToAcpStream(sess: AiChatSession, lifecycle: AgentChatLifec
       activity.noteUserResponded();
       kept.reasoningContent = '';
       sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
-      sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
+      sess.messages = endStreaming(sess.messages);
     });
   });
   
