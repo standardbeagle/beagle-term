@@ -12,7 +12,7 @@
 #
 # The rules over the whole tree mention no changed type, so they come from scripts/ci/checks.txt, the table the
 # pull request's workflows read too: the Hygiene tests join the same test run (one build), and the lints run beside
-# each other before it. The last lines name the checks of a pull request that did not run here.
+# it. The last lines name the checks of a pull request that did not run here.
 #
 # This is a narrowing, not a proof: a test that reaches the change only through DI, reflection or a
 # wire message it never names is not selected. `tman gate` is still the gate. Both test runs are
@@ -173,17 +173,14 @@ $exit = 0
 if ('unused-code' -in $lints.Name -and -not (Test-Path "$feDir/node_modules/knip")) {
     & pnpm --dir $feDir install --frozen-lockfile --ignore-scripts | Out-Host
 }
-$lints | ForEach-Object -ThrottleLimit 4 -Parallel {
+# Beside the test run, not before it: the state pages take a minute and a half (89 s, 2026-12-30), the others seconds.
+$linting = $lints | ForEach-Object -AsJob -ThrottleLimit 4 -Parallel {
     Set-Location $using:repo
     $program, $arguments = $_.Run -split ' '
     $arguments = @($arguments)   # one word alone is a string, and @ would pass its letters
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $said = @(& $program @arguments 2>&1 | ForEach-Object { [string]$_ })
     [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Exit = $LASTEXITCODE; Said = $said; Seconds = $clock.Elapsed.TotalSeconds }
-} | ForEach-Object {
-    $ok = $_.Exit -eq 0
-    Write-Host ('[affected] {0}: {1} in {2:n1}s' -f $_.Name, ($ok ? 'passed' : "FAILED ($($_.Run))"), $_.Seconds) -ForegroundColor ($ok ? 'DarkGray' : 'Red')
-    if (-not $ok) { Write-Host ($_.Said -join "`n"); $exit = 1 }
 }
 
 & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tests.ps1') dotnet affected test 'tests/BeagleTerm.Tests/' --filter $filter
@@ -192,6 +189,11 @@ if ($feChanged) {
     $abs = @($feChanged | ForEach-Object { (Resolve-Path $_).Path })
     & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tests.ps1') vitest affected --dir $feDir exec vitest related --run --passWithNoTests @abs
     if ($LASTEXITCODE -ne 0 -and $exit -eq 0) { $exit = $LASTEXITCODE }
+}
+$linting | Receive-Job -Wait -AutoRemoveJob | ForEach-Object {
+    $ok = $_.Exit -eq 0
+    Write-Host ('[affected] {0}: {1} in {2:n1}s' -f $_.Name, ($ok ? 'passed' : "FAILED ($($_.Run))"), $_.Seconds) -ForegroundColor ($ok ? 'DarkGray' : 'Red')
+    if (-not $ok) { Write-Host ($_.Said -join "`n"); if ($exit -eq 0) { $exit = 1 } }
 }
 if ($tooBroad) {
     $notRun = @("the $($seenTypes.Count) changed types' own tests: too many for a narrow run (tman gate)") + $notRun
