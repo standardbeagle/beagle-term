@@ -89,13 +89,15 @@ These are the slash commands that exist for PTY sessions (`BUILTIN_SLASH_COMMAND
 |---------|-------------|
 | `/x [command]` | Run a command, or a shell, in a PTY |
 | `/tile [command]` | Open a command in its own desktop tab |
-| `/sessions`, `/ls` | List PTY sessions |
-| `/attach <id>` | Reattach to a session |
-| `/detach` | Detach the current session |
-| `/fg [id]` | Bring a backgrounded PTY tile forward and make it the foreground process; with no argument, the first backgrounded tile |
-| `/bg` | Prints "PTY sessions are now inline. Use the collapse button to minimize a block." It does not background anything |
-| `/kill <id>` | Kill a session |
-| `/rename <name>` | Rename the current session |
+
+Terminals that already run are managed in the window, not by a typed command:
+
+| To | Use |
+|----|-----|
+| Find a terminal, or bring it forward | Go to, or the sidebar |
+| Take a terminal off its desktop and keep it running | the dock |
+| Rename a terminal | its row in the sidebar |
+| End a terminal | its row in the sidebar, or its card in the dock |
 
 There are no `/pty` or `/exit` commands. A PTY ends when its process exits.
 

@@ -194,10 +194,10 @@ State that must survive GUI restart:
 **so that** long-running processes continue uninterrupted.
 
 **Flow:**
-1. User closes desktop or GUI shuts down -> `pty:detach { sessionId }`
+1. User closes desktop or GUI shuts down; the session is released, not ended
 2. `PtySessionManager.DetachAllSessions()` on `MessageRouter.Dispose()`
-3. On restart, `session:list` shows detached sessions
-4. User reattaches: `pty:create { attach: sessionId }` or `connection:attach`
+3. On restart, the desktop's layout names its sessions, and the sidebar lists those on no desktop
+4. The window reattaches the desktop's own; the user opens another from the sidebar or the dock
 5. Bridge sends `session.attach` -> server re-streams output from buffer
 
 **Acceptance criteria:**
@@ -1885,7 +1885,7 @@ Same for PTY:
 |---|---|---|
 | running | backgrounded | User backgrounds process (Ctrl+Z, UI button, `pty:background`) |
 | running | suspended | OS signal (SIGTSTP) in PTY |
-| running | detached | GUI disconnect/shutdown, explicit `pty:detach` |
+| running | detached | GUI disconnect/shutdown |
 | running | exited | Process terminates (exit, crash, kill) |
 | backgrounded | running | User foregrounds process (UI click, `pty:foreground`) |
 | backgrounded | detached | GUI disconnect/shutdown |
@@ -1925,7 +1925,6 @@ Same for PTY:
 - [ ] Unit: state machine transition table — verify every valid transition, reject invalid
 - [ ] Unit: `backgroundProcess()` sets state to `backgrounded`, selects next foreground
 - [ ] Unit: `foregroundProcess()` sets state to `running`, backgrounds current foreground
-- [ ] Unit: `detachPtySession()` sets state to `detached`
 - [ ] Integration: PTY exits while backgrounded — verify state becomes `exited`
 - [ ] E2E: full cycle — create, background, foreground, detach, reattach, exit
 

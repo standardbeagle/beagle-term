@@ -123,11 +123,11 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Action in the menus and palette | [`bctl action register`](ui-actions.md); BeagleTerm's own | yes | no | an installed one: yes |
 | Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
-| Window plugin | the plugins folder | yes | no | no |
+| Window plugin | the plugins folder; *Rescan plugins* looks there again | yes | no | no |
 | The [`tbl`](tbl.md) command in PowerShell terminals | BeagleTerm's own | yes | no | no |
 
 Each row says how it is doing, what it does and where it shows up. Details adds the command, who added it, its secrets by
-name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not
+name and its last output; for a plugin, its version and the widgets it brings. What needs you comes first, with the reason and the last output in sight. A host that is not
 connected keeps its rows as last seen, with nothing to press.
 
 **Adding one** is a short form: a program, a status-bar command or an MCP server. *Browse programs* lists what the chosen
