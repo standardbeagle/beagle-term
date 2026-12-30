@@ -91,12 +91,12 @@ test('the first tap in a long table leaves the rows where they are', async ({ pa
     if (!p) throw new Error('nothing around the table scrolls');
     return p;
   });
-  /** The row in the middle of what the table's scroller shows: its number, its top and its height. Null between two draws. */
+  /** The row in the middle of what the table's scroller shows: its number, its top and its height. Null between two draws, when the rows drawn are still those of the old place. */
   const middle = () => scroller.evaluate((el) => {
     const box = el.getBoundingClientRect();
     const at = [...el.querySelectorAll<HTMLElement>('.fallback-row')]
       .map((r) => ({ n: Number(/row(\d+)/.exec(r.innerText)?.[1]), r: r.getBoundingClientRect() }))
-      .find(({ r }) => r.bottom > (box.top + box.bottom) / 2);
+      .find(({ r }) => r.bottom > (box.top + box.bottom) / 2 && r.top < box.bottom);
     return at ? { n: at.n, x: at.r.left + at.r.width / 2, y: at.r.top + at.r.height / 2, height: at.r.height } : null;
   });
   await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight * 0.6; });
