@@ -17,6 +17,8 @@ export const redirects = {
   '/guide/reference/beaglectl': '/guide/reference/bctl/',
   // The first draft of the session stories described classes and messages that are gone.
   '/docs/stories/session-user-stories': '/docs/stories/production-user-journeys/',
+  // The terminal socket is gone; what stays, the control socket, is described in the API overview.
+  '/docs/features/terminal-socket-protocol': '/docs/api/overview/',
 };
 
 // A redirect from a page to itself replaces that page with an endless refresh, and the build stays green.

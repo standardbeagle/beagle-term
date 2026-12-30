@@ -2,7 +2,7 @@
  * Per-desktop overlay state.
  *
  * Each desktop owns one DesktopOverlayState instance containing all transient
- * UI overlay state: file editor, AI chat sessions, iframe.
+ * UI overlay state: file editor, AI chat sessions.
  *
  * PTY sessions are now rendered inline in the execution list (InlinePtyTerminal),
  * so PTY overlay state has been removed.
@@ -18,7 +18,6 @@
 import { tick } from 'svelte';
 import { createAiChatSession, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import { agentProcesses } from './agent-processes.svelte';
-import type { IframeRequestPayload } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 import type { SourceKind } from '$lib/types/desktop';
 
@@ -124,8 +123,6 @@ export interface DesktopOverlayState {
   editorReturnsTo: ViewerReturn[] | null;
   // Database browser overlay (/db command, a listing's "Database" action)
   database: DatabaseOverlayTarget | null;
-  // Iframe overlay
-  iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
   terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined;
   /** Every open chat of a kind, in the order they were opened. */
@@ -281,7 +278,6 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let viewerBack: ViewerReturn[] = [];
   let editorReturnsTo: ViewerReturn[] | null = null;
   let _database = $state<DatabaseOverlayTarget | null>(null);
-  let _iframeState = $state<IframeRequestPayload | null>(null);
   let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; openLiveList?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined>(undefined);
 
   // `$state.raw`, replaced rather than mutated: a deep `$state` proxy would wrap each session
@@ -475,8 +471,6 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set editorReturnsTo(v) { editorReturnsTo = v; },
     get database() { return _database; },
     set database(v) { _database = v; },
-    get iframeState() { return _iframeState; },
-    set iframeState(v) { _iframeState = v; },
     get terminalRef() { return _terminalRef; },
     set terminalRef(v) { _terminalRef = v; },
     chatsOf,

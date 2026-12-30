@@ -23,7 +23,6 @@ public sealed class PtySession : IDisposable
     private int _transportDisconnected; // 1 = transport dropped (process still alive on server)
     private int _readLoopDrained; // 1 = read loop delivered its last output; Dispose need not wait on it
     private readonly TaskCompletionSource<int> _exitCodeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private TerminalSocket? _terminalSocket;
 
     private readonly PtyStreamMonitor _monitor = new();
 
@@ -81,11 +80,6 @@ public sealed class PtySession : IDisposable
     /// Current terminal rendering mode (Rich or Raw)
     /// </summary>
     public TerminalMode CurrentMode => _monitor.CurrentMode;
-
-    /// <summary>
-    /// The terminal socket for this session (if started), for inter-process communication.
-    /// </summary>
-    public TerminalSocket? Socket => _terminalSocket;
 
     /// <summary>
     /// Event fired when raw output is received (for xterm.js passthrough).
@@ -190,16 +184,10 @@ public sealed class PtySession : IDisposable
         environment["COLUMNS"] = options.Cols.ToString();
         environment["LINES"] = options.Rows.ToString();
 
-        // Terminal socket only for local transports (remote processes can't reach local sockets).
-        // WSL now runs through workspace server (not local Porta.Pty), so no socket.
         var transportKind = options.Transport?.Kind ?? LocalTransportConfig.LocalKind;
 
         if (transportKind == LocalTransportConfig.LocalKind)
         {
-            _terminalSocket = new TerminalSocket(Id);
-            await _terminalSocket.StartAsync();
-            TerminalSocketEnvironment.Apply(environment, _terminalSocket.SocketPath, _terminalSocket.AuthKey, Id);
-
             // Propagate control socket env vars so child processes can reach the app-level control socket
             var controlSocket = Environment.GetEnvironmentVariable("BEAGLE_CONTROL_SOCKET");
             var controlKey = Environment.GetEnvironmentVariable("BEAGLE_CONTROL_KEY");
@@ -778,19 +766,6 @@ public sealed class PtySession : IDisposable
         {
             try { _transport!.WaitForExit(1000); }
             catch { /* best effort */ }
-        }
-
-        // Dispose terminal socket
-        if (_terminalSocket != null)
-        {
-            try
-            {
-                _terminalSocket.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
-            }
-            catch
-            {
-                // Ignore errors during cleanup
-            }
         }
 
         // Dispose resources. The transport's Dispose is guarded: a remote transport whose bridge

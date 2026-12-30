@@ -69,7 +69,7 @@ public class TerminalSocketClientBoundsTests
         // Writes to a reset peer fault within a few attempts; bounded so a miss fails, not hangs.
         for (var i = 0; i < 100 && !IsDisposedOrDead(server); i++)
         {
-            await client.WriteNotificationAsync("n", new { i }).WaitAsync(TestTimeouts.Hang);
+            await client.WriteResponseAsync(i, new { i }).WaitAsync(TestTimeouts.Hang);
             await Task.Delay(10);
         }
 
@@ -98,8 +98,8 @@ public class TerminalSocketClientBoundsTests
     }
 
     /// <summary>
-    /// A client that stops reading is dropped when a write outlasts the deadline: an event fan-out waited on its
-    /// write for as long as it stalled, and every subscriber's delivery waited with it.
+    /// A client that stops reading is dropped when a write outlasts the deadline: its answer would otherwise wait
+    /// for as long as it stalled.
     /// </summary>
     [Fact]
     public async Task Write_ToAClientThatStoppedReading_IsDroppedAtTheDeadline()
@@ -114,7 +114,7 @@ public class TerminalSocketClientBoundsTests
         var writes = Task.Run(async () =>
         {
             for (var i = 0; i < 1000 && !client.IsFaulted; i++)
-                await client.WriteNotificationAsync("n", new { big });
+                await client.WriteResponseAsync(i, new { big });
         });
 
         await writes.WaitAsync(TestTimeouts.Hang);

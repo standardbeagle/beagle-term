@@ -26,9 +26,8 @@ Plugin widgets receive a `PluginAPI` instance that provides namespaced messaging
 
 External processes (the `bctl` command line tool and other programs) communicate with BeagleTerm via a Unix domain socket using JSON-RPC 2.0. This enables any language to execute commands, read variables, and send messages to the frontend.
 
-**[Terminal Socket Protocol](/features/terminal-socket-protocol)** -- Feature overview and usage guide.
-
-The protocol has these methods:
+One JSON message per line. The first request on a connection is `auth` with the key; every other method is refused until
+then. The protocol has these methods:
 
 | Method | Description |
 |--------|-------------|

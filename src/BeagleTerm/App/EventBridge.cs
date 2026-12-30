@@ -97,37 +97,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:modeChanged for session {e.SessionId}: {ex.Message}"); }
         };
         _tracker.Track(() => mgr.ModeChanged += onMode, () => mgr.ModeChanged -= onMode);
-
-        EventHandler<IframeRequestEventArgs> onIframeReq = (_, e) =>
-        {
-            try
-            {
-                _sender.Send("pty:iframe:request", new
-                {
-                    sessionId = e.SessionId,
-                    mode = e.Mode,
-                    content = e.Content,
-                    url = e.Url,
-                    title = e.Title
-                });
-            }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:iframe:request for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.IframeRequested += onIframeReq, () => mgr.IframeRequested -= onIframeReq);
-
-        EventHandler<IframeReleaseEventArgs> onIframeRel = (_, e) =>
-        {
-            try { _sender.Send("pty:iframe:release", new { sessionId = e.SessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:iframe:release for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.IframeReleased += onIframeRel, () => mgr.IframeReleased -= onIframeRel);
-
-        EventHandler<IframePostMessageEventArgs> onIframeMsg = (_, e) =>
-        {
-            try { _sender.Send("pty:iframe:message", new { sessionId = e.SessionId, data = e.Data }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send pty:iframe:message for session {e.SessionId}: {ex.Message}"); }
-        };
-        _tracker.Track(() => mgr.IframePostMessageReceived += onIframeMsg, () => mgr.IframePostMessageReceived -= onIframeMsg);
     }
 
     /// <summary>

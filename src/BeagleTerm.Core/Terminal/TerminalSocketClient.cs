@@ -1,11 +1,10 @@
-using System.Collections.Concurrent;
 using System.Net.Sockets;
 
 namespace BeagleTerm.Terminal;
 
 /// <summary>
-/// Handles a single connected client on the terminal Unix domain socket.
-/// Uses lock-free patterns matching PtySession conventions, with a SemaphoreSlim
+/// Handles a single connected client on the control socket.
+/// Lock-free, with a SemaphoreSlim
 /// write lock for StreamWriter (which is not thread-safe).
 /// </summary>
 public sealed class TerminalSocketClient : IAsyncDisposable
@@ -15,7 +14,6 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, byte> _subscribedTopics = new();
 
     private int _authenticated; // 0 = no, 1 = yes (lock-free via Volatile)
     private int _disposed;
@@ -29,8 +27,7 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
     /// <summary>
     /// How long one write may take before the client is dropped. A client that stops reading fills its socket
-    /// buffer, and a write without a deadline then waited for as long as it stalled, holding every event fan-out
-    /// that included it.
+    /// buffer, and a write without a deadline then waited for as long as it stalled.
     /// </summary>
     public static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(10);
 
@@ -75,26 +72,6 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     {
         Volatile.Write(ref _authenticated, 1);
     }
-
-    /// <summary>
-    /// Subscribe to a topic for event delivery.
-    /// </summary>
-    public void Subscribe(string topic) => _subscribedTopics.TryAdd(topic, 0);
-
-    /// <summary>
-    /// Unsubscribe from a topic.
-    /// </summary>
-    public void Unsubscribe(string topic) => _subscribedTopics.TryRemove(topic, out _);
-
-    /// <summary>
-    /// Check if the client is subscribed to a topic.
-    /// </summary>
-    public bool IsSubscribedTo(string topic) => _subscribedTopics.ContainsKey(topic);
-
-    /// <summary>
-    /// Gets all subscribed topics.
-    /// </summary>
-    public IReadOnlyCollection<string> SubscribedTopics => _subscribedTopics.Keys.ToArray();
 
     /// <summary>
     /// Reads a single newline-delimited JSON-RPC request.
@@ -191,15 +168,6 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         await WriteLineAsync(json, cancellationToken);
     }
 
-    /// <summary>
-    /// Writes a JSON-RPC notification to the client.
-    /// </summary>
-    public async Task WriteNotificationAsync(string method, object? @params = null, CancellationToken cancellationToken = default)
-    {
-        var json = JsonRpcProtocol.SerializeNotification(method, @params);
-        await WriteLineAsync(json, cancellationToken);
-    }
-
     private async Task WriteLineAsync(string line, CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1)
@@ -216,7 +184,7 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            Log?.Invoke($"terminal socket {ConnectionId}: a write outlasted {_writeTimeout.TotalSeconds:0.#}s; the client is dropped");
+            Log?.Invoke($"control socket {ConnectionId}: a write outlasted {_writeTimeout.TotalSeconds:0.#}s; the client is dropped");
             Fault();
         }
         catch (IOException)

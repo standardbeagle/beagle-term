@@ -263,8 +263,6 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:reattach` | `{ sessionId: string, correlationId: string }` | Retry for a pane frozen by `pty:unverified`. Makes the transport re-run its `session.attach` against the manager's CURRENT bridge (reconnecting first if none is up, bounded at 30 s), naming the lost holder in `takeover`. Not `pty:foreground`, which only resolves an already-live session and cannot re-attach anything. Handled by `ConnectionHandler` — this is connection lifecycle, not terminal I/O |
 | `pty:close` | `{ sessionId: string }` | Close a PTY session |
 | `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list). Command submit no longer sends it: `sm:exec { routePty: true }` decides the route in the same request |
-| `pty:iframe:postMessage` | `{ sessionId: string, data: any }` | Forward a postMessage to a terminal socket client |
-| `pty:iframe:release` | `{ sessionId: string }` | Release iframe from frontend side |
 
 ### Backend to Frontend
 
@@ -283,9 +281,6 @@ inline terminals render. Creation, resize and listing moved to `process:*` above
 | `pty:input:error` | `{ error: string, sessionId: string, correlationId?: string }` | Input could not be written |
 | `pty:resolveCommand:progress` | `{ requestId: string, ... }` | Heartbeat while the resolve is in flight |
 | `pty:resolveCommand:result` | `{ requestId: string, command: string, recommendPty: boolean, resolvedCommand?: string, error?: string }` | Resolve result |
-| `pty:iframe:request` | `{ sessionId: string, mode: string, content?: string, url?: string, title?: string }` | Terminal socket client requests iframe |
-| `pty:iframe:release` | `{ sessionId: string }` | Iframe released |
-| `pty:iframe:message` | `{ sessionId: string, data: any }` | PostMessage from terminal socket client |
 
 ## Claude CLI
 

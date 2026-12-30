@@ -56,10 +56,6 @@ src/BeagleTerm/Pty/PtySessionManager.cs::session.ModeChanged += OnSessionModeCha
 src/BeagleTerm/Pty/PtySessionManager.cs::session.Unverified += OnSessionUnverified;  # per-session; paired -= in UnsubscribeEvents beside Exited
 src/BeagleTerm/Pty/PtySessionManager.cs::session.OutputReceived += OnSessionOutputReceived;  # per-session; paired -= on exit/detach
 src/BeagleTerm/Pty/PtySessionManager.cs::session.RichOutputReceived += OnSessionRichOutputReceived;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.BackgroundStartRequested += OnSocketBackgroundStartRequested;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframePostMessageReceived += OnSocketIframePostMessageReceived;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframeReleased += OnSocketIframeReleased;  # per-session; paired -= on exit/detach
-src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframeRequested += OnSocketIframeRequested;  # per-session; paired -= on exit/detach
 src/BeagleTerm/Pty/Transport/LocalPtyTransport.cs::_connection.ProcessExited += OnProcessExited;  # transport lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.Disconnected += OnBridgeDisconnected;  # bridge lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.NotificationReceived += OnBridgeNotification;  # bridge lifetime; paired -= in Dispose

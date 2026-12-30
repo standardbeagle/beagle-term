@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace BeagleTerm.Terminal;
 
 /// <summary>
-/// Generates and validates cryptographic authentication keys for terminal socket connections.
+/// Generates and validates cryptographic authentication keys for the sockets of the window and the session server.
 /// </summary>
 public static class TerminalSocketAuth
 {
