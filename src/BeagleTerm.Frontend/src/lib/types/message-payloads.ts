@@ -117,10 +117,6 @@ export interface IframeRequestPayload {
   title?: string;
 }
 
-export interface IframeReleasePayload {
-  sessionId: string;
-}
-
 export interface IframeMessagePayload {
   sessionId: string;
   data: unknown;
@@ -130,4 +126,3 @@ export interface IframeMessagePayload {
 export interface ProcessExitedPayload {
   pid: number;
 }
-

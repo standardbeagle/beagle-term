@@ -156,16 +156,6 @@ export interface DesktopLayout {
   kind: DesktopLayoutKind;
 }
 
-export interface DesktopModel {
-  id: string;
-  name: string;
-  defaultSessionManagerId: string;
-  layout: DesktopLayout;
-  foregroundProcessId: string | null;
-  processIds: string[];
-  sortOrder: number;
-}
-
 export interface DesktopSnapshot {
   id: string;
   name: string;
