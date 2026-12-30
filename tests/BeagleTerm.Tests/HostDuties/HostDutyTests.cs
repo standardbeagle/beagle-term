@@ -1,6 +1,5 @@
 using BeagleTerm.SessionServer.HostDuties;
 using BeagleTerm.Tests.Helpers;
-using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.HostDuties;
@@ -40,25 +39,24 @@ public class HostDutyTests
     [Fact]
     public async Task APassIsMade_OnlyWhileTheDutyIsOnAndTheServerHasItsTerminals()
     {
-        var time = new FakeTimeProvider();
+        var time = new ArmedTime();
         var handedOver = false;
         using var asked = new SemaphoreSlim(0);
         using var passed = new SemaphoreSlim(0);
         using var duty = new HostDuty("test", HostDutyMode.Auto, time: time, handedOver: () => { asked.Release(); return handedOver; });
         duty.Start(TimeSpan.FromMinutes(1), _ => { passed.Release(); return Task.CompletedTask; });
 
+        await time.UntilArmedAsync(1); // the loop makes its timer on another thread
+
         async Task LookAsync()
         {
-            // The loop makes its timer on another thread: advance until it has looked.
-            using var hang = new CancellationTokenSource(TestTimeouts.Hang);
-            do time.Advance(TimeSpan.FromMinutes(1));
-            while (!await asked.WaitAsync(TimeSpan.FromMilliseconds(20), hang.Token));
+            time.Advance(TimeSpan.FromMinutes(1));
+            Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
         }
 
         await LookAsync();
         Assert.True(await passed.WaitAsync(TestTimeouts.Hang));
         handedOver = true;
-        while (asked.Wait(0) || passed.Wait(0)) { }
         await LookAsync();
         await LookAsync();
         Assert.Equal(0, passed.CurrentCount);
