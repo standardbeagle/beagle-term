@@ -598,7 +598,7 @@ public sealed class SmStopTests : IAsyncLifetime
 
     /// <summary>
     /// A manager is rebuilt detached after a live upgrade, and a terminal in it can still be the user's: the window that held it is on
-    /// its way back (tests/Statewalk/models/checked/hold-through-upgrade.kdl). An agent does not end it through the manager either.
+    /// its way back (tests/Statewalk/models/hold-through-upgrade.kdl). An agent does not end it through the manager either.
     /// </summary>
     [Theory]
     [InlineData("sm.disconnect")]

@@ -221,7 +221,7 @@ public sealed class LiveUpgradeRequestTests
             using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
                 while (!File.Exists(file) || !(await File.ReadAllTextAsync(file, bound.Token)).Contains("typed")) await Task.Delay(5, bound.Token);
             // An agent is refused as before the upgrade, on its old connection and on a new one: no window is attached yet, and it is still the user's
-            // (tests/Statewalk/models/checked/hold-through-upgrade.kdl).
+            // (tests/Statewalk/models/hold-through-upgrade.kdl).
             foreach (var daemon in new[] { donor, successor })
             {
                 await using var agent = await DaemonWireClient.ConnectAsync(daemon);
