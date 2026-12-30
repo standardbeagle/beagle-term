@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { send, on } from '$lib/stores/messages';
   import { installOnHost } from '$lib/utils/host-install';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
@@ -174,9 +174,17 @@
         startDiagnostics();
       })
     );
+  });
 
-    // Start diagnostics
-    startDiagnostics();
+  // After the listeners above. The panel stays open when a test of another host is asked for: nothing of the first
+  // host's run stays, or its results and Fix buttons would stand under the other's name.
+  $effect(() => {
+    void host;
+    untrack(() => {
+      fixingAction = null;
+      lastFix = null;
+      startDiagnostics();
+    });
   });
 
   onDestroy(() => {
