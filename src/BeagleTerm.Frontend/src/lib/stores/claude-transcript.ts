@@ -4,7 +4,7 @@
  * text that only a live chat gets stand until the record that says the whole of it.
  */
 import { endStreaming, type ChatMessage, type ToolCallEntry } from './ai-chat.svelte';
-import { endTurn, interruptTurn, lastProseOfTurn, turnInterrupted } from './chat-turns';
+import { endTurn, interruptTurn, lastProseOfTurn, subagentOver, turnInterrupted } from './chat-turns';
 import type {
   ClaudeAssistantMessage, ClaudeContentBlock, ClaudePartialMessage, ClaudeResultMessage, ClaudeTaskMessage, ClaudeToolResult,
   ClaudeUserMessage
@@ -163,7 +163,7 @@ function withResult(messages: ChatMessage[], result: ClaudeToolResult, when: num
   const entry = messages[at];
   if (entry?.role !== 'tool') return messages;
   // A subagent sent to the background: this only says it was started. Its report comes with the task's end.
-  if (entry.subagent && (entry.subagent.background || result.detail?.status === 'async_launched')) {
+  if (entry.subagent && !result.failed && (entry.subagent.background || result.detail?.status === 'async_launched')) {
     return entry.state === 'running' ? messages.with(at, { ...entry, subagent: { ...entry.subagent, background: true } }) : messages;
   }
   const change = changeOf(entry.name, entry.input, result.detail);
@@ -196,7 +196,7 @@ function withTask(messages: ChatMessage[], task: ClaudeTaskMessage): ChatMessage
     ...(task.doing ? { doing: task.doing } : {})
   };
   if (task.state === 'running') return entry.state === 'running' ? messages.with(at, { ...entry, subagent }) : messages;
-  return messages.with(at, { ...entry, subagent, state: task.state, content: task.report ?? entry.content, endedAt: dateOf(task.at) });
+  return subagentOver(messages, entry.id).with(at, { ...entry, subagent, state: task.state, content: task.report ?? entry.content, endedAt: dateOf(task.at) });
 }
 
 /** The turn's usage goes on its last message: never on an earlier turn's, and not on one that was interrupted, which has none. */

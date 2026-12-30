@@ -52,6 +52,14 @@ export function interruptTurn(messages: ChatMessage[]): ChatMessage[] {
   });
 }
 
+/** The subagent `id` is over: a call of its own that has no result gets none any more. */
+export function subagentOver(messages: ChatMessage[], id: string): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== 'tool' || m.parentId !== id || m.state !== 'running') return m;
+    return settled(m, 'interrupted');
+  });
+}
+
 /** The agent ended its turn: nothing of it is still being written, and what comes next is another one's. */
 export function endTurn(messages: ChatMessage[]): ChatMessage[] {
   const { from, to } = turnRange(messages);
@@ -88,18 +96,18 @@ const showsInterruption = (m: ChatMessage) => m.role !== 'tools' && m.role !== '
 
 const isNested = (m: ChatMessage) => m.role === 'tool' && m.parentId !== undefined;
 
-/** The call the agent carries out now: the first of the running turn that has no result yet. */
+/** The call the agent carries out now: the first of the running turn that has no result yet. It does not wait for one in the background. */
 export function runningCall(messages: ChatMessage[]): ToolCallEntry | undefined {
   const { from, to } = turnRange(messages);
-  return messages.slice(from, to).find((m): m is ToolCallEntry => m.role === 'tool' && !isNested(m) && m.state === 'running');
+  return messages.slice(from, to).find((m): m is ToolCallEntry => m.role === 'tool' && !isNested(m) && m.state === 'running' && !m.subagent?.background);
 }
 
 /**
  * What an unfinished call waits for while the agent asks about the call `asked`: the user, when it is that call or the
  * subagent that made it, or its turn, when the same agent made it after that call. Subagents run side by side.
  */
-export function callWaits(messages: ChatMessage[], call: ToolCallEntry, asked: string | undefined): 'user' | 'turn' | undefined {
-  if (!asked || call.state !== 'running') return undefined;
+export function callWaits(messages: ChatMessage[], call: ToolCallEntry, asked: string): 'user' | 'turn' | undefined {
+  if (call.state !== 'running') return undefined;
   const at = messages.findIndex((m) => m.role === 'tool' && m.id === asked);
   const asking = messages[at];
   for (let m: ChatMessage | undefined = asking; m?.role === 'tool'; m = subagentOf(messages, m.id)) if (m.id === call.id) return 'user';

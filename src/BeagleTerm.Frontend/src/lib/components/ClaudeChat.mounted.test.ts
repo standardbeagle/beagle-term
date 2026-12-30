@@ -692,6 +692,18 @@ describe('ClaudeChat Stop and dialogs', () => {
       expect(lines()[1].textContent).toContain('not started');
     });
 
+    it('stays ready while a subagent goes on after the turn', async () => {
+      await liveChat('proc-1');
+      output('proc-1', call('a', 'Agent', { description: 'look', subagent_type: 'Explore', prompt: 'Look.', run_in_background: true }),
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'started' }] }, tool_use_result: { status: 'async_launched' } },
+        { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } });
+      await settle();
+      expect(statusText()).toBe('Ready');
+      output('proc-1', call('b', 'Bash', { command: 'ls' }, { parent_tool_use_id: 'a' }), answer('b', 'x'));
+      await settle();
+      expect(statusText()).toBe('Ready');
+    });
+
     it('does not name a subagent for a call of Claude itself', async () => {
       await liveChat('proc-1');
       output('proc-1', call('w', 'Write', { file_path: '/x', content: 'y' }), writePrompt('r1', 'w'));

@@ -4,7 +4,7 @@
  * output, a replayed ring and a stored transcript all come through here.
  */
 import { systemNote } from './ai-chat.svelte';
-import { runningCall } from './chat-turns';
+import { runningCall, subagentOf } from './chat-turns';
 import { createClaudeTranscript, type ClaudeTranscriptRecord } from './claude-transcript';
 import { HANDOVER_MARKER_SUBTYPE } from './claude-handover';
 import type { ClaudeChatContext, ClaudeChatParts } from './claude-process-link.svelte';
@@ -125,7 +125,8 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
           }
           if (!msg.parentToolUseId && msg.message.model) noteAnsweringModel(msg.message.model);
           show(msg);
-          showStatus();
+          // A subagent in the background works on after the turn: the chat itself does nothing then.
+          if (!msg.parentToolUseId) showStatus();
         }
         break;
 
@@ -167,7 +168,7 @@ export function createClaudeStream(chat: ClaudeChatContext, parts: Omit<ClaudeCh
         if (msg.interrupted) turnInterrupted = true;
         parts.prompts.settleReplayedPrompts(msg.toolResults.map((r) => r.id));
         for (const _ of msg.toolResults) session.stats.recordToolEnd();
-        if (msg.toolResults.length > 0 && !session.turnAbandoned) showStatus();
+        if (msg.toolResults.some((r) => !subagentOf(session.messages, r.id)) && !session.turnAbandoned) showStatus();
         break;
 
       case 'rate_limit':

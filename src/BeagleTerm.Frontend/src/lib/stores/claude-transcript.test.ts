@@ -156,6 +156,25 @@ describe('subagents', () => {
     expect(c.call('a')).toMatchObject({ state: 'failed', content: 'no disk' });
   });
 
+  it('that could not be started says why, also when it was to run in the background', () => {
+    const c = chat();
+    c.hear(agent('a', 'long one', { run_in_background: true }), result('a', 'The user said no', {}, { is_error: true }), ended(1, 1));
+    expect(c.call('a')).toMatchObject({ state: 'failed', content: 'The user said no' });
+  });
+
+  it('takes its unfinished calls with it when it is over, after the turn', () => {
+    const c = chat();
+    c.hear(agent('a', 'long one', { run_in_background: true }), result('a', 'Async agent launched', { tool_use_result: { status: 'async_launched' } }),
+      call('s1', 'a1', 'Bash', { command: 'sleep' }, under('a')), ended(1, 1), task('task_notification', 'a', { status: 'failed', summary: 'x' }));
+    expect(c.call('a1').state).toBe('interrupted');
+  });
+
+  it('is not what Claude does now, once it is in the background', () => {
+    const c = chat();
+    c.hear(agent('a', 'long one', { run_in_background: true }), result('a', 'Async agent launched', { tool_use_result: { status: 'async_launched' } }));
+    expect(runningCall(c.messages)).toBeUndefined();
+  });
+
   it('does not outlive Claude', () => {
     const c = chat();
     c.hear(agent('a', 'long one', { run_in_background: true }), ended(1, 1));
