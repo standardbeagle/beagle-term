@@ -218,7 +218,7 @@ internal sealed partial class BacklogService
         var saved = true;
         // One that is being closed can't be kept any more, and nobody is told that it can.
         var closing = false;
-        var updated = Touch(id, i => i.State != BacklogStates.Running || (closing = i.Close is { Step: BacklogCloseStep.Closing }) ? i : i with { StayOpen = stay == TimeSpan.Zero ? null : new(Now + stay, Now) },
+        var updated = Touch(id, i => i.State != BacklogStates.Running || (closing = i.Close is { Step: BacklogCloseStep.Closing }) ? i : i with { StayOpen = stay == TimeSpan.Zero ? null : new(Now + stay, Now, i.StayOpen is { UntilTyped: true }) },
             put: next => saved = _store.Commit(put: [next]));
         if (!saved) return Outcome.NotSaved;
         if (updated is null) return Outcome.NotFound;
@@ -227,11 +227,171 @@ internal sealed partial class BacklogService
         return Outcome.Done;
     }
 
+    /// <summary>Whether a client may offer <see cref="ReopenAsync"/>.</summary>
+    internal static bool CanReopen(BacklogItem item) => item.State == BacklogStates.Finished && BacklogAgents.ResumeArgv(item) is not null;
+
+    /// <summary>
+    /// A finished item goes on in the conversation it had, in the folder it had, which is made again when it was removed. It is the user's to
+    /// go on with: it waits for no room and no pause, and stays open until they have typed something. <c>Refused</c> says why, in the user's words.
+    /// </summary>
+    /// <param name="byUser">Asked in a window. Nobody else passes the pause or the limit.</param>
+    public async Task<(Outcome Outcome, BacklogItem? Item, string? Why)> ReopenAsync(string id, CancellationToken ct, bool byUser = true)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
+            await _tick.WaitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Refuse("The session server is being replaced. Try again in a moment"); }
+        BacklogItem? changed = null;
+        try
+        {
+            if (IsFrozen || _unread) return Refuse(_displaced ? AnotherServesText : "The session server is being replaced. Try again in a moment");
+            if (_store.Get(id) is not { } ended) return (Outcome.NotFound, null, null);
+            if (Start is not { } start || !HasSession()) return Refuse("There is no session on this host to open its terminal in");
+            if (ServerEnds()) return Refuse("The session server is stopping");
+            if (ended.State != BacklogStates.Finished) return Refuse(ended.IsActive ? "Its session is open already" : "It has no ended session to go on with");
+            if (!CanReopen(ended)) return Refuse("Its conversation is not known, or its agent can't go on with one. Try again starts it anew");
+            lock (_gate)
+            {
+                if (_store.Get(id) is null) return (Outcome.NotFound, null, null);
+                var items = _store.List();
+                if (ended.SettlesBranches && SettlerOfAll(items, ended.Project) is not null) return Refuse("Another agent settles this project's old branches by now");
+                if (!byUser && HeldNow.Blocks(ended.Project)) return Refuse("The backlog is paused, and only the user may reopen an item then, in the window");
+                if (!byUser && NoPlaceFor(ended.Agent!, SlotsHeld(items), SlotsHeld(items), items) is { } full) return Refuse(full);
+                _reopening = id;
+            }
+            // Nobody cleans up in there meanwhile.
+            lock (_cleanups)
+                if (!_cleaning.Add(id)) return Refuse("Its worktree is just being cleaned up. Try again in a moment");
+            try
+            {
+                var (outcome, item, why) = await ReopenAsync(ended, start).ConfigureAwait(false);
+                changed = _store.Get(id);
+                return (outcome, item, why);
+            }
+            finally
+            {
+                lock (_cleanups) _cleaning.Remove(id);
+            }
+        }
+        finally
+        {
+            bool began;
+            lock (_gate) (began, _startUnderWay, _startedProcess, _reopening) = (_startUnderWay, false, null, null);
+            _tick.Release();
+            if (changed is not null)
+            {
+                Changed?.Invoke(changed);
+                if (!changed.IsActive) CleanUpWorktree(changed); // made for nothing
+            }
+            if (began) ApplyExits();
+            Nudge();
+        }
+
+        static (Outcome, BacklogItem?, string?) Refuse(string why) => (Outcome.Refused, null, why);
+    }
+
+    /// <summary>Not to be cancelled: half a start would leave an agent that nobody knows. Within <see cref="_tick"/>.</summary>
+    private async Task<(Outcome Outcome, BacklogItem? Item, string? Why)> ReopenAsync(BacklogItem ended, Func<BacklogItem, string, string, CancellationToken, Task<BacklogStartResult>> start)
+    {
+        var folder = ended.Worktree?.Path ?? ended.RanIn;
+        if (folder is null) return (Outcome.Refused, null, "The folder it worked in is not known");
+        if (Taken(folder, ended.Id)) return (Outcome.Refused, null, "Another agent works in its folder now");
+        if (!Directory.Exists(folder))
+        {
+            if (ended.Worktree is not { } removed || Worktrees is not { } worktrees) return (Outcome.Refused, null, "The folder it worked in is gone");
+            // As main is there now, where it can be asked; else as it was last seen.
+            if (Main is { } main && Directory.Exists(removed.Checkout)) await main.ReadAsync(removed.Checkout, null, CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await worktrees.RemakeAsync(removed, CancellationToken.None, planned => Commit(i => i with { Worktree = planned, WorktreeState = "active" }) is not null).ConfigureAwait(false);
+            }
+            catch (BacklogWorktreeNotRecordedException) { return (Outcome.NotSaved, null, null); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"backlog: {ended.Id}'s worktree could not be made again ({ex.GetType().Name}: {ex.Message})");
+                return (Outcome.Refused, null, "Its worktree could not be made again" + (ex is BacklogRemakeRefusedException refused ? ": " + refused.Said : ""));
+            }
+        }
+        // On record before it is so, with the id it will have, as any start is.
+        BacklogItem? opening;
+        lock (_gate)
+        {
+            opening = Commit(i => i with
+            {
+                State = BacklogStates.Running, Reopened = true, ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, Owner = _owner,
+                RanIn = ended.RanIn ?? folder, WorktreeState = i.Worktree is null ? i.WorktreeState : "active",
+                EndedAt = null, ExitCode = null, Reason = null, Close = null, Landing = null, LandingSaid = null, Unsolved = false,
+                StayOpen = new(Now + BacklogStayOpen.Most, Now, UntilTyped: true),
+            });
+            if (opening is not null) (_startUnderWay, _startedProcess) = (true, opening.ProcessId);
+        }
+        if (opening is null) return (Outcome.NotSaved, null, null);
+        BacklogStartResult result;
+        try { result = await start(opening, BacklogNames.TerminalName(opening), opening.RanIn!, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"backlog: reopening {ended.Id} failed ({ex.GetType().Name}: {ex.Message})");
+            result = BacklogStartResult.Failed("start-failed: its terminal could not be opened");
+        }
+        var pid = result.ProcessId ?? (IsLive(opening.ProcessId!) || HasEnded(opening.ProcessId!) ? opening.ProcessId : null);
+        if (pid is null)
+        {
+            var left = _store.Get(ended.Id) ?? opening;
+            // As it was. An agent that may be at work all the same keeps its folder, and nobody starts a second one by themselves.
+            _store.Put(result.MayBeRunning
+                ? left with { State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now, StayOpen = null, MayBeRunning = true, WorktreeState = left.Worktree is null ? left.WorktreeState : "kept: its agent may still be at work" }
+                : left with
+                {
+                    State = ended.State, Reopened = ended.Reopened, ProcessId = ended.ProcessId, DaemonInstanceId = ended.DaemonInstanceId, Owner = ended.Owner, RanIn = ended.RanIn,
+                    EndedAt = ended.EndedAt, ExitCode = ended.ExitCode, Reason = ended.Reason, Close = ended.Close, Landing = ended.Landing, LandingSaid = ended.LandingSaid,
+                    Unsolved = ended.Unsolved, StayOpen = ended.StayOpen,
+                });
+            var said = result.Reason ?? "its terminal could not be opened";
+            return (Outcome.Refused, null, "It could not be reopened: " + (said.Split(": ", 2) is [_, var words] ? words : said));
+        }
+        var running = Touch(ended.Id, i => i.ProcessId == pid ? i : i with { ProcessId = pid });
+        lock (_gate)
+        {
+            _startedProcess = pid;
+            _asked[ended.Id] = (TimeSpan.Zero, null);
+        }
+        ServerLog.Log($"backlog: reopened {ended.Id} in {opening.RanIn} as {pid}");
+        return (Outcome.Done, running ?? opening, null);
+
+        // Null: not saved, and nothing was changed.
+        BacklogItem? Commit(Func<BacklogItem, BacklogItem> change)
+        {
+            lock (_gate)
+            {
+                if (_store.Get(ended.Id) is not { State: BacklogStates.Finished } now) return null;
+                var next = change(now);
+                return _store.Commit(put: [next]) ? next : null;
+            }
+        }
+    }
+
     /// <summary>When the slots were last read: what was asked for after it belongs to the turn that is under way. Under <c>_gate</c>.</summary>
     private DateTime _slotsReadAt;
 
-    /// <summary>The item without its word to stay open, when its agent has begun another turn since that was given. Under <c>_gate</c>.</summary>
-    private BacklogItem? WithoutOldStay(BacklogItem? item, BacklogSlot? was, BacklogSlot? now) =>
-        item is { StayOpen: { } stay } && was is { MidTurn: false } && (now is null || now.Since > was.Since) && stay.At <= _slotsReadAt
+    /// <summary>The id of the item that is being reopened: nobody takes it out or starts it anew meanwhile. Under <c>_gate</c>.</summary>
+    private string? _reopening;
+
+    /// <summary>
+    /// The item without its word to stay open, when its agent has begun another turn since that was given; after a reopen, one the user began.
+    /// Under <c>_gate</c>.
+    /// </summary>
+    private BacklogItem? WithoutOldStay(BacklogItem? item, BacklogSlot? was, BacklogSlot? now, BacklogAgentFacts? facts) =>
+        item is not { StayOpen: { } stay } ? null
+        : (stay.UntilTyped ? facts?.UserPromptAt >= stay.At : was is { MidTurn: false } && (now is null || now.Since > was.Since) && stay.At <= _slotsReadAt)
             ? item with { StayOpen = null } : null;
+
+    /// <summary>
+    /// An agent that was reopened and has had no turn since has no account of one, and nothing left of the one before: it is at rest, as it was
+    /// when its session ended.
+    /// </summary>
+    private static BacklogAgentFacts? SinceReopened(BacklogItem item, BacklogAgentFacts? facts) =>
+        item is { Reopened: true, StayOpen.UntilTyped: true } && facts is { Activity: "ready", OwnWord: true, TurnEnded: false }
+            ? facts with { TurnEnded = true, WakeUps = 0, Asked = false } : facts;
 }

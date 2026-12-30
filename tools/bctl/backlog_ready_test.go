@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const readyListJSON = `{"items":[{"id":"bl_a","title":"Fix login","projectName":"web","state":"entered","priority":"high","planning":{"revision":3,"now":false,` +
@@ -26,6 +27,7 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 		{[]string{"done", "bl_a"}, "backlog.finish", `{"id":"bl_a","landed":true}`},
 		{[]string{"done", "bl_a", "--given-up"}, "backlog.finish", `{"id":"bl_a","landed":false}`},
 		{[]string{"stay-open", "bl_a", "90"}, "backlog.stayOpen", `{"id":"bl_a","minutes":90}`},
+		{[]string{"reopen", "bl_a"}, "backlog.reopen", `{"id":"bl_a"}`},
 		{[]string{"stay-open", "bl_a", "0"}, "backlog.stayOpen", `{"id":"bl_a","minutes":0}`},
 		{[]string{"set-plan", "bl_a", "--revision", "3", "--file", "p.json"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"x"},"revision":3}`},
 		{[]string{"set-plan", "bl_a"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"piped"},"revision":0}`},
@@ -35,7 +37,7 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 			`{"project":"web","shared":[{"merge":"Write it again","path":"docs"},{"merge":"Run it","path":"a.lock"}]}`},
 	} {
 		c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}, "backlog.planNow": {item}, "backlog.start": {item}, "backlog.hold": {item},
-			"backlog.finish": {item}, "backlog.stayOpen": {item}, "backlog.setPlan": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
+			"backlog.finish": {item}, "backlog.stayOpen": {item}, "backlog.reopen": {item}, "backlog.setPlan": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
 		code, _, errOut := runBacklogTest(t, c, backlogTestEnv(`{"summary":"piped"}`, false, map[string]string{"p.json": `{"summary":"x"}`}), tc.args...)
 		got, _ := json.Marshal(c.last(tc.method))
 		if code != 0 || string(got) != tc.want {
@@ -67,11 +69,11 @@ func TestBacklogStayOpenNeedsATime(t *testing.T) {
 func TestBacklogListSaysWhatBecomesOfAFinishedSession(t *testing.T) {
 	list := `{"items":[
  {"id":"bl_1","project":"k","projectName":"web","title":"One","priority":"high","state":"running","processId":"p-1","slot":{"held":false,"text":"finished, waiting for you"},"close":{"step":"keptOpen","text":"finished, stays open: pull request #7 is a draft"}},
- {"id":"bl_2","project":"k","projectName":"web","title":"Two","priority":"high","state":"finished","processId":"p-2","close":{"step":"closed","text":"closed by itself"}}],
+ {"id":"bl_2","project":"k","projectName":"web","title":"Two","priority":"high","state":"finished","processId":"p-2","close":{"step":"closed","text":"closed by itself","at":"2026-12-29T12:05:00Z"}}],
  "paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`
 	c := &fakeCaller{answers: map[string][]string{"backlog.list": {list}}}
 	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--all")
-	if code != 0 || !strings.Contains(out, "finished, stays open: pull request #7 is a draft") || !strings.Contains(out, "closed by itself") || strings.Contains(out, "waiting for you") {
+	if code != 0 || !strings.Contains(out, "finished, stays open: pull request #7 is a draft") || !strings.Contains(out, "closed by itself ("+clockText(time.Date(2026, 12, 29, 12, 5, 0, 0, time.UTC), time.Now())+")") || strings.Contains(out, "waiting for you") {
 		t.Errorf("exit %d: %s", code, out)
 	}
 }

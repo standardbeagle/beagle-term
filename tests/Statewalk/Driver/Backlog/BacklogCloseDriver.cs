@@ -12,13 +12,16 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/backlog-close.kdl against a BacklogService wired as the daemon wires it: to a ProcessRpcHandler that holds the item's claude terminal
-/// (a <see cref="FeedPty"/>), and to a BranchLedger over a real repository in which the item has a worktree. One test clock for all.
+/// (a <see cref="FeedPty"/>, a new one each time it is reopened), and to a BranchLedger over a real repository in which the item has a worktree. One test clock for all.
 /// Two more items are in the same project: one whose agent works beside it all the time, in a worktree of its own, and one whose plan needs the first
 /// one's work.
 ///
 /// Bindings, each followed by one service tick and, but for those that say otherwise, one look at what may close:
 ///   prompt, stopDone, stopBehind  process.reportActivity, as <c>bctl activity hook</c> sends it with the terminal's own token
 ///   commit, leaveFile, openRequest, settled   git in the worktree, a merge into main, and what GitHub answers
+///   prompt, goesOnItself          before it a line into the terminal where its agent needs the user, or was reopened: the user's, or one the daemon typed
+///   needsInput                    process.reportActivity without a hook, as <c>bctl activity report</c> sends it, and the hook of the tool that ran it
+///   reopen                        BacklogService.ReopenAsync, as backlog.reopen calls it, and the SessionStart hook of the agent that went on
 ///   ask, message                  the answers of the notice store and the mailbox to "is there one?"
 ///   type, open                    a key of the user's, and a window's claim of the terminal
 ///   stayOpen, giveUp              BacklogService.StayOpen and SetLanding, as backlog.stayOpen and backlog.finish call them
@@ -33,14 +36,16 @@ sealed class BacklogCloseDriver : IScenarioDriver
     public const string Fixture = "backlog-one-close";
     private const string Said = "Merged and deployed.";
     private const string Project = "folder:/app";
+    private const string Conversation = "claude:0b7c1f0e-5a43-4c1f-9d0e-7a1d52c0a911";
 
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly ProcessRpcHandler _processes;
     private readonly Peer _self, _window;
-    private readonly FeedPty _pty = new(pid: 1);
-    private readonly ManagedProcess _term;
-    private readonly string _token;
+    private readonly List<ManagedProcess> _terms = [];
+    private FeedPty _pty = null!;
+    private ManagedProcess _term = null!;
+    private string _token = "";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "sw-close-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly BacklogService _backlog;
     private string _item = "", _beside = "", _next = "";
@@ -63,15 +68,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
         _self = new Peer(_clients);
         _window = new Peer(_clients);
         var id = "sw-close-" + Guid.NewGuid().ToString("N")[..8];
-        _term = new ManagedProcess(new ProcessModel
-        {
-            Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
-            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, _pty, onExited: (_, pid, _) => _backlog!.OnExited(pid, 129), hasScreen: true)
-        { ProcessTable = () => [new(1, 0, "claude", [], CpuTicks: 0)], StatusClock = _time };
-        _term.AttachAndStartReading(null);
-        _processes.SeedProcessForTest(_term);
-        _token = ProcessTokens.Issue(id);
+        OpenTerminal(id);
         var main = new BacklogMain(_time);
         _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 3, plansFirst: true)
         {
@@ -86,12 +83,34 @@ sealed class BacklogCloseDriver : IScenarioDriver
                 FoldersOf = _ => [Checkout], RequestsOf = (_, _) => Task.FromResult<GitHubWork?>(_requests),
             },
             // Only the first item has a terminal; the agents of the others are at work all the time.
-            IsLive = pid => pid != id || _processes.RunsOrEndIsUntold(pid),
-            FactsOf = pid => pid != id ? new BacklogAgentFacts("working", OwnWord: true) : _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
+            IsLive = pid => !IsItsTerminal(pid) || _processes.RunsOrEndIsUntold(pid),
+            FactsOf = pid => !IsItsTerminal(pid) ? new BacklogAgentFacts("working", OwnWord: true) : _processes.BacklogFactsOf(pid) is { } f ? f with { OpenQuestion = _processes.HasOpenQuestion(pid) } : null,
             CloseFactsOf = _processes.CloseFactsOf,
             CloseTerminal = _processes.CloseFinishedAsync,
-            Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started(item.Title == "work" ? id : "p-" + item.Id)),
+            Start = (item, _, _, _) =>
+            {
+                if (item.Reopened) OpenTerminal(item.ProcessId!);
+                return Task.FromResult(BacklogStartResult.Started(item.Title != "work" ? "p-" + item.Id : item.Reopened ? item.ProcessId! : id));
+            },
         };
+    }
+
+    private bool IsItsTerminal(string pid) => _terms.Any(t => t.Model.Id == pid);
+
+    /// <summary>The first item's terminal: one at its start, and another each time it is reopened.</summary>
+    private void OpenTerminal(string id)
+    {
+        _pty = new FeedPty(pid: 1);
+        _term = new ManagedProcess(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, _pty, onExited: (_, pid, _) => _backlog.OnExited(pid, 129), hasScreen: true)
+        { ProcessTable = () => [new(1, 0, "claude", [], CpuTicks: 0)], StatusClock = _time };
+        _terms.Add(_term);
+        _term.AttachAndStartReading(null);
+        _processes.SeedProcessForTest(_term);
+        _token = ProcessTokens.Issue(id);
     }
 
     public async Task<Reply?> StartAsync()
@@ -106,7 +125,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
         await LookAsync();
         if (Item is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the fixture's item did not start in a worktree");
         if (_backlog.Store.Get(_beside) is not { State: BacklogStates.Running, Worktree: not null }) return Reply.Fault("the item beside it did not start in a worktree");
-        _backlog.Runs(_term.Model.Id, "c-1");
+        _backlog.Runs(_term.Model.Id, Conversation);
         return null;
     }
 
@@ -121,10 +140,11 @@ sealed class BacklogCloseDriver : IScenarioDriver
 
     public void Dispose()
     {
-        ProcessTokens.Revoke(_term.Model.Id);
+        foreach (var term in _terms) ProcessTokens.Revoke(term.Model.Id);
         try { _backlog.CleanupsSettled().Wait(Waits.Bound); } catch (Exception) { }
         _backlog.Dispose();
-        try { _term.Dispose(); } catch (Exception) { }
+        foreach (var term in _terms)
+            try { term.Dispose(); } catch (Exception) { }
         try { Directory.Delete(_root, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
@@ -135,7 +155,23 @@ sealed class BacklogCloseDriver : IScenarioDriver
         var tree = Item.Worktree!.Path;
         switch (r.Action)
         {
-            case "prompt": refused = await HookAsync("UserPromptSubmit", ActivityClassifier.Working); break;
+            case "prompt" or "goesOnItself":
+                if (_keeps is "NeedsInput" or "Reopened") _term.WriteInput(Convert.ToBase64String("go on\r"u8), fromUser: r.Action == "prompt");
+                if ((_keeps is "NeedsInput" or "Reopened") && r.Action == "prompt") _keeps = "Nothing";
+                refused = await HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+                break;
+            case "needsInput":
+                refused = await ReportAsync(new JsonObject { ["state"] = ActivityClassifier.NeedsInput, ["evidence"] = "type /login here" })
+                    ?? await HookAsync("PostToolUse", ActivityClassifier.Working);
+                _keeps = "NeedsInput";
+                break;
+            case "reopen":
+                if (await _backlog.ReopenAsync(_item, CancellationToken.None) is not { Outcome: BacklogService.Outcome.Done } and var (outcome, _, why))
+                    return Reply.Fault($"it was not reopened: {outcome}, {why}");
+                if (!Directory.Exists(tree) || Item.Worktree!.Path != tree) return Reply.Fault("it was reopened, and not in the folder it had");
+                refused = await HookAsync("SessionStart", ActivityClassifier.Idle);
+                _keeps = "Reopened";
+                break;
             case "stopDone": refused = await HookAsync("Stop", ActivityClassifier.Idle, Account()); break;
             case "stopBehind":
                 refused = await HookAsync("Stop", ActivityClassifier.Idle, Account(new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
@@ -237,14 +273,20 @@ sealed class BacklogCloseDriver : IScenarioDriver
 
     private static JsonObject Account(params JsonNode[] tasks) => new() { ["tasks"] = new JsonArray(tasks), ["wakeups"] = 0, ["said"] = Said };
 
-    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null)
+    private Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null)
     {
         var args = new JsonObject
         {
-            ["processId"] = _term.Model.Id, ["callerToken"] = _token, ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
+            ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
             ["state"] = state, ["lifecycle"] = "hook:" + hook, ["at"] = _time.GetUtcNow().ToUnixTimeMilliseconds(),
         };
         if (background is not null) args["background"] = background;
+        return ReportAsync(args);
+    }
+
+    private async Task<Reply?> ReportAsync(JsonObject args)
+    {
+        (args["processId"], args["callerToken"]) = (_term.Model.Id, _token);
         return Rpc.Refusal(await Rpc.CallAsync(_processes, _self, "process.reportActivity", args));
     }
 
@@ -261,7 +303,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
         var item = Item;
         if (_pty.Ended)
         {
-            if (item is not { State: BacklogStates.Finished, Succeeded: true, Close.Step: BacklogCloseStep.Closed, LastMessage: Said, Conversation: "c-1" })
+            if (item is not { State: BacklogStates.Finished, Succeeded: true, Close.Step: BacklogCloseStep.Closed, LastMessage: Said, Conversation: Conversation })
                 return Reply.Fault($"closed, and its item is {item.State}, done {item.Succeeded}, {item.Close?.Step}, “{item.LastMessage}”");
         }
         else if (item is not { State: BacklogStates.Running }) return Reply.Fault("the item ended, and its terminal goes on");
@@ -281,7 +323,7 @@ sealed class BacklogCloseDriver : IScenarioDriver
             },
             "Work" => says is "Work" or "Request" && (says == "Request") != (_work == "Request") || says is "Work" && _work == "OnMain"
                 ? Reply.Fault($"kept open for {says}, with its work {_work}") : Reply.Ok(_work),
-            "Keeps" => says is "Mail" or "Typing" or "Window" or "Stay" or "Unsolved" && says != _keeps
+            "Keeps" => says is "Mail" or "Typing" or "Window" or "Stay" or "NeedsInput" or "Unsolved" && says != (_keeps == "Reopened" ? "Stay" : _keeps)
                 ? Reply.Fault($"kept open for {says}, not for {_keeps}")
                 : Reply.Ok(_keeps),
             "Beside" => _backlog.Store.Get(_beside) is { State: BacklogStates.Running } ? Reply.Ok(_branchBeside ? "Branch" : "Nothing") : Reply.Fault("the item beside it ended"),

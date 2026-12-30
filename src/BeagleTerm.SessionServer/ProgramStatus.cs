@@ -368,6 +368,10 @@ internal sealed class ProgramStatusSet
         return msg is not null && ApplyCore(new(ProgramStatusProtocol.Idle, Msg: msg), now, ProgramStatusProtocol.SourceBeagleStatus);
     }
 
+    /// <summary>Whether a <c>clear</c> of <paramref name="cleared"/> takes the record <paramref name="id"/>.</summary>
+    internal static bool IsUnder(string id, string? cleared) =>
+        cleared is null || id == cleared || cleared.Length > 0 && id.StartsWith(cleared + "/", StringComparison.Ordinal);
+
     /// <summary>
     /// <c>clear</c>: the addressed record and every record beneath it; with no id (<paramref name="id"/>
     /// null), every record. The empty string addresses the root record alone.
@@ -381,8 +385,7 @@ internal sealed class ProgramStatusSet
             _snapshot = null;
             return true;
         }
-        var prefix = id + "/";
-        var gone = _records.Keys.Where(k => k == id || (id.Length > 0 && k.StartsWith(prefix, StringComparison.Ordinal))).ToList();
+        var gone = _records.Keys.Where(k => IsUnder(k, id)).ToList();
         foreach (var k in gone) _records.Remove(k);
         if (gone.Count > 0) _snapshot = null;
         return gone.Count > 0;
@@ -709,4 +712,11 @@ internal static class AgentStatusApps
     /// <summary>The apps <paramref name="agent"/>'s records carry, or null for an agent this build has no word for.</summary>
     public static IReadOnlySet<string>? For(string? agent) =>
         agent is not null && Apps.TryGetValue(agent, out var apps) ? apps : null;
+
+    /// <summary>The app Google Antigravity's CLI (agy) names itself by.</summary>
+    internal const string Agy = "antigravity";
+
+    /// <summary>Whether <paramref name="app"/> is an agent CLI's own, not a program's that it ran.</summary>
+    public static bool IsAgents(string? app) =>
+        app is not null && (app.Equals(Agy, StringComparison.OrdinalIgnoreCase) || Apps.Values.Any(a => a.Contains(app)));
 }

@@ -1393,7 +1393,7 @@ internal sealed partial class BacklogService : IDisposable
     /// Whether an ended item may be forgotten without naming it. One whose agent may be at work may not: it is all that says
     /// its folder is taken. Nor one whose work is not on main: it is all that says so.
     /// </summary>
-    private static bool CanBeForgotten(BacklogItem item) => !item.HoldsFiles && !OwesItsSource(item);
+    private bool CanBeForgotten(BacklogItem item) => item.Id != _reopening && !item.HoldsFiles && !OwesItsSource(item);
 
     /// <summary>
     /// The sources to save with the removal of <paramref name="leaving"/>. An import whose task is not closed over there is ready
@@ -1527,7 +1527,7 @@ internal sealed partial class BacklogService : IDisposable
             var found = _store.Get(id);
             if (found is null) return Outcome.NotFound;
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
-            if (found.State == BacklogStates.Starting) return Outcome.Busy;
+            if (found.State == BacklogStates.Starting || _reopening == id) return Outcome.Busy;
             if ((ifHeld || move is not null) && !found.IsWaiting) return Outcome.NotQueued;
             if (ifHeld && found.HeldAt is null) return Outcome.NotQueued;
             var copy = found.Arrival is { } came && came.By == move;
@@ -1830,7 +1830,7 @@ internal sealed partial class BacklogService : IDisposable
 
     private BacklogItem BackAsNew(BacklogItem item) => item.Unpicked() with
     {
-        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
+        State = NewState, Attempts = 0, NotBefore = null, Landing = null, LandingSaid = null, AskedToSettle = null, Unsolved = false, Close = null, StayOpen = null, Reopened = false, LastMessage = null, Worked = false, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
         StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = InstanceId, Owner = null,
         Checkout = null, RanIn = null, MayBeRunning = false,
         Lease = OwesItsSource(item) ? item.Lease : null,
@@ -1850,6 +1850,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var item = _store.Get(id);
             if (item is null) return (Outcome.NotFound, null);
+            if (_reopening == id) return (Outcome.Busy, item);
             if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
             if (item.SettlesBranches)
             {
@@ -2102,7 +2103,7 @@ internal sealed partial class BacklogService : IDisposable
         foreach (var i in _store.List())
         {
             if (i.State != BacklogStates.Running || i.ProcessId is not { } pid) continue;
-            try { read[i.Id] = (i, FactsOf(pid)); }
+            try { read[i.Id] = (i, SinceReopened(i, FactsOf(pid))); }
             catch (Exception ex)
             {
                 // Unread is not idle: it goes on holding its slot.
@@ -2141,7 +2142,7 @@ internal sealed partial class BacklogService : IDisposable
                     _store.Put(said);
                     done.Add(said);
                 }
-                if (!_displaced && WithoutOldStay(_store.Get(id), was, slot) is { } mayClose) _store.Put(mayClose);
+                if (!_displaced && WithoutOldStay(_store.Get(id), was, slot, facts) is { } mayClose) _store.Put(mayClose);
                 if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
@@ -2165,7 +2166,7 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Keeps how long an item held its slot, the first time it comes free. Under <c>_gate</c>.</summary>
     private void Measure(BacklogItem item, DateTime end)
     {
-        if (item.StartedAt is not { } start || end <= start) return;
+        if (item.Reopened || item.StartedAt is not { } start || end <= start) return;
         double? waited = _asked.TryGetValue(item.Id, out var asked)
             ? Math.Clamp((asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds, 0, (end - start).TotalSeconds) : null;
         _store.AddRun(new BacklogRun(item.Id, item.Project, item.Agent!, start, end, waited));

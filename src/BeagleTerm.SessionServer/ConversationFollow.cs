@@ -184,6 +184,10 @@ internal sealed partial class ConversationFollow : IDisposable
             ? ClaudePrefix + id.ToLowerInvariant() : null;
     }
 
+    /// <summary>Claude Code's session id in a conversation's name (<see cref="ConversationOf"/>); null for another agent's.</summary>
+    internal static string? ClaudeSessionOf(string? conversation) =>
+        conversation?.StartsWith(ClaudePrefix, StringComparison.Ordinal) == true ? conversation[ClaudePrefix.Length..] : null;
+
     /// <summary>
     /// A process's resume record changed (<see cref="ProgramResumeStore.Save"/>): the conversation it runs, or that its agent
     /// left it. Takes effect at once; the disk and the hand-over follow in the next pass.
@@ -578,8 +582,8 @@ internal sealed partial class ConversationFollow : IDisposable
                 title = $"{what} {(mail + answers == 1 ? "waits" : "wait")} for an agent that ended";
                 var how = conversation.StartsWith(AgentConversations.UnknownPrefix, StringComparison.Ordinal)
                         ? "Which conversation it ran is not known, so no agent gets it by itself. What you answered stands on the card."
-                    : conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
-                        ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {conversation[ClaudePrefix.Length..]}"
+                    : ClaudeSessionOf(conversation) is { } session
+                        ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {session}"
                     : "Resume its conversation and it gets what waits.";
                 if (handsOn && answers > 0)
                     how += $"\n\nIf nobody does within {AnswerHandoff.ResumeWithin.TotalMinutes:0} minutes, what you answered goes on to its backlog item, or to a new one.";

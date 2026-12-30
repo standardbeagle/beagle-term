@@ -153,6 +153,9 @@ paused the backlog (MCP: backlog_add, backlog_list). See the beagleterm-backlog 
 Inside a terminal BeagleTerm started, an agent hook can report its state so the dock and the status
 bar show it: `bctl activity report --state needs-input|working|idle` (uses BEAGLE_PROCESS_ID).
 `bctl hooks install claude` wires that up for you.
+When your turn ends and you need the user to type something at your own prompt (a slash command, a
+login), report `needs-input` yourself with `--evidence "type /login here"`, before your closing
+message. It stands until the user has typed there, and keeps a backlog item's terminal from closing.
 
 ## Come back after a restart
 

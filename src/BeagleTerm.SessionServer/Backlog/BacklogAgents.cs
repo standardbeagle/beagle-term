@@ -79,6 +79,17 @@ internal static class BacklogAgents
     }
 
     /// <summary>
+    /// The arguments that go on with a conversation that has ended, as the item remembers it (<see cref="BacklogItem.Conversation"/>); null when
+    /// that can't be done. Only claude can be told which: agy names no conversation to BeagleTerm.
+    /// </summary>
+    public static (string Command, string[] Args, string SessionId)? ResumeArgv(BacklogItem item)
+    {
+        if (item.Agent != Claude || ConversationFollow.ClaudeSessionOf(item.Conversation) is not { } session) return null;
+        var (command, args) = Argv(Claude, "", item.Model, item.Effort);
+        return ClaudeResumeArgv.Build([command, .. args], session, keepPrint: false) is { Count: > 0 } argv ? (argv[0], [.. argv.Skip(1)], session) : null;
+    }
+
+    /// <summary>
     /// The prompt as words to the agent. Both CLIs take a first <c>/</c> for one of their commands and a first <c>!</c> for a shell
     /// command, and claude, whose prompt has no flag in front, a first <c>-</c> for an option: "/claude chat: …" was answered as a
     /// command that is not there, and its agent never worked. A first <c>#</c> or <c>@</c> is read as text.

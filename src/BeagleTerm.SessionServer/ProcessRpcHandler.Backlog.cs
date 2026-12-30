@@ -136,7 +136,8 @@ internal sealed partial class ProcessRpcHandler
             WaitsFor: behind?.Waits,
             Unmeasured: !_hostUse.CanTell,
             NeverSaysAsked: stop is { NeverSaysAsked: true },
-            OnlyWaitsFor: onlyWaits);
+            OnlyWaitsFor: onlyWaits,
+            UserPromptAt: p.UserPromptAt);
     }
 
     /// <summary>What was measured of an agent at rest, for the daemon that takes its terminal over; null when nothing was.</summary>
@@ -212,7 +213,8 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What a terminal shows of itself that could keep a finished agent's session open; null when it is gone.</summary>
     internal BacklogTerminalFacts? CloseFactsOf(string processId) =>
         !TryGetLiveProcess(processId, out var p) ? null
-            : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said);
+            : new(UnreadMailOf?.Invoke(p) ?? 0, p.Draft.Length > 0, p.LiveHolderId is not null, MarkOf(p), p.RestAccount.Stop?.Said,
+                p.NeedsAtPrompt is { } need ? new(need.Words is { } words ? ProcessTokens.Redact(words) : null) : null);
 
     private static string MarkOf(ManagedProcess p) => $"{p.Draft.UserInputSeq}.{p.Draft.OtherInputSeq}.{p.RestAccount.Stop?.At.Ticks}";
 
@@ -222,7 +224,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal async Task<bool> CloseFinishedAsync(string processId, string mark)
     {
-        if (!TryGetLiveProcess(processId, out var p) || CloseFactsOf(processId) is not { Unread: 0, Typing: false, Window: false } now || now.Mark != mark
+        if (!TryGetLiveProcess(processId, out var p) || CloseFactsOf(processId) is not { Unread: 0, Typing: false, Window: false, Needs: null } now || now.Mark != mark
             || HasOpenQuestion(processId)) return false;
         await p.TerminateAsync().ConfigureAwait(false);
         return true;
@@ -246,8 +248,20 @@ internal sealed partial class ProcessRpcHandler
         if (sm is null && SpawnBacklogOverride is null)
             return BacklogStartResult.Waiting(BacklogWaits.NoSession, BacklogService.NoSessionText);
 
+        var resume = item.Reopened ? BacklogAgents.ResumeArgv(item) : null;
+        if (item.Reopened && resume is null) return BacklogStartResult.Failed("not-resumable: its agent can't go on with its conversation", final: true);
+        IDisposable? taken = null;
+        if (resume is { } conversation && TakeConversation(conversation.SessionId, out taken) is { } refused) return BacklogStartResult.Failed($"in-use: {refused}", final: true);
+        using var reserved = taken;
         string? account = null;
-        if (item.Agent == BacklogAgents.Claude && AgentAccounts is { } accounts)
+        if (resume is { } goesOn)
+        {
+            // Asked once it is reserved: whoever started it before is among the live ones by now.
+            if (LiveOn(goesOn.SessionId) is not null) return BacklogStartResult.Failed("in-use: its conversation is open in another terminal", final: true);
+            // It keeps the account it had, which the spawn looks up as well.
+            if (sm?.Transcripts is { } kept) account = await ClaudeConversationAccount.OfAsync(kept, [goesOn.Command, .. goesOn.Args], ct).ConfigureAwait(false);
+        }
+        if (resume is null && item.Agent == BacklogAgents.Claude && AgentAccounts is { } accounts)
         {
             (account, var none) = await accounts.PickAsync(ct).ConfigureAwait(false);
             if (none is not null) return BacklogStartResult.Waiting(BacklogWaits.RunningCap, none);
@@ -256,7 +270,7 @@ internal sealed partial class ProcessRpcHandler
         var ownFolder = item is { Worktree: { } own, WorktreeState: "active" } && own.Path == cwd ? cwd : null;
         if (ownFolder is not null && item.Agent == BacklogAgents.Claude)
             await ClaudeWorktreeTrust.TrustAsync(ClaudeWorktreeTrust.ConfigFile(account), ownFolder, ct).ConfigureAwait(false);
-        var (command, args) = BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
+        var (command, args) = resume is { } again ? (again.Command, again.Args) : BacklogAgents.Argv(item.Agent!, item.Prompt, item.Model, item.Effort, ownFolder,
             autoRules: item.PermissionsSkipped == true, agySettings: AgySettingsFile);
         ManagedProcess managed;
         int? pane = null;
