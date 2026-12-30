@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { connectionKindFromString } from './connection';
+import { connectionKeyFromUri, connectionKindFromString } from './connection';
 
 describe('connectionKindFromString', () => {
   it('returns ssh for ssh kind', () => {
@@ -32,5 +32,13 @@ describe('connectionKindFromString', () => {
 
   it('returns local for empty string', () => {
     expect(connectionKindFromString('')).toBe('local');
+  });
+});
+
+describe('connectionKeyFromUri', () => {
+  it('reads the scheme in any case, so a host is never taken for this computer', () => {
+    expect(connectionKeyFromUri('WORKSPACE://dev@buildhost1')).toBe('dev@buildhost1');
+    expect(connectionKeyFromUri('Wsl://')).toBe('default');
+    expect(connectionKeyFromUri('WSL://Ubuntu')).toBe('Ubuntu');
   });
 });
