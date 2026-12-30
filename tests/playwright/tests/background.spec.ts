@@ -71,6 +71,37 @@ test('a job that finished well is not drawn; the dock menu lists it and opens it
   await expect(page.getByTestId('work-output')).toHaveCount(0, { timeout: 10_000 });
 });
 
+test('Clear finished takes away all that finished, for good, and leaves what still runs', async ({ localPage: page }) => {
+  await showDock(page);
+  await clearBackgroundWork(page);
+  const run = async (line: string) => {
+    await textarea(page).fill(line);
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
+  };
+  await run("Start-Job -Name still-going { Start-Sleep 300 } | Out-Null; Start-Job -Name done-a { 1 } | Out-Null; Start-Job -Name done-b { 2 } | Out-Null");
+
+  const menu = sidebar(page).getByTestId('dock-view-menu');
+  const clear = page.getByTestId('dock-menu-clear-finished');
+  await expect(async () => {
+    await page.keyboard.press('Escape');
+    await menu.click();
+    await expect(clear).toHaveText('Clear finished (2)', { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+  await clear.click();
+
+  // The session's own answer, not only the window's list.
+  await run("(Get-Job | ForEach-Object Name) -join ',' | ForEach-Object { \"left: $_\" }");
+  await expect(page.locator('.desktop-content:not(.hidden)').getByText('left: still-going', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(workItems(page)).toHaveCount(1);
+  await menu.click();
+  await expect(page.getByTestId('dock-menu-work')).toBeVisible();
+  await expect(clear).toHaveCount(0);
+  await expect(page.getByTestId('dock-menu-finished')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await clearBackgroundWork(page);
+});
+
 test('BG sidebar toggle closes sidebar', async ({ localPage: page }) => {
   const bgBtn = sidebarToggleBtn(page);
 

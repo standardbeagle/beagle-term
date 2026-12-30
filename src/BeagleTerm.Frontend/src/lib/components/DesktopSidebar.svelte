@@ -4,7 +4,6 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
@@ -64,7 +63,6 @@
   const PREF_KEY_INTRO = 'rail.lensIntroSeen';
 
   interface Props {
-    onAttachSession?: () => void;
     /** Start another process on the active desktop (the connection picker): the desktop menu's "New Process…". */
     onNewProcess?: () => void;
     /** Put focus on the work surface (Enter on a rail row, §5.1 Rule 3). */
@@ -77,7 +75,7 @@
     menuButton?: Snippet;
   }
 
-  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto, menuButton }: Props = $props();
+  let { onNewProcess, onFocusWork, onLeaveRail, onGoto, menuButton }: Props = $props();
   let tree: DesktopTree | undefined = $state();
   let inboxLens: InboxLens | undefined = $state();
   let projectsLens: ProjectsLens | undefined = $state();
@@ -489,11 +487,6 @@
     return () => { consoleUi.setConnectOther(null); consoleUi.setDiagnose(null); };
   });
 
-  // Any connected session manager — local included, despite the name (today's behaviour). A plain
-  // boolean: it was a derived FUNCTION, which works only for as long as every reader remembers
-  // to call it.
-  const hasConnectedRemotes = $derived(sessionManagerStore.getConnectedSessionManagerIds().length > 0);
-
   /** The machines a desktop's terminals run on, each once, as `Home machine:` choices (Decision 3). */
   function homeChoicesOf(desktop: Desktop): { key: string; label: string; current: boolean }[] {
     const homeKey = desktopHomeHostKey(desktop);
@@ -517,7 +510,6 @@
       {
         desktops: desktopStore.desktops.map((d) => ({ id: d.id, name: d.name, processCount: d.processes.length })),
         desktopId,
-        hasConnectedRemotes,
         hosts: railGraph().hostsOf(desktopId).map((h) => ({
           key: h.key,
           label: hostLabelOf(h.key, h.label),
@@ -532,10 +524,6 @@
         close: (id) => desktopStore.closeDesktop(id),
         shutdown: (id) => void desktopShutdowns.one({ id, name: desktop.name }),
         reorder: (from, to) => desktopStore.reorderDesktops(from, to),
-        attachSession: (id) => {
-          desktopStore.setActiveDesktop(id);
-          onAttachSession?.();
-        },
         setHomeHost: (id, key) => desktopStore.setHomeHost(id, key),
         disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) }),
         ...(onNewProcess ? {

@@ -13,7 +13,7 @@
 // Unprotected variants: variant `unprotected` has no reserve; variant `ctrl-c` treats Ctrl+C as
 // any other key.
 //
-// Checked only: the driver cannot hold a window still between two steps of the host.
+// Checked only: the driver cannot hold a window still between two steps of the host. HostHeldInputTests drives its cases.
 model "host-held-input"
 fixture "a-flood-in-a-slow-window"
 

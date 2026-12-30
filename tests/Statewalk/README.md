@@ -37,19 +37,52 @@ compares the whole text, where statewalk is installed.
 The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
 "The window driver" below).
 
-Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
-processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
-only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
+## What a model proves
+
+A model that is only checked says nothing about BeagleTerm: neither statewalk's search nor TLC starts it. So a model is one of two kinds:
+
+- An **application model** describes what the product's code does, or the code of its scripts and test tools. It is driven against that code. This is what a model is unless it says
+  otherwise, and it stays one when ordinary tests cover the same cases, since nothing compares those tests with the model.
+- A **concept** (`model "lease-idea" kind="concept"`) thinks a design through that has no code to drive. It never counts as a test of the application.
+
+An application model that nothing drives fails the `models` tier. The ones from before this rule are on the list at the end of `testwalk.kdl`
+(`known-undriven`), which may only get shorter: testwalk compares it with the commit the change starts from, so CI needs the whole git history.
+They live in `models/checked/` with the concepts. Each one's header has a line that begins `Checked only:` or `Check and TLC
+only:`, so its page says it too, and names the ordinary tests of its cases if it has any; a concept says there what it is for. To give one its driver: write the driver, move the model to `models/` (or
+`models/window/`), and take out its header line and its line on the list; then `tman state-docs`.
+
+`testwalk.kdl` names each directory once, with a glob
 (`statewalk "run" "tests/Statewalk/models/*.kdl" ...`): a model added to a directory is checked, and run or not, with no
 edit to it, so two branches that each add a model touch no line in common. Moving a model between the two directories
-is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs and each directory's models to
-their headers.
+is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs, `models/checked/` to the list and the concepts, and each
+directory's models to their headers.
 
 At its end a model declares variants: itself without a protection, as the few edits that take it out, and the rule that must then break
 (`variant "unprotected" expect="..." { remove "Machine.action" "requires"; }`). It is evidence that the rule needs the protection.
 `statewalk check <model> --variants` fails when a variant does not break the rule it names, and every command fails when an edit no longer
 fits the model. `statewalk expand <model> --variant <name>` prints one as a whole model. How to write one:
 [statewalk's README](https://github.com/standardbeagle/statewalk#variants).
+
+## State spaces
+
+Each model is one state space, kept small enough to go through completely: every transition, every pair of them and every refusal. Counted on
+2026-12-30, with states as `statewalk check` reaches them and requests as the steps of the scenarios `statewalk gen` writes:
+
+| Models | Spaces | States | Requests of a full run |
+|---|---|---|---|
+| driven against the daemon | 125 | 7,630 | 121,780 |
+| driven against the window | 9 | 1,257 | 8,463 |
+| not driven | 218 | 35,480 | 1,069,560 |
+
+A page under `docs/states` gives its own space's size. Half the spaces have at most 17 states, and all but nine at most 1,000. A driver of a space up to about 3,000
+states runs all of it: the largest that is driven, `follow-resumed-agent`, has 2,700 states and 52,006 requests.
+
+Two are too large for that, and hold most of the requests of what is not driven: `backlog-ready` (11,740 states, 536,771 requests) and `backlog-rehost`
+(6,356 and 201,294). They follow two items or two hosts at once. Until they are split where the parts are independent, statewalk's search and TLC prove the
+design, which says nothing about the code; the runs that drive the code are the ordinary tests their headers name. These pick orders by hand, so the other orders of a plan, a start and a landing are not covered.
+
+A space that cannot be made small gets the evidence that fits, and says here which and what it leaves open: a part of the scenarios, random walks with a seed that repeats
+them, or a proof of the design. Neither a proof nor a concept is a test of the application, so the runs that drive the code are named beside it.
 
 ## The window driver
 
@@ -75,7 +108,7 @@ code, since one list is what every branch that adds a model would edit.
 
 To add a model, add these files and edit no list:
 
-1. the model in `models/` (or in `models/checked/`, with its `Checked only:` line);
+1. the model in `models/` or `models/window/` (a concept goes in `models/checked/`, with its `Checked only:` line);
 2. in it, a `variant` without the protection;
 3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`);
 4. its page, by `tman state-docs`.

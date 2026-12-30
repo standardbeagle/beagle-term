@@ -731,9 +731,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // Where the tile was started (persisted as the row's cwd), for a restart to spawn in.
               ...(isPty && typeof p.cwd === 'string' && p.cwd ? { startCwd: p.cwd as string } : {}),
               // The session-manager key the process connects under, when it is not the process's
-              // own id: a PTY tile's spawn key, or the adopted manager of an attached PowerShell
-              // tab (`adoptAttachedSession`) — without it a reload reconnects that tab under its
-              // own id and the daemon builds a fresh runspace in place of the adopted one.
+              // own id: a PTY tile's spawn key, or the manager a PowerShell tab was attached to by an
+              // earlier version — without it a reload reconnects that tab under its own id and the
+              // daemon builds a fresh runspace in place of the one it had.
               ...(p.sessionKey ? { sessionKey: p.sessionKey as string } : {}),
               ...(isPty && p.daemonProcessId
                 ? {
@@ -2605,9 +2605,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // reload against a daemon id that is still different. Before this it was permanent:
         // every reload re-rendered every tombstone, one per lost session, forever.
         retire: (sessionId) => deps.forgetInlinePtySession(sessionId),
-        // Restart: the record holds the command as typed (`/x pwsh -NoLogo`, or a bare command
-        // from /attach); a fresh inline PTY under the same owner, on the same host, is spawned
-        // from it. The record itself is retired by the marker's dismiss that follows.
+        // Restart: the record holds the command as typed (`/x pwsh -NoLogo`, or a bare command);
+        // a fresh inline PTY under the same owner, on the same host, is spawned from it. The record itself is retired by the marker's dismiss that follows.
         // A record with no directory is proven one from its claude conversation where it names
         // one, else asked of the user ("Restart in…", `choice`); never placed by itself.
         restart: (sessionId, choice, byItself) => {

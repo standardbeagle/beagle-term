@@ -172,7 +172,6 @@ const SCREENS: readonly Screen[] = [
   settings('objects', 'Object styles'), settings('addons', 'Add-ons'), settings('commands', 'Commands & widgets', true),
   dialog('goto', 'view', 'goto:open', '[aria-label="Go to terminal"]', true),
   dialog('overview', 'desktop', 'desktop:overview', '.overview-panel', true),
-  dialog('process-picker', 'terminal', 'process:picker', '[aria-label="Switch process"]'),
   dialog('shortcuts', 'system', 'help:toggle', '[aria-label="Keyboard help"]', true),
   dialog('report-problem', 'system', 'app:report', '[aria-label="Report a problem"]'),
   dialog('feedback', 'system', 'app:feedback', '[data-testid="feedback-dialog"]'),
@@ -191,7 +190,6 @@ const SCREENS: readonly Screen[] = [
     // With a row under the mouse: its background is another one, and its small text has to be read on that too.
     open: async (p) => { await runLeader(p, 'files', 'files:modules'); await visible(p, '.module-main').first().hover(); },
   },
-  toggled('plugins', 'system', 'plugins:open', loaded('.plugins-panel', '[data-testid="plugins-load-error"]')),
   {
     id: 'password', in: ['tight', 'all'], shows: '[aria-label="Authentication required"]',
     open: (p) => deliver(p, 'auth:required', { requestId: 'ui-sweep-pw', prompt: `Password for ${LONG_HOST}`, connectionKey: `${LONG_HOST}:22`, hostLabel: LONG_HOST, offerRemember: true }),
