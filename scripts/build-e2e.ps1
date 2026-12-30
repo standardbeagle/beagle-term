@@ -3,7 +3,7 @@
 #   tman build-e2e                       # what BEAGLE_E2E_SPECS selects (unset: the whole suite)
 #   pwsh scripts/build-e2e.ps1 -Frontend always|never|auto
 #
-# `tman build` builds BeagleTerm.sln: the test project, the SDK and a production frontend bundle
+# `tman build` builds BeagleTerm.sln: the test project and a production frontend bundle
 # included. E2E needs none of those for almost every spec. What it runs is:
 #   * the backend (src/BeagleTerm), which run-e2e.ps1 starts with `dotnet run`. Its build also
 #     builds the local SessionServer, the PtyHost beside it, and publishes the linux-x64 SC/FD
